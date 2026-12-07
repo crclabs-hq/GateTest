@@ -10,42 +10,20 @@
  * still happens; this callback fires on the side, and its failure MUST NOT
  * break the sync response.
  *
- * Env vars (two spellings each — see resolveCallbackTarget for why):
- *   MERJAX_CALLBACK_URL       — e.g. https://merjax.com/api/hooks/gatetest (alias GLUECRON_CALLBACK_URL)
- *     or MERJAX_URL           (alias GLUECRON_URL) — the host's origin; /api/hooks/gatetest is appended
- *   MERJAX_CALLBACK_SECRET    (alias GLUECRON_CALLBACK_SECRET) — bearer token Gluecron expects
- *     or GATETEST_CALLBACK_SECRET
- *   GATETEST_HMAC_SECRET      — alternative to the bearer: X-GateTest-Signature
- *                               sha256=<hmac(rawBody)> (GATETEST_HOOK.md)
+ * Env vars (see resolveCallbackTarget for compatibility aliases):
+ *   MERJAX_CALLBACK_URL / MERJAX_URL
+ *   MERJAX_CALLBACK_SECRET / GATETEST_CALLBACK_SECRET
+ *   GATETEST_HMAC_SECRET — alternative to bearer: X-GateTest-Signature sha256=<hmac(rawBody)>
  *
- * ONE implementation. Until 2026-09-02 a sibling gluecron-callback.ts also
- * existed, and `import ... from "@/app/lib/gluecron-callback"` resolved to
- * IT — so the worker and /api/scan/run shipped the .ts, whose status was
- * `scanResult.error ? failed : status === "complete" ? passed : failed`. A
- * completed scan with ten blocking findings posted "passed". Every test,
- * and the 2026-09-02 verdict fix, exercised this .js, which the bundle did
- * not contain. The .ts also read GLUECRON_URL / GATETEST_CALLBACK_SECRET
- * while /api/scan/run gated the call on GLUECRON_CALLBACK_URL /
- * GLUECRON_CALLBACK_SECRET, so whichever pair an operator set, one half
- * stayed silent. tests/lib-basename-collision.test.js now fails the suite
- * if two lib files share a basename.
- *
- * Payload shape matches Gluecron's receiver verbatim:
- *   {
- *     repository: "owner/name",
- *     sha: "<40-hex>",
- *     ref: "refs/heads/main",
- *     status: "passed" | "failed" | "error",
- *     summary: "<string>",
- *     details: { ...the scan result object... },
- *     durationMs: <number>
- *   }
+ * ONE implementation (guarded by tests/lib-basename-collision.test.js).
+ * Supports ADR-029 amber partial verdicts and ADR-026 engine-fix callback metadata.
  */
 
 const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf, unreadChangedFilesOf } = require("./gate-verdict");
 const { classifyCallbackRetryable } = require("./callback-retryable");
 const { merjaxEnv } = require("./git-host-config");
-const { customerReason } = require("./not-checked-copy"); const { customerDetails } = require("./customer-scan-payload");
+const { customerReason } = require("./not-checked-copy"); const { customerDetails, formatHostedVerdict } = require("./customer-scan-payload");
+const { engineFixArgsOf, applyEngineFixCallbackMetadata } = require("./engine-fix-rescan-worker");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 const { jsonbSafeStringify } = require("../../../src/core/finding-text");
 const { resendUndeliveredVerdict: resendWithChannels } = require("./callback-resend");
@@ -217,19 +195,15 @@ async function storeFindingIds(payload, { eventId, scanResult, prNumber, storeIm
  * @param {number|null} [opts.pullRequestNumber] the PR this scan judged; sent as `pullRequestNumber` (null for a push)
  * @returns {{repository:string, sha:string, ref:string, status:"passed"|"failed"|"error"|"pending", summary:string, readPartial?:object, pullRequestNumber:number|null, retryable:boolean, details:object, durationMs:number}}
  */
-function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, eventId, pullRequestNumber }) {
+function buildGluecronPayload(opts) { // retired-ok: existing export name
+  const { repository, sha, ref, scanResult, readRetrying, eventId, pullRequestNumber, isPaidScan } = opts;
   const result = scanResult || {};
   const totalIssues = typeof result.totalIssues === "number" ? result.totalIssues : 0;
   const durationMs = typeof result.duration === "number" ? result.duration : 0;
   const moduleCount = Array.isArray(result.modules) ? result.modules.length : 0;
 
-  // The verdict is the same one the GitHub callback posts — see
-  // gate-verdict.js. Gluecron's receiver has no advisory concept (its
-  // gate_runs row IS the gate), so it always gets the enforcing verdict:
-  // blocking findings in this change fail; warnings and low-confidence
-  // errors are reported in `details`, never fail. Before 2026-09-02 this
-  // failed on `totalIssues > 0`, so a single warning failed the push.
-  const verdict = computeGateVerdict(result, "strict", { readRetrying });
+  // Enforcing verdict shared with GitHub (gate-verdict.js).
+  const verdict = computeGateVerdict(result, "strict", { readRetrying, isPaidScan });
   const issuesWord = `${totalIssues} issue${totalIssues === 1 ? "" : "s"} across ${moduleCount} module${moduleCount === 1 ? "" : "s"}`;
   /** @type {"passed"|"failed"|"error"|"pending"} */
   let status;
@@ -275,7 +249,9 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     status = "passed";
     summary = verdict.coverage && !verdict.coverage.trimmed
       ? `${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues in the files read`
-      : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
+      : (verdict.amber && verdict.hostedVerdict
+        ? `${verdict.hostedVerdict.label} — ${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues`
+        : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`);
   }
   // A scan that read only part of the repository says so on every branch that
   // carries a verdict (Doctrine 1): a clean pass on 3% of a repo is not a pass.
@@ -304,35 +280,26 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   const coverage = coverageOf(scanResult);
   const unreadChanged = unreadChangedFilesOf(scanResult);
   const retryable = classifyCallbackRetryable(scanResult, verdict, status);
-  return {
+  const hostedMeta = verdict.amber && verdict.hostedVerdict
+    ? { hostedVerdict: verdict.hostedVerdict, hostedVerdictSummary: formatHostedVerdict(verdict.hostedVerdict) }
+    : {};
+  return applyEngineFixCallbackMetadata({
     repository,
     sha,
     ref: ref || "refs/heads/main",
     status,
     summary,
-    // Merjax's own event id, echoed unchanged; absent for a scan no Merjax event started.
     ...(echoedEventId ? { eventId: echoedEventId } : {}),
-    // The changed files this scan could not read, named (additive; present only when `changedAllRead` is false
-    // with a known count): `paths` is capped, `truncated` when `count` is larger. Same host, same repo's own paths.
     ...(unreadChanged ? { changedUnread: { count: unreadChanged.count, paths: unreadChanged.paths.map((x) => ({ path: x.path, reason: x.reason, action: x.action })), truncated: unreadChanged.truncated } } : {}),
-    // Structured read-partial facts, present only for a read-partial scan: the
-    // host matches on this, not on the summary text.
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
-    // ADR-020: a diff-scoped scan says so here, in its own field. It is never `readPartial`
-    // (the host turns any readPartial into a could-not-judge verdict, which blocks the merge).
     ...(coverage ? { coverage } : {}),
-    // The findings that block THIS change, named (additive): the totals in `summary` and
-    // `details` are whole-repo, this is the list the author has to fix. Capped, the cap stated.
-    // Present only when there is at least one (a clean or out-of-change-only result keeps the
-    // payload's key set unchanged, pinned by tests/callback-event-id.test.js).
     ...(blocking.total > 0 ? { blockingInChange: blocking } : {}),
-    // ADR-025: how many of those carry a findingId (the ones we stored); a finding past the cap gets none.
     ...(minted > 0 ? { findingIdsMinted: minted } : {}),
     pullRequestNumber: validPullRequestNumber(pullRequestNumber),
     retryable, // verdict-coverage.v3 (GT-F.250): additive boolean; all v2 fields unchanged
-    details: { ...customerDetails(result), verdictScope: "change", wholeRepo: wholeRepoOf(result) },
+    details: { ...customerDetails(result), ...hostedMeta, verdictScope: "change", wholeRepo: wholeRepoOf(result) },
     durationMs,
-  };
+  }, opts);
 }
 
 /**
@@ -560,6 +527,7 @@ module.exports = {
   validEventId,
   validPullRequestNumber,
   eventIdArgOf,
+  engineFixArgsOf,
   buildGluecronPayload,
   classifyCallbackRetryable,
   coverageOf,

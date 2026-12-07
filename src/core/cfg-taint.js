@@ -283,7 +283,12 @@ function analyzeStatementInner(stmt, env, ctx, sinkRecorder, returnCollector) {
         const initTaint = decl.init ? evalExpr(decl.init, env, ctx, sinkRecorder) : null;
         const names = extractBindingNames(decl.id);
         updateBindingMeta(env, decl.id?.type === 'Identifier' ? decl.id.name : null, decl.init, (e, p) => evalExpr(e, p, ctx, null), names);
-        for (const n of names) env.set(n, initTaint ? extendTaint(initTaint, n) : null);
+        for (const n of names) {
+          env.set(n, initTaint ? extendTaint(initTaint, n) : null);
+          if (decl.init?.type === 'NewExpression' && memberPath(decl.init.callee) === 'URL' && decl.init.arguments?.[0]?.type === 'Identifier') {
+            (env.urlSourceOf || (env.urlSourceOf = new Map())).set(n, decl.init.arguments[0].name);
+          }
+        }
       }
       return env;
     }
@@ -303,15 +308,13 @@ function analyzeStatementInner(stmt, env, ctx, sinkRecorder, returnCollector) {
       const thenExits = stmtAlwaysExits(stmt.consequent);
       const elseExits = stmt.alternate ? stmtAlwaysExits(stmt.alternate) : false;
       const thenInit = forkEnv(env);
-      const posGuard = extractPositiveGuardSanitization(stmt.test);
-      if (posGuard && thenInit.get(posGuard.name)) thenInit.set(posGuard.name, cloneTaintWithSanitizers(thenInit.get(posGuard.name), posGuard.sinks));
+      const posGuard = extractPositiveGuardSanitization(stmt.test, env.urlSourceOf);
+      if (posGuard) for (const nm of (posGuard.names || [posGuard.name])) if (thenInit.get(nm)) thenInit.set(nm, cloneTaintWithSanitizers(thenInit.get(nm), posGuard.sinks));
       const thenEnv = analyzeStatement(stmt.consequent, thenInit, ctx, sinkRecorder, returnCollector);
       const elseEnv = stmt.alternate ? analyzeStatement(stmt.alternate, forkEnv(env), ctx, sinkRecorder, returnCollector) : forkEnv(env);
       if (thenExits && !elseExits) {
-        const guarded = extractExitGuardSanitization(stmt.test) || extractNegatedRedirectGuard(stmt.test) || extractAllowlistExitGuard(stmt.test, env.staticArrayVars);
-        if (guarded && elseEnv.get(guarded.name)) {
-          elseEnv.set(guarded.name, cloneTaintWithSanitizers(elseEnv.get(guarded.name), guarded.sinks));
-        }
+        const guarded = extractExitGuardSanitization(stmt.test) || extractNegatedRedirectGuard(stmt.test, env.urlSourceOf) || extractAllowlistExitGuard(stmt.test, env.staticArrayVars);
+        if (guarded) for (const nm of (guarded.names || [guarded.name])) if (elseEnv.get(nm)) elseEnv.set(nm, cloneTaintWithSanitizers(elseEnv.get(nm), guarded.sinks));
         return elseEnv;
       }
       if (elseExits && !thenExits) return thenEnv;

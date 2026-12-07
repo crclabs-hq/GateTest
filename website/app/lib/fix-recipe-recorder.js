@@ -13,13 +13,14 @@
  */
 
 const { recordSuccessfulFixes } = require('./fix-recipe-store');
+const { buildOwnerScopedModule } = require('./hosted-recipe-lookup');
 
 const MAX_DIFF_CHARS = 16384;
 const MAX_ISSUE_CHARS = 500;
 const MAX_ISSUES_PER_FIX = 25;
 const MAX_PATH_CHARS = 256;
 const MAX_OWNER_CHARS = 128;
-const MAX_MODULE_CHARS = 64;
+const MAX_MODULE_CHARS = 128;
 const MAX_REPO_CHARS = 160;
 const MAX_ERROR_CHARS = 240;
 
@@ -212,7 +213,13 @@ async function recordAcceptedFixRecipes(opts = {}) {
   }
 
   try {
-    await recordFn(sql, normalizedFixes, resolvedModule);
+    const writeRes = await recordFn(sql, normalizedFixes, resolvedModule);
+    if (writeRes && typeof writeRes === 'object' && writeRes.failed > 0) {
+      return {
+        recorded: Number(writeRes.recorded) || 0, status: 'not_checked', checked: false,
+        reason: 'store_write_failed', error: formatStoreError(writeRes.errors && writeRes.errors[0]), skippedRejected,
+      };
+    }
     return { recorded: normalizedFixes.length, status: 'recorded', checked: true, skippedRejected };
   } catch (err) {
     return {
@@ -226,8 +233,45 @@ async function recordAcceptedFixRecipes(opts = {}) {
   }
 }
 
+async function recordOwnerScopedFixRecipes(opts = {}) {
+  const { sql, fixes, issuesByFile, ownerId, repo = null, recordFn } = opts || {};
+  const list = Array.isArray(fixes) ? fixes : [];
+  try { buildOwnerScopedModule(ownerId, 'unknown'); } catch {
+    return { recorded: 0, status: 'not_checked', checked: false, reason: 'invalid_owner_id', skippedRejected: list.length };
+  }
+  if (typeof sql !== 'function') return { recorded: 0, status: 'not_checked', checked: false, reason: 'database_unavailable' };
+  const byScopedModule = new Map();
+  for (const fx of list) {
+    if (!fx || typeof fx.original !== 'string' || !fx.original.length || !Array.isArray(fx.issues) || !fx.issues.length) continue;
+    const structured = issuesByFile && typeof issuesByFile.get === 'function' ? issuesByFile.get(fx.file) : null;
+    const perScope = new Map();
+    for (const issueText of fx.issues) {
+      const matched = Array.isArray(structured) ? structured.find((e) => e && e.text === issueText) : null;
+      const scoped = buildOwnerScopedModule(ownerId, (matched && matched.module) || fx.module || 'unknown');
+      const bucket = perScope.get(scoped) || [];
+      bucket.push(issueText);
+      perScope.set(scoped, bucket);
+    }
+    for (const [scoped, issues] of perScope.entries()) {
+      const group = byScopedModule.get(scoped) || [];
+      group.push({ file: fx.file, original: fx.original, fixed: fx.fixed, issues, accepted: true, verified: true, withheld: false });
+      byScopedModule.set(scoped, group);
+    }
+  }
+  if (byScopedModule.size === 0) return { recorded: 0, status: 'recorded', checked: true, skippedRejected: 0 };
+  let recorded = 0; let skippedRejected = 0; let anyNotChecked = false; let reason; let error;
+  for (const [scopedModule, acceptedFixes] of byScopedModule.entries()) {
+    const res = await recordAcceptedFixRecipes({ sql, acceptedFixes, moduleHint: scopedModule, ownerId, repo, ...(recordFn ? { recordFn } : {}) });
+    recorded += res.recorded || 0;
+    skippedRejected += res.skippedRejected || 0;
+    if (res.status !== 'recorded') { anyNotChecked = true; reason = reason || res.reason; error = error || res.error; }
+  }
+  return { recorded, status: anyNotChecked ? 'not_checked' : 'recorded', checked: !anyNotChecked, skippedRejected, ...(reason ? { reason } : {}), ...(error ? { error } : {}) };
+}
+
 module.exports = {
   recordAcceptedFixRecipes,
+  recordOwnerScopedFixRecipes,
   isEligibleFix,
   normalizeFixEntry,
   containsSecret,

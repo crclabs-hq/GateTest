@@ -254,10 +254,12 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     assert.ok(ids.has('terraform:alicloud-oss-public-acl'));
     assert.ok(ids.has('terraform:aws-neptune-unencrypted'));
 
-    // Live committed rule-standing.json: proven terraform:azure-keyvault-no-purge-protection blocks
+    // Live committed rule-standing.json: proven terraform:gcp-storage-public-iam and
+    // terraform:azure-keyvault-no-purge-protection both block
     const live = runSovereignGate({ dir: tfRepo });
     assert.equal(live.verdict, 'BLOCKED');
-    assert.equal(live.summary.blockingCount, 1);
+    assert.equal(live.summary.blockingCount, 2);
+    assert.ok(live.blockingFindings.some((f) => f.ruleId === 'terraform:gcp-storage-public-iam'));
     assert.ok(live.blockingFindings.some((f) => f.ruleId === 'terraform:azure-keyvault-no-purge-protection'));
   }));
 

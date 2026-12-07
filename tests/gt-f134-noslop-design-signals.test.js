@@ -204,4 +204,39 @@ describe('[GT-F.134] analyzeSlopDesignSignals — 7 measured AI-slop control pai
     assert.equal(pageRes.findings.length, 0, 'website/app/page.tsx should remain clean');
     assert.deepEqual(Object.keys(totals), [...SLOP_DESIGN_RULES]);
   });
+
+  it('wires analyzeSlopDesignSignals into NoSlopModule as advisory warnings with 0 blocking errors on website/app/', async () => {
+    const NoSlopModule = require('../src/modules/no-slop');
+    const { makeTempDir } = require('./helpers/tmp-dir');
+    const tmp = makeTempDir('gt-f134-mod-');
+    try {
+      const write = (rel, text) => {
+        const full = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, text);
+      };
+      write('src/Slop.tsx', `export const Slop = () => (\n${CONTROL_PAIRS[0].hostile}\n);\n`);
+      write('src/Suppressed.tsx', 'export const S = () => (\n  // no-slop-ok\n  <span className="text-xs font-semibold uppercase tracking-widest">Features</span>\n);\n');
+      write('src/Clean.tsx', `export const Clean = () => (\n${CONTROL_PAIRS[0].quiet}\n);\n`);
+      const checks = [];
+      await new NoSlopModule().run({ addCheck(name, passed, d = {}) { checks.push({ name, passed, ...d }); } }, { projectRoot: tmp });
+      const slopHits = checks.filter((c) => c.file === 'src/Slop.tsx' && c.signal === 'slop:badge-above-h1');
+      assert.equal(slopHits.length, 1);
+      assert.equal(slopHits[0].severity, 'warning');
+      assert.equal(slopHits[0].standing, 'advisory');
+      assert.equal(checks.filter((c) => c.file === 'src/Suppressed.tsx').length, 0);
+      assert.equal(checks.filter((c) => c.file === 'src/Clean.tsx').length, 0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    const siteChecks = [];
+    const repoRoot = path.resolve(__dirname, '..');
+    await new NoSlopModule().run(
+      { addCheck(name, passed, d = {}) { siteChecks.push({ name, passed, ...d }); } },
+      { projectRoot: path.join(repoRoot, 'website', 'app') },
+    );
+    const designErrors = siteChecks.filter((c) => !c.passed && c.signal && c.severity === 'error');
+    assert.deepEqual(designErrors, [], 'slop design signals must never emit blocking errors on website/app/');
+  });
 });

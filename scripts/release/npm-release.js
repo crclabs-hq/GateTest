@@ -33,6 +33,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const lib = require('./npm-release-lib');
+const pkgAudit = require('../../src/core/proprietary-pkg-audit');
 
 const WIN = process.platform === 'win32';
 const NPM_TIMEOUT_MS = 300_000;
@@ -239,10 +240,111 @@ async function runVerify({ dir, mode, prerelease, exec, sleep, now = Date.now, b
   return failed(`npm does not serve ${id}`);
 }
 
+function parsePackDryRunJson(stdout) {
+  const text = String(stdout || '');
+  const match = /(?:^|\r?\n)\s*\[/.exec(text);
+  if (!match) return null;
+  const start = match.index + match[0].lastIndexOf('[');
+  const end = text.lastIndexOf(']');
+  if (end < start) return null;
+  let parsed;
+  try { parsed = JSON.parse(text.slice(start, end + 1)); } catch { return null; } // error-ok: unparseable npm pack JSON -> NOT CHECKED
+  if (!Array.isArray(parsed) || !parsed[0] || !Array.isArray(parsed[0].files)) return null;
+  return parsed[0].files;
+}
+
+const LEAK_RULES = new Set([
+  'source-map-leak', 'internal-test-leak', 'env-file-leak', 'governance-or-secret-doc-leak',
+]);
+
+function emitNotCheckedAudit({ mode, reason, log, json }) {
+  const payload = { mode, status: pkgAudit.STATUS.NOT_CHECKED, reason };
+  if (json) log(JSON.stringify(payload, null, 2));
+  else log(`package audit (${mode}): ${pkgAudit.STATUS.NOT_CHECKED} — ${reason}`);
+  return { state: 'not-checked', ...payload };
+}
+
+async function runAudit({
+  dir, exec = execNpm, allowUncompiled = false, allowMpl = false,
+  requireCompiledDir = 'dist/', log = out, json = false,
+}) {
+  const mode = allowUncompiled ? 'hygiene-allow-uncompiled' : 'strict-compiled';
+  let pkgManifest;
+  try {
+    pkgManifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+  } catch (err) {
+    return emitNotCheckedAudit({ mode, reason: `unreadable package.json: ${err.message}`, log, json });
+  }
+  const depInfo = pkgAudit.collectRuntimeDepLicenses(dir);
+  const pack = await exec(['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: dir, env: { ...process.env } });
+  if (pack.code !== 0) {
+    return emitNotCheckedAudit({ mode, reason: `npm pack --dry-run failed: ${(pack.stderr || pack.stdout).trim()}`, log, json });
+  }
+  const tarballFiles = parsePackDryRunJson(pack.stdout);
+  if (!tarballFiles) {
+    return emitNotCheckedAudit({ mode, reason: 'npm pack --dry-run --json output could not be parsed', log, json });
+  }
+  const readiness = pkgAudit.auditProprietaryReleaseReadiness({
+    pkgManifest,
+    depLicenses: depInfo.deps,
+    tarballFiles,
+    allowMpl,
+    requireCompiledDir,
+    checkRequiredRuntimeFiles: true,
+  });
+  const leakViolations = readiness.tarball.violations.filter((v) => LEAK_RULES.has(v.rule));
+  const rawEngineSourceCount = readiness.tarball.violations.filter((v) => v.rule === 'raw-engine-source').length;
+  let effectiveStatus = readiness.status;
+  if (allowUncompiled) {
+    if (readiness.manifest.status === pkgAudit.STATUS.BLOCKED
+      || readiness.runtimeFiles.status === pkgAudit.STATUS.BLOCKED
+      || leakViolations.length > 0) {
+      effectiveStatus = pkgAudit.STATUS.BLOCKED;
+    } else if (readiness.manifest.status === pkgAudit.STATUS.NOT_CHECKED
+      || readiness.tarball.status === pkgAudit.STATUS.NOT_CHECKED
+      || readiness.runtimeFiles.status === pkgAudit.STATUS.NOT_CHECKED) {
+      effectiveStatus = pkgAudit.STATUS.NOT_CHECKED;
+    } else {
+      effectiveStatus = pkgAudit.STATUS.PASSED;
+    }
+  }
+  const report = {
+    package: `${pkgManifest.name || '<unnamed>'}@${pkgManifest.version || '0.0.0'}`,
+    mode,
+    status: effectiveStatus,
+    strictCompiledStatus: readiness.status,
+    depLicenseSource: depInfo.source,
+    totalPackedFiles: readiness.tarball.totalFiles,
+    compiledCount: readiness.tarball.compiledCount,
+    rawEngineSourceCount,
+    leakViolations,
+    manifest: readiness.manifest,
+    runtimeFiles: readiness.runtimeFiles,
+    tarballViolationsCount: readiness.tarball.violations.length,
+  };
+  if (json) {
+    log(JSON.stringify(report, null, 2));
+  } else {
+    log(`package audit (${report.mode}): ${report.status} — ${report.package} (${report.totalPackedFiles} files, ${report.compiledCount} compiled, ${leakViolations.length} leaks, ${rawEngineSourceCount} raw-src, ${readiness.manifest.copyleftViolations.length} copyleft, ${readiness.runtimeFiles.missingFiles.length} missing runtime)`);
+  }
+  const state = effectiveStatus === pkgAudit.STATUS.PASSED
+    ? 'ok'
+    : (effectiveStatus === pkgAudit.STATUS.BLOCKED ? 'failed' : 'not-checked');
+  return { state, ...report };
+}
+
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const i = rest.indexOf('--dir');
-  return { command, dir: path.resolve(i >= 0 && rest[i + 1] ? rest[i + 1] : '.') };
+  const dirIdx = rest.indexOf('--dir');
+  const compIdx = rest.indexOf('--compiled-dir');
+  return {
+    command,
+    dir: path.resolve(dirIdx >= 0 && rest[dirIdx + 1] ? rest[dirIdx + 1] : '.'),
+    allowUncompiled: rest.includes('--allow-uncompiled'),
+    allowMpl: rest.includes('--allow-mpl'),
+    json: rest.includes('--json'),
+    requireCompiledDir: compIdx >= 0 && rest[compIdx + 1] ? rest[compIdx + 1] : 'dist/',
+  };
 }
 
 function preflight(decision, dir) {
@@ -257,7 +359,20 @@ function preflight(decision, dir) {
 }
 
 async function main(argv) {
-  const { command, dir } = parseArgs(argv);
+  const parsed = parseArgs(argv);
+  const { command, dir } = parsed;
+  if (command === 'audit') {
+    const res = await runAudit({
+      dir,
+      allowUncompiled: parsed.allowUncompiled,
+      allowMpl: parsed.allowMpl,
+      requireCompiledDir: parsed.requireCompiledDir,
+      json: parsed.json,
+      log: out,
+    });
+    if (res.status === pkgAudit.STATUS.PASSED) return 0;
+    return res.status === pkgAudit.STATUS.BLOCKED ? 1 : 2;
+  }
   const decision = lib.decideMode({
     eventName: process.env.GITHUB_EVENT_NAME,
     ref: process.env.GITHUB_REF,
@@ -280,14 +395,14 @@ async function main(argv) {
       ? await runPublish({ ...common, env: { ...process.env } })
       : await runVerify({ ...common, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
   } else {
-    out('usage: npm-release.js preflight | publish [--dir <pkg>] | verify [--dir <pkg>]');
+    out('usage: npm-release.js preflight | publish [--dir <pkg>] | verify [--dir <pkg>] | audit [--dir <pkg>] [--allow-uncompiled] [--json]');
     return 2;
   }
   if (result.state === 'failed') out(`FAILED: ${result.reason}`);
   return lib.exitCodeFor(result.state);
 }
 
-module.exports = { ...lib, runPublish, runVerify, main, VERIFY_BUDGET_MS };
+module.exports = { ...lib, runPublish, runVerify, runAudit, parsePackDryRunJson, main, VERIFY_BUDGET_MS };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(

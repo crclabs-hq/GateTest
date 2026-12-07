@@ -74,7 +74,7 @@ function refStateOf(t) {
   return st;
 }
 
-function refStateBefore(line, idx, from = 0) {
+function refStateBeforeRaw(line, idx, from = 0) {
   let sql = '';
   let i = from;
   while (i < idx && i < line.length) {
@@ -102,6 +102,102 @@ function refStateBefore(line, idx, from = 0) {
     i = k + 1;
   }
   return refStateOf(sql);
+}
+
+// Per-line cache for `refStateBefore(line, idx, from)`: computes `table[0..line.length]` in one
+// pass using the exact same extracted `sql` slices and unmodified `refStateOf(sql)` (re-evaluating
+// `refStateOf` only when SQL-significant chars `'`, `"`, `-`, `*`, `/`, `\n` enter `sql`).
+// Two slots keep both `from = 0` and `from = Math.min(3, len)` hot so the descending pass hits O(1).
+const REF_STATES = ['none', 'single', 'double', 'comment'];
+const REF_CODE = { none: 0, single: 1, double: 2, comment: 3 };
+let refCacheLine = null;
+let refCache0 = new Uint8Array(512);
+let refCacheAlt = new Uint8Array(512);
+let refCache0Ready = false;
+let refCacheAltFrom = -1;
+
+function fillRefStates(line, from, table) {
+  const len = line.length;
+  let sql = '';
+  let code = 0;
+  let hasMeta = false;
+  let dirty = false;
+  let filled = 0;
+  let i = from;
+  while (i < len) {
+    const ch = line.charCodeAt(i);
+    if (ch !== 39 && ch !== 34 && ch !== 96) { i += 1; continue; }
+    if (dirty) { code = REF_CODE[refStateOf(sql)]; dirty = false; }
+    const endI = i + 1 <= len ? i + 1 : len;
+    while (filled <= endI) { table[filled] = code; filled += 1; }
+    let k = i + 1;
+    let segStart = k;
+    for (; k < len; k += 1) {
+      if (dirty) {
+        if (k > segStart) { sql += line.slice(segStart, k); segStart = k; }
+        code = REF_CODE[refStateOf(sql)];
+        dirty = false;
+      }
+      while (filled <= k) { table[filled] = code; filled += 1; }
+      const c = line.charCodeAt(k);
+      if (c === 92) {
+        if (hasMeta && k > segStart) sql += line.slice(segStart, k);
+        k += 1;
+        if (hasMeta) sql += 'X';
+        segStart = k + 1;
+        continue;
+      }
+      if (c === ch) {
+        if (hasMeta && k > segStart) sql += line.slice(segStart, k);
+        segStart = k;
+        break;
+      }
+      if (ch === 96 && c === 36 && line.charCodeAt(k + 1) === 123) {
+        if (hasMeta && k > segStart) sql += line.slice(segStart, k);
+        let depth = 0;
+        let e = k + 1;
+        for (; e < len; e += 1) {
+          const ec = line.charCodeAt(e);
+          if (ec === 123) depth += 1;
+          else if (ec === 125 && --depth === 0) break;
+        }
+        const endE = e <= len ? e : len;
+        while (filled <= endE) { table[filled] = code; filled += 1; }
+        if (hasMeta) sql += 'X';
+        k = e;
+        segStart = e + 1;
+        continue;
+      }
+      if (c === 39 || c === 34 || c === 45 || c === 47 || (hasMeta && (c === 42 || c === 10))) {
+        if (!hasMeta) { hasMeta = true; segStart = k; }
+        dirty = true;
+      }
+    }
+    if (hasMeta && k > segStart) sql += line.slice(segStart, k);
+    if (k >= len) break;
+    i = k + 1;
+  }
+  if (dirty) code = REF_CODE[refStateOf(sql)];
+  while (filled <= len) { table[filled] = code; filled += 1; }
+}
+
+function refStateBefore(line, idx, from = 0) {
+  const len = line.length;
+  if (len >= refCache0.length) {
+    refCache0 = new Uint8Array(len + 64);
+    refCacheAlt = new Uint8Array(len + 64);
+    refCacheLine = null;
+  }
+  if (line !== refCacheLine) { refCacheLine = line; refCache0Ready = false; refCacheAltFrom = -1; }
+  let table;
+  if (from === 0) {
+    if (!refCache0Ready) { fillRefStates(line, 0, refCache0); refCache0Ready = true; }
+    table = refCache0;
+  } else {
+    if (refCacheAltFrom !== from) { fillRefStates(line, from, refCacheAlt); refCacheAltFrom = from; }
+    table = refCacheAlt;
+  }
+  return REF_STATES[table[idx <= 0 ? 0 : (idx < len ? idx : len)]];
 }
 
 // ------------------------------------------------------------ corpus
@@ -132,9 +228,15 @@ const SHAPES = [
   'const q = \'select \' + escapeIdentifier(a) + " from t where x = \'" + escapeLiteral(b) + "\'"',
 ];
 
+const HOLE_CHAR = new Uint8Array(128);
+for (const c of "'\"`${}-/*\\") HOLE_CHAR[c.charCodeAt(0)] = 1;
+
 function holeIndexes(line) {
   const idx = [0, line.length, line.length + 5];
-  for (let i = 0; i < line.length; i += 1) if ("'\"`${}-/*\\".includes(line[i])) idx.push(i, i + 1, i + 2);
+  for (let i = 0; i < line.length; i += 1) {
+    const cc = line.charCodeAt(i);
+    if (cc < 128 && HOLE_CHAR[cc]) idx.push(i, i + 1, i + 2);
+  }
   return idx;
 }
 
@@ -173,6 +275,25 @@ test('sqlStateBefore: identical state at every interesting index of every corpus
     for (const idx of idxs.slice().sort((a, b) => b - a).slice(0, 20)) assert.strictEqual(S.sqlStateBefore(line, idx), refStateBefore(line, idx), `${line} desc ${idx}`);
   }
   assert.ok(compared > 100000, `compared ${compared}`);
+});
+
+test('refStateBefore cache agrees identically with uncached reference on shapes and seeded fuzz', () => {
+  for (const line of SHAPES) {
+    const idxs = holeIndexes(line);
+    for (const from of [0, Math.min(3, line.length)]) {
+      for (const idx of idxs) assert.strictEqual(refStateBefore(line, idx, from), refStateBeforeRaw(line, idx, from), `${line} idx=${idx} from=${from}`);
+    }
+  }
+  let seed = 20261113;
+  const rnd = (n) => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed % n; };
+  const alphabet = ["'", '"', '`', '${', '}', '{', '$', '\\', '-', '--', '/*', '*/', '/', '*', '\n', ' ', 'a', 'b', '(', ')'];
+  for (let n = 0; n < 4000; n += 1) {
+    let line = '';
+    for (let j = rnd(40); j > 0; j -= 1) line += alphabet[rnd(alphabet.length)];
+    for (let idx = 0; idx <= line.length + 2; idx += 3) {
+      assert.strictEqual(refStateBefore(line, idx, 0), refStateBeforeRaw(line, idx, 0), `${JSON.stringify(line)} idx=${idx}`);
+    }
+  }
 });
 
 test('sqlStateBefore: seeded fuzz agrees with the reference', () => {

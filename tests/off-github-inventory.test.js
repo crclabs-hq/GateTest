@@ -196,3 +196,36 @@ test('a document whose inventory table is empty is a failure', () => {
   const problems = check(doc({ rows: [] }));
   assert.match(problems[0], /"Workflow inventory" has no rows/);
 });
+
+test('diagnostics use the resolved wfDir for the scanned repo', () => {
+  const rows = ['| `ci.yml` | moved | `.merjax/workflows/gone.yml` | — | x |', GOOD_ROWS[1]];
+  const problems = checkInventory({
+    markdown: doc({ rows }),
+    githubWorkflows: ['ci.yml', 'docker-build.yml'],
+    gluecronWorkflows: ['ci.yml'], // retired-ok: existing checkInventory option key
+    wfDir: '.merjax/workflows',
+  });
+  assert.ok(problems.some((p) => /names \.merjax\/workflows\/gone\.yml, which does not exist/.test(p)), problems.join('\n'));
+  assert.ok(problems.some((p) => /\.merjax\/workflows\/ci\.yml is named by no inventory row/.test(p)), problems.join('\n'));
+
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-off-gh-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'docs/ops'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, '.github/workflows'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, '.merjax/workflows'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'website/app/lib'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'website/app/lib/db.ts'), `${'line\n'.repeat(20)}`);
+    fs.writeFileSync(path.join(tmp, '.github/workflows/ci.yml'), 'on: [push]\n');
+    fs.writeFileSync(path.join(tmp, '.github/workflows/docker-build.yml'), 'on: [push]\n');
+    fs.writeFileSync(path.join(tmp, '.merjax/workflows/ci.yml'), 'on: [push]\n');
+    fs.writeFileSync(path.join(tmp, 'docs/ops/off-github.md'), `${doc({ rows })}\n${TALLRIG}`);
+
+    const repoProblems = checkRepo(tmp);
+    assert.ok(repoProblems.some((p) => /names \.merjax\/workflows\/gone\.yml, which does not exist/.test(p)), repoProblems.join('\n'));
+    assert.ok(repoProblems.some((p) => /\.merjax\/workflows\/ci\.yml is named by no inventory row/.test(p)), repoProblems.join('\n'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

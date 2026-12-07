@@ -26,7 +26,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const SCANNED = /^(?:src|bin|lib|website\/app|packages|scripts|infra|\.gluecron)\//; // retired-ok: real path of the compat workflow dir
+const SCANNED = /^(?:src|bin|lib|website\/app|packages|scripts|infra|\.merjax|\.gluecron)\//; // retired-ok: real path of the compat workflow dir
 const EXT = /\.(?:js|cjs|mjs|ts|tsx|json|yml|yaml|sh|service|env|example)$/;
 
 // The one allow-list. Each entry is a tracked file and the reason it may name another provider.

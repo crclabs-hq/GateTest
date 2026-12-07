@@ -144,14 +144,14 @@ const CONFIG_SOFTENING = Object.freeze([
 ]);
 
 /**
- * Every OTHER config key the engine reads, with the reason a repository-supplied value cannot reduce what is scanned or
- * reported, lower a severity, or change a verdict. One line each; tests/audit-gate-config-class.test.js fails when a key is
- * read in src/ or lib/ and is in neither this list nor CONFIG_SOFTENING.
+ * Non-softening config keys: repository-supplied values cannot lower a severity or change a verdict
+ * (one line each; tests/audit-gate-config-class.test.js checks every root key read in src/ and lib/).
  */
 const NOT_SOFTENING_CONFIG = Object.freeze({
   ignore: 'read through the ignore matcher, which an untrusted scan does not load (COMMITTED_SOFTENING.ignore); dead-code.js reads a plain-object alias that GateTestConfig does not carry',
   moduleTimeouts: 'a shorter timeout makes a module time out, which crashes it and closes the gate (fails closed)',
   reporting: 'where reports are written and which formats; changes no finding, severity or verdict',
+  cra: 'EU CRA vulnerability-handling log / compliance reporting metadata only; never softens a gate verdict',
   scanning: 'schema only: no engine code reads it',
   flaky: 'tuning of the flaky-test ledger, which an untrusted scan does not read at all (mod.untrusted)',
   retiredHosts: 'adds hosts the hardcoded-url module flags; can only add findings',

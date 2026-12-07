@@ -15,8 +15,8 @@ Check state is **not checked** for every skill until its evals have a recorded r
 | 7 | `session-close` | close the session, handoff, stale docs finding | GT-F.155 | not checked |
 | 8 | `sync-surfaces` | tier, capability list, GitHub API call or webhook event changes | GT-F.157 | not checked |
 | 9 | `adr-author` | design, architecture, plan a major capability | GT-F.157 | not checked |
-| 10 | `design-system` | a `.tsx` or `.css` diff under `website/app/` | GT-F.158 | not built |
-| 11 | `page-2026` | new page, redesign, landing | GT-F.158 | not built |
-| 12 | `public-copy` | README, listing, release notes, website copy | GT-F.158 | not built |
+| 10 | `design-system` | a `.tsx` or `.css` diff under `website/app/` | GT-F.158 | not checked |
+| 11 | `page-2026` | new page, redesign, landing | GT-F.158 | not checked |
+| 12 | `public-copy` | README, listing, release notes, website copy | GT-F.158 | not checked |
 
 Ranking is how often the work happens times what a miss costs (ADR section 3). Stage 5 of the ADR (GT-F.160) slims the procedure text out of `CLAUDE.md` once the skills exist.

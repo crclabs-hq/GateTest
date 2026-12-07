@@ -72,6 +72,7 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
+const { analyzeSlopDesignSignals } = require('../core/slop-design-signals');
 const Code = require('./no-slop-code');
 const Ui = require('./no-slop-ui');
 const Diff = require('./no-slop-diff');
@@ -87,6 +88,8 @@ const MOCK_BASENAME_RE = /^mocks?(?:[-_.]|$)/i;
 const GIT_TIMEOUT_MS = 15000;
 // No marker word, no rule-1 finding: skips the line walk.
 const MARKER_QUICK_RE = /TODO|FIXME|XXX|HACK|[Ii]mplement(?:ed)?\s+later/;
+const SINGLE_HUE_PURPLE_RE = /\bfrom-(purple|violet|indigo|fuchsia)-\d+\b[^"'`]*\bto-\1-\d+\b/;
+const PURPLE_GLOW_EFFECT_RE = /\b(?:blur-(?:xl|2xl|3xl|\[\d+px\])|shadow-(?:purple|violet|indigo|fuchsia)-)/;
 
 /** The rule ids and severities; tests pin the header above to this list. */
 const RULES = [
@@ -168,6 +171,8 @@ class NoSlopModule extends BaseModule {
         line,
         message: h.message,
         fix: h.fix,
+        ...(h.standing ? { standing: h.standing } : {}),
+        ...(h.signal ? { signal: h.signal } : {}),
       });
       n += 1;
     }
@@ -200,6 +205,31 @@ class NoSlopModule extends BaseModule {
     if (/class/.test(masked)) {
       if (ctx.tailwind === null && /-\[/.test(content)) Tailwind.detect(ctx, readText, Code.usesTailwind);
       out.push(...Ui.scanClassStrings(content, masked, { tailwind: ctx.tailwind === true, tokens: ctx.tokens }));
+    }
+    if (/class(?:Name)?\s*=|<h1\b/i.test(masked)) {
+      const design = analyzeSlopDesignSignals(content);
+      if (design.checked && design.findings.length > 0) {
+        const starts = out.some((h) => h.rule === 'slop-gradient') ? lineStarts(content) : null;
+        const gradientLines = new Set(starts ? out.filter((h) => h.rule === 'slop-gradient').map((h) => lineOf(starts, h.offset)) : []);
+        const rawLines = content.split(/\r?\n/);
+        for (const f of design.findings) {
+          const sig = f.rule.slice(f.rule.indexOf(':') + 1);
+          if ((sig === 'glassmorphism' || sig === 'purple-glow') && gradientLines.has(f.line)) continue;
+          if (sig === 'purple-glow') {
+            const srcLine = rawLines[f.line - 1] || '';
+            if (SINGLE_HUE_PURPLE_RE.test(srcLine) && !PURPLE_GLOW_EFFECT_RE.test(srcLine)) continue;
+          }
+          out.push({
+            rule: 'slop-gradient',
+            line: f.line,
+            severity: 'warning',
+            standing: 'advisory',
+            signal: f.rule,
+            message: `[${f.rule}] ${f.message}`,
+            fix: 'Replace generated-UI default styling with intentional tokens from the design system.',
+          });
+        }
+      }
     }
     if (Ui.needsTextScan(content)) {
       const nodes = Ui.textNodes(content, masked);

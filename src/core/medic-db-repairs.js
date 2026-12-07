@@ -72,7 +72,7 @@ const MEDIC_DB_REPAIR_ACTIONS = Object.freeze({
     table: 'scan_slots',
     idempotent: true,
     maxRowsCeiling: MAX_ROWS_PER_ACTION,
-    description: 'Release scan_slots rows whose heartbeat is stale past staleMs, bounded by LIMIT.',
+    description: 'Release scan_slots rows whose claimed_at is stale past staleMs, bounded by LIMIT.',
     validateParams({ staleMs }) {
       return typeof staleMs === 'number' && Number.isFinite(staleMs) && staleMs > 0
         ? null
@@ -81,8 +81,8 @@ const MEDIC_DB_REPAIR_ACTIONS = Object.freeze({
     buildQuery({ nowMs, maxRows, staleMs, dryRun }) {
       const cutoffIso = new Date(nowMs - staleMs).toISOString();
       const text = dryRun
-        ? 'SELECT COUNT(*)::int AS count FROM (SELECT 1 FROM scan_slots WHERE job_id IS NOT NULL AND heartbeat_at < $1 ORDER BY heartbeat_at ASC LIMIT $2) AS stale_slots'
-        : 'WITH stale AS (SELECT ctid FROM scan_slots WHERE job_id IS NOT NULL AND heartbeat_at < $1 ORDER BY heartbeat_at ASC LIMIT $2) UPDATE scan_slots SET job_id = NULL, attempts = NULL, claimed_at = NULL, heartbeat_at = NULL WHERE ctid IN (SELECT ctid FROM stale) RETURNING ctid';
+        ? 'SELECT COUNT(*)::int AS count FROM (SELECT 1 FROM scan_slots WHERE job_id IS NOT NULL AND claimed_at < $1 ORDER BY claimed_at ASC LIMIT $2) AS stale_slots'
+        : 'WITH stale AS (SELECT slot FROM scan_slots WHERE job_id IS NOT NULL AND claimed_at < $1 ORDER BY claimed_at ASC LIMIT $2) UPDATE scan_slots SET job_id = NULL, attempts = NULL, claimed_at = NULL WHERE slot IN (SELECT slot FROM stale) RETURNING slot';
       return { text, params: [cutoffIso, maxRows] };
     },
   }),
@@ -92,7 +92,7 @@ const MEDIC_DB_REPAIR_ACTIONS = Object.freeze({
     table: 'scan_queue',
     idempotent: true,
     maxRowsCeiling: MAX_ROWS_PER_ACTION,
-    description: 'Move scan_queue rows with attempts >= maxAttempts stuck in running/retrying to dead_letter, bounded by LIMIT.',
+    description: 'Move scan_queue rows with attempts >= maxAttempts stuck in running/failed to dead and release paired scan_slots, bounded by LIMIT.',
     validateParams({ maxAttempts }) {
       return Number.isInteger(maxAttempts) && maxAttempts >= 1
         ? null
@@ -100,8 +100,8 @@ const MEDIC_DB_REPAIR_ACTIONS = Object.freeze({
     },
     buildQuery({ maxRows, maxAttempts, dryRun }) {
       const text = dryRun
-        ? "SELECT COUNT(*)::int AS count FROM (SELECT 1 FROM scan_queue WHERE status IN ('running', 'retrying') AND attempts >= $1 ORDER BY id ASC LIMIT $2) AS exhausted_scans"
-        : "WITH exhausted AS (SELECT id FROM scan_queue WHERE status IN ('running', 'retrying') AND attempts >= $1 ORDER BY id ASC LIMIT $2) UPDATE scan_queue SET status = 'dead_letter', finished_at = NOW() WHERE id IN (SELECT id FROM exhausted) RETURNING id";
+        ? "SELECT COUNT(*)::int AS count FROM (SELECT 1 FROM scan_queue WHERE status IN ('running', 'failed') AND attempts >= $1 ORDER BY id ASC LIMIT $2) AS exhausted_scans"
+        : "WITH exhausted AS (SELECT id FROM scan_queue WHERE status IN ('running', 'failed') AND attempts >= $1 ORDER BY id ASC LIMIT $2), moved AS (UPDATE scan_queue SET status = 'dead', completed_at = NOW() WHERE id IN (SELECT id FROM exhausted) RETURNING id, attempts), released AS (UPDATE scan_slots s SET job_id = NULL, attempts = NULL, claimed_at = NULL FROM moved WHERE s.job_id = moved.id AND s.attempts = moved.attempts) SELECT id FROM moved";
       return { text, params: [maxAttempts, maxRows] };
     },
   }),

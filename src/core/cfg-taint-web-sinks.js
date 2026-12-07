@@ -24,6 +24,8 @@ const ALLOW_RECV_RE = /(?:allow|white|valid|safe|permit|redirect|host|domain|ori
 const DENY_RECV_RE = /(?:deny|block|ban|black|forbid)/i;
 const SUBSTR_ALLOW_FN_RE = /(?:redirect.*allow|allow.*redirect|isValidRedirect|isSafeRedirect|checkRedirect|validateRedirect)/i;
 const SAFE_MIME_RE = /^(?:text\/plain|application\/json|text|json)(?:\s*;|$)/i;
+const HTML_MIME_RE = /^(?:text\/html|html|application\/xhtml\+xml)(?:\s*;|$)/i;
+const URL_HOST_PROPS = new Set(['hostname', 'host', 'origin']);
 
 function walkAst(node, visitor, skipFns = false, isRoot = true) {
   if (!node || typeof node !== 'object' || (!isRoot && skipFns && FN_TYPES.has(node.type)) || visitor(node) === false) return;
@@ -43,7 +45,18 @@ const isDoubleSlashTest = (n, id) => Boolean(n?.type === 'CallExpression' && n.c
   && ((n.callee.property?.name === 'startsWith' && n.callee.object?.name === id && (n.arguments?.[0]?.value === '//' || n.arguments?.[0]?.value === '/\\'))
     || (n.callee.property?.name === 'test' && n.callee.object?.regex && /^\^\\\/\\\//.test(n.callee.object.regex.pattern) && n.arguments?.[0]?.name === id)));
 
-function extractPositiveGuardSanitization(test) {
+function extractUrlHostIdents(arg, urlSourceOf) {
+  if (!arg || arg.type !== 'MemberExpression' || arg.computed || !URL_HOST_PROPS.has(arg.property?.name)) return null;
+  const obj = arg.object;
+  if (obj?.type === 'NewExpression' && memberPath(obj.callee) === 'URL' && obj.arguments?.[0]?.type === 'Identifier') return [obj.arguments[0].name];
+  if (obj?.type === 'Identifier') {
+    const src = urlSourceOf?.get(obj.name);
+    return src ? [obj.name, src] : [obj.name];
+  }
+  return null;
+}
+
+function extractPositiveGuardSanitization(test, urlSourceOf = null) {
   if (!test) return null;
   const parts = logicalParts(test, '&&');
   for (const p of parts) {
@@ -54,10 +67,15 @@ function extractPositiveGuardSanitization(test) {
     if (p?.type !== 'CallExpression') continue;
     const cp = memberPath(p.callee) || ''; const short = (p.callee?.type === 'MemberExpression' && !p.callee.computed && p.callee.property?.name) || cp.split('.').pop() || '';
     const args = p.arguments || []; const firstId = args.find((a) => a?.type === 'Identifier');
-    if (p.callee?.type === 'MemberExpression' && !p.callee.computed && args[0]?.type === 'Identifier') {
+    if (p.callee?.type === 'MemberExpression' && !p.callee.computed) {
       const recv = memberPath(p.callee.object) || '';
-      if (short === 'test' || (short === 'has' && !DENY_RECV_RE.test(recv))
-          || (short === 'includes' && !DENY_RECV_RE.test(recv) && (/^[A-Z][A-Z0-9_]+$/.test(recv) || ALLOW_RECV_RE.test(recv)))) return { name: args[0].name, sinks: new Set(ALL_SINKS) };
+      const isAllowCheck = (short === 'has' && !DENY_RECV_RE.test(recv))
+        || (short === 'includes' && !DENY_RECV_RE.test(recv) && (/^[A-Z][A-Z0-9_]+$/.test(recv) || ALLOW_RECV_RE.test(recv)));
+      if (args[0]?.type === 'Identifier' && (short === 'test' || isAllowCheck)) return { name: args[0].name, sinks: new Set(ALL_SINKS) };
+      if (isAllowCheck) {
+        const urlIds = extractUrlHostIdents(args[0], urlSourceOf);
+        if (urlIds) return { name: urlIds[0], names: urlIds, sinks: new Set(['open-redirect']) };
+      }
     }
     if (REDIR_VALIDATOR_RE.test(short) && firstId) return { name: firstId.name, sinks: new Set(['open-redirect']) };
     if (GEN_VALIDATOR_RE.test(short) && firstId) return { name: firstId.name, sinks: new Set(ALL_SINKS) };
@@ -65,14 +83,14 @@ function extractPositiveGuardSanitization(test) {
   return null;
 }
 
-function extractNegatedRedirectGuard(test) {
+function extractNegatedRedirectGuard(test, urlSourceOf = null) {
   if (!test) return null;
   const parts = logicalParts(test, '||');
   for (const p of parts) {
     if (p.type !== 'UnaryExpression' || p.operator !== '!') continue;
     const id = slashStartsWithId(p.argument, '/');
     if (id && parts.some((q) => isDoubleSlashTest(q, id))) return { name: id, sinks: new Set(['open-redirect']) };
-    const inner = extractPositiveGuardSanitization(p.argument);
+    const inner = extractPositiveGuardSanitization(p.argument, urlSourceOf);
     if (inner) return inner;
   }
   return null;
@@ -100,21 +118,30 @@ function isSafeXssExpr(n, constVars, sanXssVars, requireConst = false) {
   return n.type === 'ConditionalExpression' && isSafeXssExpr(n.consequent, constVars, sanXssVars, requireConst) && isSafeXssExpr(n.alternate, constVars, sanXssVars, requireConst);
 }
 
-function setsSafeMime(call) {
+function setsMime(call, mimeRe) {
   if (call?.type !== 'CallExpression' || call.callee?.type !== 'MemberExpression' || call.callee.computed) return false;
   const prop = call.callee.property?.name; const args = call.arguments || [];
-  if ((prop === 'type' || prop === 'contentType') && typeof args[0]?.value === 'string') return SAFE_MIME_RE.test(args[0].value);
+  if ((prop === 'type' || prop === 'contentType') && typeof args[0]?.value === 'string') return mimeRe.test(args[0].value);
   return (prop === 'set' || prop === 'setHeader' || prop === 'header') && typeof args[0]?.value === 'string'
-    && args[0].value.toLowerCase() === 'content-type' && typeof args[1]?.value === 'string' && SAFE_MIME_RE.test(args[1].value);
+    && args[0].value.toLowerCase() === 'content-type' && typeof args[1]?.value === 'string' && mimeRe.test(args[1].value);
 }
+const setsSafeMime = (call) => setsMime(call, SAFE_MIME_RE);
+const setsHtmlMime = (call) => setsMime(call, HTML_MIME_RE);
 
 function unwrapResChain(obj) {
-  let cur = obj; let plainText = false;
+  let cur = obj; let plainText = false; let htmlMime = false;
   for (let i = 0; cur && i < 6; i += 1) {
-    if (cur.type === 'Identifier') return { root: cur.name, plainText };
-    if (cur.type === 'CallExpression' && cur.callee?.type === 'MemberExpression') { if (setsSafeMime(cur)) plainText = true; cur = cur.callee.object; } else break;
+    if (cur.type === 'Identifier') return { root: cur.name, plainText, htmlMime };
+    if (cur.type === 'CallExpression' && cur.callee?.type === 'MemberExpression') {
+      // Unwrap outer -> inner: the outermost MIME setter runs last at runtime and wins.
+      if (!plainText && !htmlMime) {
+        if (setsSafeMime(cur)) plainText = true;
+        else if (setsHtmlMime(cur)) htmlMime = true;
+      }
+      cur = cur.callee.object;
+    } else break;
   }
-  return { root: memberPath(cur) || '', plainText };
+  return { root: memberPath(cur) || '', plainText, htmlMime };
 }
 
 function rootIdentifier(node) {
@@ -157,8 +184,9 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
 
   function runScope(bodyStmts, initEnv, initState) {
     const constVars = new Set(initState.constVars); const sanXssVars = new Set(initState.sanXssVars);
-    const htmlVars = new Set(initState.htmlVars); const state = { plainText: initState.plainText };
-    const childState = () => ({ constVars, sanXssVars, htmlVars, plainText: false });
+    const htmlVars = new Set(initState.htmlVars); const urlSourceOf = new Map(initState.urlSourceOf || []);
+    const state = { plainText: initState.plainText, htmlMime: Boolean(initState.htmlMime) };
+    const childState = () => ({ constVars, sanXssVars, htmlVars, urlSourceOf, plainText: false, htmlMime: false });
     const checkRedir = (argNode, t, line, label, highLevel, isClientSink = false) => {
       if (t && !(isClientSink && t.selfHref) && !t.san.has('open-redirect') && !redirectArgIsSafeLiteralShape(argNode) && !(t.isReferer && highLevel)) emit('open-redirect', line, t.source, t.line, [t.source, label]);
     };
@@ -222,7 +250,8 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
       const cp = memberPath(e.callee) || '';
       const short = (e.callee?.type === 'MemberExpression' && !e.callee.computed && e.callee.property?.name) || cp.split('.').pop() || '';
       const args = e.arguments || []; const argT = args.map((a) => evalExpr(a?.type === 'SpreadElement' ? a.argument : a, env));
-      if (setsSafeMime(e)) state.plainText = true;
+      if (setsSafeMime(e)) { state.plainText = true; state.htmlMime = false; }
+      else if (setsHtmlMime(e)) { state.htmlMime = true; state.plainText = false; }
       if (REQUEST_SOURCE_RE.test(cp) || isRequestSourceCall(e)) return mkTaint(cp, nodeLine(e), false, false, new Set(), isRefererHeaderCall(e));
       if (isConstantTableLookup(e) || NUMERIC_SANITIZERS.has(cp)) return null;
       if (short === 'encodeURIComponent') { const t = argT.find(Boolean); return t ? addSan(t, ['xss', 'open-redirect']) : null; }
@@ -239,9 +268,17 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
       if (e.callee?.type === 'MemberExpression' && !e.callee.computed) {
         const chain = unwrapResChain(e.callee.object);
         if (/^(?:res|response|reply|ctx|c)$/.test(chain.root)) {
-          if ((short === 'send' || short === 'write' || short === 'end') && !state.plainText && !chain.plainText && argT[0]?.html && !argT[0].san.has('xss')) emit('xss', nodeLine(e), argT[0].source, argT[0].line, [argT[0].source, `${chain.root}.${short}`]);
+          const isHtmlResponse = state.htmlMime || chain.htmlMime;
+          if ((short === 'send' || short === 'write' || short === 'end') && !state.plainText && !chain.plainText && argT[0] && (argT[0].html || isHtmlResponse) && !argT[0].san.has('xss')) emit('xss', nodeLine(e), argT[0].source, argT[0].line, [argT[0].source, `${chain.root}.${short}`]);
           else if (short === 'redirect' && args.length >= 1) { const i = args.length >= 2 ? 1 : 0; checkRedir(args[i], argT[i], nodeLine(e), `${chain.root}.redirect`, true, false); }
           else if (short === 'location' && args.length >= 1) checkRedir(args[0], argT[0], nodeLine(e), `${chain.root}.location`, false, false);
+          else if (short === 'writeHead' && args.length >= 2) {
+            const hdrArg = args.find((a) => a?.type === 'ObjectExpression');
+            for (const prop of (hdrArg && hdrArg.properties) || []) {
+              const key = prop?.key?.type === 'Identifier' ? prop.key.name : (prop?.key?.type === 'Literal' ? String(prop.key.value) : '');
+              if (key.toLowerCase() === 'location') checkRedir(prop.value, evalExpr(prop.value, env), nodeLine(e), `${chain.root}.writeHead`, false, false);
+            }
+          }
         }
         if (PROP_METHODS.has(short)) {
           const t = argT.reduce((a, b) => mergeT(a, b), evalExpr(e.callee.object, env));
@@ -260,6 +297,7 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
           const t = d.init ? evalExpr(d.init, env) : null;
           for (const n of extractBindingNames(d.id)) {
             env.set(n, t);
+            if (d.init?.type === 'NewExpression' && memberPath(d.init.callee) === 'URL' && d.init.arguments?.[0]?.type === 'Identifier') urlSourceOf.set(n, d.init.arguments[0].name);
             if (d.init && isSafeXssExpr(d.init, constVars, sanXssVars, true)) constVars.add(n);
             if (d.init && isSafeXssExpr(d.init, constVars, sanXssVars, false)) sanXssVars.add(n);
             if (isHtmlLit(d.init)) htmlVars.add(n);
@@ -271,13 +309,13 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
       if (s.type === 'ReturnStatement' || s.type === 'ThrowStatement') { if (s.argument) evalExpr(s.argument, env); return env; }
       if (s.type === 'IfStatement') {
         evalExpr(s.test, env);
-        const thenInit = cloneEnv(env); const pos = extractPositiveGuardSanitization(s.test);
-        if (pos && thenInit.get(pos.name)) thenInit.set(pos.name, addSan(thenInit.get(pos.name), pos.sinks));
+        const thenInit = cloneEnv(env); const pos = extractPositiveGuardSanitization(s.test, urlSourceOf);
+        if (pos) for (const nm of (pos.names || [pos.name])) if (thenInit.get(nm)) thenInit.set(nm, addSan(thenInit.get(nm), pos.sinks));
         const thenEnv = runStmt(s.consequent, thenInit);
         const elseEnv = s.alternate ? runStmt(s.alternate, cloneEnv(env)) : cloneEnv(env);
         if (stmtAlwaysExits(s.consequent) && !(s.alternate && stmtAlwaysExits(s.alternate))) {
-          const neg = extractNegatedRedirectGuard(s.test);
-          if (neg && elseEnv.get(neg.name)) elseEnv.set(neg.name, addSan(elseEnv.get(neg.name), neg.sinks));
+          const neg = extractNegatedRedirectGuard(s.test, urlSourceOf);
+          if (neg) for (const nm of (neg.names || [neg.name])) if (elseEnv.get(nm)) elseEnv.set(nm, addSan(elseEnv.get(nm), neg.sinks));
           return elseEnv;
         }
         return (s.alternate && stmtAlwaysExits(s.alternate) && !stmtAlwaysExits(s.consequent)) ? thenEnv : joinEnvs(thenEnv, elseEnv);

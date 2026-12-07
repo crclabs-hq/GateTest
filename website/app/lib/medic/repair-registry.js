@@ -50,6 +50,12 @@ const { ESCALATE_COOLDOWN_HOURS, lastActionAt } = require('./store');
 const { SUPPORT_EMAIL } = require('../site-url');
 const { executeSurgeon } = require('./surgeon');
 const { executeFixer } = require('./fixer');
+const {
+  MEDIC_DB_REPAIR_ACTIONS,
+  DEFAULT_MAX_ROWS,
+  DEFAULT_COOLDOWN_MS,
+  executeBoundedMedicRepair,
+} = require('../../../../src/core/medic-db-repairs');
 
 /** The escalation email quotes at most this much of each prior action's detail. */
 const PRIOR_ACTION_DETAIL_MAX_CHARS = 2000;
@@ -111,6 +117,60 @@ async function executeEscalate(deps, ctx) {
   }
 }
 
+/** Rung (b): execute one allow-listed, row-bounded, cooldown-gated DB repair. */
+async function executeBoundedDbRepair(dbActionId, registryActionId, deps, ctx = {}) {
+  const paramSql = deps && deps.sql && typeof deps.sql.query === 'function'
+    ? { query: (text, params) => deps.sql.query(text, params) }
+    : null;
+  let cooldownState = deps && deps.dbRepairCooldownState;
+  if (!cooldownState && deps && typeof deps.sql === 'function' && ctx.caseId) {
+    try {
+      const last = await lastActionAt(deps.sql, { caseId: ctx.caseId, actionId: registryActionId });
+      cooldownState = last ? { [dbActionId]: last } : {};
+    } catch {
+      return { status: 'failed', detail: { reason: 'cooldown_lookup_failed', dbAction: dbActionId } };
+    }
+  }
+  const res = await executeBoundedMedicRepair({
+    action: dbActionId,
+    sql: paramSql,
+    maxRows: ctx.maxRows === undefined ? DEFAULT_MAX_ROWS : ctx.maxRows,
+    dryRun: Boolean(ctx.dryRun),
+    staleMs: ctx.staleMs,
+    maxAttempts: ctx.maxAttempts,
+    cooldownMs: ctx.cooldownMs === undefined ? DEFAULT_COOLDOWN_MS : ctx.cooldownMs,
+    cooldownState,
+    now: deps && deps.now,
+  });
+  const baseDetail = { dbAction: dbActionId, affectedRows: res.affectedRows || 0, receipt: res.receipt || null };
+  if (res.status === 'repaired') {
+    if (res.affectedRows > 0 && typeof ctx.runProbe === 'function') {
+      try {
+        const verdict = await ctx.runProbe();
+        return { status: 'done', detail: { ...baseDetail, secondVerdict: verdict.status }, verdict };
+      } catch {
+        return { status: 'done', detail: { ...baseDetail, secondVerdict: 'not_checked' } };
+      }
+    }
+    return { status: 'done', detail: baseDetail };
+  }
+  if (res.status === 'dry_run') return { status: 'done', detail: { ...baseDetail, dryRun: true } };
+  if (res.status === 'cooldown_active') {
+    return { status: 'skipped', detail: { ...baseDetail, reason: 'cooldown_active', retryAfterMs: res.retryAfterMs } };
+  }
+  return { status: 'failed', detail: { ...baseDetail, reason: res.reason || 'not_checked' } };
+}
+
+function makeDbRepairEntry(registryId, dbActionId) {
+  const spec = MEDIC_DB_REPAIR_ACTIONS[dbActionId];
+  return Object.freeze({
+    id: registryId,
+    dbAction: dbActionId,
+    title: spec.description,
+    execute: (deps, ctx) => executeBoundedDbRepair(dbActionId, registryId, deps, ctx),
+  });
+}
+
 const REPAIR_ACTIONS = Object.freeze({
   'rerun-probe': Object.freeze({
     id: 'rerun-probe',
@@ -132,6 +192,9 @@ const REPAIR_ACTIONS = Object.freeze({
     title: 'Diagnose the red merge gate on main under the medic budgets and propose a draft PR (never merges)',
     execute: executeFixer,
   }),
+  'reclaim-expired-scan-slots': makeDbRepairEntry('reclaim-expired-scan-slots', 'reclaim_expired_scan_slots'),
+  'dead-letter-exhausted-scans': makeDbRepairEntry('dead-letter-exhausted-scans', 'dead_letter_exhausted_scans'),
+  'prune-expired-admin-sessions': makeDbRepairEntry('prune-expired-admin-sessions', 'prune_expired_admin_sessions'),
 });
 
 /**
@@ -150,15 +213,22 @@ const REPAIR_ACTIONS = Object.freeze({
  *                     `done` (a gate refused, the run was already treated,
  *                     or it could not propose), so a red main pages a human
  *                     unless a draft PR was opened this very sweep.
+ *   worker:liveness   re-verifies, attempts bounded Rung (b) stale slot
+ *                     reclamation (max 50 rows, cooldown-gated), then pages.
+ *   queue:drain       re-verifies, attempts bounded Rung (b) dead-lettering
+ *                     of exhausted scans (max 50 rows, cooldown-gated), then pages.
  */
 function actionsForCase(caseId) {
   if (caseId === 'escalation:path') return ['rerun-probe'];
   if (caseId === 'errors:production') return ['surgeon', 'escalate'];
   if (caseId === 'ci:main-red') return ['fixer', 'escalate'];
+  if (caseId === 'worker:liveness') return ['rerun-probe', 'reclaim-expired-scan-slots', 'escalate'];
+  if (caseId === 'queue:drain') return ['rerun-probe', 'dead-letter-exhausted-scans', 'escalate'];
   return ['rerun-probe', 'escalate'];
 }
 
 module.exports = {
   REPAIR_ACTIONS,
   actionsForCase,
+  executeBoundedDbRepair,
 };

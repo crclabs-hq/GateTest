@@ -8,15 +8,19 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 
 const CC = require('../website/app/lib/trainers/confidence-calibrator.js');
+const loader = require('../src/core/trainer-calibrator-loader.js');
 
 // ---------------------------------------------------------------------------
 // Shape
 // ---------------------------------------------------------------------------
 
 describe('confidence-calibrator — shape', () => {
-  it('exports calibrate, renderMarkdown', () => {
+  it('exports calibrate, renderMarkdown, and canonical loader functions (Doctrine 4)', () => {
     assert.strictEqual(typeof CC.calibrate, 'function');
     assert.strictEqual(typeof CC.renderMarkdown, 'function');
+    assert.strictEqual(CC.loadCalibrationStore, loader.loadCalibrationStore);
+    assert.strictEqual(CC.applyCalibratedConfidence, loader.applyCalibratedConfidence);
+    assert.strictEqual(CC.evaluateTrainerNightlyHonesty, loader.evaluateTrainerNightlyHonesty);
   });
 
   it('exposes the policy constants', () => {
@@ -109,6 +113,18 @@ describe('confidence-calibrator — classifyRule', () => {
       reasonBreakdown: { 'false-positive': 100 },
     });
     assert.strictEqual(c, null);
+  });
+
+  it('uses unrounded ratio for threshold boundary and attaches calibrated weight', () => {
+    const c = CC._classifyRule({
+      rule: 'r',
+      uniqueIps: 3,
+      totalDismissals: 1000,
+      reasonBreakdown: { 'false-positive': 501, other: 499 },
+    });
+    assert.ok(c);
+    assert.strictEqual(c.kind, 'downgrade-severity');
+    assert.strictEqual(c.weight, 0.5);
   });
 });
 

@@ -296,9 +296,10 @@ const GO_SPEC = {
       message: 'panic() call — library code should return errors, not panic',
       suggestion: 'Return an error value. Reserve panic for truly unrecoverable conditions.',
       quietIf: (ctx) => {
+        if (ctx.maskedLines.some((l) => /^\s*package\s+main\b/.test(l))) return 'panic in executable package main, not library code';
         const fn = enclosingGoFunc(ctx.maskedLines, ctx.index);
-        if (fn === 'init') return 'panic during package initialisation (Effective Go)';
-        if (fn && /^Must(?:[A-Z_]\w*)?$/.test(fn)) return 'Must* helper panics by contract';
+        if (fn === 'init' || fn === 'main') return 'panic during package initialisation or entrypoint (Effective Go)';
+        if (fn && /^[Mm]ust(?:[A-Z_]\w*)?$/.test(fn)) return 'Must*/must* helper panics by contract';
         return null;
       } },
     { name: 'goroutine-wait-missing', pattern: /^\s*go\s+func\s*\(/, severity: 'info',

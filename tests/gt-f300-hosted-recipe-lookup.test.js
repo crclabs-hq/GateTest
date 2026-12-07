@@ -3,7 +3,7 @@
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('assert/strict');
 const { recordSuccessfulFixes } = require('../website/app/lib/fix-recipe-store');
-const { tryHostedFixRecipeLookup, buildOwnerScopedModule } = require('../website/app/lib/hosted-recipe-lookup');
+const { tryHostedFixRecipeLookup, resolveHostedRecipeOwnerId, buildOwnerScopedModule } = require('../website/app/lib/hosted-recipe-lookup');
 const ledger = require('./helpers/schema-ledger');
 
 function createInMemoryRecipeSql() {
@@ -159,5 +159,29 @@ describe('GT-F.300 hosted-recipe-lookup control pairs', () => {
     });
     assert.deepEqual([schemaBehind.hit, schemaBehind.shouldCallAi, schemaBehind.status, schemaBehind.reason],
       [false, true, 'NOT CHECKED', 'recipe_store_unavailable']);
+  });
+
+  it('Control 5: resolveHostedRecipeOwnerId fails closed when unauthenticated and isolates admin and guest checkouts', async () => {
+    for (const unauth of [{ host: 'github', owner: 'acme' }, { isAdmin: false, host: 'github', owner: 'acme' }, { isAdmin: 'true', host: 'github', owner: 'acme' }, {}, null]) {
+      assert.equal(resolveHostedRecipeOwnerId(unauth), null);
+    }
+    assert.equal(resolveHostedRecipeOwnerId({ stripeCustomerId: 'cus_1', mcpSubscriptionId: 'sub_1', email: 'A@Acme.Test', checkoutSessionId: 'cs_1', isAdmin: true, host: 'github', owner: 'acme' }), 'stripe:cus_1');
+    assert.equal(resolveHostedRecipeOwnerId({ mcpSubscriptionId: 'sub_1', email: 'A@Acme.Test', checkoutSessionId: 'cs_1', isAdmin: true, host: 'github', owner: 'acme' }), 'mcp:sub_1');
+    assert.equal(resolveHostedRecipeOwnerId({ email: 'A@Acme.Test', checkoutSessionId: 'cs_1', isAdmin: true, host: 'github', owner: 'acme' }), 'email:a@acme.test');
+
+    const guestA = resolveHostedRecipeOwnerId({ checkoutSessionId: 'cs_guest_a', host: 'github', owner: 'acme' });
+    const guestB = resolveHostedRecipeOwnerId({ checkoutSessionId: 'cs_guest_b', host: 'github', owner: 'acme' });
+    const adminAcme = resolveHostedRecipeOwnerId({ isAdmin: true, host: 'github', owner: 'Acme' });
+    assert.deepEqual([guestA, guestB, adminAcme, resolveHostedRecipeOwnerId({ isAdmin: true })], ['checkout:cs_guest_a', 'checkout:cs_guest_b', 'admin:github:acme', 'admin']);
+    assert.notEqual(guestA, guestB);
+    assert.notEqual(adminAcme, guestA);
+
+    let lookups = 0;
+    const unauthLookup = await tryHostedFixRecipeLookup({
+      ownerId: resolveHostedRecipeOwnerId({ host: 'github', owner: 'acme' }),
+      filePath: 'src/session.js', originalContent: SAMPLE_ORIG, issues: SAMPLE_ISSUES,
+      lookupFn: async () => { lookups += 1; return null; },
+    });
+    assert.deepEqual([unauthLookup.hit, unauthLookup.status, unauthLookup.reason, unauthLookup.shouldCallAi, lookups], [false, 'BLOCKED', 'invalid_owner_id', false, 0]);
   });
 });
