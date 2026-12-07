@@ -127,7 +127,7 @@ describe('GT-4.3 / GT-S.0: retired schema.sql, orphaned website/tests/db.test.js
   });
 
   it('zero production source files import or require any retired dead lib', () => {
-    const retiredLibRe = /(?:require\s*\(\s*|from\s+|import\s*\(\s*)['"][^'"]*(?:chaos-test-generator|coverage-backfill-generator|dependency-upgrade-patcher|diagnosis-enricher|drift-alert-template|mutation-driven-test-strengthener|pentest\/probe-engine|pentest\/retest-detector|perf-benchmark-generator|property-test-generator|refactor-detector|refactor-executor|refactor-planner|security-policy-applier|sql-statements)(?:\.js)?['"]/;
+    const retiredLibRe = /(?:require\s*\(\s*|from\s+|import\s*\(\s*)['"][^'"]*(?:chaos-test-generator|coverage-backfill-generator|dependency-upgrade-patcher|diagnosis-enricher|drift-alert-template|mutation-driven-test-strengthener|(?:pentest\/)?(?:probe-engine|retest-detector)|perf-benchmark-generator|property-test-generator|refactor-detector|refactor-executor|refactor-planner|security-policy-applier|sql-statements)(?:\.js)?['"]/;
     const offenders = [];
     for (const dir of ['src', 'website/app', 'scripts']) {
       for (const file of walkFiles(path.join(ROOT, dir))) {
@@ -136,12 +136,15 @@ describe('GT-4.3 / GT-S.0: retired schema.sql, orphaned website/tests/db.test.js
       }
     }
     assert.deepEqual(offenders, []);
-    // Control: the detector catches a real require/import of a retired lib.
+    // Control: the detector catches a real require/import of a retired lib (including sibling imports inside pentest/).
     assert.ok(retiredLibRe.test("const { stripFences } = require('./property-test-generator');"));
     assert.ok(retiredLibRe.test("const { splitStatements } = require('./sql-statements');"));
     assert.ok(retiredLibRe.test("const { renderDriftAlert } = require('./drift-alert-template.js');"));
     assert.ok(retiredLibRe.test("const { runProbes } = require('./pentest/probe-engine');"));
+    assert.ok(retiredLibRe.test("const { runProbes } = require('./probe-engine');"));
+    assert.ok(retiredLibRe.test("import { computeRetestDelta } from './retest-detector';"));
     assert.equal(retiredLibRe.test("const { getDb } = require('./db');"), false);
+    assert.equal(retiredLibRe.test("const { renderRetestReport } = require('./report');"), false);
   });
 
   it('control: canonical baseline migration 0001_baseline.sql and schema-claimed fix-registry-store remain present', () => {
