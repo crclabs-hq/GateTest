@@ -14,7 +14,7 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch } from "./gluecron-client";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch, gluecronApi, readCappedText, RESPONSE_TOO_LARGE } from "./gluecron-client"; // retired-ok: compatibility identifier
 import { type RepoFile, TIERS } from "./scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
@@ -538,7 +538,7 @@ export async function runScan(
       baseRef = baseForMergeHead({ base: baseRef, baseSource: rb.baseSource, parents: read.parents, otherParentOnTarget: proof !== null && "onTarget" in proof && proof.onTarget === true }).base;
     }
   }
-  const prResolved = await resolveHostedPrCompare({ owner, repo, ref, baseRef, origBaseRef, baseSource: rb?.baseSource, defaultBranch: rb?.defaultBranch, token, host, credential: opts.credential, eligible: ds?.eligible === true && engineTier && !opts.modules });
+  const prResolved = await resolveHostedPrCompare({ owner, repo, ref, baseRef, origBaseRef, baseSource: rb?.baseSource, defaultBranch: rb?.defaultBranch, token, host, credential: opts.credential, eligible: ds?.eligible === true && engineTier && !opts.modules, client: { gluecronApi, withoutServerCredential, fetchCommitOnBranch, readCappedText, RESPONSE_TOO_LARGE } }); // retired-ok: compatibility identifier
   baseRef = prResolved.baseRef;
   let prScopeMeta = prResolved.prScopeMeta;
 
@@ -753,13 +753,14 @@ export async function runScan(
       }
       // Three answers: false (a changed path did not fit or was unreadable), null (head cut at wide cap with
       // no digests or compare list), true (complete changed set via digests, compare API, or uncapped trees).
-      const setComplete = byDigest || (prApplied.prScopeApplied && !headTreeIncomplete) || (!headCutAtWideCap && !headEndMissing && !baseEndMissing);
+      const setComplete = byDigest || (!headCutAtWideCap && !headEndMissing && !baseEndMissing);
+      const changedSetComplete = setComplete || (prApplied.prScopeApplied && !headTreeIncomplete);
       if (baseUnreadPaths.length > 0) baseUnread = { count: baseUnreadPaths.length, paths: [...baseUnreadPaths].sort().slice(0, 20) };
       const unreadCount = capped.changedBeyondCap + unreadableChanged.length;
       if (unreadCount > 0) changedAllRead = false;
-      else changedAllRead = setComplete ? true : null;
+      else changedAllRead = changedSetComplete ? true : null;
       changedUnread = changedAllRead === false
-        ? { count: setComplete ? unreadCount : null, paths: [...unreadableChanged, ...capped.unreadPaths].slice(0, 20), byReason: unreadByReason(unreadableChanged, unreadReason, capped.unreadPaths) }
+        ? { count: changedSetComplete ? unreadCount : null, paths: [...unreadableChanged, ...capped.unreadPaths].slice(0, 20), byReason: unreadByReason(unreadableChanged, unreadReason, capped.unreadPaths) }
         : undefined;
       // The repository was capped whenever more files were read than the cap, changed ones or not.
       if (unreadableChanged.length > 0 && capped.changedBeyondCap === 0) {

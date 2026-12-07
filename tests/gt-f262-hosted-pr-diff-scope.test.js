@@ -2,7 +2,7 @@
 
 /**
  * GT-F.262 (KI 199): Hosted PR diff-scope wiring control pairs.
- * Real temporary git repository + real scan-executor.ts + real pr-diff-scope-host.ts + real CLI engine.
+ * Real temporary git repository + real scan-executor.ts + real pr-diff-scope-host.js + real CLI engine.
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -207,20 +207,19 @@ describe('GT-F.262 hosted wiring: real git repo + scan-executor preserve PR diff
     const glcCalls = [], savedFetch = global.fetch;
     global.fetch = async (url, init) => { fetchCalls += 1; return fetchImpl(String(url), init); };
     t.after(() => { global.fetch = savedFetch; });
-    const hostMod = loadTsTree('app/lib/pr-diff-scope-host.ts', {
-      './gluecron-client': { // retired-ok: compatibility module path
-        readCappedText: realClient.readCappedText, RESPONSE_TOO_LARGE: realClient.RESPONSE_TOO_LARGE,
-        withoutServerCredential: (_h, _t, fn) => fn(), fetchCommitOnBranch: async () => ({ reason: 'unused' }),
-        gluecronApi: async (method, apiPath, body, limits) => { glcCalls.push({ method, apiPath, body, limits }); return glcImpl(apiPath, limits); }, // retired-ok: compatibility identifier
-      },
-    });
+    const hostMod = require('../website/app/lib/pr-diff-scope-host');
+    const hostClient = {
+      readCappedText: realClient.readCappedText, RESPONSE_TOO_LARGE: realClient.RESPONSE_TOO_LARGE,
+      withoutServerCredential: (_h, _t, fn) => fn(), fetchCommitOnBranch: async () => ({ reason: 'unused' }),
+      gluecronApi: async (method, apiPath, body, limits) => { glcCalls.push({ method, apiPath, body, limits }); return glcImpl(apiPath, limits); }, // retired-ok: compatibility identifier
+    };
     const CAP = hostMod.COMPARE_MAX_BYTES;
     assert.ok(Number.isInteger(CAP) && CAP > 0 && CAP <= 8 * 1024 * 1024);
 
     // 4a. Host & slug validation: rejects unsupported host and dot/traversal slugs with 0 network calls
-    for (const badHost of ['evil', 'gitlab', '', null, undefined]) assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', badHost)).reason, 'unsupported-host');
+    for (const badHost of ['evil', 'gitlab', '', null, undefined]) assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', badHost, hostClient)).reason, 'unsupported-host');
     for (const [o, rName] of [['..', 'demo'], ['.', 'demo'], ['acme', '..'], ['acme', '.'], ['', 'demo'], ['acme', ''], ['a/b', 'demo'], ['acme', 'a/b'], ['acme corp', 'demo'], ['acme', 'demo?x=1'], ['%2e%2e', 'demo']]) {
-      const r = await hostMod.fetchCompareFiles(o, rName, 'main', 'a'.repeat(40), 'tok', 'github');
+      const r = await hostMod.fetchCompareFiles(o, rName, 'main', 'a'.repeat(40), 'tok', 'github', hostClient);
       assert.ok('reason' in r && !('files' in r), `expected fail-closed for ${o}/${rName}`);
     }
     assert.equal(fetchCalls, 0);
@@ -231,32 +230,34 @@ describe('GT-F.262 hosted wiring: real git repo + scan-executor preserve PR diff
       assert.match(u, /^https:\/\/api\.github\.com\/repos\/acme-org_1\/\.github\/compare\/main\.\.\./);
       return new Response(JSON.stringify({ status: 'ahead', files: [{ filename: 'src/ok.js', status: 'modified' }] }), { status: 200 });
     };
-    const validGh = await hostMod.fetchCompareFiles('acme-org_1', '.github', 'main', 'a'.repeat(40), 'tok', 'github');
+    const validGh = await hostMod.fetchCompareFiles('acme-org_1', '.github', 'main', 'a'.repeat(40), 'tok', 'github', hostClient);
     assert.ok('files' in validGh && validGh.files.length === 1 && fetchCalls === 1);
     glcImpl = async () => ({ status: 200, data: { status: 'ahead', files: [{ filename: 'src/ok.js', status: 'modified' }] } });
-    const validGlc = await hostMod.fetchCompareFiles('acme', 'demo.app', 'main', 'a'.repeat(40), 'tok', 'gluecron'); // retired-ok: compatibility identifier
+    const validGlc = await hostMod.fetchCompareFiles('acme', 'demo.app', 'main', 'a'.repeat(40), 'tok', 'gluecron', hostClient); // retired-ok: compatibility identifier
     assert.ok('files' in validGlc && validGlc.files.length === 1);
     assert.deepEqual(glcCalls[0].limits, { maxBytes: CAP });
 
     // 4b. Oversized compare responses fail closed without OOM (Content-Length, streaming, Merjax 413)
     let hdrCancelled = false, streamCancelled = false, chunks = 0;
     fetchImpl = async () => new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1024)); }, cancel() { hdrCancelled = true; } }), { status: 200, headers: { 'content-length': String(CAP + 1) } });
-    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github')).reason, 'compare-response-too-large');
+    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github', hostClient)).reason, 'compare-response-too-large');
     assert.equal(hdrCancelled, true);
     const chunk = new Uint8Array(512 * 1024);
     fetchImpl = async () => new Response(new ReadableStream({ pull(c) { chunks += 1; c.enqueue(chunk); if (chunks > 64) c.close(); }, cancel() { streamCancelled = true; } }, { highWaterMark: 0 }), { status: 200 });
-    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github')).reason, 'compare-response-too-large');
+    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github', hostClient)).reason, 'compare-response-too-large');
     assert.ok(streamCancelled && chunks <= Math.ceil(CAP / chunk.byteLength) + 1);
     glcImpl = async (_p, limits) => { assert.deepEqual(limits, { maxBytes: CAP }); return { status: realClient.RESPONSE_TOO_LARGE, data: {} }; };
-    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'gluecron')).reason, 'compare-response-too-large'); // retired-ok: compatibility identifier
+    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'gluecron', hostClient)).reason, 'compare-response-too-large'); // retired-ok: compatibility identifier
 
-    // Non-OK GitHub responses cancel their body cleanly and surface cancel failures in the structured reason
+    // Non-OK GitHub responses cancel their body cleanly and surface safe static detail without leaking raw exception text
     let errBodyCancelled = false;
     fetchImpl = async () => new Response(new ReadableStream({ cancel() { errBodyCancelled = true; } }), { status: 502 });
-    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github')).reason, 'GitHub HTTP 502');
+    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github', hostClient)).reason, 'GitHub HTTP 502');
     assert.equal(errBodyCancelled, true);
     fetchImpl = async () => ({ ok: false, status: 502, body: { cancel: async () => { throw new Error('stream reset'); } } });
-    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github')).reason, 'GitHub HTTP 502 (body cancel failed: stream reset)');
+    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github', hostClient)).reason, 'GitHub HTTP 502 (body cancel failed)');
+    fetchImpl = async () => { throw new Error('internal socket ECONNRESET secret-detail'); };
+    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github', hostClient)).reason, 'GitHub compare request failed');
 
     // 4c. Truncated host-tree: absent non-removed PR file -> unreadableChanged (NOT deleted) and refuses narrowing; explicitly removed stays deleted
     const repo = buildMergeMainHostedRepo(t);
