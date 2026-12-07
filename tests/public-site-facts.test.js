@@ -34,6 +34,7 @@ const SCOPE = [
   'website/app/web', 'website/app/wp', 'website/app/mcp', 'website/app/playground',
   'website/app/pricing', 'website/app/find', 'website/app/quickstart', 'website/app/badge',
   'website/app/testing', 'website/app/components/AfterFree.tsx', 'website/app/components/Pricing.tsx',
+  'website/app/components/marketing',
 ];
 
 function walk(rel, out = []) {
@@ -121,6 +122,26 @@ describe('price beside a tier name matches the tier table', () => {
     return out;
   };
 
+  // Prices are imported, never typed: a page names a tier by key and the tier table prices it.
+  // Those references are the on-sale mentions, so they count toward the floor, and each key
+  // must be a real tier (a typo would otherwise price nothing).
+  const REFS = [
+    /\b(?:tierPrice|buyPrice)\(\s*["']([\w-]+)["']\s*\)/g,
+    /<(?:BuyLink|PriceNote)\b[^>]*?\btier=\{?["']([\w-]+)["']/g,
+    /\btier:\s*["']([a-z][\w-]*)["']/g,
+  ];
+  const refs = (src) => REFS.flatMap((re) => [...src.matchAll(re)].map((m) => m[1]));
+  const KNOWN = new Set([...Object.keys(TIERS), 'no-slop-gate']);
+
+  it('control: a BuyLink, a PriceNote or a tierPrice call counts as a priced mention, a plain link does not', () => {
+    assert.deepEqual(refs('<BuyLink tier="full" label="Buy a Full Scan" />'), ['full']);
+    assert.deepEqual(refs('<PriceNote tier="quick" before="From " />'), ['quick']);
+    assert.deepEqual(refs('const p = tierPrice("scan_fix");'), ['scan_fix']);
+    assert.deepEqual(refs('buy: { tier: "continuous", label: "x" }'), ['continuous']);
+    assert.deepEqual(refs('<Link href="/pricing">See the plans</Link> and <a href="/checkout">go</a>'), []);
+    assert.ok(![...KNOWN].includes('fulll'), 'control: an unknown key is detected as unknown');
+  });
+
   it('control: the extractor reads both shapes', () => {
     assert.deepEqual(pairs('the Scan + Fix tier ($199)'), [['Scan + Fix', '199']]);
     assert.deepEqual(pairs('a $99 full scan'), [['full', '99']]);
@@ -137,7 +158,16 @@ describe('price beside a tier name matches the tier table', () => {
         if (String(TIERS[key].priceInCents / 100) !== price.replace(',', '')) bad.push(`${f}: ${name} $${price} (table: $${TIERS[key].priceInCents / 100})`);
       }
     }
+    // Imported references count too (see REFS): the pages no longer type a price, they name a tier.
+    const unknown = [];
+    for (const f of FILES) {
+      for (const key of refs(read(f))) {
+        seen += 1;
+        if (!KNOWN.has(key)) unknown.push(`${f}: tier "${key}" is not in lib/checkout-tiers.ts`);
+      }
+    }
     assert.ok(seen >= 8, `extractor matched only ${seen} mentions`);
+    assert.deepEqual(unknown, []);
     assert.deepEqual(bad, []);
   });
 });
