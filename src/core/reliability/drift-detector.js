@@ -32,6 +32,10 @@ function isPlainObject(v) {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
 }
 
+function isNonNegNumber(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0;
+}
+
 /**
  * Validate a suite run object has a well-formed `results` array so malformed
  * reports fail closed instead of silently reporting 0 regressions.
@@ -40,13 +44,21 @@ function validateSuiteRun(run, label = "suite") {
   const bad = (msg) => { throw new Error(`NOT CHECKED: invalid ${label} report: ${msg}`); };
   if (!isPlainObject(run)) bad("expected JSON object");
   if (!Array.isArray(run.results)) bad('missing "results" array');
+  const seen = new Set();
   for (let i = 0; i < run.results.length; i += 1) {
     const entry = run.results[i];
     if (!isPlainObject(entry)) bad(`results[${i}] must be an object`);
     if (typeof entry.name !== "string" || !entry.name.trim()) bad(`results[${i}].name must be a non-empty string`);
+    if (seen.has(entry.name)) bad(`duplicate case name "${entry.name}"`);
+    seen.add(entry.name);
     if (typeof entry.passed !== "boolean") bad(`results[${i}].passed must be a boolean`);
     if (entry.issues !== undefined && !Array.isArray(entry.issues)) bad(`results[${i}].issues must be an array`);
-    if (entry.totals !== undefined && !isPlainObject(entry.totals)) bad(`results[${i}].totals must be an object`);
+    if (entry.durationMs !== undefined && !isNonNegNumber(entry.durationMs)) bad(`results[${i}].durationMs must be a finite non-negative number`);
+    if (entry.totals !== undefined) {
+      if (!isPlainObject(entry.totals)) bad(`results[${i}].totals must be an object`);
+      if (entry.totals.errors !== undefined && !isNonNegNumber(entry.totals.errors)) bad(`results[${i}].totals.errors must be a finite non-negative number`);
+      if (entry.totals.warnings !== undefined && !isNonNegNumber(entry.totals.warnings)) bad(`results[${i}].totals.warnings must be a finite non-negative number`);
+    }
   }
   return run;
 }
@@ -56,17 +68,12 @@ function validateSuiteRun(run, label = "suite") {
  * `runSuite()` object (`{ results: [...] }`) and validate its schema.
  */
 function extractSuiteRun(payload, label = "suite") {
-  if (!isPlainObject(payload)) {
-    throw new Error(`NOT CHECKED: invalid ${label} report: expected JSON object`);
-  }
-  let suite = payload;
+  if (!isPlainObject(payload)) throw new Error(`NOT CHECKED: invalid ${label} report: expected JSON object`);
   if (Object.prototype.hasOwnProperty.call(payload, "suite")) {
-    if (!isPlainObject(payload.suite)) {
-      throw new Error(`NOT CHECKED: invalid ${label} report: "suite" must be an object`);
-    }
-    suite = payload.suite;
+    if (!isPlainObject(payload.suite)) throw new Error(`NOT CHECKED: invalid ${label} report: "suite" must be an object`);
+    return validateSuiteRun(payload.suite, label);
   }
-  return validateSuiteRun(suite, label);
+  return validateSuiteRun(payload, label);
 }
 
 function indexByName(suiteRun) {
@@ -116,20 +123,13 @@ function detectDrift(args) {
     throw new Error("NOT CHECKED: detectDrift requires an options object with baseline and latest");
   }
   const { baseline, latest, strict = false } = args;
-  let normBase;
-  let normLatest;
-  if (baseline == null) {
-    if (strict) throw new Error("NOT CHECKED: invalid baseline report: baseline is required");
-    normBase = { results: [] };
-  } else {
-    normBase = extractSuiteRun(baseline, "baseline");
-  }
-  if (latest == null) {
-    if (strict) throw new Error("NOT CHECKED: invalid latest report: latest is required");
-    normLatest = { results: [] };
-  } else {
-    normLatest = extractSuiteRun(latest, "latest");
-  }
+  const resolveRun = (run, label) => {
+    if (run != null) return extractSuiteRun(run, label);
+    if (strict) throw new Error(`NOT CHECKED: invalid ${label} report: ${label} is required`);
+    return { results: [] };
+  };
+  const normBase = resolveRun(baseline, "baseline");
+  const normLatest = resolveRun(latest, "latest");
 
   const baseIdx = indexByName(normBase);
   const latestIdx = indexByName(normLatest);
@@ -212,7 +212,7 @@ function detectDrift(args) {
  * nightly-run PR description.
  */
 function renderDriftReport(drift) {
-  if (!isPlainObject(drift) || !isPlainObject(drift.summary) || !Array.isArray(drift.regressions)) {
+  if (!isPlainObject(drift) || !isPlainObject(drift.summary) || !isPlainObject(drift.summary.findingsDelta) || !Array.isArray(drift.regressions)) {
     throw new Error("NOT CHECKED: invalid drift report for rendering");
   }
   const lines = [];

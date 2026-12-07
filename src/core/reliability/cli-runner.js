@@ -15,6 +15,7 @@
 
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { loadCorpus, renderCorpusSummary } = require("./corpus-loader.js");
@@ -39,43 +40,46 @@ function notCheckedResult(message, json) {
  */
 function loadBaselineRun({ compareRunPath, baselineSuite, _fs = fs }) {
   const fail = (error) => ({ ok: false, error: error.startsWith("NOT CHECKED:") ? error : `NOT CHECKED: ${error}` });
+  let payload = baselineSuite;
   if (compareRunPath != null) {
     if (typeof compareRunPath !== "string" || !compareRunPath.trim()) {
       return fail("--compare-run path must be a non-empty string");
     }
     const fsys = _fs || fs;
+    const c = fsys.constants;
+    const useFd = typeof fsys.openSync === "function" && typeof fsys.fstatSync === "function"
+      && typeof fsys.closeSync === "function" && c && typeof c.O_RDONLY === "number";
     let raw;
     try {
-      if (typeof fsys.lstatSync === "function") {
-        const st = fsys.lstatSync(compareRunPath);
-        if (st && typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) {
-          return fail(`refusing to read --compare-run symlink "${compareRunPath}"`);
-        }
+      if (useFd) {
+        const fd = fsys.openSync(compareRunPath, c.O_RDONLY | (c.O_NOFOLLOW || 0) | (c.O_NONBLOCK || 0));
+        try {
+          const st = fsys.fstatSync(fd);
+          if (!st || !st.isFile?.()) return fail(`refusing to read --compare-run non-regular file "${compareRunPath}"`);
+          raw = fsys.readFileSync(fd, "utf8");
+        } finally { fsys.closeSync(fd); }
+      } else {
+        const st = typeof fsys.lstatSync === "function" ? fsys.lstatSync(compareRunPath) : null;
+        if (st?.isSymbolicLink?.()) return fail(`refusing to read --compare-run symlink "${compareRunPath}"`);
+        if (st?.isFile && !st.isFile()) return fail(`refusing to read --compare-run non-regular file "${compareRunPath}"`);
+        raw = fsys.readFileSync(compareRunPath, "utf8");
       }
-      raw = fsys.readFileSync(compareRunPath, "utf8");
     } catch (err) {
-      return fail(`unable to read --compare-run file "${compareRunPath}": ${err.message || String(err)}`);
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (err) {
-      return fail(`corrupt JSON in --compare-run file "${compareRunPath}": ${err.message || String(err)}`);
+      if (err?.code === "ELOOP") return fail(`refusing to read --compare-run symlink "${compareRunPath}"`);
+      return fail(`unable to read --compare-run file "${compareRunPath}": ${err?.message || String(err)}`);
     }
     try {
-      return { ok: true, suite: extractSuiteRun(parsed, "baseline") };
+      payload = JSON.parse(raw);
     } catch (err) {
-      return fail(err && err.message ? err.message : String(err));
+      return fail(`corrupt JSON in --compare-run file "${compareRunPath}": ${err?.message || String(err)}`);
     }
   }
-  if (baselineSuite != null) {
-    try {
-      return { ok: true, suite: extractSuiteRun(baselineSuite, "baseline") };
-    } catch (err) {
-      return fail(err && err.message ? err.message : String(err));
-    }
+  if (payload == null) return { ok: true, suite: null };
+  try {
+    return { ok: true, suite: extractSuiteRun(payload, "baseline") };
+  } catch (err) {
+    return fail(err?.message || String(err));
   }
-  return { ok: true, suite: null };
 }
 
 /**
@@ -86,20 +90,33 @@ function writeReportAtomic(destPath, payload, _fs = fs) {
     throw new Error("NOT CHECKED: --out path must be a non-empty string");
   }
   const fsys = _fs || fs;
-  if (typeof fsys.lstatSync === "function" && fsys.existsSync(destPath)) {
-    const st = fsys.lstatSync(destPath);
-    if (st && typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) {
-      throw new Error(`NOT CHECKED: refusing to write --out through symlink "${destPath}"`);
-    }
+  if (typeof fsys.lstatSync === "function") {
+    let st = null;
+    try { st = fsys.lstatSync(destPath); } catch (err) { if (err?.code !== "ENOENT") throw err; }
+    if (st?.isSymbolicLink?.()) throw new Error(`NOT CHECKED: refusing to write --out through symlink "${destPath}"`);
+    if (st?.isFile && !st.isFile()) throw new Error(`NOT CHECKED: refusing to write --out to non-regular file "${destPath}"`);
   }
   const dir = path.dirname(destPath);
-  if (dir && !fsys.existsSync(dir)) {
-    fsys.mkdirSync(dir, { recursive: true });
-  }
+  if (dir && !fsys.existsSync(dir)) fsys.mkdirSync(dir, { recursive: true });
   const content = JSON.stringify(payload, null, 2) + "\n";
-  const tmp = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${destPath}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+  const c = fsys.constants;
+  const useExcl = typeof fsys.openSync === "function" && typeof fsys.writeSync === "function"
+    && typeof fsys.closeSync === "function" && c && typeof c.O_WRONLY === "number"
+    && typeof c.O_CREAT === "number" && typeof c.O_EXCL === "number";
+  let created = false;
   try {
-    fsys.writeFileSync(tmp, content, "utf8");
+    if (useExcl) {
+      const fd = fsys.openSync(tmp, c.O_WRONLY | c.O_CREAT | c.O_EXCL | (c.O_NOFOLLOW || 0), 0o600);
+      created = true;
+      try {
+        const buf = Buffer.from(content, "utf8");
+        for (let off = 0; off < buf.length;) off += fsys.writeSync(fd, buf, off, buf.length - off);
+      } finally { fsys.closeSync(fd); }
+    } else {
+      created = true;
+      fsys.writeFileSync(tmp, content, "utf8");
+    }
     if (typeof fsys.renameSync === "function") {
       fsys.renameSync(tmp, destPath);
     } else {
@@ -107,11 +124,9 @@ function writeReportAtomic(destPath, payload, _fs = fs) {
       if (typeof fsys.unlinkSync === "function") fsys.unlinkSync(tmp);
     }
   } catch (err) {
-    if (typeof fsys.unlinkSync === "function" && fsys.existsSync(tmp)) {
-      try {
-        fsys.unlinkSync(tmp);
-      } catch (cleanupErr) {
-        err.cleanupError = cleanupErr;
+    if (created && typeof fsys.unlinkSync === "function") {
+      try { fsys.unlinkSync(tmp); } catch (cleanupErr) {
+        if (cleanupErr?.code !== "ENOENT") err.cleanupError = cleanupErr;
       }
     }
     throw err;
@@ -189,6 +204,9 @@ async function runReliabilityCli({
   if (codeOnly) filtered = filtered.filter((c) => !c.manifest.category.startsWith("url-"));
 
   if (filtered.length === 0) {
+    if (resolvedBaselineSuite) {
+      return notCheckedResult("no cases match the supplied filters for baseline comparison", json);
+    }
     return { exitCode: 0, output: "No cases match the supplied filters", summary: { total: 0 } };
   }
 

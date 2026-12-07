@@ -61,8 +61,15 @@ test("drift-detector: schema validation fails closed on malformed reports and ex
   assert.throws(() => validateSuiteRun({}, "baseline"), /NOT CHECKED.*missing "results" array/);
   assert.throws(() => extractSuiteRun({ suite: { total: 1 } }, "baseline"), /NOT CHECKED.*missing "results" array/);
   assert.throws(() => detectDrift({ baseline: { results: [{ name: "a" }] }, latest: { results: [] } }), /passed must be a boolean/);
+  const dup = { results: [{ name: "a", passed: true }, { name: "a", passed: false }] };
+  assert.throws(() => detectDrift({ baseline: dup, latest: { results: [] } }), /NOT CHECKED.*duplicate case name "a"/);
+  assert.throws(() => detectDrift({ baseline: { results: [] }, latest: dup }), /NOT CHECKED.*duplicate case name "a"/);
+  assert.throws(() => validateSuiteRun({ results: [{ name: "a", passed: true, durationMs: -1 }] }), /NOT CHECKED.*durationMs/);
+  assert.throws(() => validateSuiteRun({ results: [{ name: "a", passed: true, totals: { errors: NaN } }] }), /NOT CHECKED.*totals\.errors/);
+  assert.throws(() => validateSuiteRun({ results: [{ name: "a", passed: true, totals: { warnings: -2 } }] }), /NOT CHECKED.*totals\.warnings/);
   assert.throws(() => detectDrift({ baseline: null, latest: { results: [] }, strict: true }), /NOT CHECKED/);
   assert.throws(() => renderDriftMarkdown({}), /NOT CHECKED/);
+  assert.throws(() => renderDriftReport({ summary: { casesAdded: 0 }, regressions: [] }), /NOT CHECKED/);
   const unwrapped = extractSuiteRun({ suite: { results: [{ name: "a", passed: true }] } }, "baseline");
   assert.equal(unwrapped.results.length, 1);
 });
@@ -122,6 +129,11 @@ test("cli-runner: fail-closed exit 2 (NOT CHECKED) on missing, corrupt, or malfo
   const badInMem = await runReliabilityCli({ corpusRoot: "/c", baselineSuite: { nope: true }, _fs: memFs });
   assert.equal(badInMem.exitCode, 2);
   assert.match(badInMem.output, /NOT CHECKED/);
+  const emptyFilter = await runReliabilityCli({
+    corpusRoot: "/c", includeCategories: ["nonexistent"], baselineSuite: { results: [{ name: "a", passed: true }] }, json: true, _fs: memFs,
+  });
+  assert.equal(emptyFilter.exitCode, 2);
+  assert.equal(JSON.parse(emptyFilter.output).status, "NOT CHECKED");
 });
 
 test("real CLI end-to-end against reliability-corpus: Controls 1-4 (clean, regression, corrupt/missing, malformed)", () => {
@@ -150,24 +162,51 @@ test("real CLI end-to-end against reliability-corpus: Controls 1-4 (clean, regre
     assert.ok(jC2.suiteDrift.regressions.length >= 1, "planted regression must be reported in suiteDrift.regressions");
     assert.equal(jC2.suiteDrift.regressions[0].name, "empty-js-module");
 
-    // Control 3 (fail-closed): missing and corrupt --compare-run -> NOT CHECKED, exit 2
-    const rMissing = runCli(["--corpus", CORPUS, "--category", "known-good", "--compare-run", path.join(tmpDir, "nope.json"), "--json"]);
-    assert.equal(rMissing.status, 2);
-    assert.match(rMissing.stdout, /NOT CHECKED/);
+    const expectNotChecked = (extraArgs, cat = "known-good") => {
+      const r = runCli(["--corpus", CORPUS, "--category", cat, "--json", ...extraArgs]);
+      assert.equal(r.status, 2, r.stderr || r.stdout);
+      assert.equal(JSON.parse(r.stdout).status, "NOT CHECKED");
+    };
 
+    // Controls 3-4 (fail-closed): missing, corrupt, and malformed schema --compare-run -> NOT CHECKED, exit 2
+    expectNotChecked(["--compare-run", path.join(tmpDir, "nope.json")]);
     const corruptPath = path.join(tmpDir, "corrupt.json");
     fs.writeFileSync(corruptPath, "{broken", "utf8");
-    const rCorrupt = runCli(["--corpus", CORPUS, "--category", "known-good", "--compare-run", corruptPath, "--json"]);
-    assert.equal(rCorrupt.status, 2);
-    assert.match(rCorrupt.stdout, /NOT CHECKED/);
-
-    // Control 4 (malformed schema): baseline JSON missing results array -> NOT CHECKED, exit 2
+    expectNotChecked(["--compare-run", corruptPath]);
     const malformedPath = path.join(tmpDir, "malformed.json");
     fs.writeFileSync(malformedPath, JSON.stringify({ suite: { total: 2, passed: 2 } }), "utf8");
-    const rMalformed = runCli(["--corpus", CORPUS, "--category", "known-good", "--compare-run", malformedPath, "--json"]);
-    assert.equal(rMalformed.status, 2);
-    assert.match(rMalformed.stdout, /NOT CHECKED/);
+    expectNotChecked(["--compare-run", malformedPath]);
+
+    // Control 5 (symlinks, unwritable --out, empty filter with --compare-run): fail closed exit 2, zero .tmp leaks
+    const missingTarget = path.join(tmpDir, "never-created.json");
+    const danglingOut = path.join(tmpDir, "dangling.json");
+    fs.symlinkSync(missingTarget, danglingOut);
+    expectNotChecked(["--out", danglingOut]);
+    assert.equal(fs.lstatSync(danglingOut).isSymbolicLink(), true);
+    assert.equal(fs.readlinkSync(danglingOut), missingTarget);
+    assert.equal(fs.existsSync(missingTarget), false);
+
+    const liveTarget = path.join(tmpDir, "live-target.json");
+    fs.writeFileSync(liveTarget, '{"sentinel":true}\n', "utf8");
+    const liveLink = path.join(tmpDir, "live-link.json");
+    fs.symlinkSync(liveTarget, liveLink);
+    expectNotChecked(["--out", liveLink]);
+    assert.equal(fs.readFileSync(liveTarget, "utf8"), '{"sentinel":true}\n');
+    expectNotChecked(["--compare-run", liveLink]);
+
+    const roDir = path.join(tmpDir, "ro");
+    fs.mkdirSync(roDir);
+    expectNotChecked(["--out", roDir]);
+    expectNotChecked(["--compare-run", roDir]);
+    fs.chmodSync(roDir, 0o555);
+    expectNotChecked(["--out", process.getuid?.() === 0 ? path.join(basePath, "nested.json") : path.join(roDir, "out.json")]);
+    assert.deepEqual(fs.readdirSync(roDir).filter((f) => f.endsWith(".tmp")), []);
+    assert.deepEqual(fs.readdirSync(tmpDir).filter((f) => f.endsWith(".tmp")), []);
+
+    expectNotChecked(["--compare-run", basePath], "no-such-category");
   } finally {
+    const roDir = path.join(tmpDir, "ro");
+    if (fs.existsSync(roDir)) fs.chmodSync(roDir, 0o755);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
