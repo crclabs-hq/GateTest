@@ -26,8 +26,8 @@ const { CHEAP_MODEL } = require("../engine-models");
 // one guard (prompt-injection-guard.js), never interpolated bare.
 const { wrapUntrusted, scanOutputForLeaks, ANTI_INJECTION_PREAMBLE } = require("../prompt-injection-guard");
 // Daily server-key ceiling (Usage Doctrine Meter 3, rule 9): this caller spends
-// GateTest's own key, so it is checked before and booked after.
-const { checkServerSpend, recordServerSpend, describeNotChecked } = require("../server-spend-guard");
+// GateTest's own key, so it atomically reserves before and settles/releases after.
+const { reserveServerSpend, settleServerSpend, releaseServerSpend, describeNotChecked } = require("../server-spend-guard");
 const { modules: { total: TOTAL_MODULES } } = require("../../data/site-stats.json");
 
 const DRAFT_BANNER = "[DRAFT — REVIEW BEFORE POSTING]";
@@ -176,48 +176,62 @@ async function defaultAnthropicCall({ systemPrompt, userPrompt }) {
 
   // At the ceiling the draft is NOT produced; both HN routes catch a throw
   // and show it as this comment's error, so the reason reaches the operator.
-  const spendCheck = await checkServerSpend({});
-  if (!spendCheck.allowed) {
-    throw new Error(`HN reply drafting ${describeNotChecked(spendCheck).message}`);
-  }
-
-  const res = await fetchFn(anthropicApiUrl(), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "anthropic-version": anthropicVersion(),
-      "x-api-key": key,
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 800,
-      system: systemPrompt,
-      messages: [{ role: "user", content: userPrompt }],
-    }),
+  const estimatedInputTokens = Math.max(1, Math.ceil((String(systemPrompt || "").length + String(userPrompt || "").length) / 4));
+  const reservation = await reserveServerSpend({
+    route: "hn-reply-drafter",
+    model,
+    estimatedInputTokens,
+    estimatedOutputTokens: 800,
   });
-
-  if (!res.ok) {
-    let errBody = "";
-    try { errBody = await res.text(); } catch { /* error-ok — error body unreadable — the status alone is thrown */ }
-    throw new Error(`Anthropic API ${res.status}: ${errBody.slice(0, 200)}`);
+  if (!reservation.allowed) {
+    throw new Error(`HN reply drafting ${describeNotChecked(reservation).message}`);
   }
 
   let data;
   try {
-    data = await res.json();
-  } catch {
-    throw new Error("Anthropic API returned unparseable JSON");
+    const res = await fetchFn(anthropicApiUrl(), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "anthropic-version": anthropicVersion(),
+        "x-api-key": key,
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 800,
+        system: systemPrompt,
+        messages: [{ role: "user", content: userPrompt }],
+      }),
+    });
+
+    if (!res.ok) {
+      let errBody = "";
+      try { errBody = await res.text(); } catch { /* error-ok — error body unreadable — the status alone is thrown */ }
+      throw new Error(`Anthropic API ${res.status}: ${errBody.slice(0, 200)}`);
+    }
+
+    try {
+      data = await res.json();
+    } catch {
+      throw new Error("Anthropic API returned unparseable JSON");
+    }
+    if (!data || !Array.isArray(data.content)) {
+      throw new Error("Anthropic API response missing content array");
+    }
+  } catch (err) {
+    await releaseServerSpend(reservation, { reason: "call-failed" });
+    throw err;
   }
-  if (!data || !Array.isArray(data.content)) {
-    throw new Error("Anthropic API response missing content array");
-  }
+
   if (data.usage) {
-    await recordServerSpend({
+    await settleServerSpend(reservation, {
       route: "hn-reply-drafter",
       model,
       inputTokens: data.usage.input_tokens,
       outputTokens: data.usage.output_tokens,
     });
+  } else {
+    await releaseServerSpend(reservation, { reason: "usage-missing" });
   }
   const text = data.content
     .filter((c) => c && c.type === "text" && typeof c.text === "string")
