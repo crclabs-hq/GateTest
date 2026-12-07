@@ -268,7 +268,7 @@ pgsu -d "$DB_NAME" -c "REVOKE ALL ON SCHEMA public FROM PUBLIC"
 # GT-S.20: opt-in least-privilege split roles (gatetest_migrator + gatetest_app).
 # Default off until coordinated pg_hba.conf + DATABASE_URL cutover so DB_ROLE stays functional.
 if [ "${GATETEST_PG_SPLIT_ROLES:-0}" = "1" ]; then
-  pgsu -d "$DB_NAME" -f - < "$REPO_ROOT/scripts/new-box/pg-app-roles.sql"
+  pgsu -d "$DB_NAME" -f - < "$REPO_ROOT/website/migrations/roles/pg-app-roles.sql"
 fi
 touch "$ENV_FILE"; chown "$APP_USER:$APP_USER" "$ENV_FILE"; chmod 600 "$ENV_FILE"
 # BEGIN database-url (tests/new-box-database-url.test.js runs this block)

@@ -17,7 +17,7 @@ const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const { createSql, closePools } = require('../../website/app/lib/db-driver');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const ROLES_SQL_PATH = path.join(ROOT, 'scripts', 'new-box', 'pg-app-roles.sql');
+const ROLES_SQL_PATH = path.join(ROOT, 'website', 'migrations', 'roles', 'pg-app-roles.sql');
 const BOOTSTRAP_PATH = path.join(ROOT, 'scripts', 'new-box', 'bootstrap.sh');
 const MIGRATIONS_DIR = path.join(ROOT, 'website', 'migrations', 'schema');
 const CLI_SCRIPT = path.join(ROOT, 'scripts', 'ops', 'verify-db-rls.js');
@@ -45,7 +45,7 @@ describe('GT-S.20: pg-app-roles.sql contract & opt-in bootstrap wiring', () => {
     assert.deepEqual(scopeCheck.violations, []);
 
     const boot = fs.readFileSync(BOOTSTRAP_PATH, 'utf8');
-    assert.match(boot, /if \[ "\$\{GATETEST_PG_SPLIT_ROLES:-0\}" = "1" \]; then\n\s+pgsu -d "\$DB_NAME" -f - < "\$REPO_ROOT\/scripts\/new-box\/pg-app-roles\.sql"\nfi/);
+    assert.match(boot, /if \[ "\$\{GATETEST_PG_SPLIT_ROLES:-0\}" = "1" \]; then\n\s+pgsu -d "\$DB_NAME" -f - < "\$REPO_ROOT\/website\/migrations\/roles\/pg-app-roles\.sql"\nfi/);
   });
 
   it('verify-db-rls rejects malformed --migrator-role identifiers as NOT CHECKED (exit 2)', async () => {

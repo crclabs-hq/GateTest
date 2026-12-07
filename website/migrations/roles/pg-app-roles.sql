@@ -1,6 +1,6 @@
 -- GateTest GT-S.20: Least-privilege PostgreSQL role separation (ADR-015 section 4).
 -- Idempotent; run as superuser against the target DB:
---   psql -X -q -v ON_ERROR_STOP=1 -d gatetest -f - < scripts/new-box/pg-app-roles.sql
+--   psql -X -q -v ON_ERROR_STOP=1 -d gatetest -f - < website/migrations/roles/pg-app-roles.sql
 -- Peer auth only (no passwords): gatetest_migrator (DDL/schema owner), gatetest_app (DML-only, NOINHERIT).
 
 DO $$
