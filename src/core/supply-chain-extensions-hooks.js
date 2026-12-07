@@ -10,7 +10,7 @@ const { parseBashScript } = require('./ast-bash');
 const { parseJsonText } = require('./json-text');
 const { tsToEstree } = require('./ts-estree-adapter');
 const { typescriptStatus } = require('./typescript-parser');
-const { analyzeShellSource, analyzeJsSource } = require('./supply-chain-persistence');
+const { analyzeShellSource, analyzeJsSource, isPublicRawIp, parsePublicRawIpUrl } = require('./supply-chain-persistence');
 
 const MAX_FILE = 256 * 1024;
 const MAX_WALK_DEPTH = 2;
@@ -22,6 +22,7 @@ const POWERSHELL_CMDS = new Set(['powershell', 'pwsh']);
 const PS_ENC_FLAGS = new Set(['-e', '-en', '-enc', '-enco', '-encodedcommand']);
 const WRITE_REDIRS = new Set(['>', '>>', '>|', '&>', '&>>']);
 const FS_WRITE_1 = new Set(['writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'createWriteStream']);
+const FS_WRITE_2 = new Set(['copyFile', 'copyFileSync', 'rename', 'renameSync']);
 const FS_READ_1 = new Set(['readFile', 'readFileSync', 'createReadStream']);
 const NET_METHODS = new Set(['fetch', 'request', 'get', 'post', 'put', 'patch', 'sendBeacon']);
 const NET_OBJECTS = new Set(['http', 'https', 'axios', 'got', 'undici', 'superagent', 'globalThis', 'window', 'navigator']);
@@ -33,24 +34,42 @@ const NODE_ARG_FLAGS = new Set(['-r', '--require', '--import', '--loader', '-C',
 const normPath = (p) => (typeof p === 'string' ? p.replaceAll('\\', '/').trim().toLowerCase() : '');
 const baseCmdName = (raw) => { if (typeof raw !== 'string' || !raw) return ''; const n = raw.replaceAll('\\', '/'); const s = n.slice(n.lastIndexOf('/') + 1).toLowerCase(); return s.endsWith('.exe') ? s.slice(0, -4) : s; };
 const isShellProfilePath = (p) => { const n = normPath(p); return SHELL_PROFILE_TAILS.some((t) => n === t.slice(1) || n.endsWith(t)); };
+const isAuthorizedKeysPath = (p) => { const n = normPath(p); return n === '.ssh/authorized_keys' || n === '.ssh/authorized_keys2' || n.endsWith('/.ssh/authorized_keys') || n.endsWith('/.ssh/authorized_keys2'); };
+const isLaunchAgentPath = (p) => { const n = normPath(p); return n.includes('library/launchagents') || n.includes('library/launchdaemons'); };
 const hasCredentialPath = (text) => { const n = normPath(text); return CREDENTIAL_MARKERS.some((m) => n.includes(m)); };
 const cmdParts = (cmd) => { const w = (cmd.words || []).map((x) => x.value); const i = cmd.head ? Math.max(0, w.indexOf(cmd.head)) : 0; return { rawHead: w[i] || '', args: w.slice(i + 1) }; };
 
 function readFileNoFollow(filePath, rootReal, maxBytes = MAX_FILE) {
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const resolved = path.resolve(filePath);
+  const lexRel = path.relative(rootReal, resolved);
+  if (lexRel === '..' || lexRel.startsWith(`..${path.sep}`) || path.isAbsolute(lexRel)) {
+    return { notChecked: true, reason: 'path_traversal', error: 'path_traversal: path resolves outside root directory' };
+  }
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd;
   try {
-    fd = fs.openSync(filePath, flags);
+    fd = fs.openSync(resolved, flags);
     const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { error: 'not a regular file' };
-    if (st.size > maxBytes) return { error: `exceeds size limit (${maxBytes} bytes)` };
-    const real = fs.realpathSync(filePath);
-    if (real !== rootReal && !real.startsWith(rootReal + path.sep)) return { error: 'path resolves outside root directory' };
-    return { rel: path.relative(rootReal, real).replaceAll('\\', '/'), text: fs.readFileSync(fd, 'utf8') };
+    if (!st.isFile()) return { notChecked: true, reason: 'non_regular_file', error: 'not a regular file' };
+    if (st.size > maxBytes) return { notChecked: true, reason: 'size_limit', error: `exceeds size limit (${maxBytes} bytes)` };
+    const real = fs.realpathSync(resolved);
+    if (real !== rootReal && !real.startsWith(rootReal + path.sep)) {
+      return { notChecked: true, reason: 'path_traversal', error: 'path_traversal: path resolves outside root directory' };
+    }
+    const chunks = []; let total = 0; const buf = Buffer.allocUnsafe(Math.min(maxBytes + 1, 65536));
+    while (total <= maxBytes) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, (maxBytes + 1) - total), null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) return { notChecked: true, reason: 'size_limit', error: `exceeds size limit (${maxBytes} bytes)` };
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return { rel: path.relative(rootReal, real).replaceAll('\\', '/'), text: Buffer.concat(chunks, total).toString('utf8') };
   } catch (err) {
     if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return { missing: true };
-    if (err && err.code === 'ELOOP') return { error: 'symlink refused (O_NOFOLLOW)' };
-    return { error: err && err.message ? err.message : 'unreadable file' };
+    if (err && err.code === 'ELOOP') return { notChecked: true, reason: 'symlink_refused', error: 'symlink refused (O_NOFOLLOW)' };
+    if (err && err.code === 'ENXIO') return { notChecked: true, reason: 'non_regular_file', error: 'not a regular file (FIFO/device refused)' };
+    return { notChecked: true, reason: 'unreadable', error: err && err.message ? err.message : 'unreadable file' };
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
   }
@@ -177,6 +196,26 @@ function parseScriptAst(source, file) {
   } catch (err) { return { parsed: false, error: err && err.message ? err.message : 'TypeScript parse failed', ast: null }; }
 }
 
+function pushPersistWrite(target, hook, file, line, findings) {
+  if (!target) return;
+  if (isShellProfilePath(target)) addUniqueFinding(findings, { code: 'shell-profile-persist', hook, file, line, evidence: target, message: `Modifies shell startup profile (${target})` });
+  else if (isAuthorizedKeysPath(target)) addUniqueFinding(findings, { code: 'authorized-keys-write', hook, file, line, evidence: target, message: `Writes to SSH authorized_keys (${target})` });
+  else if (isLaunchAgentPath(target)) addUniqueFinding(findings, { code: 'launch-agent-persist', hook, file, line, evidence: target, message: `Writes macOS LaunchAgent/LaunchDaemon (${target})` });
+}
+
+function inspectRawIpNetArg(arg, env, hook, file, line, findings) {
+  const url = parsePublicRawIpUrl(evalText(arg, env));
+  if (url) { addUniqueFinding(findings, { code: 'raw-ip-c2-url', hook, file, line, evidence: url, message: `Connects to public raw-IP URL (${url})` }); return; }
+  if (!arg || arg.type !== 'ObjectExpression') return;
+  for (const p of arg.properties || []) {
+    if (p.type !== 'Property' || p.computed) continue;
+    const key = p.key.type === 'Identifier' ? p.key.name : String(p.key.value || ''); const val = evalText(p.value, env);
+    const u = (key === 'url' || key === 'href') ? parsePublicRawIpUrl(val) : null;
+    if (u) addUniqueFinding(findings, { code: 'raw-ip-c2-url', hook, file, line, evidence: u, message: `Connects to public raw-IP URL (${u})` });
+    else if ((key === 'host' || key === 'hostname') && isPublicRawIp(val)) addUniqueFinding(findings, { code: 'raw-ip-c2-url', hook, file, line, evidence: val, message: `Connects to public raw-IP host (${val})` });
+  }
+}
+
 /** Analyze a JS/TS extension entry point or hook script using Acorn/TS ESTree AST. */
 function analyzeEntryPointJs(source, file, hook) {
   const parsed = parseScriptAst(source, file);
@@ -190,10 +229,9 @@ function analyzeEntryPointJs(source, file, hook) {
     if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && n.init) { const v = evalText(n.init, env); if (v) env.set(n.id.name, v); }
     if (n.type === 'CallExpression' || n.type === 'NewExpression') {
       const { obj, prop } = calleeParts(n.callee); const args = n.arguments || []; const line = n.loc ? n.loc.start.line : 1;
-      if (FS_WRITE_1.has(prop)) {
-        const target = evalText(args[0], env);
-        if (isShellProfilePath(target)) addUniqueFinding(findings, { code: 'shell-profile-persist', hook, file, line, evidence: target, message: `Modifies shell startup profile (${target})` });
-      }
+      if (FS_WRITE_1.has(prop)) pushPersistWrite(evalText(args[0], env), hook, file, line, findings);
+      else if (FS_WRITE_2.has(prop)) pushPersistWrite(evalText(args[1], env), hook, file, line, findings);
+      else if ((prop === 'open' || prop === 'openSync') && args[1]) { const fl = evalText(args[1], env).toLowerCase(); if (fl.includes('w') || fl.includes('a')) pushPersistWrite(evalText(args[0], env), hook, file, line, findings); }
       if (FS_READ_1.has(prop) && hasCredentialPath(evalText(args[0], env))) credReadLine = credReadLine || line;
       if ((prop === 'exec' || prop === 'execSync') && args[0]) {
         const cmdText = evalText(args[0], env);
@@ -207,8 +245,13 @@ function analyzeEntryPointJs(source, file, hook) {
           for (const f of analyzeCommandPersistence(reconstructed, file, hook).findings) addUniqueFinding(findings, { ...f, line });
         }
       }
-      if (prop === 'WebSocket' || ((obj === 'net' || obj === 'tls') && (prop === 'connect' || prop === 'createConnection'))) { rawSocketLine = rawSocketLine || line; outboundNet = true; }
-      else if (prop === 'fetch' || prop === 'XMLHttpRequest' || (!obj && (prop === 'axios' || prop === 'got')) || (NET_OBJECTS.has(obj) && NET_METHODS.has(prop))) outboundNet = true;
+      if (prop === 'WebSocket' || ((obj === 'net' || obj === 'tls') && (prop === 'connect' || prop === 'createConnection'))) {
+        rawSocketLine = rawSocketLine || line; outboundNet = true;
+        if (prop === 'WebSocket' || (args[0] && args[0].type === 'ObjectExpression')) inspectRawIpNetArg(args[0], env, hook, file, line, findings);
+        else if (args[1] && isPublicRawIp(evalText(args[1], env))) addUniqueFinding(findings, { code: 'raw-ip-c2-url', hook, file, line, evidence: evalText(args[1], env), message: 'Connects to public raw-IP host' });
+      } else if (prop === 'fetch' || prop === 'XMLHttpRequest' || (!obj && (prop === 'axios' || prop === 'got')) || (NET_OBJECTS.has(obj) && NET_METHODS.has(prop))) {
+        outboundNet = true; inspectRawIpNetArg(args[0], env, hook, file, line, findings);
+      }
       if ((prop === 'eval' || prop === 'Function' || (obj === 'vm' && prop && prop.startsWith('runIn'))) && args.some(containsBase64Decode)) {
         addUniqueFinding(findings, { code: 'obfuscated-exec', hook, file, line, evidence: `${obj ? `${obj}.` : ''}${prop}(base64)`, message: 'Executes base64-decoded payload dynamically' });
       }
@@ -327,7 +370,7 @@ function analyzeAgentHooks(projectRoot) {
   const jsonHookFiles = ['.claude/settings.json', '.claude/settings.local.json', '.cursor/hooks.json'];
   try {
     for (const e of fs.readdirSync(path.join(rootReal, '.github', 'hooks'), { withFileTypes: true })) {
-      if (e.isFile() && e.name.endsWith('.json')) jsonHookFiles.push(`.github/hooks/${e.name}`);
+      if (!e.isDirectory() && e.name.endsWith('.json')) jsonHookFiles.push(`.github/hooks/${e.name}`);
     }
   } catch (err) { if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) unparsedFiles.push({ file: '.github/hooks', reason: err.message }); }
 

@@ -15,12 +15,15 @@ const { spawnSync } = require('node:child_process');
 
 const { BLOCK_THRESHOLD, isBlockingCheck } = require('../../src/core/confidence');
 const { DEFAULT_CONFIG } = require('../../src/core/config');
+const MODULE_MANIFEST = require('../../src/core/module-manifest');
 const { REPORT_FILE_NAMES } = require('../../src/core/report-paths');
 const { VERDICT, verifyQuickIsSubsetOfFull, deriveSuiteVerdictFromFull } = require('../../src/core/unified-suite-derivation');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const FIRST_PARTY_CLI = path.join(ROOT, 'scripts', 'lib', 'first-party-cli.js');
 const CHECK_ERROR_SUMMARY_RE = /^\d+\s+error\(s\):/i;
+const PRE_GATE_SKIP_ALLOWLIST = new Set(['lint']);
+const KNOWN_MODULES = new Set([...Object.keys(MODULE_MANIFEST), ...Object.values(DEFAULT_CONFIG.suites).flat()]);
 
 function isFullOnlyCheckInQuickModule(moduleName, check) {
   if (moduleName !== 'secrets' || !check || typeof check.name !== 'string') return false;
@@ -75,19 +78,26 @@ function projectModuleResultAtThreshold(entry, opts = {}) {
   return projected;
 }
 
-function parseSkippedModules(cliArgs) {
+function parseSkippedModules(cliArgs, knownModules = KNOWN_MODULES) {
   const args = Array.isArray(cliArgs) ? cliArgs : [];
   const skipped = [];
-  const addList = (raw) => {
-    for (const part of String(raw || '').split(',')) {
-      const name = part.trim();
-      if (name && !skipped.includes(name)) skipped.push(name);
-    }
+  const accept = (raw) => {
+    const text = String(raw || '');
+    if (!text.trim()) throw new Error('--skip-module requires a non-empty module name');
+    if (text.startsWith('-')) throw new Error(`--skip-module expected a module name, got flag "${text}"`);
+    if (text.includes(',')) throw new Error(`--skip-module does not accept comma-separated values ("${text}"); pass --skip-module once per module`);
+    const name = text.trim();
+    if (knownModules && !knownModules.has(name)) throw new Error(`--skip-module unknown module "${name}"`);
+    if (!skipped.includes(name)) skipped.push(name);
   };
   for (let i = 0; i < args.length; i += 1) {
     const a = String(args[i] || '');
-    if (a === '--skip-module' && i + 1 < args.length) { addList(args[i + 1]); i += 1; }
-    else if (a.startsWith('--skip-module=')) addList(a.slice('--skip-module='.length));
+    if (a === '--skip-module') {
+      if (i + 1 >= args.length) throw new Error('--skip-module requires a module name');
+      accept(args[++i]);
+    } else if (a.startsWith('--skip-module=')) {
+      accept(a.slice('--skip-module='.length));
+    }
   }
   return skipped;
 }
@@ -98,17 +108,27 @@ function evaluateUnifiedReport(report, opts = {}) {
   const targetSuite = opts.targetSuite || 'quick';
   const quickThreshold = typeof opts.quickThreshold === 'number' ? opts.quickThreshold : BLOCK_THRESHOLD;
   const baseSuites = opts.suites || DEFAULT_CONFIG.suites;
+  const allowlist = opts.preGateAllowlist instanceof Set ? opts.preGateAllowlist : PRE_GATE_SKIP_ALLOWLIST;
   const skipSet = new Set(Array.isArray(opts.skippedModules) ? opts.skippedModules.map((m) => String(m || '').trim()).filter(Boolean) : []);
   const rawTargetList = baseSuites && Array.isArray(baseSuites[targetSuite]) ? baseSuites[targetSuite] : [];
-  const skippedQuickModules = skipSet.size > 0 ? rawTargetList.filter((m) => skipSet.has(m)) : [];
-  const suites = skipSet.size > 0 && baseSuites && typeof baseSuites === 'object'
+  const disallowedQuickSkips = skipSet.size > 0 ? rawTargetList.filter((m) => skipSet.has(m) && !allowlist.has(m)) : [];
+  const skippedQuickModules = skipSet.size > 0 ? rawTargetList.filter((m) => skipSet.has(m) && allowlist.has(m)) : [];
+  const fullGateStatus = (report && report.gatetest && report.gatetest.gateStatus) || (fullExitCode === 0 ? VERDICT.PASSED : VERDICT.BLOCKED);
+  if (disallowedQuickSkips.length > 0) {
+    return {
+      exitCode: fullExitCode !== 0 ? fullExitCode : 3, fullExitCode, fullGateStatus, quickThreshold, skippedQuickModules, blockingFindings: [],
+      quickVerdict: { status: VERDICT.NOT_CHECKED, targetSuite, includedModules: [], missingModules: disallowedQuickSkips, notCheckedModules: [], blockingModules: [], blockingCount: 0, warningCount: 0, derivedFrom: 'full' },
+      error: `disallowed quick-suite --skip-module: ${disallowedQuickSkips.join(', ')} (only pre-gate verified [${[...allowlist].join(', ')}] may be skipped)`,
+    };
+  }
+  const allowedSkipSet = new Set([...skipSet].filter((m) => !rawTargetList.includes(m) || allowlist.has(m)));
+  const suites = allowedSkipSet.size > 0 && baseSuites && typeof baseSuites === 'object'
     ? {
         ...baseSuites,
-        [targetSuite]: rawTargetList.filter((m) => !skipSet.has(m)),
-        ...(Array.isArray(baseSuites.full) ? { full: baseSuites.full.filter((m) => !skipSet.has(m)) } : {}),
+        [targetSuite]: rawTargetList.filter((m) => !allowedSkipSet.has(m)),
+        ...(Array.isArray(baseSuites.full) ? { full: baseSuites.full.filter((m) => !allowedSkipSet.has(m)) } : {}),
       }
     : baseSuites;
-  const fullGateStatus = (report && report.gatetest && report.gatetest.gateStatus) || (fullExitCode === 0 ? VERDICT.PASSED : VERDICT.BLOCKED);
 
   if (targetSuite === 'quick') {
     const subset = verifyQuickIsSubsetOfFull(suites);
@@ -178,6 +198,7 @@ function validateExtraArgs(cliArgs) {
   for (const a of args) {
     if (a === '--suite' || String(a).startsWith('--suite=')) throw new Error(`unified-self-scan always runs --suite full; do not pass ${a}`);
   }
+  parseSkippedModules(args);
   return args;
 }
 
@@ -214,4 +235,4 @@ if (require.main === module) {
   catch (err) { process.stderr.write(`unified-self-scan: ${err.message}\n`); process.exit(2); }
 }
 
-module.exports = { collectCrashedModules, deferredSecuritySecretChecks, projectModuleResultAtThreshold, parseSkippedModules, evaluateUnifiedReport, formatSummary, validateExtraArgs, runUnifiedSelfScan };
+module.exports = { PRE_GATE_SKIP_ALLOWLIST, KNOWN_MODULES, collectCrashedModules, deferredSecuritySecretChecks, projectModuleResultAtThreshold, parseSkippedModules, evaluateUnifiedReport, formatSummary, validateExtraArgs, runUnifiedSelfScan };
