@@ -56,10 +56,11 @@ function parseDailyAiCapUsd(env) {
   const raw = primaryRaw || readRawEnv(env, DAILY_AI_BUDGET_FALLBACK_ENV);
   if (!raw) return { ok: true, value: DEFAULT_DAILY_AI_BUDGET_USD, source: 'default' };
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) {
+  const rounded = Math.round(n * 1e6) / 1e6;
+  if (!Number.isFinite(n) || n <= 0 || rounded <= 0) {
     return { ok: false, value: null, error: `${envName} must be a positive finite USD amount` };
   }
-  return { ok: true, value: Math.round(n * 1e6) / 1e6, source: 'env' };
+  return { ok: true, value: rounded, source: 'env' };
 }
 
 /** Plain-English runtime privacy disclosure text tied dynamically to retentionDays. */

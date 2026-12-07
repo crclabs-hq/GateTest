@@ -169,6 +169,11 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
   if (!ipKey) return { status: 503, body: { error: 'Support chat is not configured on this deployment.' } };
   if (!sql) return { status: 503, body: { error: 'Support chat is not configured on this deployment.' } };
 
+  const policy = resolveSupportAgentPolicy(env);
+  if (!policy.valid) {
+    return { status: 503, body: { error: 'Support chat policy is misconfigured.' } };
+  }
+
   await store.ensureSupportSchema(sql);
   if (!(await store.takeMessageSlot(sql, { ipKey, max: messagesPerMinute(), now }))) {
     return { status: 429, body: RATE_LIMITED };
@@ -185,11 +190,6 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
   } else if (!conversation.contact_email && contact) {
     await store.setContactEmail(sql, { conversationId: conversation.id, email: contact });
     conversation.contact_email = contact;
-  }
-
-  const policy = resolveSupportAgentPolicy(env);
-  if (!policy.valid) {
-    return { status: 503, body: { error: 'Support chat policy is misconfigured.' } };
   }
 
   const history = await store.historyOf(sql, conversation.id);
