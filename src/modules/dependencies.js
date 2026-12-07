@@ -721,8 +721,8 @@ class DependenciesModule extends BaseModule {
   _checkExtensionsAndAgentHooks(projectRoot, result) {
     const scan = scanExtensionsAndAgentHooks(projectRoot);
     for (const f of scan.findings) {
-      const prefix = f.surface === 'extension' ? 'dependencies:extension-persistence' : 'dependencies:agent-hook-persistence';
-      result.addCheck(`${prefix}:${f.code}:${f.file}`, false, {
+      const checkName = f.surface === 'extension' ? `dependencies:extension-persistence:${f.code}:${f.file}` : `dependencies:agent-hook-persistence:${f.code}:${f.file}`;
+      result.addCheck(checkName, false, {
         severity: 'warning', file: f.file, ...(f.line ? { line: f.line } : {}),
         message: `${f.hook} (${f.file}): ${f.message}`,
         suggestion: 'Audit this extension entry point or hook command before running or distributing; remove unexpected persistence/C2 payloads.',

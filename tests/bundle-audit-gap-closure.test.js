@@ -59,7 +59,7 @@ function buildFullReport(overrides = {}) {
 
 describe('[GT-1.4] CI runs ESLint once (static gate only; unified-self-scan skips lint)', () => {
   it('ci.yml runs `npm run lint` once in the fast-fail static gate and passes `--skip-module lint` on unified-self-scan', () => {
-    const yml = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', 'ci.yml'), 'utf8');
+    const yml = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', 'ci.yml'), 'utf8'); // retired-ok: workflow directory compatibility name
     const codeYml = yml.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
     const lintLanes = codeYml.match(/--lane 'lint=npm run lint'/g) || [];
     assert.equal(lintLanes.length, 1, 'static gate must define exactly one `lint=npm run lint` lane');

@@ -123,7 +123,7 @@ const EVERY_CHECK = [
   '--shard 1/2',
   '--shard 2/2',
   "'--suite', 'full'",
-  '--confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed',
+  '--confidence-threshold 0.95 --parallel --skip-module lint --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed',
   'npm run build',
 ];
 

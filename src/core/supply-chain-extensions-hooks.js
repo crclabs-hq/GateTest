@@ -10,11 +10,11 @@ const { parseBashScript } = require('./ast-bash');
 const { parseJsonText } = require('./json-text');
 const { tsToEstree } = require('./ts-estree-adapter');
 const { typescriptStatus } = require('./typescript-parser');
+const { WALK_EXCLUDE_SET } = require('./walk-excludes');
 const { analyzeShellSource, analyzeJsSource, isPublicRawIp, parsePublicRawIpUrl } = require('./supply-chain-persistence');
 
 const MAX_FILE = 256 * 1024;
 const MAX_WALK_DEPTH = 2;
-const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'coverage', '.gatetest']);
 const FETCH_CMDS = new Set(['curl', 'wget', 'fetch', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod']);
 const NET_EXFIL_CMDS = new Set(['curl', 'wget', 'fetch', 'nc', 'ncat', 'socat', 'scp', 'rsync']);
 const SHELL_SINKS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'eval', 'iex', 'invoke-expression', 'python', 'python3', 'node', 'perl']);
@@ -189,7 +189,7 @@ function parseScriptAst(source, file) {
   const st = typescriptStatus();
   if (!st.available) return { parsed: false, error: st.reason, ast: null };
   try {
-    const ts = require(st.path);
+    const ts = require('typescript');
     const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.tsx$/i.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     if (Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length > 0) return { parsed: false, error: 'TypeScript syntax error', ast: null };
     return { parsed: true, ast: tsToEstree(sf, sf, ts) };
@@ -271,7 +271,7 @@ function collectCandidateDirs(projectRoot) {
     if (depth >= MAX_WALK_DEPTH) return;
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) { void err; return; }
-    for (const e of entries) if (e.isDirectory() && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) walk(path.join(dir, e.name), depth + 1);
+    for (const e of entries) if (e.isDirectory() && !WALK_EXCLUDE_SET.has(e.name) && !e.name.startsWith('.')) walk(path.join(dir, e.name), depth + 1);
   };
   walk(projectRoot, 0);
   return dirs;
