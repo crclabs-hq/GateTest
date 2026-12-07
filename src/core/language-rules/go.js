@@ -53,8 +53,9 @@ function tlsInsecureSkipVerify(ctx) {
 /**
  * True when the block containing `defer` unconditionally exits the loop or
  * function at the same indentation level (`return`, `os.Exit`, `log.Fatal`,
- * `panic`, or — when no inner `switch`/`select` sits between the defer and
- * the `for` header — `break`). Closing `}` lines at `deferIndent` belong to
+ * `panic`, or — when no inner `switch`/`select` or outer `for` sits around
+ * the defer — `break`), with NO intervening `continue` or `goto` at any
+ * nested indentation level. Closing `}` lines at `deferIndent` belong to
  * nested `if`/`switch` blocks opened inside this block and are skipped; only
  * `ind < deferIndent` closes the enclosing block.
  */
@@ -65,10 +66,11 @@ function blockUnconditionallyExits(maskedLines, index, deferIndent, allowBreak) 
     if (!trimmed) continue;
     const ind = indentOf(raw);
     if (ind < deferIndent) return false;
+    if (/\b(?:continue|goto)\b/.test(trimmed)) return false;
     if (ind > deferIndent) continue;
     if (/^(?:return\b|os\.Exit\s*\(|log\.Fatal\w*\s*\(|panic\s*\()/.test(trimmed)) return true;
     if (allowBreak && /^break\b/.test(trimmed)) return true;
-    if (/^(?:continue|goto)\b/.test(trimmed) || /^(?:case\b|default\s*:)/.test(trimmed)) return false;
+    if (/^(?:case\b|default\s*:)/.test(trimmed)) return false;
   }
   return false;
 }
@@ -87,43 +89,72 @@ function blockEndLine(maskedLines, headerIdx, headerIndent) {
   return maskedLines.length - 1;
 }
 
+function varDeclaredInRange(maskedLines, varName, fromIdx, toIdx, topLevelOnly = false) {
+  const varRe = new RegExp(`^${topLevelOnly ? '' : '\\s*'}var\\s+(?:[A-Za-z_]\\w*\\s*,\\s*)*${varName}\\b`);
+  const shortRe = topLevelOnly ? null : new RegExp(`(?:^|[;{])\\s*(?:[A-Za-z_]\\w*\\s*,\\s*)*${varName}(?:\\s*,\\s*[A-Za-z_]\\w*)*\\s*:=`);
+  const forDeclRe = topLevelOnly ? null : new RegExp(`^\\s*for\\b[^\\n]*\\b${varName}\\b[^\\n]*:=`);
+  const blockItemRe = new RegExp(`^${topLevelOnly ? '\\s+' : '\\s*'}(?:[A-Za-z_]\\w*\\s*,\\s*)*${varName}\\b`);
+  const openRe = topLevelOnly ? /^var\s*\(/ : /^\s*var\s*\(/;
+  const closeRe = topLevelOnly ? /^\)/ : /^\s*\)/;
+  let inVarBlock = false;
+  for (let k = fromIdx; k < toIdx; k += 1) {
+    const line = maskedLines[k];
+    if (openRe.test(line)) { inVarBlock = true; continue; }
+    if (inVarBlock) {
+      if (closeRe.test(line)) { inVarBlock = false; continue; }
+      if (blockItemRe.test(line)) return true;
+      continue;
+    }
+    if (varRe.test(line) || (shortRe && (shortRe.test(line) || forDeclRe.test(line)))) return true;
+  }
+  return false;
+}
+
+/** True when `varName` is a non-`err` variable declared outside the outermost enclosing `for` loop. */
+function varDeclaredOutsideLoop(maskedLines, varName, funcIdx, outermostForIdx, ifIdx) {
+  if (varName === 'err' || varName === '_') return false;
+  if (varDeclaredInRange(maskedLines, varName, outermostForIdx, ifIdx)) return false;
+  if (funcIdx >= 0) {
+    const fnLine = maskedLines[funcIdx];
+    const parenAt = fnLine.indexOf('(');
+    if (parenAt >= 0 && new RegExp(`\\b${varName}\\b`).test(fnLine.slice(parenAt))) return true;
+    if (varDeclaredInRange(maskedLines, varName, funcIdx + 1, outermostForIdx)) return true;
+  }
+  return varDeclaredInRange(maskedLines, varName, 0, funcIdx >= 0 ? funcIdx : outermostForIdx, true);
+}
+
 /**
  * True when a `defer` sits inside a one-time lazy-init `if` guard (`if x == nil`
- * with `x = ...` inside, or `if !flag` with `flag = true` inside) so the defer
- * executes at most once across all iterations of the enclosing loop.
+ * with non-shadowing `x = ...` inside, or `if !flag` with `flag = true` inside)
+ * on a non-`err` variable declared outside the loop.
  */
-function isOneTimeLazyInitGuard(maskedLines, ifIdx, deferIdx) {
+function isOneTimeLazyInitGuard(maskedLines, ifIdx, deferIdx, funcIdx, outermostForIdx) {
   const header = maskedLines[ifIdx].trim();
   const nilMatch = /^if\s+([A-Za-z_]\w*)\s*==\s*nil\s*\{/.exec(header);
-  if (nilMatch) {
-    const v = nilMatch[1];
-    const assignRe = new RegExp(`\\b${v}\\b[^=\\n]*=(?!=)`);
-    for (let k = ifIdx + 1; k < deferIdx; k += 1) {
-      if (assignRe.test(maskedLines[k])) return true;
-    }
-  }
-  const flagMatch = /^if\s+!\s*([A-Za-z_]\w*)\s*\{/.exec(header);
-  if (flagMatch) {
-    const f = flagMatch[1];
-    const setTrueRe = new RegExp(`\\b${f}\\s*=\\s*true\\b`);
-    for (let k = ifIdx + 1; k < deferIdx; k += 1) {
-      if (setTrueRe.test(maskedLines[k])) return true;
-    }
+  const flagMatch = !nilMatch && /^if\s+!\s*([A-Za-z_]\w*)\s*\{/.exec(header);
+  const v = (nilMatch && nilMatch[1]) || (flagMatch && flagMatch[1]);
+  if (!v || !varDeclaredOutsideLoop(maskedLines, v, funcIdx, outermostForIdx, ifIdx)) return false;
+  const deferIndent = indentOf(maskedLines[deferIdx]);
+  const assignRe = nilMatch
+    ? new RegExp(`^\\s*(?:[A-Za-z_]\\w*\\s*,\\s*)*${v}(?:\\s*,\\s*[A-Za-z_]\\w*)*\\s*=(?!=)\\s*(?!nil\\b)`)
+    : new RegExp(`^\\s*${v}\\s*=\\s*true\\b`);
+  for (let k = ifIdx + 1; k < deferIdx; k += 1) {
+    if (indentOf(maskedLines[k]) === deferIndent && assignRe.test(maskedLines[k])) return true;
   }
   return false;
 }
 
 /**
- * True when the deferred handle is stored into a slice or map container inside
- * the loop (`files = append(files, f)` / `readers[i] = file`), meaning the
- * caller intentionally keeps every handle alive for use after the loop.
+ * True when the bare deferred handle variable `v` itself is stored into a slice
+ * or map container inside the loop (`files = append(files, f)` / `readers[i] = f`),
+ * never method calls or arbitrary expressions like `f.Name()` or `read(f)`.
  */
 function deferredResourceCollected(maskedLines, deferLine, loopStart, loopEnd) {
   const m = /^\s*defer\s+(?:([A-Za-z_]\w*)\.(?:Close|Shutdown)\s*\(|os\.Remove(?:All)?\s*\(\s*([A-Za-z_]\w*)\s*\))/.exec(deferLine);
   const v = m && (m[1] || m[2]);
   if (!v) return false;
-  const appendRe = new RegExp(`\\bappend\\s*\\([^\\n]*\\b${v}\\b`);
-  const indexStoreRe = new RegExp(`\\]\\s*=\\s*[^=\\n]*\\b${v}\\b`);
+  const appendRe = new RegExp(`\\bappend\\s*\\([^()\\n]*,\\s*${v}\\s*(?:,|\\))`);
+  const indexStoreRe = new RegExp(`\\]\\s*=\\s*${v}\\s*(?:$|;|\\})`);
   for (let k = loopStart + 1; k < loopEnd; k += 1) {
     const l = maskedLines[k];
     if (appendRe.test(l) || indexStoreRe.test(l)) return true;
@@ -133,8 +164,7 @@ function deferredResourceCollected(maskedLines, deferLine, loopStart, loopEnd) {
 
 /**
  * True when a loop only registers `Unlock()` / `RUnlock()` / `Shutdown()` calls
- * (no substantive work after the `defer` inside the loop body), acquiring a
- * batch of locks or server shutdowns for the remainder of the function.
+ * (no substantive work after the `defer` inside the loop body).
  */
 function isBatchCleanupRegistration(maskedLines, deferIdx, deferIndent, loopEnd) {
   if (!/^\s*defer\s+[\w.]+\.(?:R?Unlock|Shutdown)\s*\(\s*\)/.test(maskedLines[deferIdx])) return false;
@@ -156,23 +186,28 @@ function isBatchCleanupRegistration(maskedLines, deferIdx, deferIndent, loopEnd)
 function deferInLoop(ctx) {
   if (!/^\s*defer\s/.test(ctx.masked)) return false;
   const deferIndent = indentOf(ctx.masked);
-  let indent = deferIndent;
-  let k = enclosingHeader(ctx.maskedLines, ctx.index, indent);
+  let k = enclosingHeader(ctx.maskedLines, ctx.index, deferIndent);
   let sawSwitchOrSelect = false;
-  let lazyInitGuarded = false;
   let forIdx = -1;
+  let outermostForIdx = -1;
+  let hasOuterLoop = false;
+  let funcIdx = -1;
+  const ifHeaders = [];
   while (k >= 0) {
     const header = ctx.maskedLines[k];
-    if (/\bfunc\b/.test(header)) return false;
-    if (/^\s*for\b/.test(header)) { forIdx = k; break; }
-    if (/^\s*(?:switch|select)\b/.test(header)) sawSwitchOrSelect = true;
-    if (/^\s*if\b/.test(header) && isOneTimeLazyInitGuard(ctx.maskedLines, k, ctx.index)) lazyInitGuarded = true;
-    indent = indentOf(header);
-    k = enclosingHeader(ctx.maskedLines, k, indent);
+    if (/\bfunc\b/.test(header)) { if (forIdx < 0) return false; funcIdx = k; break; }
+    if (/^\s*for\b/.test(header)) {
+      if (forIdx < 0) forIdx = k; else hasOuterLoop = true;
+      outermostForIdx = k;
+    } else if (forIdx < 0) {
+      if (/^\s*(?:switch|select|case)\b|^\s*default\s*:/.test(header)) sawSwitchOrSelect = true;
+      if (/^\s*if\b/.test(header)) ifHeaders.push(k);
+    }
+    k = enclosingHeader(ctx.maskedLines, k, indentOf(header));
   }
   if (forIdx < 0) return false;
-  if (lazyInitGuarded) return false;
-  if (blockUnconditionallyExits(ctx.maskedLines, ctx.index, deferIndent, !sawSwitchOrSelect)) return false;
+  if (ifHeaders.some((ifIdx) => isOneTimeLazyInitGuard(ctx.maskedLines, ifIdx, ctx.index, funcIdx, outermostForIdx))) return false;
+  if (blockUnconditionallyExits(ctx.maskedLines, ctx.index, deferIndent, !sawSwitchOrSelect && !hasOuterLoop)) return false;
   const loopEnd = blockEndLine(ctx.maskedLines, forIdx, indentOf(ctx.maskedLines[forIdx]));
   if (deferredResourceCollected(ctx.maskedLines, ctx.masked, forIdx, loopEnd)) return false;
   if (isBatchCleanupRegistration(ctx.maskedLines, ctx.index, deferIndent, loopEnd)) return false;

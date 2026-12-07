@@ -38,9 +38,10 @@ const PROMOTED = [
 ];
 
 describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 103 proven) + Java/Go FP fixes', () => {
-  it('promotes dockerfile:root-user to proven (>= 103 total proven) with byte-synced lib/rule-standing.json', () => {
+  it('promotes dockerfile:root-user to proven (>= 103 total proven) with byte-synced lib/rule-standing.json and complete provenance', () => {
     const webRaw = fs.readFileSync(path.join(ROOT, 'website/app/data/rule-standing.json'), 'utf8');
     assert.equal(fs.readFileSync(path.join(ROOT, 'lib/rule-standing.json'), 'utf8'), webRaw);
+    assert.ok(!webRaw.includes('(undefined)'), 'rule-standing.json must not contain (undefined) provenance');
     const ledger = JSON.parse(webRaw);
     assert.ok(ledger.counts.proven >= 103, `expected >= 103 proven rules, got ${ledger.counts.proven}`);
     for (const ruleId of PROMOTED) {
@@ -49,6 +50,9 @@ describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 1
         e && e.standing === 'proven' && e.controlPair === true && e.n >= 73 && e.lowerBound >= 0.95 && e.fp === 0,
         `${ruleId} failed standing bar: ${JSON.stringify(e)}`,
       );
+      assert.equal(e.judged?.[0]?.source, 'p2-1aw-real-world-oss-2026-12-07');
+      assert.equal(e.judged?.[0]?.judgedOn, '2026-12-07');
+      assert.ok(e.evidenceNote && e.evidenceNote.includes('(2026-12-07)') && !e.evidenceNote.includes('undefined'));
     }
   });
 
@@ -58,6 +62,9 @@ describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 1
     const holdoutSet = new Set((readJson('reliability-corpus/holdout/list.json').repos || []).map((r) => normSlug(r.url || r.repo || r)));
     const rwSet = new Set((readJson('reliability-corpus/real-world.json').repos || []).map((r) => normSlug(r.url || r.repo || r.name)));
     assert.equal(vDoc.schemaVersion, 2);
+    assert.equal(vDoc.id, 'p2-1aw-real-world-oss-2026-12-07');
+    assert.equal(vDoc.source?.kind, 'real-world-oss');
+    assert.equal(vDoc.source?.judgedOn, '2026-12-07');
     assert.deepEqual(vDoc.apply, PROMOTED);
     const tpPerRuleRepo = new Map();
     for (const v of vDoc.verdicts) {
@@ -122,10 +129,11 @@ describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 1
     const safeCode = [
       'class App {',
       '  static final String SCHEMA = "FT";',
-      '  void ok(java.sql.Statement stmt, java.sql.Connection conn, int choice) throws Exception {',
+      '  void ok(java.sql.Statement stmt, java.sql.Connection conn, int choice, String userInput) throws Exception {',
       '    stmt.execute("CREATE TABLE IF NOT EXISTS " + SCHEMA +',
       '      ".INDEXES(ID INT PRIMARY KEY)");',
       '    stmt.executeQuery("SELECT id FROM items WHERE kind=" + 1 + "");',
+      '    stmt.executeQuery("SELECT * FROM users WHERE x = " + ("a".equals("a") ? "safe" : userInput));',
       '    String tbl = "ticket";',
       '    try {',
       '      log(tbl);',
@@ -157,6 +165,72 @@ describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 1
       '}',
     ].join('\n');
     assert.equal((await scanJava(vulnCode)).length, 2);
+
+    // Soundness control pairs for every Java constant-flow bypass:
+    const bypassCases = [
+      {
+        name: 'trailing + userInput after arrow switch',
+        code: [
+          'class App { void f(java.sql.Statement stmt, int c, String userInput) throws Exception {',
+          '  String col = switch (c) { case 0 -> "first_name"; default -> "id"; } + userInput;',
+          '  stmt.executeQuery("SELECT * FROM users ORDER BY " + col);',
+          '} }',
+        ].join('\n'),
+      },
+      {
+        name: 'mutating arrow switch block body',
+        code: [
+          'class App { void f(java.sql.Statement stmt, int c, String userInput) throws Exception {',
+          '  String tbl = "users";',
+          '  String col = switch (c) { case 0 -> { tbl = userInput; yield "id"; } default -> "id"; };',
+          '  stmt.executeQuery("SELECT * FROM " + tbl);',
+          '} }',
+        ].join('\n'),
+      },
+      {
+        name: 'mutating arrow switch subject',
+        code: [
+          'class App { void f(java.sql.Statement stmt, String userInput) throws Exception {',
+          '  String tbl = "users";',
+          '  String col = switch (tbl = userInput) { case "a" -> "first_name"; default -> "id"; };',
+          '  stmt.executeQuery("SELECT " + col + " FROM " + tbl);',
+          '} }',
+        ].join('\n'),
+      },
+      {
+        name: 'mutating switch statement subject',
+        code: [
+          'class App { void f(java.sql.Statement stmt, String userInput) throws Exception {',
+          '  String tbl = "users";',
+          '  switch (tbl = userInput) { case "a": break; default: break; }',
+          '  stmt.executeQuery("SELECT * FROM " + tbl);',
+          '} }',
+        ].join('\n'),
+      },
+      {
+        name: 'catch-to-finally mutation',
+        code: [
+          'class App { void f(java.sql.Statement stmt, String userInput) throws Exception {',
+          '  String tbl = "users";',
+          '  try { log(tbl); } catch (Exception e) { tbl = userInput; } finally {',
+          '    stmt.executeQuery("SELECT * FROM " + tbl);',
+          '  }',
+          '} }',
+        ].join('\n'),
+      },
+      {
+        name: 'masked-vs-unmasked equals ternary',
+        code: [
+          'class App { void f(java.sql.Statement stmt, String userInput) throws Exception {',
+          '  stmt.executeQuery("SELECT * FROM users WHERE x = " + ("a".equals("b") ? "safe" : userInput));',
+          '} }',
+        ].join('\n'),
+      },
+    ];
+    for (const tc of bypassCases) {
+      const hits = await scanJava(tc.code);
+      assert.equal(hits.length, 1, `expected java:sql-concat to fire for: ${tc.name}`);
+    }
   });
 
   it('go:defer-in-loop regressions: ignores unconditional return after nested if, lazy-init guards, slice collection, and batch unlock loops while catching real leaks', async () => {
@@ -214,5 +288,166 @@ describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 1
       '}',
     ].join('\n');
     assert.equal((await scanGo(vulnGo)).length, 2);
+
+    // Soundness control pairs for every Go defer-in-loop bypass:
+    const goBypassCases = [
+      {
+        name: 'gofmt case break inside switch',
+        code: [
+          'package p',
+          'func bad(items []string) {',
+          '\tfor _, x := range items {',
+          '\t\tswitch x {',
+          '\t\tcase "a":',
+          '\t\t\tf := open(x)',
+          '\t\t\tdefer f.Close()',
+          '\t\t\tbreak',
+          '\t\t}',
+          '\t}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'gofmt default break inside switch',
+        code: [
+          'package p',
+          'func bad(items []string) {',
+          '\tfor _, x := range items {',
+          '\t\tswitch x {',
+          '\t\tdefault:',
+          '\t\t\tf := open(x)',
+          '\t\t\tdefer f.Close()',
+          '\t\t\tbreak',
+          '\t\t}',
+          '\t}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'retry block with nested continue before return',
+        code: [
+          'package p',
+          'func bad(items []string, retry bool) error {',
+          '\tfor _, p := range items {',
+          '\t\tf := open(p)',
+          '\t\tdefer f.Close()',
+          '\t\tif retry {',
+          '\t\t\tcontinue',
+          '\t\t}',
+          '\t\treturn nil',
+          '\t}',
+          '\treturn nil',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'single-line if retry { continue } before return',
+        code: [
+          'package p',
+          'func bad(items []string, retry bool) error {',
+          '\tfor _, p := range items {',
+          '\t\tf := open(p)',
+          '\t\tdefer f.Close()',
+          '\t\tif retry { continue }',
+          '\t\treturn nil',
+          '\t}',
+          '\treturn nil',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'nested for loop with inner break',
+        code: [
+          'package p',
+          'func bad(matrix [][]string) {',
+          '\tfor _, row := range matrix {',
+          '\t\tfor _, p := range row {',
+          '\t\t\tf := open(p)',
+          '\t\t\tdefer f.Close()',
+          '\t\t\tbreak',
+          '\t\t}',
+          '\t}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'shadowing := inside lazy-init if guard',
+        code: [
+          'package p',
+          'func bad(items []string) {',
+          '\tvar rt *File',
+          '\tfor _, p := range items {',
+          '\t\tif rt == nil {',
+          '\t\t\trt := open(p)',
+          '\t\t\tdefer rt.Close()',
+          '\t\t}',
+          '\t}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'err == nil check is not a lazy-init guard',
+        code: [
+          'package p',
+          'func bad(items []string) {',
+          '\tvar err error',
+          '\tfor _, p := range items {',
+          '\t\tif err == nil {',
+          '\t\t\tvar h *File',
+          '\t\t\th, err = open(p)',
+          '\t\t\tdefer h.Close()',
+          '\t\t}',
+          '\t}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'loop-local var in lazy-init guard',
+        code: [
+          'package p',
+          'func bad(items []string) {',
+          '\tfor _, p := range items {',
+          '\t\tvar rt *File',
+          '\t\tif rt == nil {',
+          '\t\t\trt = open(p)',
+          '\t\t\tdefer rt.Close()',
+          '\t\t}',
+          '\t}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'append(names, f.Name()) does not collect handle f',
+        code: [
+          'package p',
+          'func bad(items []string) {',
+          '\tvar names []string',
+          '\tfor _, p := range items {',
+          '\t\tf := open(p)',
+          '\t\tnames = append(names, f.Name())',
+          '\t\tdefer f.Close()',
+          '\t}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'index store names[i] = read(f) does not collect handle f',
+        code: [
+          'package p',
+          'func bad(items []string) {',
+          '\tnames := make([]string, len(items))',
+          '\tfor i, p := range items {',
+          '\t\tf := open(p)',
+          '\t\tnames[i] = read(f)',
+          '\t\tdefer f.Close()',
+          '\t}',
+          '}',
+        ].join('\n'),
+      },
+    ];
+    for (const tc of goBypassCases) {
+      const hits = await scanGo(tc.code);
+      assert.equal(hits.length, 1, `expected go:defer-in-loop to fire for: ${tc.name}`);
+    }
   });
 });
