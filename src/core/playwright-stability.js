@@ -31,11 +31,14 @@ const DEFAULT_BACKOFF_MS = 500;
 const NON_RETRYABLE_NAVIGATION_RE = /ERR_NAME_NOT_RESOLVED|ERR_BLOCKED_BY_CLIENT|ERR_INVALID_URL|ERR_CERT_|ERR_DISALLOWED_URL_SCHEME/i;
 const TRANSPARENT_GIF_1X1 = Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', 'base64');
 const STUB_FALLBACK = { status: 204, body: '', headers: { 'content-type': 'text/plain' } };
+const JSON_STUB = Object.freeze({ status: 200, contentType: 'application/json', body: '{}' });
 const STUB_BY_TYPE = new Map([
   ['image', { status: 200, contentType: 'image/gif', body: TRANSPARENT_GIF_1X1 }],
   ['document', { status: 200, contentType: 'text/html', body: '' }],
   ['script', { status: 200, contentType: 'application/javascript', body: '' }],
   ['stylesheet', { status: 200, contentType: 'text/css', body: '' }],
+  ['fetch', JSON_STUB],
+  ['xhr', JSON_STUB],
 ]);
 
 // ---------------------------------------------------------------------------

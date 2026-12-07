@@ -291,16 +291,20 @@ describe('GT-S.0 same-origin / localhost control — third-party stubs never blo
       { url: 'https://www.googletagmanager.com/ns.html?id=GTM-1', type: 'document', subframe: true },
       { url: 'https://static.hotjar.com/theme.css', type: 'stylesheet' },
       { url: 'https://api.segment.io/v1/t', type: 'fetch' },
+      { url: 'https://api.mixpanel.com/track', type: 'xhr' },
+      { url: 'https://www.google-analytics.com/collect', type: 'other' },
     ]);
-    assert.equal(counters.stubbed, 4);
-    assert.deepEqual(actions.map(({ action, resp }) => (resp ? { action, status: resp.status, ct: resp.contentType || resp.headers?.['content-type'] } : { action })), [
+    assert.equal(counters.stubbed, 6);
+    assert.deepEqual(actions.map(({ action, resp }) => (resp ? { action, status: resp.status, ct: resp.contentType || resp.headers?.['content-type'], body: resp.body } : { action })), [
       { action: 'fallback' },
       { action: 'fallback' },
       { action: 'fallback' },
-      { action: 'fulfill', status: 200, ct: 'application/javascript' },
-      { action: 'fulfill', status: 200, ct: 'text/html' },
-      { action: 'fulfill', status: 200, ct: 'text/css' },
-      { action: 'fulfill', status: 204, ct: 'text/plain' },
+      { action: 'fulfill', status: 200, ct: 'application/javascript', body: '' },
+      { action: 'fulfill', status: 200, ct: 'text/html', body: '' },
+      { action: 'fulfill', status: 200, ct: 'text/css', body: '' },
+      { action: 'fulfill', status: 200, ct: 'application/json', body: '{}' },
+      { action: 'fulfill', status: 200, ct: 'application/json', body: '{}' },
+      { action: 'fulfill', status: 204, ct: 'text/plain', body: '' },
     ]);
     assert.equal(isThirdPartyUrl('https://cdn.sentry.io/app.js', { targetUrl: 'https://www.sentry.io/' }), false);
     const navNoTarget = await runStubs(undefined, [{ url: 'https://sentry.io/', type: 'document', nav: true }]);
