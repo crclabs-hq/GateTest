@@ -11,6 +11,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync, adminLoginOfAsync } from "@/app/lib/admin-guard";
 import { getDb } from "../../lib/db";
+import { withTenantQuery, withTenantTransaction } from "@/app/lib/tenant-rls.js";
 import { publicError } from "@/app/lib/api-error";
 
 export const dynamic = "force-dynamic";
@@ -60,7 +61,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const sql = getDb();
-    const inserted = await sql`
+    const inserted = (await withTenantQuery(sql, admin.login, (tx) => tx`
       INSERT INTO watches (owner_login, target_type, target, interval_minutes, auto_fix_enabled)
       VALUES (${admin.login}, ${targetType}, ${target}, ${interval}, ${autoFix})
       ON CONFLICT (owner_login, target_type, target)
@@ -69,7 +70,7 @@ export async function POST(req: NextRequest) {
                     enabled = TRUE,
                     updated_at = NOW()
       RETURNING id, target_type, target, interval_minutes, enabled, auto_fix_enabled
-    `;
+    `)) as Array<Record<string, unknown>>;
     return NextResponse.json({ watch: inserted[0] }, { status: 201 });
   } catch (err) {
     return NextResponse.json(publicError(err, "database_unavailable", "watches"), { status: 500 });
@@ -86,7 +87,7 @@ export async function DELETE(req: NextRequest) {
 
   try {
     const sql = getDb();
-    await sql`DELETE FROM watches WHERE id = ${Number(id)} AND owner_login = ${admin.login}`;
+    await withTenantQuery(sql, admin.login, (tx) => tx`DELETE FROM watches WHERE id = ${Number(id)} AND owner_login = ${admin.login}`);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(publicError(err, "database_unavailable", "watches"), { status: 500 });
@@ -108,15 +109,24 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const sql = getDb();
-    if (typeof body.enabled === "boolean") {
-      await sql`UPDATE watches SET enabled = ${body.enabled}, updated_at = NOW() WHERE id = ${Number(id)} AND owner_login = ${admin.login}`;
-    }
-    if (typeof body.interval_minutes === "number") {
-      const iv = Math.max(5, Math.min(1440, body.interval_minutes));
-      await sql`UPDATE watches SET interval_minutes = ${iv}, updated_at = NOW() WHERE id = ${Number(id)} AND owner_login = ${admin.login}`;
-    }
-    if (typeof body.auto_fix_enabled === "boolean") {
-      await sql`UPDATE watches SET auto_fix_enabled = ${body.auto_fix_enabled}, updated_at = NOW() WHERE id = ${Number(id)} AND owner_login = ${admin.login}`;
+    const hasEnabled = typeof body.enabled === "boolean";
+    const hasInterval = typeof body.interval_minutes === "number";
+    const hasAutoFix = typeof body.auto_fix_enabled === "boolean";
+    if (hasEnabled || hasInterval || hasAutoFix) {
+      const iv = hasInterval ? Math.max(5, Math.min(1440, body.interval_minutes as number)) : 0;
+      await withTenantTransaction(sql, admin.login, (tx) => {
+        const queries = [];
+        if (hasEnabled) {
+          queries.push(tx`UPDATE watches SET enabled = ${body.enabled}, updated_at = NOW() WHERE id = ${Number(id)} AND owner_login = ${admin.login}`);
+        }
+        if (hasInterval) {
+          queries.push(tx`UPDATE watches SET interval_minutes = ${iv}, updated_at = NOW() WHERE id = ${Number(id)} AND owner_login = ${admin.login}`);
+        }
+        if (hasAutoFix) {
+          queries.push(tx`UPDATE watches SET auto_fix_enabled = ${body.auto_fix_enabled}, updated_at = NOW() WHERE id = ${Number(id)} AND owner_login = ${admin.login}`);
+        }
+        return queries;
+      });
     }
     return NextResponse.json({ ok: true });
   } catch (err) {

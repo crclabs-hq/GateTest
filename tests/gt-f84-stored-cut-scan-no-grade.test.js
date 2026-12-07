@@ -243,10 +243,16 @@ describe('/api/dashboard returns no score and says why for a stored cut scan', (
       'next/server': nextServer,
       './customer-session': customerSession,
     });
+    const fakeSql = (strings) => {
+      const text = Array.isArray(strings) ? strings.join('?') : String(strings);
+      if (text.includes('set_config')) return Promise.resolve([]);
+      return Promise.resolve(call++ === 0 ? scanRows : []);
+    };
+    fakeSql.transaction = (queriesOrFn) => Promise.all(typeof queriesOrFn === 'function' ? queriesOrFn(fakeSql) : queriesOrFn);
     const route = loadTsRoute('app/api/dashboard/route.ts', {
       'next/server': nextServer,
       'next/headers': { cookies: async () => ({ get: () => ({ value: 'tok' }) }) },
-      '../../lib/db': { getDb: () => async () => (call++ === 0 ? scanRows : []) },
+      '../../lib/db': { getDb: () => fakeSql },
       '../../lib/customer-session': customerSession,
       '../../lib/verified-account': verifiedAccount,
       '@/app/lib/password-auth-http': { csrfOk: () => true },
