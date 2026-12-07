@@ -30,7 +30,7 @@ export function HomeCorpus() {
         <h2 id="hm-corpus-h" className="hm-h2">A gate that blocks clean code gets uninstalled. So the numbers are public.</h2>
         <p className="hm-lede">
           Measured on {CORPUS_SIZE} pinned commits of repositories we do not control. Each has a
-          ceiling on blocking findings that only goes down. {clean} of them have none today.
+          ceiling on blocking findings that only goes down. {clean} of them have none today. This is the corpus the rules are tuned against, not unseen code.
         </p>
         <div className="hm-plate hm-corpus-plate">
           <ul className="hm-rows" aria-label="Blocking findings against the ceiling, per repository">

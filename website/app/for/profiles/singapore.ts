@@ -14,6 +14,6 @@ export const singapore: CountryProfile = {
     "Your day overlaps Asia, Europe and the Americas in turn. The scan runs in your pipeline on every push and leaves its result on the pull request, so each region's reviewer finds it ready.",
   teamLine: "Your repository, your pull requests, your pace. Here is how a Singapore team gets involved.",
   enterpriseLine:
-    "Rolling GateTest out across an organisation, or answering a buyer's security questionnaire? Enterprise is contact-based: organisation-wide scanning, signed reports and the compliance evidence pack, scoped with you.",
+    "Rolling GateTest out across an organisation, or answering a buyer's security questionnaire? Enterprise is contact-based: organisation-wide scanning, signed reports and the evidence pack, scoped with you.",
   regulationPages: [],
 };

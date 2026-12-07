@@ -7,7 +7,7 @@ import { MarketingPage, Block } from "../../components/marketing/MarketingPage";
 import { ModuleGrid, ExampleList } from "../../components/marketing/blocks";
 
 const DESCRIPTION =
-  "Security headers, SQL injection detection, N+1 queries, resource leaks, SSRF vulnerabilities, ReDoS patterns, race conditions — GateTest covers the Node.js failure modes linters miss.";
+  "Security headers, SQL injection detection, N+1 queries, resource leaks, SSRF vulnerabilities, ReDoS patterns, race conditions — GateTest has modules for these Node.js failure modes.";
 
 export const metadata: Metadata = withDefaultOgImage({
   title: "Node.js Security & Quality Scanning — GateTest",
@@ -37,7 +37,7 @@ export const metadata: Metadata = withDefaultOgImage({
 const faqItems = [
   {
     q: "What Node.js security issues does GateTest find?",
-    a: "GateTest covers the Node.js side of the OWASP Top 10 classes a static scanner can see: SSRF (tracking user-controlled input from req.body to fetch()), SQL injection patterns, ReDoS (catastrophic regex that can halt your event loop), TLS validation bypass (rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0), cookie security misconfigs (httpOnly: false, secure: false, weak secrets), hardcoded localhost URLs that leak to production, PII in logs (console.log(user), logger.info(req.body)), and more.",
+    a: "GateTest has modules for these Node.js classes, several of which appear in the OWASP Top 10: SSRF (tracking user-controlled input from req.body to fetch()), SQL injection patterns, ReDoS (catastrophic regex that can halt your event loop), TLS validation bypass (rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0), cookie security misconfigs (httpOnly: false, secure: false, weak secrets), hardcoded localhost URLs that leak to production, PII in logs (console.log(user), logger.info(req.body)), and more.",
   },
   {
     q: "Does GateTest detect N+1 query problems in Node.js ORMs?",
@@ -65,68 +65,68 @@ const nodeModules = [
   {
     name: "ssrf",
     label: "SSRF / URL Validation",
-    severity: "error",
+    severity: "error or warning",
     what: "Tracks req.body/query/params → fetch/axios/got. Flags tainted URLs, metadata endpoints (AWS 169.x.x.x, GCP), suspicious webhook vars without validation.",
   },
   {
     name: "nPlusOne",
     label: "N+1 Query Detector",
-    severity: "error",
+    severity: "error or warning",
     what: "Database calls inside loops across Prisma, Sequelize, TypeORM, Mongoose, Knex, Drizzle, node-pg. Understands Promise.all(arr.map(async...)) as a fix.",
   },
   {
     name: "raceCondition",
     label: "Race Condition / TOCTOU",
-    severity: "error",
+    severity: "error or warning",
     what: "fs.exists → fs.unlink on the same path. ORM findOne → create without $transaction or ON CONFLICT guard. The get-or-create lost-update bug.",
   },
   {
     name: "resourceLeak",
     label: "Resource Leak Detector",
-    severity: "error",
+    severity: "error or warning",
     what: "Unclosed streams, file handles, WebSockets, net.createServer. setInterval with discarded return value. Recognises stream.pipeline() as safe cleanup.",
   },
   {
     name: "redos",
     label: "ReDoS / Catastrophic Regex",
-    severity: "error",
+    severity: "error or warning",
     what: "Nested quantifiers (a+)+, overlapping alternation (a|a)*, greedy .* in unanchored patterns. User-controlled RegExp construction (CWE-1333).",
   },
   {
     name: "retryHygiene",
     label: "Retry Hygiene",
-    severity: "warning",
+    severity: "error or warning",
     what: "while(true) with fetch and no break/max-attempts (unbounded). Constant sleep with no exponential multiplier (no backoff). No randomised jitter on the sleep. Retry-on-4xx without bail.",
   },
   {
     name: "tlsSecurity",
     label: "TLS Bypass Detection",
-    severity: "error",
+    severity: "error or warning",
     what: "rejectUnauthorized: false in https.Agent. NODE_TLS_REJECT_UNAUTHORIZED=0 (global nuclear disable). strictSSL: false. insecure: true.",
   },
   {
     name: "cookieSecurity",
     label: "Cookie / Session Security",
-    severity: "error",
+    severity: "error or warning",
     what: "httpOnly:false (XSS readable), secure:false (rides over HTTP), weak session secret. Express-session, cookie-parser, next/headers.", // cookie-ok — demo description
   },
   {
     name: "hardcodedUrl",
     label: "Hardcoded URL / Localhost Leak",
-    severity: "error",
+    severity: "error or warning",
     what: "localhost / 127.0.0.1 / 0.0.0.0, RFC1918 ranges, .internal/.local/.corp TLDs, staging subdomains in production source code.", // hardcoded-url-ok — demo description
   },
   {
     name: "sqlMigrations",
     label: "SQL Migration Safety",
-    severity: "error",
+    severity: "error or warning",
     what: "DROP COLUMN/TABLE, ADD COLUMN NOT NULL without default, SET NOT NULL, CREATE/DROP INDEX without CONCURRENTLY, ALTER TYPE rewrites, TRUNCATE.",
   },
 ];
 
 const invisibleBugs = [
   {
-    title: "SSRF is invisible to ESLint",
+    title: "SSRF: user input flowing to fetch",
     code: "const url = req.query.webhook;\nfetch(url); // ← SSRF: user controls the target",
     module: "ssrf",
   },
@@ -160,7 +160,7 @@ export default function NodeJsPage() {
       <Block title="Node.js-specific modules">
         <ModuleGrid items={nodeModules.map((m) => ({ name: m.name, label: m.label, note: m.what, tag: m.severity }))} />
       </Block>
-      <Block title="Why these bugs survive code review" lede="They need an understanding of what the code does, not how it looks, so a linter does not see them.">
+      <Block title="Why these bugs survive code review" lede="Patterns that depend on control and data flow rather than syntax alone.">
         <ExampleList items={invisibleBugs.map((b) => ({ title: b.title, code: b.code, module: b.module }))} />
       </Block>
       <Block title="Also for">

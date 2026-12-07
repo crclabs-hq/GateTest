@@ -14,6 +14,6 @@ export const newZealand: CountryProfile = {
     "You start the day before most of the world does. The scan runs when you push, in your own pipeline, and the result waits on the pull request when you are back.",
   teamLine: "Your repository, your pull requests, your pace. Here is how a New Zealand team gets involved.",
   enterpriseLine:
-    "Rolling GateTest out across an organisation? Enterprise is contact-based: organisation-wide scanning, signed reports and the compliance evidence pack, scoped with you.",
+    "Rolling GateTest out across an organisation? Enterprise is contact-based: organisation-wide scanning, signed reports and the evidence pack, scoped with you.",
   regulationPages: [],
 };

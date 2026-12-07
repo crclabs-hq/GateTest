@@ -7,7 +7,7 @@ import Link from "next/link";
  */
 export function BuiltWithYou({ teamLine, zoneNote }: { teamLine: string; zoneNote: string }) {
   const items = [
-    { href: "/changelog", title: "Read every release", line: "The public changelog lists what changed and when, so you see the product move." },
+    { href: "/changelog", title: "Read each release", line: "The public changelog lists what changed and when, so you see the product move." },
     { href: "/github/setup", title: "Free on public repositories", line: "On every pull request, through the App and the Action: one comment, only new findings, silent when clean." },
     { href: "/mcp", title: "The local MCP server is free", line: "Run GateTest inside your own AI tools, on your machine, at no charge." },
   ];
@@ -26,7 +26,7 @@ export function BuiltWithYou({ teamLine, zoneNote }: { teamLine: string; zoneNot
             </li>
           ))}
         </ul>
-        <p className="fc-zone">{zoneNote} Write to support from any time zone; no response hours are published.</p>
+        <p className="fc-zone">{zoneNote} Write to support from your time zone; no response hours are published.</p>
       </div>
     </section>
   );
