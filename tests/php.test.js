@@ -34,6 +34,7 @@ describe('PhpModule — baseline shape', () => {
   });
 });
 
+// control-pair: php:eval
 // 2026-09-05, laravel/framework: 23 of 28 blocking findings were
 // `$redis->eval($lua)` — Redis Lua EVAL on a connection, not PHP eval().
 describe('PhpModule — eval is the language builtin, not a method', () => {
@@ -107,5 +108,38 @@ describe('PhpModule — eval( inside a string literal is text, not a call', () =
   });
   it('CONTROL: eval of a string-concatenated payload still fires', async () => {
     assert.deepStrictEqual(await lines('eval("return " . $_POST["expr"] . ";");'), [2]);
+  });
+});
+
+// control-pair: php:mysql-legacy
+describe('PhpModule — legacy ext/mysql functions removed in PHP 7', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-php-mysql-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  async function mysqlFindings(source) {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'Db.php'), `<?php\n${source}\n`);
+    const result = makeResult();
+    await new PhpModule().run(result, { projectRoot: tmp });
+    return result.checks.filter((c) => !c.passed && /php:mysql-legacy/.test(c.name));
+  }
+  it('stays quiet on mysqli_*, PDO, comments, and string literals', async () => {
+    const safe = [
+      '$conn = mysqli_connect($host, $user, $pass, $db);',
+      '$res = mysqli_query($conn, "SELECT 1");',
+      '$row = mysqli_fetch_assoc($res);',
+      '$pdo = new PDO($dsn, $user, $pass);',
+      '// legacy: mysql_query($sql);',
+      '$msg = "Migrate away from mysql_connect() and mysql_query()";',
+    ].join('\n');
+    assert.deepStrictEqual(await mysqlFindings(safe), []);
+  });
+  it('fires on mysql_connect, mysql_query, and mysql_fetch_* calls', async () => {
+    const vuln = [
+      '$link = mysql_connect($host, $user, $pass);',
+      '$res = mysql_query("SELECT * FROM users", $link);',
+      '$row = mysql_fetch_array($res);',
+    ].join('\n');
+    assert.strictEqual((await mysqlFindings(vuln)).length, 3);
   });
 });

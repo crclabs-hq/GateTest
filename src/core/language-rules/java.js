@@ -57,19 +57,33 @@ function emptyCatchIsDeliberate(ctx) {
  * literal or a SCREAMING_CASE constant for the line to be quiet.
  */
 function onlyConstantsConcatenated(ctx, matchEnd) {
-  // The argument runs from the match to the parenthesis that closes the
-  // call (depth 1 → 0); a call that does not close on this line is judged
-  // on what the line holds.
+  // The argument runs from the match to the top-level comma or parenthesis
+  // that ends the first call argument (depth 1 -> 0), spanning continuation
+  // lines (bounded to 20 lines) so multi-line string-literal SQL
+  // (`"SELECT … " +\n "FROM …"`) is judged on its full expression.
   let depth = 1;
-  let end = matchEnd;
-  for (; end < ctx.masked.length; end += 1) {
-    const ch = ctx.masked[end];
-    if (ch === '(') depth += 1;
-    else if (ch === ')') { depth -= 1; if (depth === 0) break; }
+  let body = '';
+  for (let k = ctx.index; k < ctx.maskedLines.length && k < ctx.index + 20; k += 1) {
+    const line = k === ctx.index ? ctx.maskedLines[k].slice(matchEnd) : ctx.maskedLines[k];
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) break;
+      } else if (ch === ',' && depth === 1) {
+        depth = 0;
+        break;
+      }
+      body += ch;
+    }
+    if (depth === 0) break;
+    body += ' ';
   }
-  const operands = ctx.masked.slice(matchEnd, end).split('+').map((s) => s.trim());
+  if (depth !== 0) return null;
+  const operands = body.split('+').map((s) => s.trim());
   const constant = (s) => /^"\s*"$/.test(s) || /^(?:[\w$]+\.)*[A-Z][A-Z0-9_]*$/.test(s);
-  return operands.every(constant) ? 'only compile-time constants are concatenated' : null;
+  return operands.length > 0 && operands.every(constant) ? 'only compile-time constants are concatenated' : null;
 }
 
 const SQL_EXEC_RE = /\.(?:executeQuery|executeUpdate|executeLargeUpdate|execute|prepareStatement|prepareCall|addBatch|createQuery|createNativeQuery)\s*\(\s*"[^"\n]*"\s*\+/g;
