@@ -125,6 +125,9 @@ const FLAG_SPEC = [
   // ADR-021 Stage 2 (KI 242): standing enforced by default on CLI & hosted scans; --no-enforce-standing or GATETEST_ENFORCE_STANDING=0 opts out.
   { flags: ['--enforce-standing'], key: 'enforceStanding', type: 'boolean' },
   { flags: ['--no-enforce-standing'], key: 'noEnforceStanding', type: 'boolean' },
+  // ADR-034 section 9 (GT-F.329): opt-in demote-only BYOK AI referee (off by default; --no-ai-referee wins if paired).
+  { flags: ['--ai-referee'], key: 'aiReferee', type: 'boolean' },
+  { flags: ['--no-ai-referee'], key: 'noAiReferee', type: 'boolean' },
   // Sovereign appliance posture: strict standing enforcement (zero unproven
   // blocking), air-gapped offline mode, and telemetry suppression in one flag.
   { flags: ['--sovereign'], key: 'sovereign', type: 'boolean', also: ['enforceStanding', 'offline', 'noTelemetry'] },
@@ -185,17 +188,9 @@ const FLAG_SPEC = [
   { flags: ['--monitor-interval'], key: 'monitorInterval', type: 'int' },
   { flags: ['--confidence-threshold'], key: 'confidenceThreshold', type: 'float01' },
 
-  // Issue #767: file discovery skips a repo's .gitignore (root + nested)
-  // plus a built-in build-output name set (`.next`/`.next-*`, dist, build,
-  // out, coverage, .turbo, .cache, .nuxt, .svelte-kit, target) by default —
-  // see src/core/gitignore.js `getScanIgnoreMatcher`. This opts back in.
+  // Issue #767: opt back into scanning .gitignore and build-output paths (src/core/gitignore.js).
   { flags: ['--include-ignored'], key: 'includeIgnored', type: 'boolean' },
-
-  // Issue #770: every module's elapsed already exists (TestResult.duration)
-  // but console output only ever surfaced it in the top-5 "Slowest:" line —
-  // a 4-app monorepo whose 22-minute run needed "where did the time go"
-  // had no full accounting. This prints every module's own elapsed plus a
-  // running total after the run; default output (no flag) is unchanged.
+  // Issue #770: print every module's elapsed time plus running total after the run.
   { flags: ['--timings'], key: 'timings', type: 'boolean' },
 ];
 
@@ -354,6 +349,8 @@ function parseArgs(argv) {
     }
   }
 
+  // Fail closed: explicit --no-ai-referee always wins if paired with --ai-referee.
+  if (args.noAiReferee === true) args.aiReferee = false;
   if (args.modules) args.module = args.modules.join(',');
   if (unknownArgs.length) args.unknownArgs = unknownArgs;
   if (missingValues.length) args.missingValues = missingValues;
