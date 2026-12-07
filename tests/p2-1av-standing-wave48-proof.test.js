@@ -14,8 +14,10 @@ const PROOF_PATH = path.join(ROOT, 'docs', 'proofs', 'p2-1av-real-world-oss-2026
 const HOLDOUT_PATH = path.join(ROOT, 'reliability-corpus', 'holdout', 'list.json');
 const REAL_WORLD_PATH = path.join(ROOT, 'reliability-corpus', 'real-world.json');
 
-const PROMOTED_RULES = ['php:mysql-legacy', 'php:unescaped-super'];
+const STRENGTHENED_PROVEN_RULES = ['php:mysql-legacy'];
+const AUDITED_RULES = ['php:mysql-legacy', 'php:unescaped-super'];
 const HONESTLY_HELD_RULES = [
+  'php:unescaped-super',
   'php:eval',
   'wp-php:xss-echo',
   'wp-php:rest-open-permission-callback',
@@ -30,25 +32,32 @@ function normSlug(s) {
 
 const php = (body) => `<?php\n${body}\n`;
 
-describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-legacy', () => {
-  it('promotes php:unescaped-super and php:mysql-legacy to proven with WLB >= 0.95 and keeps lib/rule-standing.json synced', () => {
+describe('P2.1av Wave 48 standing proof — php:mysql-legacy strengthening & honest php:unescaped-super audit', () => {
+  it('strengthens php:mysql-legacy to proven with WLB >= 0.98, holds php:unescaped-super honestly unproven, and keeps lib/rule-standing.json synced', () => {
     const webRaw = fs.readFileSync(STANDING_PATH, 'utf8');
     const libRaw = fs.readFileSync(LIB_STANDING_PATH, 'utf8');
     assert.equal(webRaw, libRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json byte-for-byte');
     assert.ok(!webRaw.includes('(undefined)'), 'rule-standing.json must not contain (undefined) provenance');
     const ledger = JSON.parse(webRaw);
-    assert.ok(ledger.counts.proven >= 104, `expected >= 104 proven rules, got ${ledger.counts.proven}`);
+    assert.ok(ledger.counts.proven >= 103, `expected >= 103 proven rules, got ${ledger.counts.proven}`);
     const byId = new Map(ledger.rules.map((r) => [r.ruleId, r]));
 
-    for (const ruleId of PROMOTED_RULES) {
+    for (const ruleId of STRENGTHENED_PROVEN_RULES) {
       const entry = byId.get(ruleId);
       assert.ok(
         entry && entry.standing === 'proven' && entry.controlPair === true
-        && entry.n >= 73 && entry.lowerBound >= 0.95 && (entry.fp / entry.n) <= 0.05
-        && entry.distinctRepos >= 50,
-        `${ruleId} must meet proven standing bar: ${JSON.stringify(entry)}`,
+        && entry.n >= 190 && entry.lowerBound >= 0.98 && (entry.fp / entry.n) <= 0.05
+        && entry.distinctRepos >= 90,
+        `${ruleId} must meet strengthened proven standing bar: ${JSON.stringify(entry)}`,
       );
     }
+
+    const unescapedSuper = byId.get('php:unescaped-super');
+    assert.ok(
+      unescapedSuper && unescapedSuper.standing === 'unproven' && unescapedSuper.controlPair === true
+      && unescapedSuper.n >= 390 && unescapedSuper.lowerBound < 0.95 && unescapedSuper.distinctRepos >= 180,
+      `php:unescaped-super must record honest real-world evidence and stay unproven: ${JSON.stringify(unescapedSuper)}`,
+    );
 
     for (const ruleId of HONESTLY_HELD_RULES) {
       const entry = byId.get(ruleId);
@@ -59,7 +68,7 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
     }
   });
 
-  it('has zero holdout/real-world overlap, pinned 40-hex SHAs, <= 2 TP per (rule, repo), and clean negative controls', () => {
+  it('has zero holdout/real-world overlap, unique pinned 40-hex SHAs, <= 2 TP per (rule, repo), and clean negative controls', () => {
     const vDoc = JSON.parse(fs.readFileSync(VERDICTS_PATH, 'utf8'));
     const pDoc = JSON.parse(fs.readFileSync(PROOF_PATH, 'utf8'));
     const hSet = new Set((JSON.parse(fs.readFileSync(HOLDOUT_PATH, 'utf8')).repos || []).map((r) => normSlug(r.url || r.repo || r)));
@@ -67,8 +76,8 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
     const rwSet = new Set((Array.isArray(rwRaw) ? rwRaw : (rwRaw.repos || rwRaw.repositories || [])).map((r) => normSlug(r.url || r.repo || r.slug || r)));
 
     assert.equal(vDoc.schemaVersion, 2);
-    assert.deepEqual([...vDoc.apply].sort(), PROMOTED_RULES);
-    assert.ok(vDoc.verdicts.length >= 300);
+    assert.deepEqual([...vDoc.apply].sort(), AUDITED_RULES);
+    assert.ok(vDoc.verdicts.length >= 490);
 
     const tpCounts = new Map();
     const otherRuleRepos = new Set();
@@ -81,7 +90,7 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
       }
     }
     for (const v of vDoc.verdicts) {
-      assert.ok(PROMOTED_RULES.includes(v.rule), `unexpected rule: ${v.rule}`);
+      assert.ok(AUDITED_RULES.includes(v.rule), `unexpected rule: ${v.rule}`);
       const slug = normSlug(v.repo);
       assert.ok(!hSet.has(slug), `holdout overlap: ${v.repo}`);
       assert.ok(!rwSet.has(slug), `real-world.json overlap: ${v.repo}`);
@@ -94,11 +103,14 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
       }
     }
 
-    assert.ok(Array.isArray(pDoc.repositories) && pDoc.repositories.length >= 160);
+    assert.ok(Array.isArray(pDoc.repositories) && pDoc.repositories.length >= 240);
     const owners = new Set();
+    const shas = new Set();
     for (const r of pDoc.repositories) {
       const slug = normSlug(r.url || r.slug);
       assert.ok(/^[0-9a-f]{40}$/.test(r.sha), `bad sha for ${r.slug}`);
+      assert.ok(!shas.has(r.sha), `duplicate commit SHA in Wave 48 proof: ${r.sha} (${r.slug})`);
+      shas.add(r.sha);
       assert.ok(!hSet.has(slug), `holdout overlap in proof repos: ${r.slug}`);
       assert.ok(!rwSet.has(slug), `real-world.json overlap in proof repos: ${r.slug}`);
       const owner = slug.split('/')[0];
@@ -118,7 +130,7 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
   });
 
   // control-pair: php:unescaped-super
-  it('php:unescaped-super control pair + arithmetic coercion, method call, and non-passthrough call regressions', () => {
+  it('php:unescaped-super control pair + arithmetic coercion, strict safe-method allowlist, and anti-bypass XSS/file-read regressions', () => {
     const quietCases = [
       php("echo $_GET['offset'] + 6;"),
       php("echo $_GET['id'] - 1;"),
@@ -127,11 +139,16 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
       php("echo $_GET['total'] / 2;"),
       php("echo $_GET['idx'] % 5;"),
       php("echo $_GET['base'] ** 2;"),
-      php("echo $floors->getByBuilding($_POST['buildingID']);"),
-      php("echo $repo?->findBySlug($_GET['slug']);"),
-      php("echo Model::findById($_POST['id']);"),
-      php("echo json_encode($service->lookup($_POST['key']));"),
-      php("echo file_get_contents($_GET['file']);"),
+      php("echo $this->escape($_GET['x']);"),
+      php("echo $this->e($_GET['x']);"),
+      php("echo $escaper->escapeHtml($_GET['x']);"),
+      php("echo Html::esc($_GET['x']);"),
+      php("echo $pdo->query('SELECT * FROM t WHERE id=' . $_GET['id']);"),
+      php("echo $db->prepare('SELECT * FROM t WHERE id=' . $_GET['id']);"),
+      php("echo $repo->count($_GET['x']);"),
+      php("echo $repo->exists($_GET['x']);"),
+      php("echo $repo->has($_GET['x']);"),
+      php("echo $repo->isValid($_GET['x']);"),
       php('echo mysql_result(mysql_query("SELECT name FROM t WHERE id=" . $_GET[\'id\']), 0);'),
       php("echo $sValsArray[$_GET['sortBy']];"),
       php("echo $this->map[$_GET['k']];"),
@@ -166,6 +183,23 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
       php("echo $obj->foo($_GET['a']) . $_POST['id'];"),
       php("echo Foo::bar() . $_POST['id'];"),
       php("echo $obj->prop . $_POST['id'];"),
+      // All 12 Round-1 Hostile Audit method-call XSS payloads must fire:
+      php('echo $obj->render($_GET["x"]);'),
+      php('echo Foo::raw($_GET["x"]);'),
+      php('echo $this->get_option($_GET["x"]);'),
+      php('echo $formatter->format($_GET["x"]);'),
+      php('echo Str::upper($_GET["x"]);'),
+      php('echo Json::encode($_GET["x"]);'),
+      php('echo Html::tag("div", $_GET["x"]);'),
+      php('echo $obj?->raw($_GET["x"]);'),
+      php('echo $this->stripTags($_GET["x"]);'),
+      php('echo $view->wrap("<p>" . $_GET["x"] . "</p>");'),
+      php('printf("%s", $obj->raw($_GET["x"]));'),
+      php('echo $obj->f(str_replace("a","b",$_GET["x"]));'),
+      // File-read calls echoed with user-controlled paths/URLs must fire:
+      php('echo file_get_contents($_GET["url"]);'),
+      php('echo readfile($_GET["file"]);'),
+      php('echo file($_GET["file"])[0];'),
       php("echo _n($_GET['a'], 'many', 2);"),
       php("echo _n_noop('one', 'many', $_GET['domain']);"),
       php("echo date($_GET['fmt']);"),

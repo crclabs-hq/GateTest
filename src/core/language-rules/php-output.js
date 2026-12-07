@@ -45,7 +45,13 @@ const PREDICATE_CALLS = new Set([
 const PREDICATE_PREFIXES = ['is_', 'ctype_'];
 const NON_PASSTHROUGH_CALLS = new Set([
   'mysql_query', 'mysqli_query', 'pg_query', 'sqlite_query',
-  'file_get_contents', 'readfile', 'file',
+]);
+// Strict allowlist of object/static method names whose return value is HTML-escaped,
+// a DB statement/result handle, or a boolean/numeric measure (never passthrough/render/format).
+const SAFE_METHOD_CALLS = new Set([
+  'escape', 'e', 'esc', 'escapehtml', 'escape_html',
+  'prepare', 'query', 'execute',
+  'exists', 'has', 'contains', 'isvalid', 'isempty',
 ]);
 const SAFE_CAST_RE = /\(\s*(?:int|integer|float|double|bool|boolean)\s*\)\s*$/;
 // An operator whose result is a boolean or number (PHP string concat is `.`, never `+`):
@@ -84,8 +90,11 @@ function isInsideSafeCall(masked, stmtStart, at) {
       if (depth > 0) { depth -= 1; continue; }
       const slice = masked.slice(Math.max(stmtStart, k - 60), k);
       const fn = /(->|\?->|::)?\s*([A-Za-z_]\w*)\s*$/.exec(slice);
-      if (fn && fn[1]) return true; // object/static method call (`$repo->getById($_POST['id'])`)
       const name = fn ? fn[2].toLowerCase() : '';
+      if (fn && fn[1]) {
+        if (SAFE_CALLS.has(name) || NON_PASSTHROUGH_CALLS.has(name) || isPredicate(name) || SAFE_METHOD_CALLS.has(name)) return true;
+        continue;
+      }
       if (SAFE_CALLS.has(name) || NON_PASSTHROUGH_CALLS.has(name) || isPredicate(name)) return true;
       if (PLURAL_COUNT_CALLS.has(name) && callArgIndex(masked, k, at) === 2) return true;
     }

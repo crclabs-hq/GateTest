@@ -3,14 +3,8 @@
   "wave": "P2.1av",
   "generatedOn": "2026-12-07",
   "verdictFile": "reliability-corpus/verdicts/p2-1av-real-world-oss-2026-12-07.json",
-  "method": "Real third-party public GitHub PHP OSS repos (1 repo per owner, zero overlap with holdout/list.json or real-world.json, and zero per-(rule, repo) overlap with Waves 1-47 or Wave 49 — 13 php:mysql-legacy repos already judged in Wave 25 / p2-1y removed during main sync; TP capped <= 2 per (rule, repo), FP uncapped). Ships root-cause FP fixes in php-output.js (numeric arithmetic coercion, non-superglobal array subscript lookup keys, numeric/hash builtins, CodeIgniter html_escape, object/static method calls, and non-passthrough DB/file-read calls) and universal-checker.js (php:mysql-legacy excludes method calls, polyfill definitions, and string literals).",
+  "method": "Real third-party public GitHub PHP OSS repos (1 repo per owner, unique 40-hex commit SHAs, zero overlap with holdout/list.json or real-world.json, and zero per-(rule, repo) overlap with Waves 1-47 or Wave 49; TP capped <= 2 per (rule, repo), FP uncapped). Ships sound, non-bypassing FP fixes in php-output.js (numeric arithmetic coercion, non-superglobal array subscript lookup keys, numeric/hash builtins, CodeIgniter html_escape, strict safe-method allowlist SAFE_METHOD_CALLS, and DB *_query non-passthrough calls — with zero blanket method-call bypass and zero file_get_contents/readfile/file exemption) and universal-checker.js (php:mysql-legacy excludes method calls, polyfill definitions, and string literals). Under honest rescan of all 181 php:unescaped-super repos with no unsafe method-call bypass, php:unescaped-super records 332 real / 62 FP (+3 holdout FP = 332/397, reconciled 95% LB 0.7967) and stays honestly unproven; php:mysql-legacy strengthens from 95/95 to 197/197 (0 FP, 99 distinct repos, LB 0.9809).",
   "rulesPromoted": {
-    "php:unescaped-super": {
-      "n": 339,
-      "real": 333,
-      "falsePositive": 6,
-      "distinctRepos": 182
-    },
     "php:mysql-legacy": {
       "n": 102,
       "real": 102,
@@ -18,7 +12,20 @@
       "distinctRepos": 51
     }
   },
+  "rulesAuditedUnproven": {
+    "php:unescaped-super": {
+      "n": 394,
+      "real": 332,
+      "falsePositive": 62,
+      "distinctRepos": 181,
+      "standing": "unproven"
+    }
+  },
   "rulesHonestlyHeld": [
+    {
+      "ruleId": "php:unescaped-super",
+      "reason": "Honestly held unproven (332 real / 65 FP including 3 holdout FPs, n=397, reconciled 95% LB 0.7967 < 0.95): removing the unsafe blanket method-call bypass surfaces 56 real-world FPs on DB/ORM/framework helper methods (e.g. $mydb->getArray, $floors->getByBuilding, Html::a, html_inputfield::show) that require interprocedural/type-aware return analysis rather than an unsafe method-call exemption."
+    },
     {
       "ruleId": "php:eval",
       "reason": "Requires >= 110 clean real-world TPs past vendor-prefixed/ libs (1 prior holdout FP) — held for a dedicated follow-up."
@@ -209,8 +216,6 @@
      "sha":"8540b6f8cc8fb1c4bd5a192315c50cb58fd7506a","origin":"github-code-search-2026-12-07"},
     {"slug":"HelioNetworks/HelioLinkExchange","url":"https://github.com/HelioNetworks/HelioLinkExchange",
      "sha":"5aca781fa42c7710043769c163aa15044a5cbbb3","origin":"github-code-search-2026-12-07"},
-    {"slug":"helloashif/crud_oop_php","url":"https://github.com/helloashif/crud_oop_php",
-     "sha":"db866cda93c937371aacf8c1567c6f779c9fbeec","origin":"github-code-search-2026-12-07"},
     {"slug":"hendcorp/php-crud","url":"https://github.com/hendcorp/php-crud",
      "sha":"1545c85e9804dae7d2e98b439fede9be47c3ceb7","origin":"github-code-search-2026-12-07"},
     {"slug":"highfidelity-worklist/worklist","url":"https://github.com/highfidelity-worklist/worklist",

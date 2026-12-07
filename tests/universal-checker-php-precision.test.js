@@ -165,7 +165,7 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       }
     });
 
-    it('flags non-HTML-escaping wrappers and partially escaped output expressions', () => {
+    it('flags non-HTML-escaping wrappers, arbitrary method calls, file-read echo calls, and partially escaped output expressions', () => {
       writeFile(
         tmpDir,
         'src/non_escaping.php',
@@ -176,6 +176,14 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
           "echo strip_tags($_GET['bio']);",
           "echo sanitize_text_field($_POST['title']);",
           "echo htmlspecialchars($_GET['safe'], ENT_QUOTES, 'UTF-8') . $_GET['raw'];",
+          'echo file_get_contents($_GET["url"]);',
+          'echo readfile($_GET["file"]);',
+          'echo file($_GET["file"])[0];',
+          'echo $obj->render($_GET["x"]);',
+          'echo Foo::raw($_GET["x"]);',
+          'echo $obj?->raw($_GET["x"]);',
+          'echo Html::tag("div", $_GET["x"]);',
+          'echo $view->wrap("<p>" . $_GET["x"] . "</p>");',
         ].join('\n') + '\n',
       );
 
@@ -183,14 +191,14 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       runLanguageChecks('php', tmpDir, result);
       const hits = findingsFor(result, 'unescaped-super');
 
-      assert.equal(hits.length, 5);
-      assert.deepEqual(hits.map((h) => h.line), [2, 3, 4, 5, 6]);
+      assert.equal(hits.length, 13);
+      assert.deepEqual(hits.map((h) => h.line), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
       for (const hit of hits) {
         assert.equal(hit.severity, 'error');
       }
     });
 
-    it('does not flag properly escaped values, numeric casts, string literals, or comments', () => {
+    it('does not flag properly escaped values, strict safe method calls, numeric casts, string literals, or comments', () => {
       writeFile(
         tmpDir,
         'src/safe_output.php',
@@ -201,6 +209,9 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
           "echo htmlspecialchars($_GET['name'], ENT_QUOTES, 'UTF-8');",
           "echo esc_html($_GET['name']);",
           "echo esc_attr($_POST['label']);",
+          "echo $this->escape($_GET['name']);",
+          "echo $escaper->escapeHtml($_GET['name']);",
+          "echo $repo->count($_GET['name']);",
           "echo (int) $_GET['id'];",
           "echo intval($_GET['page']);",
         ].join('\n') + '\n',
