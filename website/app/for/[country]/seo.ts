@@ -42,7 +42,7 @@ export function countryFaq(data: Country): { q: string; a: string }[] {
   return [
     {
       q: "What does GateTest check?",
-      a: `${TOTAL_MODULES} modules across secrets, supply chain, injection, accessibility, performance and AI-written code. A scan runs every module that applies to your repository, and the report names any check it could not run.`,
+      a: `${TOTAL_MODULES} modules across secrets, supply chain, injection, accessibility, performance and AI-written code. A scan runs every module that applies to your repository, and the report names each check it could not run.`,
     },
     {
       q: "Where does GateTest run?",

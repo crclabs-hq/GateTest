@@ -145,7 +145,7 @@ function unwrapVerifiedBatches(verifiedBatches) {
   return out;
 }
 
-function decideStandingAction(metrics, { minSample, minDistinctOrgs, wilsonBar }) {
+function decideStandingAction(metrics, { minSample, minDistinctOrgs, wilsonBar, protectedHumanQueueOnly = false }) {
   const family = protectedFamilyFor({ module: metrics.module, rule: metrics.ruleId, cls: metrics.cls });
   const floor = family ? 'warning' : 'advisory';
   if (metrics.judgedN < minSample) {
@@ -153,6 +153,9 @@ function decideStandingAction(metrics, { minSample, minDistinctOrgs, wilsonBar }
   }
   if (metrics.wilsonLower95 === null || metrics.wilsonLower95 >= wilsonBar) {
     return { action: 'no_change', recommendedStanding: null, protectedFamily: family, demotionFloor: floor, reason: 'precision_meets_bar_demote_only' };
+  }
+  if (family && protectedHumanQueueOnly) {
+    return { action: 'queue_human_review', recommendedStanding: null, protectedFamily: family, demotionFloor: floor, reason: `protected_family_human_queue_only:${family}` };
   }
   if (metrics.distinctOrgs < minDistinctOrgs) {
     return { action: 'hold_org_floor_unmet', recommendedStanding: null, protectedFamily: family, demotionFloor: floor, reason: `org_floor_unmet(${metrics.distinctOrgs}<${minDistinctOrgs})` };
@@ -167,21 +170,35 @@ function aggregateFieldPrecision(verifiedBatches, opts = {}) {
   const minSample = opts.minSample !== undefined ? opts.minSample : 10;
   const minDistinctOrgs = opts.minDistinctOrgs !== undefined ? opts.minDistinctOrgs : 5;
   const wilsonBar = opts.wilsonBar !== undefined ? opts.wilsonBar : PROVEN_BOUND;
+  const maxPerRepoPerRule = opts.maxPerRepoPerRule !== undefined ? opts.maxPerRepoPerRule : null;
+  const protectedHumanQueueOnly = opts.protectedHumanQueueOnly === true;
   const batches = unwrapVerifiedBatches(verifiedBatches);
-  if (!batches || !(minSample >= 1) || !(minDistinctOrgs >= 1) || !(wilsonBar > 0 && wilsonBar <= 1)) {
+  const badCap = maxPerRepoPerRule !== null && (!Number.isInteger(maxPerRepoPerRule) || maxPerRepoPerRule < 1);
+  if (!batches || badCap || !(minSample >= 1) || !(minDistinctOrgs >= 1) || !(wilsonBar > 0 && wilsonBar <= 1)) {
     return { status: 'not_checked', reason: 'invalid_or_unverified_batches', rules: [], summary: { totalRules: 0, demoteRecommended: 0, heldOrgFloor: 0, protectedCapped: 0 } };
   }
   const byRule = new Map();
   const seen = new Set();
+  const repoRuleCounts = new Map();
   for (const b of batches) {
+    const repoKey = String(b.repo || '').toLowerCase();
     for (const l of b.labels) {
       const dedupKey = `${l.findingId}\u0000${l.evidence}`;
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
       if (!byRule.has(l.ruleId)) {
-        byRule.set(l.ruleId, { ruleId: l.ruleId, tp: 0, fp: 0, unsure: 0, orgs: new Set(), module: l.module || null, cls: l.cls || null });
+        byRule.set(l.ruleId, { ruleId: l.ruleId, tp: 0, fp: 0, unsure: 0, cappedLabels: 0, orgs: new Set(), module: l.module || null, cls: l.cls || null });
       }
       const acc = byRule.get(l.ruleId);
+      if (maxPerRepoPerRule !== null) {
+        const capKey = `${repoKey}\u0000${l.ruleId}`;
+        const prev = repoRuleCounts.get(capKey) || 0;
+        if (prev >= maxPerRepoPerRule) {
+          acc.cappedLabels += 1;
+          continue;
+        }
+        repoRuleCounts.set(capKey, prev + 1);
+      }
       acc[l.verdict] += 1;
       acc.orgs.add(l.orgId);
       if (!acc.module && l.module) acc.module = l.module;
@@ -193,16 +210,31 @@ function aggregateFieldPrecision(verifiedBatches, opts = {}) {
     const distinctOrgs = acc.orgs.size;
     const fieldPrecision = judgedN > 0 ? round4(acc.tp / judgedN) : null;
     const wilsonLower95 = round4(wilsonLowerBound(acc.tp, judgedN));
-    const decision = decideStandingAction({ ruleId: acc.ruleId, module: acc.module, cls: acc.cls, judgedN, distinctOrgs, wilsonLower95 }, { minSample, minDistinctOrgs, wilsonBar });
-    return { ruleId: acc.ruleId, tp: acc.tp, fp: acc.fp, unsure: acc.unsure, judgedN, distinctOrgs, fieldPrecision, wilsonLower95, ...decision };
+    const decision = decideStandingAction(
+      { ruleId: acc.ruleId, module: acc.module, cls: acc.cls, judgedN, distinctOrgs, wilsonLower95 },
+      { minSample, minDistinctOrgs, wilsonBar, protectedHumanQueueOnly },
+    );
+    return {
+      ruleId: acc.ruleId,
+      tp: acc.tp,
+      fp: acc.fp,
+      unsure: acc.unsure,
+      judgedN,
+      distinctOrgs,
+      fieldPrecision,
+      wilsonLower95,
+      ...(maxPerRepoPerRule !== null ? { cappedLabels: acc.cappedLabels } : {}),
+      ...decision,
+    };
   });
   const summary = {
     totalRules: rules.length,
     demoteRecommended: rules.filter((r) => r.action === 'demote_to_advisory' || r.action === 'demote_to_warning').length,
     heldOrgFloor: rules.filter((r) => r.action === 'hold_org_floor_unmet').length,
-    protectedCapped: rules.filter((r) => r.action === 'demote_to_warning').length,
+    protectedCapped: rules.filter((r) => r.action === 'demote_to_warning' || r.action === 'queue_human_review').length,
+    ...(protectedHumanQueueOnly ? { humanQueueOnly: rules.filter((r) => r.action === 'queue_human_review').length } : {}),
   };
-  return { status: 'ok', thresholds: { minSample, minDistinctOrgs, wilsonBar }, rules, summary };
+  return { status: 'ok', thresholds: { minSample, minDistinctOrgs, wilsonBar, ...(maxPerRepoPerRule !== null ? { maxPerRepoPerRule } : {}) }, rules, summary };
 }
 
 function classifyEvidence(evidence) {
@@ -242,7 +274,101 @@ function buildFalsePositiveFixQueue(verifiedBatches, opts = {}) {
   return { status: 'ok', minFpCount, totalQueued: queue.length, queue };
 }
 
+function lookupMinted(mintedFindings, findingId) {
+  if (!mintedFindings) return null;
+  if (mintedFindings instanceof Map) return mintedFindings.get(findingId) || null;
+  if (isPlainObject(mintedFindings) && Object.prototype.hasOwnProperty.call(mintedFindings, findingId)) {
+    return mintedFindings[findingId];
+  }
+  return null;
+}
+
+function ingestSignedLabelBatches(rawBatches, opts = {}) {
+  if (!Array.isArray(rawBatches) || rawBatches.length === 0) {
+    return {
+      status: 'not_checked',
+      reason: 'no_batches_provided',
+      accepted: 0,
+      duplicate: 0,
+      rejected: 0,
+      rejectedBatches: [],
+      rejectedLabels: [],
+      precision: null,
+      fixQueue: null,
+    };
+  }
+  const hasMinted = opts.mintedFindings !== undefined && opts.mintedFindings !== null;
+  const seen = new Set();
+  const acceptedBatches = [];
+  const rejectedBatches = [];
+  const rejectedLabels = [];
+  let accepted = 0;
+  let duplicate = 0;
+
+  rawBatches.forEach((raw, idx) => {
+    const verified = verifySignedLabelBatch(raw, { secret: opts.secret, verifyHmac: opts.verifyHmac });
+    if (!verified.ok) {
+      rejectedBatches.push({ index: idx, reason: verified.reason, errors: verified.errors });
+      return;
+    }
+    const keptLabels = [];
+    for (const label of verified.batch.labels) {
+      if (hasMinted) {
+        const minted = lookupMinted(opts.mintedFindings, label.findingId);
+        if (!minted || typeof minted !== 'object') {
+          rejectedLabels.push({ batchIndex: idx, findingId: label.findingId, reason: 'unknown_finding_id' });
+          continue;
+        }
+        const mintedRepo = String(minted.repo || minted.repository || '').trim().toLowerCase();
+        if (!mintedRepo || mintedRepo !== verified.batch.repo.toLowerCase()) {
+          rejectedLabels.push({
+            batchIndex: idx,
+            findingId: label.findingId,
+            reason: mintedRepo ? 'cross_repo_finding_id' : 'missing_minted_repo',
+          });
+          continue;
+        }
+        const mintedRule = typeof minted.rule === 'string' && minted.rule.trim()
+          ? minted.rule.trim()
+          : (typeof minted.ruleId === 'string' && minted.ruleId.trim() ? minted.ruleId.trim() : '');
+        if (!mintedRule || mintedRule !== label.ruleId) {
+          rejectedLabels.push({
+            batchIndex: idx,
+            findingId: label.findingId,
+            reason: mintedRule ? 'rule_mismatch' : 'missing_minted_rule',
+          });
+          continue;
+        }
+      }
+      const dedupKey = `${label.findingId}\u0000${label.evidence}`;
+      if (seen.has(dedupKey)) {
+        duplicate += 1;
+        continue;
+      }
+      seen.add(dedupKey);
+      accepted += 1;
+      keptLabels.push(label);
+    }
+    if (keptLabels.length > 0) {
+      acceptedBatches.push({ ...verified.batch, labels: keptLabels });
+    }
+  });
+
+  const rejected = rejectedBatches.length + rejectedLabels.length;
+  const precision = aggregateFieldPrecision(acceptedBatches, {
+    minSample: opts.minSample,
+    minDistinctOrgs: opts.minDistinctOrgs,
+    wilsonBar: opts.wilsonBar,
+    maxPerRepoPerRule: opts.maxPerRepoPerRule,
+    protectedHumanQueueOnly: opts.protectedHumanQueueOnly,
+  });
+  const fixQueue = buildFalsePositiveFixQueue(acceptedBatches, { minFpCount: opts.minFpCount });
+  const status = rejected > 0 ? 'rejected' : 'ok';
+  return { status, accepted, duplicate, rejected, rejectedBatches, rejectedLabels, precision, fixQueue };
+}
+
 module.exports = {
   canonicalJson, signLabelBatch, verifySignedLabelBatch,
   aggregateFieldPrecision, buildFalsePositiveFixQueue, classifyEvidence,
+  ingestSignedLabelBatches,
 };

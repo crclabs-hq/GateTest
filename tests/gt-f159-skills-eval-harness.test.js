@@ -190,5 +190,6 @@ test('real-repo read-only audit of current GateTest checkout enforces honest thr
   assert.ok(report.readme.length >= 12, `expected >= 12 README rows, got ${report.readme.length}`);
   assert.strictEqual(report.summary.readmeUnverifiedClaims, 0);
   assert.deepStrictEqual(report.findings, []);
-  assert.strictEqual(report.status, report.resultsPresent ? STATUS.PASSED : STATUS.NOT_CHECKED);
+  assert.strictEqual(report.status, report.summary.notChecked === 0 && report.summary.passed === report.summary.totalSkills ? STATUS.PASSED : STATUS.NOT_CHECKED);
+  assert.strictEqual(report.summary.passed + report.summary.blocked + report.summary.notChecked, report.summary.totalSkills);
 });

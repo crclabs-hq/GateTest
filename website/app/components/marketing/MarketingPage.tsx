@@ -38,6 +38,7 @@ export interface MarketingPageProps {
     /** Who it is for. */
     audience: ReactNode;
     primary?: Cta;
+    primaryNode?: ReactNode;
     secondary?: Cta;
     /** The paid offer beside the free scan (on-sale state only). */
     buy?: Buy;
@@ -57,8 +58,11 @@ export interface MarketingPageProps {
    * "Pay per scan" line; pass `buy` to name another product, or `buy: false`
    * for a page whose product is not sold (an item that is only coming).
    */
-  closing?: { scene?: SceneKey | false; title: string; body?: ReactNode; primary?: Cta; secondary?: Cta; buy?: Buy | false; priceTier?: string };
+  closing?: { scene?: SceneKey | false; title: string; body?: ReactNode; primary?: Cta; primaryNode?: ReactNode; secondary?: Cta; buy?: Buy | false; priceTier?: string };
 }
+
+/** The one-time scan tiers: their closing line says "pay per scan". Anything else (a plan, a report unlock) states its own price. */
+const SCAN_TIERS = new Set(["quick", "full", "scan_fix", "nuclear"]);
 
 export function defaultProofFigures(): Fig[] {
   return [
@@ -69,11 +73,11 @@ export function defaultProofFigures(): Fig[] {
   ];
 }
 
-function Actions({ primary, secondary, buy }: { primary?: Cta; secondary?: Cta; buy?: Buy | false }) {
+function Actions({ primary, primaryNode, secondary, buy }: { primary?: Cta; primaryNode?: ReactNode; secondary?: Cta; buy?: Buy | false }) {
   const p = primary ?? { label: FREE_SCAN_LABEL, href: FREE_SCAN_HREF };
   return (
     <div className="mk-acts">
-      <Link href={p.href} className="btn-cta">{p.label}</Link>
+      {primaryNode ?? <Link href={p.href} className="btn-cta">{p.label}</Link>}
       {buy && <BuyLink tier={buy.tier} label={buy.label} className="btn-secondary" />}
       {secondary && <Link href={secondary.href} className="btn-secondary">{secondary.label}</Link>}
     </div>
@@ -122,7 +126,7 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
               <h1 className="mk-h1">{hero.title}</h1>
               <p className="mk-lede">{hero.lede}</p>
               <p className="mk-who"><b>Built for</b> {hero.audience}</p>
-              <Actions primary={hero.primary} secondary={hero.secondary} buy={hero.buy} />
+              <Actions primary={hero.primary} primaryNode={hero.primaryNode} secondary={hero.secondary} buy={hero.buy} />
             </div>
             {hero.visual ?? <ReportVisual />}
           </div>
@@ -182,11 +186,16 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
           <p className="mk-sec-p">{closing?.body ?? "Paste a repository address and read the three-state report: what passed, what was found, and what could not be checked."}</p>
           {closing?.buy !== false && (
             <p className="mk-sec-p">
-              <PriceNote tier={closing?.priceTier ?? "quick"} before="Pay per scan, not per seat. One-time scans never auto-renew. From " after="." />
+              {SCAN_TIERS.has(closing?.buy?.tier ?? "full") ? (
+                <PriceNote tier={closing?.priceTier ?? "quick"} before="Pay per scan, not per seat. One-time scans never auto-renew. From " after="." />
+              ) : (
+                <PriceNote tier={closing?.buy?.tier ?? "full"} before="Price: " after="." />
+              )}
             </p>
           )}
           <Actions
             primary={closing?.primary}
+            primaryNode={closing?.primaryNode}
             secondary={closing?.secondary ?? { label: "How the scan works", href: "/how-it-works" }}
             buy={closing?.buy === false ? false : (closing?.buy ?? { tier: "full", label: "Buy a Full Scan" })}
           />

@@ -2,9 +2,14 @@
 
 /**
  * Deterministic test-file sharding for `scripts/run-tests.js` (`--shard i/n`).
- * Locale-independent sort + round-robin striding (`idx % count === index - 1`)
- * guarantees zero dropped or duplicated files and fails closed on empty shards.
+ * Delegates to `src/core/sweep-shard-reporter.js` LPT partitioning:
+ * without timings every file has equal weight so locale-independent lexical
+ * assignment matches round-robin striding; with measured timings, heavy files
+ * are balanced across shards by duration. Guarantees zero dropped or
+ * duplicated files and fails closed on empty shards.
  */
+
+const { partitionTestFilesIntoShards } = require('../../src/core/sweep-shard-reporter');
 
 const SHARD_RE = /^(\d+)\/(\d+)$/;
 
@@ -22,7 +27,7 @@ function parseShardSpec(raw) {
   return { index: shardIndex, count: shardCount };
 }
 
-function selectShard(files, spec) {
+function selectShard(files, spec, options = {}) {
   if (!Array.isArray(files) || files.length === 0) throw new Error('--shard cannot partition an empty file list');
   const parsed = typeof spec === 'string' ? parseShardSpec(spec) : spec;
   const shardIndex = parsed && parsed.index;
@@ -31,7 +36,9 @@ function selectShard(files, spec) {
     throw new Error(`invalid shard spec: ${JSON.stringify(spec)}`);
   }
   const sorted = [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const picked = sorted.filter((_, i) => i % shardCount === shardIndex - 1);
+  const timingsByFile = options && options.timingsByFile ? options.timingsByFile : undefined;
+  const plan = partitionTestFilesIntoShards(sorted, { shardCount, timingsByFile });
+  const picked = plan.shards[shardIndex - 1].files;
   if (picked.length === 0) throw new Error(`--shard ${shardIndex}/${shardCount} selected 0 of ${sorted.length} file(s)`);
   return picked;
 }

@@ -48,6 +48,29 @@ const { checkServerSpend, recordServerSpend, describeNotChecked } = require("../
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("../../../lib/engine-models") as { CHEAP_MODEL: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { usdFor } = require("../../../../../src/core/budget-tracker") as {
+  usdFor: (model: string, inputTokens: number, outputTokens: number) => number;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const {
+  evaluateSecondOpinionEligibility,
+  runGuardedSecondOpinion,
+} = require("../../../../../src/core/forensic-second-opinion-guard") as {
+  evaluateSecondOpinionEligibility: (opts: Record<string, unknown>) => {
+    allowed: boolean;
+    status: string;
+    reason: string;
+  };
+  runGuardedSecondOpinion: (opts: Record<string, unknown>) => Promise<{
+    ok: boolean;
+    status: string;
+    reason: string;
+    modelCalled: boolean;
+    settled: boolean;
+    released: boolean;
+  }>;
+};
 
 // The runner's token use is not visible from here, so each dispatch books its
 // WORST CASE: the fixer's 3 attempts (DEFAULT_MAX_ATTEMPTS), each at its
@@ -57,6 +80,9 @@ const { CHEAP_MODEL } = require("../../../lib/engine-models") as { CHEAP_MODEL: 
 const CI_FIX_MAX_ATTEMPTS = 3;
 const CI_FIX_INPUT_TOKENS_PER_ATTEMPT = 8_000;
 const CI_FIX_OUTPUT_TOKENS_PER_ATTEMPT = 4_096;
+const CI_FIX_MAX_ESTIMATED_CENTS = 250;
+const CI_FIX_DISPATCH_TIMEOUT_MS = 20_000;
+const CI_FIX_ALLOWED_PROVIDERS = ["anthropic"] as const;
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -180,40 +206,108 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Dispatch the remote workflow. Any answer but 204 (a 403 for scope, a 429 or
-  // secondary rate limit, a 5xx) and any network error means CI-fix was NOT
-  // started for this run: record it and say not_checked, keeping the 502.
-  let dispatchStatus: number | null = null;
-  try {
-    const dispatchRes = await fetch(
-      `${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE_WORKFLOW_FILE}/dispatches`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          ref: "main",
-          inputs: {
-            target_repo:   repository,
-            run_id:        String(runId),
-            head_sha:      headSha,
-            head_branch:   headBranch,
-            workflow_name: workflowName,
-          },
-        }),
-      }
+  const totalInputTokens = CI_FIX_MAX_ATTEMPTS * CI_FIX_INPUT_TOKENS_PER_ATTEMPT;
+  const totalOutputTokens = CI_FIX_MAX_ATTEMPTS * CI_FIX_OUTPUT_TOKENS_PER_ATTEMPT;
+  const estimatedCents = Math.max(0.01, Number((usdFor(CHEAP_MODEL, totalInputTokens, totalOutputTokens) * 100).toFixed(4)));
+  const budgetSnapshot = spendCheck.ceilingMicros !== null
+    ? { remainingCents: Math.max(0, (spendCheck.ceilingMicros - spendCheck.spentMicros) / 10_000), estimatedCents }
+    : { remainingCents: Number.MAX_SAFE_INTEGER, estimatedCents };
+
+  // GT-F.104: fail-closed projected spend eligibility against remaining daily budget
+  // and per-dispatch ceiling before attempting the remote workflow dispatch.
+  const eligibility = evaluateSecondOpinionEligibility({
+    finding: { id: `${repository}@${headSha}`, ...run },
+    budgetSnapshot,
+    maxEstimatedCents: CI_FIX_MAX_ESTIMATED_CENTS,
+    allowedProviders: [...CI_FIX_ALLOWED_PROVIDERS],
+    provider: "anthropic",
+    estimatedCents,
+  });
+  if (!eligibility.allowed) {
+    const isBudget = eligibility.reason === "budget_exhausted";
+    const refusalCode = isBudget ? "daily_budget_reached" : "second_opinion_ineligible";
+    const refusalError = isBudget
+      ? "ci-fix not checked: daily AI budget reached"
+      : "ci-fix not checked: spend eligibility check did not pass";
+    console.warn(`[ci-fix] not dispatched: eligibility guard: ${eligibility.reason}`);
+    await recordNotChecked(run, refusalCode);
+    return NextResponse.json(
+      { ok: false, status: "not_checked", reason: refusalCode, error: refusalError },
+      { status: 503 }
     );
-    dispatchStatus = dispatchRes.status;
-    if (dispatchRes.status !== 204) {
-      const text = await dispatchRes.text().catch(() => "");
-      console.error(`[ci-fix] workflow_dispatch failed (${dispatchRes.status}):`, text.slice(0, 300));
-    }
-  } catch (err) { // error-ok — a network failure is recorded and answered below
-    dispatchStatus = null;
-    console.error("[ci-fix] workflow_dispatch unreachable:", err instanceof Error ? err.name : "error");
+  }
+
+  // Dispatch the remote workflow through the guarded lifecycle (GT-F.104):
+  // reserve -> raw-secret screen -> bounded dispatch -> settle + meter (or release on failure).
+  let dispatchStatus: number | null = null;
+  const guarded = await runGuardedSecondOpinion({
+    finding: { id: `${repository}@${headSha}`, ...run },
+    prompt: `${repository}@${headSha} ${headBranch} ${workflowName}`,
+    provider: "anthropic",
+    model: CHEAP_MODEL,
+    estimatedCents,
+    maxEstimatedCents: CI_FIX_MAX_ESTIMATED_CENTS,
+    allowedProviders: [...CI_FIX_ALLOWED_PROVIDERS],
+    budgetSnapshot,
+    timeoutMs: CI_FIX_DISPATCH_TIMEOUT_MS,
+    reserveFn: async () => ({ allowed: true, reservationId: `ci-fix-${runId}-${headSha.slice(0, 8)}` }),
+    settleFn: async () => ({ settled: true }),
+    releaseFn: async () => ({ released: true }),
+    recordUsageFn: async () => recordServerSpend({
+      route: "/api/scan/ci-fix",
+      model: CHEAP_MODEL,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+    }),
+    callModelFn: async () => {
+      try {
+        const dispatchRes = await fetch(
+          `${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE_WORKFLOW_FILE}/dispatches`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              ref: "main",
+              inputs: {
+                target_repo:   repository,
+                run_id:        String(runId),
+                head_sha:      headSha,
+                head_branch:   headBranch,
+                workflow_name: workflowName,
+              },
+            }),
+          }
+        );
+        dispatchStatus = dispatchRes.status;
+        if (dispatchRes.status !== 204) {
+          const text = await dispatchRes.text().catch(() => "");
+          console.error(`[ci-fix] workflow_dispatch failed (${dispatchRes.status}):`, text.slice(0, 300));
+          throw new Error(`dispatch_http_${dispatchRes.status}`);
+        }
+        return {
+          tokensIn: totalInputTokens,
+          tokensOut: totalOutputTokens,
+          actualCents: estimatedCents,
+        };
+      } catch (err) { // error-ok — a non-204 or network failure releases the reservation below
+        if (dispatchStatus === null) {
+          console.error("[ci-fix] workflow_dispatch unreachable:", err instanceof Error ? err.name : "error");
+        }
+        throw err;
+      }
+    },
+  });
+
+  if (guarded.reason === "raw_secret_in_prompt") {
+    await recordNotChecked(run, "raw_secret_in_prompt");
+    return NextResponse.json(
+      { ok: false, status: "not_checked", reason: "raw_secret_in_prompt", error: "ci-fix blocked: raw credential detected in dispatch metadata" },
+      { status: 422 }
+    );
   }
 
   if (dispatchStatus !== 204) {
@@ -224,13 +318,6 @@ export async function POST(req: NextRequest) {
       { status: 502 }
     );
   }
-
-  await recordServerSpend({
-    route: "/api/scan/ci-fix",
-    model: CHEAP_MODEL,
-    inputTokens: CI_FIX_MAX_ATTEMPTS * CI_FIX_INPUT_TOKENS_PER_ATTEMPT,
-    outputTokens: CI_FIX_MAX_ATTEMPTS * CI_FIX_OUTPUT_TOKENS_PER_ATTEMPT,
-  });
 
   // code-quality-ok — operational status log, not debug leftover
   console.log(`[ci-fix] dispatched ai-ci-fixer-remote for ${repository} run ${runId}`);

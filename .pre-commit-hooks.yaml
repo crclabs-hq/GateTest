@@ -1,0 +1,14 @@
+- id: gatetest-pre-commit
+  name: GateTest Pre-Commit Gate
+  description: Run GateTest three-state-honest static checks (secrets, syntax, debugger) on staged files before commit.
+  entry: gatetest pre-commit
+  language: node
+  pass_filenames: true
+  stages: [pre-commit]
+- id: gatetest-quick
+  name: GateTest Quick Suite
+  description: Run GateTest quick diff-scoped gate before commit.
+  entry: gatetest pre-commit --suite quick
+  language: node
+  pass_filenames: false
+  stages: [pre-commit]

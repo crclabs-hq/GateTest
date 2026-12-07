@@ -79,7 +79,11 @@ export async function POST(req: NextRequest) {
         triggeredBy: string;
         metadata: Record<string, unknown>;
         sql: unknown;
-      }) => Promise<{ duplicate: boolean; id: number | null }>;
+      }) => Promise<{ duplicate: boolean; id: number | null; quota?: { allowed: boolean; status: string; reason?: string } }>;
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { quotaRefusalResponse } = require("@/app/lib/scan-queue-fairness") as {
+      quotaRefusalResponse: (enq: unknown) => { status: number; retryAfter: string; body: Record<string, unknown> } | null;
     };
     const sql = getDb();
     await ensureScanQueueTable(sql);
@@ -103,6 +107,14 @@ export async function POST(req: NextRequest) {
       },
       sql,
     });
+    const quotaRefused = quotaRefusalResponse(queued);
+    if (quotaRefused) {
+      await audit(String(key.id), parsed.repoUrl, quotaRefused.status);
+      return NextResponse.json(quotaRefused.body, {
+        status: quotaRefused.status,
+        headers: { ...NO_STORE, "Retry-After": quotaRefused.retryAfter },
+      });
+    }
     if (queued.duplicate || queued.id === null) throw new Error("scan_queue did not record the row");
   } catch (err) {
     if ((err as { code?: string } | null)?.code === "schema_not_checked") {

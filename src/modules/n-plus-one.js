@@ -65,7 +65,7 @@ const BaseModule = require('./base-module');
 const { reasonedMarkerAt } = require('../core/inline-markers');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { buildFileIndex } = require('./n-plus-one/loop-state');
-const { analyseLoop, argsAreSafe, PAGE_MARK_RE, pageSizeExprs, literalAbove1, advances, endsOnBatch, resultVarOf, setBasedBatchArg, TAKES_ELEMENT_RE, loopVars, writesRowData } = require('./n-plus-one/loop-analysis');
+const { analyseLoop, argsAreSafe, PAGE_MARK_RE, pageSizeExprs, literalAbove1, advances, endsOnBatch, resultVarOf, setBasedBatchArg, TAKES_ELEMENT_RE, loopVars, writesRowData, isIsolatedTransactionLoop } = require('./n-plus-one/loop-analysis');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
 const EXTRA_EXCLUDES = ['.terraform'];
@@ -309,6 +309,7 @@ const SHAPE_NOTE = {
   parentWalk: ' (walks a parent chain, one query per level of the tree — warning; a recursive query would make it one)',
   poll: ' (a timed polling loop: one query per cycle, paced by its delay — warning)',
   rowWrite: ' (an update/upsert whose values come from the row: there is no single statement for N different values — warning)',
+  isolatedTx: ' (query sits inside a per-iteration transaction callback opened in the loop: each entity keeps its own rollback boundary — warning)',
 };
 
 class NPlusOneModule extends BaseModule {
@@ -464,9 +465,10 @@ class NPlusOneModule extends BaseModule {
       // changes the severity, never the report — the finding still prints.
       const isHarness = this._isTestPath(rel) || HARNESS_DIR_RE.test(rel.replace(/\\/g, '/'));
       const boundedSet = allLoopsBounded(loopRanges, i, masked, rel);
-      // `// n-plus-one-ok: <reason>` on the line or a comment line above vouches for this
-      // line only; a bare marker suppresses nothing and is itself a warning.
-      const ok = reasonedMarkerAt('n-plus-one-ok', lines, i, masked);
+      // `// n-plus-one-ok: <reason>` on/above the query line OR the loop header vouches
+      // for this deliberate loop; a bare marker suppresses nothing and is itself a warning.
+      const lineOk = reasonedMarkerAt('n-plus-one-ok', lines, i, masked);
+      const ok = lineOk.state !== 'none' ? lineOk : reasonedMarkerAt('n-plus-one-ok', lines, loop.headerStart, masked);
       if (ok.state === 'reasoned') continue;
       if (ok.state === 'bare') {
         issues += this._flag(result, `n-plus-one:ok-no-reason:${rel}:${ok.line}`, {
@@ -477,15 +479,13 @@ class NPlusOneModule extends BaseModule {
           suggestion: 'Write the reason after a colon, or batch the query',
         });
       }
-      // Offline: a seed, migration or one-shot script that no request reaches (see isOfflinePath). Parent walk:
-      // `while (cur) { cur = (await find(cur)).parentId }` is a chain as deep as the tree, not as wide as the
-      // data. Row write: an update/upsert whose values come from the row. Poll: a timer-paced loop whose query
-      // reads no per-item value and which takes no element per pass.
-      const offline = isOfflinePath(rel, content) && !REQUEST_SCALED_RE.test(iterable || '');
+      const reqScaled = REQUEST_SCALED_RE.test(iterable || '');
+      const offline = isOfflinePath(rel, content) && !reqScaled;
       const parentWalk = iterable == null && aloneInLoops && !perItem && info.chases.some((m) => wordRe(m[1]).test(ownCall));
       const rowWrite = /\.(?:update|upsert|updateOne)\($/.test(matched) && writesRowData(ownCall, info.vars);
       const poll = iterable == null && aloneInLoops && !perItem && !info.takesElement && info.timed;
-      const shape = offline ? 'offline' : parentWalk ? 'parentWalk' : poll ? 'poll' : rowWrite ? 'rowWrite' : null;
+      const isolatedTx = !reqScaled && isIsolatedTransactionLoop(masked, loop, i);
+      const shape = offline ? 'offline' : parentWalk ? 'parentWalk' : poll ? 'poll' : rowWrite ? 'rowWrite' : isolatedTx ? 'isolatedTx' : null;
       const severity = isHarness || opaque || constantList || boundedSet || shape ? 'warning' : 'error';
       const why = opaque
         ? `executes a pre-built statement per iteration (loop opens at line ${loop.headerStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`

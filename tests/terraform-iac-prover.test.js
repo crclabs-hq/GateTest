@@ -407,7 +407,10 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
     assert.equal(adv.summary.blocked, 0);
     const live = scanTerraformSource(multiBad, 'multicloud.tf');
     assert.equal(live.verdict, 'BLOCKED');
-    assert.equal(live.summary.blocked, 1);
+    assert.equal(live.summary.blocked, 2);
+    const liveBlockedIds = new Set(live.findings.filter((f) => f.verdict === 'BLOCKED').map((f) => f.ruleId));
+    assert.ok(liveBlockedIds.has('terraform:gcp-storage-public-iam'));
+    assert.ok(liveBlockedIds.has('terraform:azure-keyvault-no-purge-protection'));
     const ids = new Set(adv.findings.map((f) => f.ruleId));
     assert.ok(ids.has('terraform:gcp-storage-public-iam'));
     assert.ok(ids.has('terraform:azure-keyvault-no-purge-protection'));

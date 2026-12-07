@@ -133,10 +133,8 @@ const OSV = 'OSV batch endpoint constant (OSV_BATCH_URL)';
 const EXEMPT_SITES = [
   ["src/modules/estate-helpers.js", "https.request(", "{ method: 'GET', host, path: '/', agent: null, // not `false", PINNED, 1],
   ["src/app-server.js", "https.request(", "options", VENDOR, 1],
-  ["src/core/ai-fix-engine.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
   ["src/core/bidirectional-test-gate.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
   ["src/core/cli-fix-orchestrator.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
-  ["src/core/doctor.js", "fetch(", "anthropicApiUrl()", VENDOR, 1],
   ["src/core/github-bridge.js", "https.request(", "options", VENDOR, 1],
   ["src/core/noise-remote.js", "fetch(", "url", OPERATOR, 1],
   ["src/modules/agentic.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
@@ -175,7 +173,6 @@ const EXEMPT_SITES = [
   ["website/app/lib/watch-tick-calls.js", "fetch(", "`${baseUrl}/api/scan/server`", OWN, 1],
   ["website/app/lib/watch-tick-calls.js", "fetch(", "`${baseUrl}/api/scan/run`", OWN, 1],
   ["website/app/lib/watch-tick-calls.js", "fetch(", "`${baseUrl}/api/scan/fix`", OWN, 1],
-  ["website/app/compare/snyk/page.tsx", "fetch(", "req.query.url", DOC, 1],
   ["website/app/components/howitworks/modules-data.ts", "fetch(", "req.query.url", DOC, 1],
   ["website/app/docs/api/page.tsx", "fetch(", "\"${SITE_URL}/api/v1/scan\"", DOC, 1],
   ["website/app/find/cwe-catalog.ts", "fetch(", "req.query.url", DOC, 1],

@@ -83,6 +83,9 @@ async function sweepOne({ entry, day, sql, queueStore, resolveHead }) {
       metadata: sweepMetadata(entry, day),
       sql,
     });
+    if (enq && enq.quota && !enq.quota.allowed) {
+      return { repo: entry.repo, state: 'not_checked', reason: `tenant quota: ${enq.quota.reason || enq.quota.status}` };
+    }
     return { repo: entry.repo, state: enq.duplicate ? 'duplicate' : 'enqueued' };
   } catch (err) {
     return { repo: entry.repo, state: 'not_checked', reason: `enqueue failed: ${err && err.message ? err.message : err}` };

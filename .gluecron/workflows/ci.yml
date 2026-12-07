@@ -214,16 +214,17 @@ jobs:
 
       # FAST-FAIL STATIC GATE (~20-35 s across 4 concurrent lanes). Runs right
       # after install and BEFORE Chromium setup and the 10-minute test/PG lanes
-      # so a TypeScript, ESLint, module-load, committed-secret, or sovereign
-      # guardrail failure aborts in under 35 seconds instead of burning a full
-      # runner seat.
-      - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets, sovereign-oracles)
+      # so a TypeScript, ESLint, module-load, committed-secret, stale-doc, or
+      # sovereign guardrail failure aborts in under 35 seconds instead of burning
+      # a full runner seat.
+      - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets, stale-doc, sovereign-oracles)
         run: |
           node scripts/ci/run-lanes.js --timeout-ms 300000 --max-parallel 4 \
             --lane 'tsc=cd website && npx tsc --noEmit -p .' \
             --lane 'lint=npm run lint' \
             --lane 'modules-load=bash scripts/ci/check-modules-load.sh' \
             --lane 'secrets=bash scripts/ci/check-key-shapes.sh' \
+            --lane 'stale-doc=node scripts/ops/stale-doc-check.js' \
             --lane 'sovereign-oracles=ORACLE_TMP="$(mktemp -d)" && trap "rm -rf \"$ORACLE_TMP\"" EXIT && bash -n scripts/adversarial-verify.sh && bash -n .githooks/pre-push && bash -n infra/appliance/install.sh && node scripts/adversarial-probes.mjs --all --out "$ORACLE_TMP/ci-sovereign-proof.json" && node demos/sovereign-100k/run-demo.js --out "$ORACLE_TMP/ci-sovereign-demo" && node scripts/ci/verify-merge-group-guardrails.mjs --base=origin/main --proof="$ORACLE_TMP/ci-goal-proof.json" --build-script=scripts/build-goal-proof.mjs --enforce-script=scripts/enforce-goal-guardrails.mjs'
 
       # Chromium for the suite's real-browser tests. The key is the
@@ -384,6 +385,9 @@ jobs:
       # `src/core/unified-suite-derivation.js` at the standalone `quick`
       # confidence threshold (0.70, including deferred `security:secret:*` checks),
       # enforcing both gates without executing the 42 quick modules twice.
+      # `lint` is skipped here because the fast-fail static gate lane above
+      # (`--lane 'lint=npm run lint'`) already ran ESLint across the repo, so
+      # ESLint runs strictly once per CI run (GT-1.4).
       # cveFeed (module 125, OSV.dev live advisories) is skipped on THIS step only: its answer changes with the
       # day an advisory is published, so a merge gate that ran it would go red on main with no commit to blame.
       # It runs for customers, and nightly on this repo (dogfood-nightly.yml). Our own lockfiles hold 28 high
@@ -391,7 +395,7 @@ jobs:
       - name: Self-scan and full scan (unified single full scan + derived quick verdict)
         run: >-
           node scripts/ci/run-lanes.js --timeout-ms 1200000
-          --lane 'unified-self-scan=export GATETEST_NO_TELEMETRY=1 && node scripts/ci/unified-self-scan.js --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed'
+          --lane 'unified-self-scan=export GATETEST_NO_TELEMETRY=1 && node scripts/ci/unified-self-scan.js --confidence-threshold 0.95 --parallel --skip-module lint --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed'
 
       # Last, because it is the heaviest step and the likeliest to hit the
       # runner's memory ceiling; everything cheaper has already reported.

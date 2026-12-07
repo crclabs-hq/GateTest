@@ -12,10 +12,10 @@ import { TIERS } from "@/app/lib/checkout-tiers";
 const PLANS = ["quick", "full", "scan_fix", "nuclear", "continuous"] as const;
 const BLURB: Record<(typeof PLANS)[number], string> = {
   quick: "A fast read: syntax, lint, secrets and code quality.",
-  full: "Every check that applies to a repository, scan only.",
+  full: "Full hosted scan suite for a repository, scan only.",
   scan_fix: "The full scan, then a tested pull request of fixes.",
   nuclear: "Diagnosis, attack chains and a board-ready report.",
-  continuous: "Every push, every repository under your organisation.",
+  continuous: "Every push across repositories under your organisation.",
 };
 
 export function PaidPlans({ team = "team" }: { team?: string }) {
@@ -24,7 +24,7 @@ export function PaidPlans({ team = "team" }: { team?: string }) {
       <section className="fc-sec" aria-labelledby="fc-plans">
         <div className="hm-in">
           <h2 id="fc-plans" className="fc-h2 font-display">Plans for your {team}</h2>
-          <p className="fc-intro">Pay per scan, not per seat. Scans are charged once, per run. Continuous is a monthly plan for every repository in your organisation.</p>
+          <p className="fc-intro">Pay per scan, not per seat. Scans are charged once, per run. Continuous is a monthly plan for repositories in your organisation.</p>
           <ul className="fc-paths" aria-label="Plans" style={{ listStyle: "none", paddingLeft: 0 }}>
             {PLANS.map((key) => (
               <li key={key} className="hm-plate fc-path">

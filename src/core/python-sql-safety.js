@@ -319,18 +319,115 @@ function quotedDictOperand(lines, at, ident, keys, repo) {
   return true;
 }
 
+// Dynamic DB-API bind-marker list: `",".join("?" * len(ids))`, `",".join(["%s"] * n)`,
+// `",".join("?" for _ in ids)` — only emits comma-separated `?` or `%s` markers, never data.
+const PLACEHOLDER_JOIN_OPEN_RE = /^(["'])\s*,\s*\1\s*\.\s*join\s*\(/;
+const PLACEHOLDER_MULT_PREFIX_RE = /^(?:(["'])\s*(?:\?|%s)\s*\1|\[\s*(["'])\s*(?:\?|%s)\s*\2\s*\])\s*\*/;
+const PLACEHOLDER_MULT_RHS_RE = /^[A-Za-z0-9_.\s()]+$/;
+const PYTHON_KW_OP_RE = /\b(?:if|else|or|and|not|in|is|for|lambda)\b/;
+const PLACEHOLDER_GEN_PREFIX_RE = /^(["'])\s*(?:\?|%s)\s*\1\s+for\s+[A-Za-z_]\w*\s+in\s+/;
+
+function isPlaceholderJoinExpr(expr) {
+  const e = expr.trim();
+  const m = PLACEHOLDER_JOIN_OPEN_RE.exec(e);
+  if (!m) return false;
+  const maskedE = stripPythonStringsAndComments(e);
+  if (closingParen(maskedE, m[0].length - 1) !== e.length - 1) return false;
+  const inner = e.slice(m[0].length, -1).trim();
+  const mult = PLACEHOLDER_MULT_PREFIX_RE.exec(inner);
+  if (mult) {
+    const rhs = inner.slice(mult[0].length).trim();
+    return rhs.length > 0 && PLACEHOLDER_MULT_RHS_RE.test(rhs) && !PYTHON_KW_OP_RE.test(rhs);
+  }
+  const maskedInner = stripPythonStringsAndComments(inner);
+  let genBody = inner;
+  let maskedBody = maskedInner;
+  if (inner.startsWith('[')) {
+    if (closingBracket(maskedInner, 0) !== inner.length - 1) return false;
+    genBody = inner.slice(1, -1).trim();
+    maskedBody = maskedInner.slice(1, -1).trim();
+  }
+  const gen = PLACEHOLDER_GEN_PREFIX_RE.exec(genBody);
+  if (!gen) return false;
+  const iter = maskedBody.slice(gen[0].length).trim();
+  return iter.length > 0 && !/[,+]/.test(flattenBrackets(iter));
+}
+
+/** Extract `{expr}` holes from an f-string interior; null on nested/unclosed/stray braces. */
+function extractFStringHoles(raw) {
+  const holes = [];
+  let holeStart = -1;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (holeStart === -1) {
+      if (ch === '{') {
+        if (raw[i + 1] === '{') { i += 1; continue; }
+        holeStart = i + 1;
+      } else if (ch === '}') {
+        if (raw[i + 1] === '}') { i += 1; continue; }
+        return null;
+      }
+    } else if (ch === '{') {
+      return null;
+    } else if (ch === '}') {
+      holes.push(raw.slice(holeStart, i).trim());
+      holeStart = -1;
+    }
+  }
+  return holeStart === -1 ? holes : null;
+}
+
+function assignedFromPlaceholderJoin(lines, at, ident) {
+  const masked = maskedLinesOf(lines);
+  const sites = bindingSites(masked, scopeOf(masked, at), ident);
+  if (sites.length !== 1 || sites[0] >= at) return false;
+  const site = sites[0];
+  const code = lines[site].replace(/\r$/, '').slice(0, masked[site].trimEnd().length);
+  const m = new RegExp(`^\\s*${escapeRe(ident)}\\s*=(?!=)\\s*(.+?)\\s*$`).exec(code);
+  return Boolean(m) && isPlaceholderJoinExpr(m[1]);
+}
+
+function isPlaceholderArg(lines, at, expr) {
+  const e = expr.trim();
+  if (!e) return false;
+  if (isPlaceholderJoinExpr(e)) return true;
+  return IDENT_RE.test(e) && assignedFromPlaceholderJoin(lines, at, e);
+}
+
 /** Is the one query call whose `(` is at `open` provably bound or quoted? */
 function callIsSafe(lines, at, line, code, open, repo) {
+  const close = closingParen(code, open);
+  // Shape 5a: f-string whose ONLY `{...}` holes are proven DB-API bind-marker joins.
+  const fq = /^\s*[fF][rR]?(["'])/.exec(code.slice(open + 1));
+  if (fq && close !== -1) {
+    const start = open + 1 + fq[0].length - 1;
+    if (!code.startsWith(fq[1].repeat(3), start)) {
+      const end = code.indexOf(fq[1], start + 1);
+      if (end !== -1 && /^\s*(?:,|\))/.test(code.slice(end + 1))) {
+        const holes = extractFStringHoles(line.slice(start + 1, end));
+        if (holes && holes.length > 0 && holes.every((h) => isPlaceholderArg(lines, at, h))) return true;
+      }
+    }
+    return false;
+  }
   const q = /^\s*(["'])/.exec(code.slice(open + 1));
-  if (!q) return false; // an f-string, a name, a concatenation: not judged here
+  if (!q) return false; // a name or concatenation: not judged here
   const start = open + 1 + q[0].length - 1;
   if (code.startsWith(q[1].repeat(3), start)) return false; // triple-quoted: not judged
   const end = code.indexOf(q[1], start + 1); // interiors are blanked, so the next quote closes it
   if (end === -1) return false; // literal runs past the line
   const rest = code.slice(end + 1);
   if (/^\s*,/.test(rest)) return true; // `%s` is a placeholder; the driver binds the values
+  // Shape 5b: `"... IN ({})".format(",".join("?" * len(ids)), ...)` — only bind markers formatted.
+  const fmt = /^\s*\.\s*format\s*\(/.exec(rest);
+  if (fmt && close !== -1) {
+    const fmtOpen = end + 1 + fmt[0].length - 1;
+    const fmtClose = closingParen(code, fmtOpen);
+    if (fmtClose === -1 || fmtClose >= close || !/^\s*(?:,|\))/.test(code.slice(fmtClose + 1))) return false;
+    const fmtArgs = splitTopLevel(line.slice(fmtOpen + 1, fmtClose), ',').map((p) => p.trim()).filter(Boolean);
+    return fmtArgs.length > 0 && fmtArgs.every((p) => isPlaceholderArg(lines, at, p));
+  }
   if (!/^\s*%/.test(rest)) return false;
-  const close = closingParen(code, open);
   if (close === -1) return false; // the call continues on another line
   let operand = line.slice(end + 1 + rest.indexOf('%') + 1, close).trim();
   // A mapping format (`%(dbname)s`) takes ONE dict operand: shape 4.

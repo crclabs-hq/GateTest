@@ -1,11 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import PageHero from "../components/site/PageHero";
-import Section from "../components/site/Section";
-import { IconEye, IconLock, IconShield } from "../components/v2/Icons";
+import { MarketingPage, Block } from "../components/marketing/MarketingPage";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
-import { breadcrumbSchema, contentMetadata, jsonLd } from "../lib/seo/schema";
-import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { contentMetadata } from "../lib/seo/schema";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 
 /**
@@ -55,20 +52,16 @@ export const metadata: Metadata = contentMetadata({
   ],
 });
 
-/** Verbatim from app/preview/_components/Enterprise.tsx. */
 const POSTURE = [
   {
-    icon: IconLock,
     t: "Least-privilege by design",
     d: "Scoped App permissions, short-lived installation tokens minted per scan, no long-lived credentials stored.",
   },
   {
-    icon: IconShield,
     t: "Fail-closed webhooks",
     d: "Every event is HMAC-verified. Missing secret rejects — never fails open.",
   },
   {
-    icon: IconEye,
     t: "Evidence on every gate",
     d: "Each pass produces a timestamped report. Audit-ready by construction.",
   },
@@ -108,155 +101,65 @@ const TODAY = [
 
 export default function EnterprisePage() {
   return (
-    <div className="bg-background">
-      <NonceScript
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: jsonLd(
-            breadcrumbSchema([
-              { name: "GateTest", path: "/" },
-              { name: "Pricing", path: "/pricing" },
-              { name: "Enterprise" },
-            ]),
-          ),
-        }}
-      />
-
-      <main>
-        {/* === Hero + the offer === */}
-        <PageHero
-          eyebrow="For platform and security teams"
-          title="The same gate at org scale, with the paperwork"
-          lede="Scoped App permissions, short-lived installation tokens, HMAC-verified webhooks, and a timestamped report on every gate pass. Add custom scan volume, a raised AI-review budget, priority support and invoicing on your terms."
-        >
-          <div className="card p-6 sm:p-8">
-            <h2 className="font-display text-xl font-bold text-foreground">Enterprise</h2>
-            <p className="mt-1 text-sm text-muted leading-relaxed">
-              Running GateTest across a large organisation? We&apos;ll shape a
-              plan around you: custom scan volume, a raised AI-review budget,
-              priority support, and invoicing on your terms.
-            </p>
-
-            <ul className="mt-6 space-y-2.5 text-sm text-foreground-secondary">
-              {COVERS.map((c) => (
-                <li key={c} className="flex items-start gap-2">
-                  <span className="text-accent mt-0.5 flex-shrink-0" aria-hidden>
-                    ✓
-                  </span>
-                  <span>{c}</span>
-                </li>
-              ))}
-            </ul>
-
-            <a
-              href={CONTACT}
-              className="btn-cta mt-7 w-full inline-flex items-center justify-center px-6 py-3 text-sm"
-            >
-              Talk to us
-            </a>
-
-            {/* Honesty: there is no number to publish, and saying so is
-                better than a "Contact sales" wall that implies there is. */}
-            <p className="mt-4 text-xs text-muted leading-relaxed">
-              There is no fixed Enterprise price and no self-serve Enterprise
-              tier — terms are negotiated per deal. If you want a price you
-              can read without talking to anyone, every other tier is listed
-              on the{" "}
-              <Link href="/pricing" className="text-accent hover:underline">
-                pricing page
-              </Link>
-              .
-            </p>
-          </div>
-        </PageHero>
-
-        {/* === Posture === */}
-        <Section>
-          <div className="grid gap-4 sm:grid-cols-3">
-            {POSTURE.map((p) => (
-              <div key={p.t} className="card flex items-start gap-3 p-5">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-border bg-[var(--background-alt)] text-accent">
-                  <p.icon className="h-5 w-5" />
-                </span>
-                <div>
-                  <h2 className="text-sm font-semibold text-foreground">
-                    {p.t}
-                  </h2>
-                  <p className="mt-0.5 text-sm text-muted">{p.d}</p>
-                </div>
+    <MarketingPage
+      breadcrumbs={[{ name: "Home", path: "/" }, { name: "Enterprise" }]}
+      hero={{
+        badge: "Contact-based plans",
+        title: "The same gate at org scale, with the paperwork.",
+        lede: "Scoped App permissions, short-lived installation tokens, HMAC-verified webhooks and a timestamped report on every gate pass. Add custom scan volume, a raised AI-review budget, priority support and invoicing on your terms.",
+        audience: "platform and security teams rolling GateTest out across a large organisation.",
+        primary: { label: "Talk to us", href: CONTACT },
+        secondary: { label: "Run the free scan", href: "/playground" },
+        visual: (
+          <figure className="mk-visual" style={{ margin: 0 }}>
+            <div className="mk-glass mk-feat" data-cols="2" style={{ gridTemplateColumns: "1fr" }}>
+              <div>
+                <h3>Enterprise</h3>
+                <p>Running GateTest across a large organisation? We shape a plan around you.</p>
+                <ul className="mk-prose" style={{ paddingLeft: "1.2em", marginTop: 16 }}>
+                  {COVERS.map((c) => <li key={c}>{c}</li>)}
+                </ul>
               </div>
-            ))}
-          </div>
-
-          <p className="mt-8 text-sm text-muted leading-relaxed">
-            The same gate, and the same{" "}
-            <Link href="/modules" className="text-accent hover:underline">
-              {TOTAL_MODULES} modules
-            </Link>
-            , that every other tier runs. Read the full security posture on{" "}
-            <Link href="/trust" className="text-accent hover:underline">
-              Trust &amp; Security
-            </Link>
-            .
-          </p>
-        </Section>
-
-        {/* === What runs today === */}
-        <Section
-          alt
-          eyebrow="Available today"
-          title="For a network you do not trust, and auditors who do not take our word"
-          lede="These run from the command line on your own machine or runner. Options and install steps are in the developer documentation."
-        >
-          <div className="grid gap-4 md:grid-cols-3">
-            {TODAY.map((x) => (
-              <div key={x.t} className="card p-5">
-                <h3 className="text-sm font-semibold text-foreground">{x.t}</h3>
-                <p className="mt-2 text-sm text-muted leading-relaxed">{x.d}</p>
-              </div>
-            ))}
-          </div>
-          <p className="mt-6 text-sm text-muted">
-            <Link href="/developers" className="text-accent hover:underline">Developer documentation</Link>
-            {" · "}
-            <Link href="/trust" className="text-accent hover:underline">Trust &amp; Security</Link>
-          </p>
-        </Section>
-
-        {/* === Evaluating? === */}
-        <Section>
-          <div className="mx-auto max-w-4xl text-center">
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-3">
-              Evaluating GateTest for a team?
-            </h2>
-            <p className="text-base text-foreground-secondary leading-relaxed max-w-2xl mx-auto">
-              You do not need a contract to start. The engine runs on
-              your own machine, and every self-serve tier is priced in
-              public.
-            </p>
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-              <Link
-                href="/pricing"
-                className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm"
-              >
-                See pricing
-              </Link>
-              <Link
-                href="/trust"
-                className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
-              >
-                Trust &amp; Security
-              </Link>
-              <Link
-                href="/compare"
-                className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
-              >
-                Compare the alternatives
-              </Link>
             </div>
-          </div>
-        </Section>
-      </main>
-    </div>
+            <figcaption className="mk-cap">There is no fixed Enterprise price and no self-serve Enterprise tier. Terms are negotiated per deal.</figcaption>
+          </figure>
+        ),
+      }}
+      proof={{ figures: [
+        { value: TOTAL_MODULES, label: "modules: the same gate every plan runs" },
+        { value: "HMAC", label: "every webhook verified, failing closed when the secret is missing" },
+        { value: "3", label: "answers on every report: passed, found, not checked" },
+      ] }}
+      features={{
+        title: "Built to be reviewed by your security team",
+        items: POSTURE.map((p) => ({ title: p.t, body: p.d })),
+      }}
+      faq={[
+        { q: "Is there an Enterprise price?", a: "No. There is no fixed Enterprise price and no self-serve Enterprise tier. Terms are negotiated per deal." },
+        { q: "Do I need a contract to evaluate it?", a: "No. The engine runs on your own machine, and the free scan covers a public repository with no signup." },
+        { q: "Where is the security posture written down?", a: "On the Trust and Security page." },
+      ]}
+      closing={{ title: "Evaluating GateTest for a team?", body: "You do not need a contract to start. Run the engine yourself, then talk to us about scale.", primary: { label: "Talk to us", href: CONTACT }, secondary: { label: "Trust and security", href: "/trust" }, buy: false }}
+    >
+      <Block title="One gate, at every scale">
+        <p className="mk-prose">
+          The same gate, and the same <Link href="/modules">{TOTAL_MODULES} modules</Link>, that every other plan runs. Read the full security posture on <Link href="/trust">Trust &amp; Security</Link>, or see where GateTest sits next to other tools on <Link href="/compare">Compare</Link>.
+        </p>
+      </Block>
+
+      <Block title="For a network you do not trust, and auditors who do not take our word" lede="Available today. These run from the command line on your own machine or runner. Options and install steps are in the developer documentation.">
+        <div className="mk-glass mk-feat" data-cols="3">
+          {TODAY.map((x) => (
+            <div key={x.t}>
+              <h3>{x.t}</h3>
+              <p>{x.d}</p>
+            </div>
+          ))}
+        </div>
+        <p className="mk-prose" style={{ marginTop: 16 }}>
+          <Link href="/developers">Developer documentation</Link>{" · "}<Link href="/trust">Trust &amp; Security</Link>
+        </p>
+      </Block>
+    </MarketingPage>
   );
 }

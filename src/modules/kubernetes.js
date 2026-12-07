@@ -36,6 +36,7 @@
 
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
+const { stripYamlComment } = require('../core/k8s-yaml-parse');
 const BaseModule = require('./base-module');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -101,7 +102,7 @@ function isUnderCapabilitiesAdd(lines, i, itemIndent, docStart, data) {
 function blockScalarBodies(lines) {
   const body = new Set();
   for (let i = 0; i < lines.length; i += 1) {
-    if (body.has(i) || !BLOCK_SCALAR_RE.test(lines[i])) continue;
+    if (body.has(i) || lines[i].trimStart().startsWith('#') || !BLOCK_SCALAR_RE.test(stripYamlComment(lines[i]))) continue;
     const dash = /^(\s*)-(\s+)(?![|>])/.exec(lines[i]); // `- key: |`; a bare `- |` is keyed by the dash itself
     const keyIndent = dash ? dash[1].length + 1 + dash[2].length : lines[i].length - lines[i].trimStart().length;
     for (let j = i + 1; j < lines.length; j += 1) {
@@ -248,12 +249,19 @@ class KubernetesModule extends BaseModule {
       }
 
       // 5. image tag check
-      const imgMatch = trimmed.match(/^image\s*:\s*["']?([^\s"']+)["']?/);
+      const imgLine = stripYamlComment(trimmed).trim();
+      const imgMatch = imgLine.match(/^image\s*:\s*["']?([^\s"']+)["']?/);
       if (imgMatch) {
         const img = imgMatch[1];
-        // Strip digest pins from consideration
-        if (img.includes('@sha256:')) {
-          // SHA-pinned — good
+        const imgVal = imgLine.slice(imgLine.indexOf(':') + 1).trim();
+        // Skip YAML anchors/aliases (&image, *image), null/empty markers,
+        // Helm/Kustomize/envsubst template expressions, and HTTP(S) icon URLs.
+        const isNonImageRef = /^[&*#|>~]/.test(img)
+          || img === '{}' || img === '[]' || img === 'null'
+          || /\{\{|\$|<%|%%/.test(imgVal)
+          || /^https?:\/\//i.test(img);
+        if (isNonImageRef || img.includes('@sha256:')) {
+          // Template, YAML anchor/alias, non-container URL, or SHA-pinned — good
         } else {
           // Split host/path from tag; only accept tags if ':' present in the
           // last path segment (not the host:port).

@@ -185,7 +185,11 @@ export async function POST(req: NextRequest) {
         triggeredBy: string;
         metadata?: Record<string, unknown>;
         sql: unknown;
-      }) => Promise<{ duplicate: boolean; id: number | null }>;
+      }) => Promise<{ duplicate: boolean; id: number | null; quota?: { allowed: boolean; status: string; reason?: string } }>;
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { quotaRefusalResponse } = require("@/app/lib/scan-queue-fairness") as {
+      quotaRefusalResponse: (enq: unknown) => { status: number; retryAfter: string; body: Record<string, unknown> } | null;
     };
     const sql = getDb();
     await ensureScanQueueTable(sql);
@@ -195,7 +199,7 @@ export async function POST(req: NextRequest) {
     // and two scans of the same URL are recognisably the same target. The
     // real target lives in metadata.url.
     const parsedUrl = new URL(body.url);
-    await enqueueScan({
+    const queued = await enqueueScan({
       eventId: scanId,
       repository: `${parsedUrl.hostname}/${parsedUrl.pathname.slice(1) || "_root_"}`,
       sha: placeholderSha(body.url),
@@ -210,6 +214,13 @@ export async function POST(req: NextRequest) {
       },
       sql,
     });
+    const quotaRefused = quotaRefusalResponse(queued);
+    if (quotaRefused) {
+      return NextResponse.json(quotaRefused.body, {
+        status: quotaRefused.status,
+        headers: { "Retry-After": quotaRefused.retryAfter, "Cache-Control": "no-store" },
+      });
+    }
   } catch (err) {
     if ((err as { code?: string } | null)?.code === "schema_not_checked") {
       return NextResponse.json(

@@ -86,16 +86,12 @@ const { isOffline: _isOffline } = require('./offline');
 const { resolveGateStatus } = require('./gate-status');
 const { buildStandingSummary } = require('./standing-summary-line');
 
-// Field-measured demotions (the Fifty, move 08) — a rule the field has
-// silenced past the retirement line, with enough findings to trust the
-// rate, ships as a warning instead of an error. Loaded defensively so a
-// missing/malformed data/rule-demotions.json never blocks a scan.
-let _ruleDemotion = null;
-try { _ruleDemotion = require('./rule-demotion'); } catch { _ruleDemotion = null; }
-// Rule standing (ADR-021 Stage 0): a read-only label stamped on each failing
-// check. It never touches severity or `blocking`; see src/core/rule-standing.js.
+// Rule standing + field-measured demotions (GT-S.12 / ADR-015 / ADR-021): one home.
 let _ruleStanding = null;
 try { _ruleStanding = require('./rule-standing'); } catch { _ruleStanding = null; }
+// Demote-only BYOK AI referee (GT-F.329 / ADR-034 section 9): off by default.
+let _runnerAiReferee = null;
+try { _runnerAiReferee = require('./runner-ai-referee'); } catch { _runnerAiReferee = null; }
 // Unified Sovereign policy bridge: connects `--sovereign` to `sovereign-policy.js`
 // and calibrated AST/CFG provers without altering non-sovereign behavior.
 let _sovereignBridge = null;
@@ -255,13 +251,12 @@ class TestResult {
     // keep today's behaviour for deterministic findings and get the safer
     // (non-blocking) behaviour for model ones.
     this._modelVerdictsBlock = options.modelVerdictsBlock === true;
-    // ADR-021 Stage 1: rule standing gates blocking (src/core/rule-standing.js
-    // `standingDecision`, the one decision). Off when absent, so a TestResult
-    // built directly keeps today's behaviour.
+    // ADR-021: rule standing gates blocking (src/core/rule-standing.js).
     this._sovereign = options.sovereign === true;
     this._sovereignCalibration = options.sovereignCalibration;
     this._sovereignInvariants = options.sovereignInvariants;
     this._enforceStanding = options.enforceStanding === true || this._sovereign;
+    this._hosted = options.hosted === true;
     this._standingNow = options.now;
   }
 
@@ -302,16 +297,11 @@ class TestResult {
       }
     }
 
-    // Field-measured demotion (the Fifty, move 08): applied here — the one
-    // place every module's severity is finalised — so no individual module
-    // has to know about field data. Only a failing 'error' can be demoted,
-    // and only down to 'warning'; the finding still appears, with the
-    // reason attached as `check.demotedBy` below.
+    // Field-measured demotion (GT-S.12 / move 08): single home in rule-standing.js.
     let demotedBy = null;
-    if (!passed && severity === Severity.ERROR && _ruleDemotion) {
-      const filePath = details.file || details.filePath;
-      const ruleId = _ruleIdentity({ name, file: filePath });
-      const applied = _ruleDemotion.applyDemotion(ruleId, severity);
+    if (!passed && severity === Severity.ERROR && _ruleStanding && typeof _ruleStanding.applyDemotion === 'function') {
+      const ruleId = _ruleIdentity({ name, file: details.file || details.filePath });
+      const applied = _ruleStanding.applyDemotion(ruleId, severity, { module: this.module });
       severity = applied.severity;
       demotedBy = applied.demotion;
     }
@@ -401,7 +391,7 @@ class TestResult {
       // protected family's floor follow what the finding IS, whichever module emitted it.
       const ruleId = _ruleIdentity({ name, file: details.file || details.filePath });
       const cls = require('./finding-registry').classify(`${typeof details.classMessage === 'string' ? details.classMessage : (details.message || '')} ${name || ''}`);
-      const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls });
+      const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls, hosted: this._hosted });
       if (stamp) check.standing = stamp;
       if (this._sovereign && _sovereignBridge) {
         _sovereignBridge.applyUnifiedSovereignStanding(check, {
@@ -616,12 +606,7 @@ class TestResult {
     );
   }
 
-  /**
-   * Findings demoted error -> warning by field silence data (the Fifty,
-   * move 08, src/core/rule-demotion.js). Reported, not hidden — the same
-   * disclosure reasoning as `flywheelSoftenedChecks`: a scan output must
-   * never let a softened finding pass as if no field data existed.
-   */
+  /** Findings demoted error -> warning by field silence data (GT-S.12, src/core/rule-standing.js). */
   get demotedChecks() {
     return this.checks.filter(c => !c.passed && !c.suppressed && c.demotedBy);
   }
@@ -794,16 +779,15 @@ class GateTestRunner extends EventEmitter {
       || (config && typeof config.get === 'function' && config.get('gate.modelVerdictsBlock') === true)
       // off-by-default: 2026-11-19 policy (class b): a model-judged finding has no measured precision standing (Doctrine 16), so it never blocks alone unless asked
       || process.env.GATETEST_MODEL_VERDICTS_BLOCK === '1';
-    // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
-    // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
-    // 1/0 beats all (src/core/rule-standing.js `enforcementOn`, the one rule).
-    // Sovereign mode (--sovereign) enforces strict standing (there is no grace period since 2026-11-29).
+    // ADR-021 Stage 2 (KI 242): explicit > config > hosted/CLI default on; env 1/0 beats all; --sovereign always strict.
     this._sovereign = options.sovereign === true;
+    this._hosted = require('./hosted-mode').isHosted(this.options);
     this._enforceStanding = this._sovereign ? true : (_ruleStanding ? _ruleStanding.enforcementOn({
-      explicit: options.enforceStanding === true ? true
+      explicit: typeof options.enforceStanding === 'boolean' ? options.enforceStanding
         : (config && typeof config.get === 'function' && typeof config.get('gate.enforceStanding') === 'boolean'
-          ? config.get('gate.enforceStanding') : options.enforceStanding),
-      hosted: require('./hosted-mode').isHosted(this.options),
+          ? config.get('gate.enforceStanding') : undefined),
+      hosted: this._hosted,
+      cli: options.cli === true,
     }) : false);
     // Shared source cache and single-pass AST parse index across all modules
     const projectRoot = (config && config.projectRoot) || process.cwd();
@@ -909,16 +893,15 @@ class GateTestRunner extends EventEmitter {
     return this._interruptedRunning.size + this._interruptedNotStarted.length;
   }
 
-  /**
-   * What rule standing did in this run (ADR-021 Stage 1), for the console, the
-   * JSON provenance and the PR comment: never silent about a finding it
-   * lowered to a warning, or reported as not checked.
-   */
+  /** Rule standing summary for console, JSON provenance, and PR comments (ADR-021). */
   _standingSummary() {
+    const loaded = _ruleStanding && this._enforceStanding ? _ruleStanding.loadLedger(undefined, { hosted: this._hosted }) : null;
     return buildStandingSummary(this.results, {
       enforced: this._enforceStanding === true,
+      hosted: this._hosted,
       blockThreshold: this._blockThreshold,
       modelVerdictsBlock: this._modelVerdictsBlock,
+      ...(loaded && loaded.status !== 'ok' ? { ledgerStatus: loaded.status, ledgerReason: loaded.reason } : {}),
     });
   }
 
@@ -1179,6 +1162,14 @@ class GateTestRunner extends EventEmitter {
       await this._runAutoFixes();
     }
 
+    // Demote-only BYOK AI referee (GT-F.329): off by default; fail-closed on errors/missing key.
+    this._aiRefereeSummary = _runnerAiReferee
+      ? await _runnerAiReferee.applyRunnerAiReferee(this.results, {
+          config: this.config, options: this.options, sourceCache: this._sourceCache,
+          blockThreshold: this._blockThreshold, modelVerdictsBlock: this._modelVerdictsBlock, trust: this._trust,
+        })
+      : null;
+
     const endTime = Date.now();
     const summary = this._buildSummary(startTime, endTime);
 
@@ -1289,6 +1280,7 @@ class GateTestRunner extends EventEmitter {
       confidencePenalties: this._confidencePenalties,
       modelVerdictsBlock: this._modelVerdictsBlock,
       enforceStanding: this._enforceStanding,
+      hosted: this._hosted,
       sovereign: this._sovereign,
       now: this.options.now,
       severityOverride: this.config && typeof this.config.getModuleConfig === 'function'
@@ -2023,14 +2015,14 @@ class GateTestRunner extends EventEmitter {
       ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: cutCount })
       : rawGateStatus;
 
-    // #19550: a licensed module the caller asked for (--module noSlop, or the
-    // suite named after its entitlement) that could not run is NOT CHECKED, never
-    // PASSED. A real blocking finding elsewhere still BLOCKS.
     const required = licensed.requiredLicensedModules({ suite: this.options.suite, moduleName: this.options.moduleName, requestedModules: this.options.requestedModules });
     const licenseNotChecked = this.results
       .filter((r) => r.licenseNotChecked && required.includes(r.module))
       .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
     if (licenseNotChecked.length > 0 && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
+    const standingLedgerLoaded = this._enforceStanding && _ruleStanding ? _ruleStanding.loadLedger(undefined, { hosted: this._hosted }) : null;
+    const standingLedgerNotChecked = standingLedgerLoaded && standingLedgerLoaded.status !== 'ok' ? standingLedgerLoaded.reason : null;
+    if (standingLedgerNotChecked && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
     // AUDIT-1 C: a licensed module the caller did NOT ask for by name that sits in the suite they
     // chose (full, nuclear, standard) and did not run for lack of an entitlement is listed as not
     // checked, with its reason, in `summary.licensedNotRun`. It changes neither the verdict nor the
@@ -2131,6 +2123,7 @@ class GateTestRunner extends EventEmitter {
       suite: this.options.suite || null, gateStatus,
       ...(licenseNotChecked.length ? { licenseNotChecked } : {}),
       ...(licensedNotRun.length ? { licensedNotRun } : {}),
+      ...(standingLedgerNotChecked ? { standingLedgerNotChecked } : {}),
       // KI #107: the pre-override verdict and whether admin softening was
       // applied — always present so no reporter can show "PASSED" with no
       // trace that a blocking result was overridden (Forbidden #16).
@@ -2324,13 +2317,10 @@ class GateTestRunner extends EventEmitter {
       // the reports folded into it, and the file:line they share. Empty when
       // nothing folded. Each folded check also carries `foldedInto`.
       blockingFolds: blockingFold.folds,
-      // The active demotion list (the Fifty, move 08) — a static fact about
-      // this run's data/rule-demotions.json, independent of whether any
-      // rule on it actually fired this scan. `checks.demoted` above is the
-      // per-scan count of findings it actually softened.
-      demotedRuleCount: _ruleDemotion ? _ruleDemotion.activeDemotionCount() : 0,
-      // ADR-021 Stage 1: what rule standing did to this run's findings.
+      // Active field-demotion count from rule-standing.js (GT-S.12) and standing/referee summaries.
+      demotedRuleCount: _ruleStanding && typeof _ruleStanding.activeDemotionCount === 'function' ? _ruleStanding.activeDemotionCount() : 0,
       standing: this._standingSummary(),
+      ...(this._aiRefereeSummary ? { aiReferee: this._aiRefereeSummary } : {}),
       fixes: {
         total: totalFixes,
         details: this.results.flatMap(r => r.fixes),

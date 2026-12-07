@@ -30,12 +30,41 @@ function unwrapNotOnLock(ctx) {
  * standard library holds itself to, and clippy's undocumented_unsafe_blocks.
  */
 function hasSafetyComment(ctx) {
-  if (/\/\/\s*SAFETY:/.test(ctx.raw)) return true;
-  for (let k = ctx.index - 1; k >= 0 && k >= ctx.index - 8; k -= 1) {
+  if (/\/\/\s*SAFETY\s*:/i.test(ctx.raw)) return true;
+  // Also accept `// SAFETY:` on the first line inside a multi-line `unsafe {` block.
+  if (/\bunsafe\s*\{\s*$/.test(ctx.masked)) {
+    for (let k = ctx.index + 1; k < ctx.rawLines.length && k <= ctx.index + 2; k += 1) {
+      const next = ctx.rawLines[k].trim();
+      if (!next) continue;
+      if (/^(?:\/\/|\/\*|\*)/.test(next) && /\bSAFETY\s*:/i.test(next)) return true;
+      break;
+    }
+  }
+  let stepped = 0;
+  let sawBlank = false;
+  for (let k = ctx.index - 1; k >= 0 && k >= ctx.index - 10; k -= 1) {
     const t = ctx.rawLines[k].trim();
-    if (!t) continue;
-    if (/^(?:\/\/|\/\*|\*)/.test(t)) { if (/SAFETY:/.test(t)) return true; continue; }
+    if (!t) {
+      // A blank line ends a contiguous group of unsafe statements, though
+      // blank lines directly below a comment (before any code) are ignored.
+      if (stepped > 0) return false;
+      sawBlank = true;
+      continue;
+    }
+    if (/^(?:\/\/|\/\*|\*)/.test(t)) { if (/\bSAFETY\s*:/i.test(t)) return true; continue; }
     if (t.startsWith('#[')) continue;
+    // Step up past the enclosing statement header (e.g. `let ok =\n unsafe {`)
+    // OR an immediately contiguous preceding `unsafe` statement sharing one
+    // grouped `// SAFETY:` comment above the run. Never step past code after
+    // crossing a blank line, and inspect the masked line so trailing `/* ... */`
+    // comments after `;` are not misclassified as open headers.
+    const maskedLine = (ctx.maskedLines ? ctx.maskedLines[k] : t).trim();
+    const isContiguousUnsafe = /\bunsafe\s*\{/.test(maskedLine);
+    const isOpenHeader = !/[;{}]\s*(?:\/\/.*)?$/.test(maskedLine);
+    if (!sawBlank && stepped < 3 && (isOpenHeader || isContiguousUnsafe)) {
+      stepped += 1;
+      continue;
+    }
     return false;
   }
   return false;

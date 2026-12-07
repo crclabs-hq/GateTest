@@ -57,7 +57,7 @@ export default function TierTable() {
               <th className="text-center px-4 py-4 text-foreground font-semibold">Quick</th>
               <th className="text-center px-4 py-4 text-foreground font-semibold">Full</th>
               <th className="text-center px-4 py-4 text-accent font-semibold">Scan + Fix</th>
-              <th className="text-center px-4 py-4 text-pink-700 font-semibold">Forensic</th>
+              <th className="text-center px-4 py-4 text-foreground font-semibold">Forensic</th>
             </tr>
           </thead>
           <tbody>

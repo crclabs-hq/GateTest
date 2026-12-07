@@ -413,10 +413,11 @@ const isStaticLiteralArrayExpr = (node) => {
   const e = node?.type === 'CallExpression' && memberPath(node.callee) === 'Object.freeze' && node.arguments?.length === 1 ? node.arguments[0] : node;
   return Boolean(e?.type === 'ArrayExpression' && (e.elements || []).every((el) => el && el.type === 'Literal' && (typeof el.value === 'string' || typeof el.value === 'number')));
 };
-const forkEnv = (env) => Object.assign(cloneEnv(env), { sqlConfigVars: new Set(env.sqlConfigVars || []), staticArrayVars: new Set(env.staticArrayVars || []) });
+const forkEnv = (env) => Object.assign(cloneEnv(env), { sqlConfigVars: new Set(env.sqlConfigVars || []), staticArrayVars: new Set(env.staticArrayVars || []), urlSourceOf: new Map(env.urlSourceOf || []) });
 const mergeEnvs = (a, b) => Object.assign(joinEnvs(a, b), {
   sqlConfigVars: new Set([...(a.sqlConfigVars || [])].filter((k) => b.sqlConfigVars?.has(k))),
   staticArrayVars: new Set([...(a.staticArrayVars || [])].filter((k) => b.staticArrayVars?.has(k))),
+  urlSourceOf: new Map([...(a.urlSourceOf || [])].filter(([k, v]) => b.urlSourceOf?.get(k) === v)),
 });
 function isParameterizedSqlConfigObject(propTaints) {
   let hasSqlText = false;

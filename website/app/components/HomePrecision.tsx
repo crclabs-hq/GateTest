@@ -43,16 +43,16 @@ export default function HomePrecision() {
         <p className="text-[var(--muted)] mt-4 max-w-2xl mx-auto">
           Every push runs a full scan of {precisionRows.length} pinned commits of repositories we do not
           control. Each is held to a ceiling that only ever goes down. If a rule starts
-          over-firing on express or Django, our CI goes red before yours does.
+          over-firing on express or Django (two of the {precisionRows.length}), our CI goes red. These are the repositories the rules are tuned against, not unseen code.
         </p>
       </div>
 
       <div className="grid sm:grid-cols-3 gap-4 mb-8">
-        <Stat num={String(clean.length)} label={`of ${precisionRows.length} real repositories pass with zero blocking findings`} />
-        <Stat num={String(precisionRows.length)} label="pinned commits of repositories we do not control, every language the engine scans" />
+        <Stat num={String(clean.length)} label={`of ${precisionRows.length} corpus repositories (the ones we tune on) have zero blocking findings`} />
+        <Stat num={String(precisionRows.length)} label="pinned commits of repositories we do not control, the corpus the rules are tuned against" />
         <Stat
           num={recallRows.length > 0 ? String(recallRows[0].blocking) : "—"}
-          label={recallRows.length > 0 ? `blocking findings on ${recallRows[0].name}, the deliberately vulnerable app — recall is a floor, not a target` : "recall floor"}
+          label={recallRows.length > 0 ? `blocking findings on ${recallRows[0].name}, the deliberately vulnerable app: a count with no denominator, held as a floor, not a recall rate` : "recall floor"}
         />
       </div>
 

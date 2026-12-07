@@ -1,250 +1,59 @@
-﻿import type { Metadata } from "next";
-import Link from "next/link";
+import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
-import PageHero from "../../components/site/PageHero";
-import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
-import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
-import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
 export const metadata: Metadata = withDefaultOgImage({
-  title: "GateTest vs DeepSource — per-run pricing and a fix PR instead of a report",
-  description:
-    `DeepSource finds issues. GateTest finds them and — at the Scan + Fix tier ($199) and above — fixes them. ${TOTAL_MODULES} modules, per-scan pricing, no per-seat licensing, AI auto-fix PRs opened in minutes.`,
-  keywords: [
-    "DeepSource alternative",
-    "DeepSource vs GateTest",
-    "beyond DeepSource",
-    "AI code quality 2026",
-    "auto-fix PRs",
-    "code review automation",
-    "DeepSource replacement",
-  ],
-  alternates: {
-    canonical: "/compare/deepsource",
-  },
+  title: "GateTest vs DeepSource: where each one fits",
+  description: "DeepSource shows bugs, security issues and anti-patterns and offers Autofix. GateTest is one gate with a three-state report and published precision. Sourced and fair.",
+  alternates: { canonical: "/compare/deepsource" },
   openGraph: {
-    title: "GateTest vs DeepSource — per-run pricing and a fix PR instead of a report",
-    description:
-      `DeepSource finds issues. GateTest finds them and — at the Scan + Fix tier ($199) and above — fixes them. ${TOTAL_MODULES} modules, per-scan pricing, no per-seat licensing, AI auto-fix PRs.`,
+    title: "GateTest vs DeepSource: where each one fits",
+    description: "DeepSource shows bugs, security issues and anti-patterns and offers Autofix. GateTest is one gate with a three-state report and published precision. Sourced and fair.",
     url: "/compare/deepsource",
     siteName: "GateTest",
     type: "website",
   },
 });
 
-const faqItems = [
-  {
-    q: "What does GateTest do that DeepSource doesn't?",
-    a: "GateTest's key advantages over DeepSource: AI-powered code review that reasons about your code (DeepSource uses static analysis, not generative AI), AI auto-fix PRs at the Scan + Fix tier ($199) and Forensic Scan ($399) that write actual code changes (DeepSource shows issues, not fixes), pay-per-scan pricing (DeepSource is subscription per-seat), coverage of performance/visual regression/chaos testing/mutation testing (DeepSource is code quality and security only; chaos and mutation ship via the GitHub Action, which has a CI runner and headless browser to drive them), and prompt/LLM safety scanning for AI apps.",
-  },
-  {
-    q: "DeepSource has a free tier. Does GateTest?",
-    a: `GateTest charges per scan: $29 Quick Scan (${QUICK_TIER_MODULES} modules), $99 Full Scan (${HOSTED_FULL_SCAN_MODULES} modules). The CLI runs quick and full scans locally for free, and the website offers a free preview scan. The key difference: GateTest's $99 scan includes AI code review, performance analysis, accessibility, visual regression, and 60+ other modules that require multi-tool subscriptions to replicate with DeepSource + extras.`,
-  },
-  {
-    q: "Does GateTest's AI fix code like DeepSource's Autofix?",
-    a: "GateTest's Scan + Fix tier ($199) goes further than DeepSource Autofix. DeepSource Autofix generates fixes for a specific subset of analysis issues. GateTest's fix engine reads your entire codebase context and write fixes for any issue it finds — security misconfigurations, logic bugs, N+1 queries, accessibility violations — and opens a pull request with complete, reviewable code. The Forensic Scan tier ($399) adds attack-chain correlation across findings, a board-ready CISO report, and an executive summary report you can hand to a CTO. Mutation testing on your existing tests also ships via the GitHub Action with mutation: true — runs wherever your CI runs.",
-  },
-  {
-    q: "How do scan speeds compare?",
-    a: `GateTest Quick Scans (${QUICK_TIER_MODULES} modules) complete in seconds. Full scans (the ${HOSTED_FULL_SCAN_MODULES}-module repository suite) typically complete in a few minutes, depending on repo size. DeepSource runs asynchronously in the background and varies widely by repo size. GateTest gives you synchronous results within the CI timeout window — no waiting for background workers.`,
-  },
-  {
-    q: "Does GateTest cover the same languages as DeepSource?",
-    a: "Different shapes of coverage. GateTest is deepest on JavaScript/TypeScript (AST-level analysis), with pattern-level modules for Python, Go, Java, Ruby, PHP, C#, Kotlin, Swift, and Rust — the non-JS depth is honestly thinner than a dedicated per-language analyzer. DeepSource has deeper single-language analyzers for its ~16 supported languages; GateTest covers a wider surface (security, a11y, performance, infra, AI-code checks) in one engine.",
-  },
-  {
-    q: "Can GateTest replace DeepSource for continuous scanning?",
-    a: "Yes. Install the GateTest GitHub App (the GitHub Action on the Marketplace runs the same gate in your CI now) and every push to your repo triggers a scan automatically — commit status posted, PR comment added, full report available. The Continuous plan ($49/month, one flat price for every repo in your org) is what enables scans on every push; the one-time tiers are single scans. Continuous includes unlimited deterministic scans plus a monthly AI-review allowance; fix PRs remain a per-scan purchase.",
-  },
-];
+// Every statement about DeepSource below carries the vendor documentation URL it was read from
+// (a // source: comment beside it, and a visible link on the page). A claim with no readable
+// source is not on this page. Read 2026-11-24.
+const SRC: Record<string, Source> = {
+  ds_docs: { label: "DeepSource documentation", url: "https://docs.deepsource.com/" },
+};
 
-const comparisonRows = [
-  { feature: "Static code analysis", gatetest: true, competitor: true },
-  { feature: "Security vulnerability detection", gatetest: true, competitor: true },
-  { feature: "Multi-language support", gatetest: true, competitor: true },
-  { feature: "AI code review (generative AI, not patterns)", gatetest: true, competitor: false },
-  { feature: "Auto-fix PRs for any issue type", gatetest: true, competitor: false },
-  { feature: "Performance analysis", gatetest: true, competitor: false },
-  { feature: "Accessibility scanning (WCAG 2.2, AA + AAA-aligned)", gatetest: true, competitor: false },
-  { feature: "Visual regression testing", gatetest: true, competitor: false },
-  { feature: "Mutation testing (via GitHub Action)", gatetest: true, competitor: false },
-  { feature: "Chaos testing (via GitHub Action)", gatetest: true, competitor: false },
-  { feature: "Prompt / LLM safety scanning", gatetest: true, competitor: false },
-  { feature: "Race condition / TOCTOU detection", gatetest: true, competitor: false },
-  { feature: "N+1 query detection", gatetest: true, competitor: false },
-  { feature: "Pay per scan (not per seat subscription)", gatetest: true, competitor: false },
-  { feature: `${TOTAL_MODULES} modules in one gate`, gatetest: true, competitor: false },
-];
+const DATA: CompareData = {
+  slug: "deepsource",
+  name: "DeepSource",
+  what: "a platform that shows bugs, security issues and anti-patterns in your code, with Autofix and comments on pull requests.",
+  // source: https://docs.deepsource.com/
+  whatSrc: SRC.ds_docs,
+  leads: [
+    // source: https://docs.deepsource.com/
+    { text: "Autofix is a core feature: issues can be fixed manually or with Autofix.", src: SRC.ds_docs },
+    // source: https://docs.deepsource.com/
+    { text: "Results arrive as comments directly on your pull request.", src: SRC.ds_docs }
+  ],
+  rows: [
+    // source (their side): https://docs.deepsource.com/
+    { topic: "Where results appear", them: "Comments on the pull request.", themSrc: SRC.ds_docs, us: "A pull request comment and commit status through the GitHub App, a terminal report, or SARIF." },
+    // source (their side): https://docs.deepsource.com/
+    { topic: "Automatic fixes", them: "Autofix.", themSrc: SRC.ds_docs, us: "Fix tiers: a model writes a patch for a located finding, the gate re-runs on it and a regression test is added." },
+    // source (their side): https://docs.deepsource.com/
+    { topic: "Reporting what did not run", them: "See its documentation.", themSrc: SRC.ds_docs, us: "Each module is passed, found or not checked; a check that could not run is never counted as a pass." }
+  ],
+  both: "If DeepSource already comments on your pull requests, GateTest can run beside it as the gate that decides the merge, with its own report. Read the two side by side on one repository before choosing.",
+  faq: [
+    { q: "Can I run both on the same pull request?", a: "Yes. They are independent, and each posts its own result." },
+    { q: "How is GateTest's precision measured?", a: "Against third-party repositories we did not write, with the numbers published at /precision, including the poor ones." }
+  ],
+};
 
-export default function DeepSourcePage() {
-  const jsonLd = {
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    mainEntity: faqItems.map((item) => ({
-      "@type": "Question",
-      name: item.q,
-      acceptedAnswer: { "@type": "Answer", text: item.a },
-    })),
-  };
-
+export default function DeepsourceComparePage() {
   return (
-    <main>
-      <NonceScript
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-      />
-
-      <PageHero
-        eyebrow="Tool Comparison"
-        title={
-          <>
-            GateTest vs DeepSource
-            <br />
-            <span className="text-accent">Per-run pricing, and a fix PR instead of a report</span>
-          </>
-        }
-        lede={
-          <>
-            DeepSource is a static analysis service billed per seat. GateTest is {TOTAL_MODULES} deterministic
-            checks in one gate, a model-generated fix PR with a regression test at the Scan + Fix tier ($199) and Forensic Scan ($399),
-            and per-run pricing with no seats.
-          </>
-        }
-        actions={
-          <>
-            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
-            <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
-              See All {TOTAL_MODULES} Modules
-            </Link>
-          </>
-        }
-      />
-
-      <div className="mx-auto max-w-5xl px-6 py-16 sm:py-20">
-
-        {/* AI advantage callout */}
-        <section className="mb-16 rounded-2xl border border-accent/20 p-6 bg-accent/5">
-          <h2 className="text-lg font-semibold text-accent mb-3">The AI difference</h2>
-          <div className="grid sm:grid-cols-2 gap-6">
-            <div>
-              <div className="text-muted text-xs font-semibold uppercase tracking-wider mb-3">DeepSource approach</div>
-              <p className="text-sm text-foreground-secondary leading-relaxed">
-                Rules-based static analysis. Detects patterns defined in analyzer rules — useful, but limited to what the rule authors anticipated. Can&rsquo;t reason about intent, context, or emergent bugs from code interaction.
-              </p>
-            </div>
-            <div>
-              <div className="text-accent text-xs font-semibold uppercase tracking-wider mb-3">GateTest AI approach</div>
-              <p className="text-sm text-foreground-secondary leading-relaxed">
-                The AI review reads your code with full context — the function, its callers, the data it processes — and reasons about what the code <em>does</em>, not just how it looks. Catches logic bugs, off-by-one errors in financial code, and security issues that emerge from how code components interact.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        {/* Comparison table */}
-        <section className="mb-16">
-          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
-          <div className="overflow-x-auto">
-            <table className="v2-table min-w-140">
-              <thead>
-                <tr>
-                  <th>Feature</th>
-                  <th className="text-center text-[var(--v2-accent)]">GateTest</th>
-                  <th className="text-center">DeepSource</th>
-                </tr>
-              </thead>
-              <tbody>
-                {comparisonRows.map((row) => (
-                  <tr key={row.feature}>
-                    <td>{row.feature}</td>
-                    <td className="text-center">
-                      {row.gatetest ? (
-                        <span className="text-[var(--v2-ok)] font-bold text-base">&#10003;</span>
-                      ) : (
-                        <span className="text-[var(--v2-muted)]">&#8212;</span>
-                      )}
-                    </td>
-                    <td className="text-center">
-                      {row.competitor ? (
-                        <span className="text-[var(--v2-ok)]/70 font-bold text-base">&#10003;</span>
-                      ) : (
-                        <span className="text-[var(--v2-bad)]/70">&#10007;</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        {/* Key differentiators */}
-        <section className="mb-16">
-          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Where GateTest and DeepSource differ</h2>
-          <div className="grid sm:grid-cols-2 gap-5">
-            {[
-              {
-                title: "Fixes, not just findings",
-                body: "DeepSource Autofix covers a subset of its own analysis rules. At the Scan + Fix tier ($199) and Forensic Scan ($399), GateTest's AI auto-fix covers everything it finds: security misconfigs, N+1 queries, accessibility violations, code quality issues, TypeScript strictness regressions — any issue GateTest detects, it can write a fix for and open as a PR.",
-              },
-              {
-                title: "Pay for what you use",
-                body: `DeepSource charges a monthly subscription per seat. A 10-person team might run 5 scans a month or 500 — the bill is the same. GateTest charges per result: $99 per scan for every module that applies to a repository (${HOSTED_FULL_SCAN_MODULES} of the ${TOTAL_MODULES}). Scan before releases, scan after major features, scan daily — you control the spend.`,
-              },
-              {
-                title: "Coverage beyond code quality",
-                body: "DeepSource focuses on code quality and security. GateTest adds visual regression (screenshot comparison between deploys), mutation testing (validates your tests actually catch bugs), chaos testing — both via the GitHub Action, which has a CI runner and headless browser to drive them — performance analysis, accessibility audits, and AI safety scanning — dimensions no static analyzer covers.",
-              },
-              {
-                title: "Faster synchronous results",
-                body: "DeepSource runs asynchronously — you push, wait for the background scan to complete, then check the dashboard. GateTest returns results synchronously within the CI window: commit status posted, PR comment added, full report available before your CI pipeline finishes.",
-              },
-            ].map((card) => (
-              <div
-                key={card.title}
-                className="card p-5"
-              >
-                <h3 className="text-foreground font-semibold mb-2">{card.title}</h3>
-                <p className="text-foreground-secondary text-sm leading-relaxed">{card.body}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* FAQ */}
-        <section className="mb-16">
-          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Frequently asked questions</h2>
-          <div className="space-y-4">
-            {faqItems.map((item) => (
-              <div
-                key={item.q}
-                className="card p-5"
-              >
-                <h3 className="text-foreground font-semibold mb-3 leading-snug">{item.q}</h3>
-                <p className="text-foreground-secondary text-sm leading-relaxed">{item.a}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* CTA */}
-        <section className="rounded-2xl border border-accent/20 bg-accent/5 px-6 py-10 sm:p-12 text-center">
-          <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-foreground mb-4">
-            Find issues. Fix issues. Ship faster.
-          </h2>
-          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            {TOTAL_MODULES} modules and AI-powered review on Full ($99) and above. AI auto-fix PRs at Scan + Fix ($199) and Forensic Scan ($399). One-time payment per scan.
-          </p>
-          <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
-          <PaidOnly><p className="text-muted text-xs mt-6">
-            One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
-          </p></PaidOnly>
-        </section>
-        <ComparisonReviewed slug="deepsource" />
-      </div>
-    </main>
+    <ComparePage data={DATA}>
+      <ComparisonReviewed slug="deepsource" />
+    </ComparePage>
   );
 }

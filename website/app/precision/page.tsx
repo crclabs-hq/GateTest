@@ -3,8 +3,10 @@ import Link from "next/link";
 import { contentMetadata, breadcrumbSchema, jsonLd } from "../lib/seo/schema";
 import precision from "../data/precision.json";
 import headToHead from "../data/head-to-head.json";
+import ruleStanding from "../data/rule-standing.json";
 import siteStats from "../data/site-stats.json";
 import { buildTable, stalenessSentence } from "../lib/head-to-head";
+import { resolvePrecisionStanding } from "../lib/public-precision-page-data";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { freshness, MAX_AGE_DAYS } = require("../lib/data-freshness") as {
   freshness: (g: string, max: number, o?: { engineVersion?: string }) => { label: string; current: boolean; ageDays: number | null };
@@ -33,7 +35,6 @@ export const metadata: Metadata = contentMetadata({
     "Blocking findings from a full GateTest scan of pinned commits of express, Django, Rails, zod, hono and more, with the ceiling each is held to and the recall floor on OWASP NodeGoat. Regenerated from a real run; no number is typed by hand.",
   path: "/precision",
   keywords: [
-    "static analysis false positive rate",
     "code scanner precision benchmark",
     "sast false positives",
     "gatetest precision",
@@ -72,6 +73,7 @@ const recallRows = rows.filter((r) => typeof r.floor === "number");
 // says so rather than silently disappearing.
 const ruleRows = ((precision as { rules?: PrecisionRule[] }).rules ?? []) as PrecisionRule[];
 const rulesNote = (precision as { rulesNote?: string }).rulesNote ?? "";
+const standingView = resolvePrecisionStanding(precision, ruleStanding);
 const commitUrl = (r: Row) => `${r.url.replace(/\.git$/, "")}/commit/${r.sha}`;
 const precisionFresh = freshness(precision.generatedAt, MAX_AGE_DAYS.precision, { engineVersion: precision.engineVersion });
 
@@ -142,8 +144,8 @@ export default function PrecisionPage() {
         title="Precision, on code we do not control"
         lede={
           <>
-            A scanner tuned against its own repository looks perfect on its own repository. The only
-            honest test is code its authors did not write and cannot quietly adjust. Each repository
+            A scanner tuned against its own repository looks perfect on its own repository, so these repositories are code its authors did not write.
+            They are, however, the corpus the rules are tuned against, so a clean row here is not a promise about code we have never scanned. Each repository
             below is cloned fresh at a pinned commit and scanned with{" "}
             <code className="font-mono text-foreground text-sm">--suite full</code> — exactly what a
             paying Full Scan runs. The number is blocking findings; the ceiling is what CI holds the engine
@@ -191,10 +193,10 @@ export default function PrecisionPage() {
         </section>
 
         <section className="mt-12">
-          <h2 className={label}>Recall — a vulnerable app must keep failing</h2>
+          <h2 className={label}>A vulnerable app must keep failing (a floor, not a recall rate)</h2>
           <p className="text-foreground-secondary max-w-[62ch] leading-relaxed mb-4">
             Precision alone is satisfied by a scanner that reports nothing. So a deliberately vulnerable
-            application is held to a <em>floor</em>: if it ever stops failing, the gate goes red.
+            application is held to a <em>floor</em>: if it ever stops failing, the gate goes red. The number is a count of blocking findings on one known-vulnerable app. It has no denominator, so it is not a recall rate.
           </p>
           <div className="overflow-x-auto">
             <table className="v2-table v2-table-stack">
@@ -251,6 +253,23 @@ export default function PrecisionPage() {
               ? "The corpus job runs nightly on the git host."
               : `That is ${precisionFresh.ageDays ?? "an unknown number of"} days ago: the corpus job runs nightly, but its result reaches this page only when it is published, so treat these figures as a past measurement.`}
           </p>
+          {standingView.verified && standingView.counts ? (
+            <p className="mt-3 text-sm text-[var(--v2-muted)] max-w-[66ch] leading-relaxed" data-precision-standing-status={standingView.status}>
+              Rule standing ledger{standingView.generatedDate ? ` (${standingView.generatedDate})` : ""}:{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.provenBlockingCount}</span> blocking,{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.advisoryCount}</span> advisory,{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.belowBarNotCheckedCount}</span> NOT CHECKED across{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.totalRules}</span> rules (
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.totalJudged}</span> judged findings:{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.totalTp}</span> true positives,{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.totalFp}</span> false positives).{" "}
+              {standingView.methodNote}
+            </p>
+          ) : (
+            <p className="mt-3 text-sm text-warning max-w-[66ch] leading-relaxed" data-precision-standing-status={standingView.status}>
+              Rule standing ledger: NOT CHECKED &mdash; standing counts are withheld until ledger verification passes.
+            </p>
+          )}
         </section>
 
         <section className="mt-12">

@@ -14,9 +14,9 @@
  */
 
 import type { Metadata } from "next";
+import { TOTAL_MODULES } from "../module-count";
 import { SITE_URL } from "../site-url";
 import { distribution, SOURCE_REPO_URL } from "../distribution";
-import { TOTAL_MODULES } from "../module-count";
 
 export const SITE = {
   baseUrl: SITE_URL,

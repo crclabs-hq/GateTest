@@ -1,0 +1,910 @@
+{
+  "wave": "P2.1k",
+  "date": "2026-12-05",
+  "source": "real-world-oss-2026-12-05-wave11",
+  "methodology": "ADR-034 §3 real third-party public GitHub OSS sweep across 750 fresh Python repos (zero overlap with holdout, real-world, P2.1-P2.1j; MAX_PER_REPO=5; FPs never dropped).",
+  "ruleFixes": [
+    "src/modules/tls-security.js: mask Python strings, assigned docstrings, and comments via stripPythonStringsAndComments in _scanPy",
+    "src/modules/tls-security.js: scope tls-security:py-verify-false to real HTTP/TLS client calls (excluding def parameter signatures, mock assertions, and unrelated verify=False kwargs)"
+  ],
+  "summary": {
+    "tls-security:py-unverified-context": {
+      "tp": 128,
+      "fp": 0,
+      "n": 128,
+      "distinctRepos": 60
+    },
+    "tls-security:py-verify-false": {
+      "tp": 233,
+      "fp": 0,
+      "n": 233,
+      "distinctRepos": 79
+    }
+  },
+  "repositories": [
+    {
+      "id": "w11-001",
+      "repo": "vkxd/VeltCLI",
+      "url": "https://github.com/vkxd/VeltCLI",
+      "sha": "44997d84aacda619072ffbf7e9806daa97d4f120"
+    },
+    {
+      "id": "w11-002",
+      "repo": "ExploitCraft/ReconNinja",
+      "url": "https://github.com/ExploitCraft/ReconNinja",
+      "sha": "fc3f6df4616ef08dcfad4c56c1dfc33f867e851e"
+    },
+    {
+      "id": "w11-003",
+      "repo": "lutzashl290788-cell/webscan",
+      "url": "https://github.com/lutzashl290788-cell/webscan",
+      "sha": "c94910fb8cd57930f741c152e8ab7fce8587c06c"
+    },
+    {
+      "id": "w11-004",
+      "repo": "casareanderson/sieve",
+      "url": "https://github.com/casareanderson/sieve",
+      "sha": "0715aaba55b396c355c6b7f75dc7a1f0c7b17acf"
+    },
+    {
+      "id": "w11-005",
+      "repo": "twgnr/web-vulnerability-scanner",
+      "url": "https://github.com/twgnr/web-vulnerability-scanner",
+      "sha": "b17b4a5d1be04a40072da10a69b347bf6d422fa0"
+    },
+    {
+      "id": "w11-006",
+      "repo": "Van-1337/AutoEASM",
+      "url": "https://github.com/Van-1337/AutoEASM",
+      "sha": "2806b08c24974b9948f1acffc937051ab7af2d26"
+    },
+    {
+      "id": "w11-007",
+      "repo": "vulnersCom/api",
+      "url": "https://github.com/vulnersCom/api",
+      "sha": "f16f33756b2cc61b4925f7fca61638f28ce94703"
+    },
+    {
+      "id": "w11-008",
+      "repo": "SyedAnas01/mcp-safeguard",
+      "url": "https://github.com/SyedAnas01/mcp-safeguard",
+      "sha": "8c64036b088115bf5c380df8c3d1c34c2928ed28"
+    },
+    {
+      "id": "w11-009",
+      "repo": "cataam-security/cataam",
+      "url": "https://github.com/cataam-security/cataam",
+      "sha": "8abe63fcd635a50329bf43e2eee16677b9a1e945"
+    },
+    {
+      "id": "w11-010",
+      "repo": "awarexone/AXguard",
+      "url": "https://github.com/awarexone/AXguard",
+      "sha": "a8b9f5f1820636c8f58629565b03e9319272dfe6"
+    },
+    {
+      "id": "w11-011",
+      "repo": "frkndncr/WebAnalyzer",
+      "url": "https://github.com/frkndncr/WebAnalyzer",
+      "sha": "8bbe0b4dff2c3fbe45706c22ed90ad2c1ed37669"
+    },
+    {
+      "id": "w11-012",
+      "repo": "eldarshiraliyev/BugScanner",
+      "url": "https://github.com/eldarshiraliyev/BugScanner",
+      "sha": "3794ae836a99076ff81e70653d0a052f36a67946"
+    },
+    {
+      "id": "w11-013",
+      "repo": "lordx64/pentestkit",
+      "url": "https://github.com/lordx64/pentestkit",
+      "sha": "ac492b2a8613c85acee4d7b6cdec1a7abd14ce7f"
+    },
+    {
+      "id": "w11-014",
+      "repo": "FoxVR-sudo/Bug-Bounty-Arsenal-v.3",
+      "url": "https://github.com/FoxVR-sudo/Bug-Bounty-Arsenal-v.3",
+      "sha": "ddc8256a20cf7eeb3f58414abae1bb47bf139e41"
+    },
+    {
+      "id": "w11-015",
+      "repo": "soxoj/CommiPiste",
+      "url": "https://github.com/soxoj/CommiPiste",
+      "sha": "9e4263e63e90b46e4bd0e7bbb6e958ea64f01107"
+    },
+    {
+      "id": "w11-016",
+      "repo": "kartik2005221/CVE-2025-58434-AND-59528-POC",
+      "url": "https://github.com/kartik2005221/CVE-2025-58434-AND-59528-POC",
+      "sha": "8115eae8dbb889f84c9f45fbbaeab7fe4541e5de"
+    },
+    {
+      "id": "w11-017",
+      "repo": "zenomr0/ZENVORA-VULNSCAN",
+      "url": "https://github.com/zenomr0/ZENVORA-VULNSCAN",
+      "sha": "5f8907d903d011e7ea840e3f8c63290ac6cdab38"
+    },
+    {
+      "id": "w11-018",
+      "repo": "ankitjha67/orthrus",
+      "url": "https://github.com/ankitjha67/orthrus",
+      "sha": "f05f9e477a8cf45e6011e0a12f548bc4688635fc"
+    },
+    {
+      "id": "w11-019",
+      "repo": "0x5477/Ingram-Pro",
+      "url": "https://github.com/0x5477/Ingram-Pro",
+      "sha": "df63e84e22a7dac341aca7e8bd0723e8602c04c6"
+    },
+    {
+      "id": "w11-020",
+      "repo": "xiabai2008/rayscan",
+      "url": "https://github.com/xiabai2008/rayscan",
+      "sha": "f68eb7fa4e2c9008e5714610a6bb12a32b4b6ba0"
+    },
+    {
+      "id": "w11-021",
+      "repo": "Chocapikk/CVE-2023-51467",
+      "url": "https://github.com/Chocapikk/CVE-2023-51467",
+      "sha": "0ba37c35e3faa643876245f2a938a901a874a86f"
+    },
+    {
+      "id": "w11-022",
+      "repo": "k0imet/deepbug",
+      "url": "https://github.com/k0imet/deepbug",
+      "sha": "bde02ac597a703d9ed672426f3c7db0d14db4571"
+    },
+    {
+      "id": "w11-023",
+      "repo": "regaan/wshawk",
+      "url": "https://github.com/regaan/wshawk",
+      "sha": "e453f9cffc730e44e60ed860ab817ac974cbea06"
+    },
+    {
+      "id": "w11-024",
+      "repo": "glferreira-devsecops/Cascavel",
+      "url": "https://github.com/glferreira-devsecops/Cascavel",
+      "sha": "621b275cf2915eb5a1e7b5ee1f1b5172d8943279"
+    },
+    {
+      "id": "w11-025",
+      "repo": "bagowix/interlock",
+      "url": "https://github.com/bagowix/interlock",
+      "sha": "9813c8a9e374bb47a4d7fdd04bbfee8f7fe35845"
+    },
+    {
+      "id": "w11-026",
+      "repo": "elastic/elastic-transport-python",
+      "url": "https://github.com/elastic/elastic-transport-python",
+      "sha": "721519d20663580e5611e4b998c6b2c8b8395c4a"
+    },
+    {
+      "id": "w11-027",
+      "repo": "serpapi/serpapi-python",
+      "url": "https://github.com/serpapi/serpapi-python",
+      "sha": "5c991b693d66d953f259645557fa65802ae1bfd2"
+    },
+    {
+      "id": "w11-028",
+      "repo": "wangdaqiao/Http_API_Auto",
+      "url": "https://github.com/wangdaqiao/Http_API_Auto",
+      "sha": "8192bcd6839a42baffc77a6a6ded000e676ff903"
+    },
+    {
+      "id": "w11-029",
+      "repo": "cle-b/httpdbg",
+      "url": "https://github.com/cle-b/httpdbg",
+      "sha": "a4c631cbd2ff67905728ba26a1cd4f3812bbb478"
+    },
+    {
+      "id": "w11-030",
+      "repo": "ivan-sincek/nagooglesearch",
+      "url": "https://github.com/ivan-sincek/nagooglesearch",
+      "sha": "4ecb7c742f5cf4c9bddd423db540dea9d3e38553"
+    },
+    {
+      "id": "w11-031",
+      "repo": "wezaxy/AI-Powered-Instagram-DM-Bot",
+      "url": "https://github.com/wezaxy/AI-Powered-Instagram-DM-Bot",
+      "sha": "67bd6a832a08e3916a6f0a11bf36bce73a044c4f"
+    },
+    {
+      "id": "w11-032",
+      "repo": "UseAfterMe/Kubeforge",
+      "url": "https://github.com/UseAfterMe/Kubeforge",
+      "sha": "301e43a7ffa265519e4913962e6e1830cc46296b"
+    },
+    {
+      "id": "w11-033",
+      "repo": "acidvegas/httpz",
+      "url": "https://github.com/acidvegas/httpz",
+      "sha": "99bd1d04a2939e91bfda13ee6db2d894520f4f4d"
+    },
+    {
+      "id": "w11-034",
+      "repo": "rodcochran/rqx",
+      "url": "https://github.com/rodcochran/rqx",
+      "sha": "4d4e82089ff4a275e30be9d577bd62aa70034e85"
+    },
+    {
+      "id": "w11-035",
+      "repo": "JenSte/aiotus",
+      "url": "https://github.com/JenSte/aiotus",
+      "sha": "820c7096dcd6fd25cca619c7c758f08139b70305"
+    },
+    {
+      "id": "w11-036",
+      "repo": "hewei198711/Aiotest",
+      "url": "https://github.com/hewei198711/Aiotest",
+      "sha": "adb4d9ecce67a4387dd33f0bfb26f7e0a49eedc1"
+    },
+    {
+      "id": "w11-037",
+      "repo": "boykopovar/aiodeepseek",
+      "url": "https://github.com/boykopovar/aiodeepseek",
+      "sha": "263d754fc48229792dbdd1eace9a517bcbeccb4f"
+    },
+    {
+      "id": "w11-038",
+      "repo": "vmware-skills/VMware-NSX-Security",
+      "url": "https://github.com/vmware-skills/VMware-NSX-Security",
+      "sha": "bf63d53d6b417060b742d6fc9b9ab14f948340cc"
+    },
+    {
+      "id": "w11-039",
+      "repo": "vmware-skills/VMware-AIops",
+      "url": "https://github.com/vmware-skills/VMware-AIops",
+      "sha": "baf9a9762f1e421c11385ed060b75ac849cf464d"
+    },
+    {
+      "id": "w11-040",
+      "repo": "vmware-skills/VMware-NSX",
+      "url": "https://github.com/vmware-skills/VMware-NSX",
+      "sha": "2d7ea9779578c747245e1c55cb4cb1f2f2d841e0"
+    },
+    {
+      "id": "w11-041",
+      "repo": "vmware-skills/VMware-VKS",
+      "url": "https://github.com/vmware-skills/VMware-VKS",
+      "sha": "ac414c863ca396dad2522b89648196fa29160499"
+    },
+    {
+      "id": "w11-042",
+      "repo": "vmware-skills/VMware-Aria",
+      "url": "https://github.com/vmware-skills/VMware-Aria",
+      "sha": "229905841e7a05053f1efa0700b6ce6460fa7bb8"
+    },
+    {
+      "id": "w11-043",
+      "repo": "vmware-skills/VMware-Monitor",
+      "url": "https://github.com/vmware-skills/VMware-Monitor",
+      "sha": "87a507ef87b21b8a9d35a2954694bae3255bd591"
+    },
+    {
+      "id": "w11-044",
+      "repo": "ConSol-Monitoring/check_vsphere",
+      "url": "https://github.com/ConSol-Monitoring/check_vsphere",
+      "sha": "34ab1b66b119fe436fff92f5c4673eadc80f5e64"
+    },
+    {
+      "id": "w11-045",
+      "repo": "CiscoDevNet/esxi-auto-installer",
+      "url": "https://github.com/CiscoDevNet/esxi-auto-installer",
+      "sha": "4a64672da7c7a4c529617ac1ca0e08f6e0642260"
+    },
+    {
+      "id": "w11-046",
+      "repo": "ZacharyZcR/vmware-mcp",
+      "url": "https://github.com/ZacharyZcR/vmware-mcp",
+      "sha": "5b4f4c2119445f05ae28d34075424d32c56cc66c"
+    },
+    {
+      "id": "w11-047",
+      "repo": "lowang-bh/dev_virt",
+      "url": "https://github.com/lowang-bh/dev_virt",
+      "sha": "8b448384fdd06be4fbb5c18324725987e1ef7171"
+    },
+    {
+      "id": "w11-048",
+      "repo": "uldyssian-sh/vmware-vcf-aws-evs",
+      "url": "https://github.com/uldyssian-sh/vmware-vcf-aws-evs",
+      "sha": "5ab72db47408b9a4ac5699aeb317123e29d429e6"
+    },
+    {
+      "id": "w11-049",
+      "repo": "mario-ezquerro/pyvmwareclient",
+      "url": "https://github.com/mario-ezquerro/pyvmwareclient",
+      "sha": "717646f9fc2fed8a536091602f53515e3ffafaa4"
+    },
+    {
+      "id": "w11-050",
+      "repo": "fsolen/infracli",
+      "url": "https://github.com/fsolen/infracli",
+      "sha": "e7b39f9787b972dec2ce5d0ac34d06001b61e010"
+    },
+    {
+      "id": "w11-051",
+      "repo": "couchbaselabs/couch-formation",
+      "url": "https://github.com/couchbaselabs/couch-formation",
+      "sha": "3c5bf8e9cdc79a19a507c79312bad623d2e74bc4"
+    },
+    {
+      "id": "w11-052",
+      "repo": "saltstack/salt-ext-modules-vmware",
+      "url": "https://github.com/saltstack/salt-ext-modules-vmware",
+      "sha": "cb32a1fcd47ab09288624c410b54b0264e0eb9b6"
+    },
+    {
+      "id": "w11-053",
+      "repo": "dell/omivv",
+      "url": "https://github.com/dell/omivv",
+      "sha": "5a8bbd2a6a67dfda93be6c82905f6085949002d4"
+    },
+    {
+      "id": "w11-054",
+      "repo": "MKSx/CVE-2021-22054",
+      "url": "https://github.com/MKSx/CVE-2021-22054",
+      "sha": "fab9e22e2c8588737efa0b8bd54bee0a6b2236e1"
+    },
+    {
+      "id": "w11-055",
+      "repo": "cislow970/sexigraf-vcsa",
+      "url": "https://github.com/cislow970/sexigraf-vcsa",
+      "sha": "038504fb5e5713c63c5b8cdf31c3a75dbe764de2"
+    },
+    {
+      "id": "w11-056",
+      "repo": "imtrinity94/VMware-REST",
+      "url": "https://github.com/imtrinity94/VMware-REST",
+      "sha": "08aefb7041efeb6296792f2c1c11b21c9d501916"
+    },
+    {
+      "id": "w11-057",
+      "repo": "frdmn/vmware-idle-snapshot-notifier",
+      "url": "https://github.com/frdmn/vmware-idle-snapshot-notifier",
+      "sha": "99cf6adfc8cc482393b52ad9a54eba44f1954b20"
+    },
+    {
+      "id": "w11-058",
+      "repo": "sky-joker/mob-property-view",
+      "url": "https://github.com/sky-joker/mob-property-view",
+      "sha": "dae6d186c3d86ccd495e19cb7aec40b1bfe0d9fe"
+    },
+    {
+      "id": "w11-059",
+      "repo": "equelin/vsanmetrics",
+      "url": "https://github.com/equelin/vsanmetrics",
+      "sha": "592b7ff84781dff3c62af84f5f136e3dd7e611f0"
+    },
+    {
+      "id": "w11-060",
+      "repo": "thewhiteninja/miscellaneous",
+      "url": "https://github.com/thewhiteninja/miscellaneous",
+      "sha": "de38bf437b6a62aee098619720401cd9423b695a"
+    },
+    {
+      "id": "w11-061",
+      "repo": "balucio/vsphere_pylib",
+      "url": "https://github.com/balucio/vsphere_pylib",
+      "sha": "101086fb554114db0ebc1b8776bbdc5bad4d73a8"
+    },
+    {
+      "id": "w11-062",
+      "repo": "rocky1109/pyVirtualize",
+      "url": "https://github.com/rocky1109/pyVirtualize",
+      "sha": "dc2d971cb1ff51b91f31b7390c0a6a3151003e1f"
+    },
+    {
+      "id": "w11-063",
+      "repo": "guardicore/vmware_guest_auth_bypass",
+      "url": "https://github.com/guardicore/vmware_guest_auth_bypass",
+      "sha": "fbf7ab466eb29d99837d4f49013e7e89280ce7cc"
+    },
+    {
+      "id": "w11-064",
+      "repo": "xPloits3c/Striker",
+      "url": "https://github.com/xPloits3c/Striker",
+      "sha": "91ce9a26bb4196ae9eb36e83278b202587046c91"
+    },
+    {
+      "id": "w11-065",
+      "repo": "B4l3rI0n/CVE-2023-42793",
+      "url": "https://github.com/B4l3rI0n/CVE-2023-42793",
+      "sha": "1906608db6f9ed81974e0b85fd5ef09311a02b74"
+    },
+    {
+      "id": "w11-066",
+      "repo": "FDlucifer/firece-fish",
+      "url": "https://github.com/FDlucifer/firece-fish",
+      "sha": "1393a5b6bc7d9b3b34022db8192c33cf17d1f327"
+    },
+    {
+      "id": "w11-067",
+      "repo": "InMyMine7/Mephisto",
+      "url": "https://github.com/InMyMine7/Mephisto",
+      "sha": "8142acfe97540c45fc935fbf052f6868f0fac620"
+    },
+    {
+      "id": "w11-068",
+      "repo": "devploit/php2shell",
+      "url": "https://github.com/devploit/php2shell",
+      "sha": "2479e2dd95c64fd9a8bf83f9f482c17e2cbc987b"
+    },
+    {
+      "id": "w11-069",
+      "repo": "so1icitx/CVE-2024-25600",
+      "url": "https://github.com/so1icitx/CVE-2024-25600",
+      "sha": "4d2dd9c1f01bf0fcdae11d3a245827cf0e6286c2"
+    },
+    {
+      "id": "w11-070",
+      "repo": "tc4dy/CVE-2026-87902-Toolkit",
+      "url": "https://github.com/tc4dy/CVE-2026-87902-Toolkit",
+      "sha": "9643d929db9e46ed22f1909c334f47acce0e46ff"
+    },
+    {
+      "id": "w11-071",
+      "repo": "m8sec/ActiveReign",
+      "url": "https://github.com/m8sec/ActiveReign",
+      "sha": "746d8812608d37a16a410c91311ff046e99324d3"
+    },
+    {
+      "id": "w11-072",
+      "repo": "Triotion/WP-Scanner",
+      "url": "https://github.com/Triotion/WP-Scanner",
+      "sha": "c8cc69d819fef2008938f5b1380e8a165ae65dfd"
+    },
+    {
+      "id": "w11-073",
+      "repo": "papageo75/CVE-2026-48908-PoC",
+      "url": "https://github.com/papageo75/CVE-2026-48908-PoC",
+      "sha": "fd70ee951b6323819c83a9314792ea92bca4a08b"
+    },
+    {
+      "id": "w11-074",
+      "repo": "p3ta00/react2shell-poc",
+      "url": "https://github.com/p3ta00/react2shell-poc",
+      "sha": "dddbe79a122e055654f34702d2ce4c7f7112ef62"
+    },
+    {
+      "id": "w11-075",
+      "repo": "Groppoxx/CVE-2025-25198-PoC",
+      "url": "https://github.com/Groppoxx/CVE-2025-25198-PoC",
+      "sha": "5ce5630450e1a02793d4df83b75887b1aab96eaf"
+    },
+    {
+      "id": "w11-076",
+      "repo": "joshuavanderpoll/CVE-2021-3129",
+      "url": "https://github.com/joshuavanderpoll/CVE-2021-3129",
+      "sha": "931ba1601fdd918c1807eb05a2632e6884d2eaff"
+    },
+    {
+      "id": "w11-077",
+      "repo": "K3ysTr0K3R/CVE-2023-43208-EXPLOIT",
+      "url": "https://github.com/K3ysTr0K3R/CVE-2023-43208-EXPLOIT",
+      "sha": "45e39c5bd15e849a432b36b239062d67d70504c7"
+    },
+    {
+      "id": "w11-078",
+      "repo": "K3ysTr0K3R/CVE-2023-23752-EXPLOIT",
+      "url": "https://github.com/K3ysTr0K3R/CVE-2023-23752-EXPLOIT",
+      "sha": "643ee2f411cd68b386a50b15e67fd99bc0781294"
+    },
+    {
+      "id": "w11-079",
+      "repo": "nyzx0322/FnOS-GUI-Exploit-Tool",
+      "url": "https://github.com/nyzx0322/FnOS-GUI-Exploit-Tool",
+      "sha": "d792cfe2794f270ff2ad7b8443fbaf185eeab00d"
+    },
+    {
+      "id": "w11-080",
+      "repo": "CiscoTestAutomation/rest",
+      "url": "https://github.com/CiscoTestAutomation/rest",
+      "sha": "98c57e5329b05a8dc960e46c30da872e533b35a9"
+    },
+    {
+      "id": "w11-081",
+      "repo": "bruceLstanton/securecrt-session-generator-for-cml",
+      "url": "https://github.com/bruceLstanton/securecrt-session-generator-for-cml",
+      "sha": "fc7f367a2d86b8bd0a22ce05de6be53b41d3ef11"
+    },
+    {
+      "id": "w11-082",
+      "repo": "phantomcyber/splunk-soar-sdk",
+      "url": "https://github.com/phantomcyber/splunk-soar-sdk",
+      "sha": "1bdfb6fa68c7f5454049c9239abe5031d1f57197"
+    },
+    {
+      "id": "w11-083",
+      "repo": "gateshift/gateshift",
+      "url": "https://github.com/gateshift/gateshift",
+      "sha": "c3a50503a1b9e1d989489ea5c2fc7bdd10a80004"
+    },
+    {
+      "id": "w11-084",
+      "repo": "fox-it/cisco-ios-xe-implant-detection",
+      "url": "https://github.com/fox-it/cisco-ios-xe-implant-detection",
+      "sha": "230a34a7a66a6fcf00a0378e7f26426de7faee4d"
+    },
+    {
+      "id": "w11-085",
+      "repo": "WebexCommunity/WebexPythonSDK",
+      "url": "https://github.com/WebexCommunity/WebexPythonSDK",
+      "sha": "5aea148a50f8f46aeb2b4970ad984f4889571632"
+    },
+    {
+      "id": "w11-086",
+      "repo": "kulunkilabs/vibenetbackup",
+      "url": "https://github.com/kulunkilabs/vibenetbackup",
+      "sha": "8049dcc07aa4ec13097a79427ca3da260bc2d1cd"
+    },
+    {
+      "id": "w11-087",
+      "repo": "cciedata/Cisco-vxlan-evpn",
+      "url": "https://github.com/cciedata/Cisco-vxlan-evpn",
+      "sha": "8f298621eb314dca0c7fdfe369bbb9d55713505a"
+    },
+    {
+      "id": "w11-088",
+      "repo": "StasonJatham/cisco-sa-sma-attack-N9bf4",
+      "url": "https://github.com/StasonJatham/cisco-sa-sma-attack-N9bf4",
+      "sha": "d940d062e64c3de141bc310061570c63232a2caf"
+    },
+    {
+      "id": "w11-089",
+      "repo": "CiscoDevNet/data-center-development",
+      "url": "https://github.com/CiscoDevNet/data-center-development",
+      "sha": "543ec7d09fe5a41e1fec086524323333500811af"
+    },
+    {
+      "id": "w11-090",
+      "repo": "byrn-baker/Ansible-Workshop",
+      "url": "https://github.com/byrn-baker/Ansible-Workshop",
+      "sha": "59520c014490ab279ac374884c86a120750d7e46"
+    },
+    {
+      "id": "w11-091",
+      "repo": "uzumal/cisco-api-driven-grafana-monitoring",
+      "url": "https://github.com/uzumal/cisco-api-driven-grafana-monitoring",
+      "sha": "c1bc095aa460a51ae4e10f6cb0390790fedba2ab"
+    },
+    {
+      "id": "w11-092",
+      "repo": "CiscoDevNet/dne-dna-code",
+      "url": "https://github.com/CiscoDevNet/dne-dna-code",
+      "sha": "797aa7dea69aa3cc144f38cc9a8503a343c9cf86"
+    },
+    {
+      "id": "w11-093",
+      "repo": "OrhanErgun-net/CCIE-EI-AUTOMATION",
+      "url": "https://github.com/OrhanErgun-net/CCIE-EI-AUTOMATION",
+      "sha": "db28a4df204add257d946967b177e4921a7499ae"
+    },
+    {
+      "id": "w11-094",
+      "repo": "AltaStor/abr-core",
+      "url": "https://github.com/AltaStor/abr-core",
+      "sha": "66413c083393cecd4e4338ea965c26e711045512"
+    },
+    {
+      "id": "w11-095",
+      "repo": "sapcc/vcenter-operator",
+      "url": "https://github.com/sapcc/vcenter-operator",
+      "sha": "443159bcfa16a34ba28144adb2c3d009b9d41c80"
+    },
+    {
+      "id": "w11-096",
+      "repo": "arashkhavari/vSphereMachinesInfo",
+      "url": "https://github.com/arashkhavari/vSphereMachinesInfo",
+      "sha": "ff27e78c3006d38f6e869d77c1a09099e21f7e5f"
+    },
+    {
+      "id": "w11-097",
+      "repo": "fsolen/vsphere_fdrs",
+      "url": "https://github.com/fsolen/vsphere_fdrs",
+      "sha": "0872e1e307bd02dcd505fb561cfa06f4aebd1965"
+    },
+    {
+      "id": "w11-098",
+      "repo": "noahfarshad/vcf-import-prep",
+      "url": "https://github.com/noahfarshad/vcf-import-prep",
+      "sha": "a2f59d90281937d7cbb8fd00eb89acdbf8c3de17"
+    },
+    {
+      "id": "w11-099",
+      "repo": "Vyrdin/py-esxi-batch-manager",
+      "url": "https://github.com/Vyrdin/py-esxi-batch-manager",
+      "sha": "f2216373fa151b7c8edd61bb7d30532a716677ee"
+    },
+    {
+      "id": "w11-100",
+      "repo": "martezr/chaostoolkit-vsphere",
+      "url": "https://github.com/martezr/chaostoolkit-vsphere",
+      "sha": "3f3521545a8305d960cbcf4dc83b26f0d1152684"
+    },
+    {
+      "id": "w11-101",
+      "repo": "AbsyssLab/vtom-vmware",
+      "url": "https://github.com/AbsyssLab/vtom-vmware",
+      "sha": "3568808489b559769d921daed48ce1f7ad6f413f"
+    },
+    {
+      "id": "w11-102",
+      "repo": "foxcornlab/vmware-vcenter-scanner",
+      "url": "https://github.com/foxcornlab/vmware-vcenter-scanner",
+      "sha": "d6fef480afb934089855806153dda8ee6b4d346c"
+    },
+    {
+      "id": "w11-103",
+      "repo": "johnhenriksson/vm-portal",
+      "url": "https://github.com/johnhenriksson/vm-portal",
+      "sha": "4a752b9e72474c1bc0a5853451ced1ec8660f828"
+    },
+    {
+      "id": "w11-104",
+      "repo": "retrack/exo-v2v",
+      "url": "https://github.com/retrack/exo-v2v",
+      "sha": "2f44bfb89179bb518ba8e8588bed2cf8a289071c"
+    },
+    {
+      "id": "w11-105",
+      "repo": "MorDavid/vCenterHound",
+      "url": "https://github.com/MorDavid/vCenterHound",
+      "sha": "ad8db6b15b626ef8dd3e76f9f1276d0a2b101190"
+    },
+    {
+      "id": "w11-106",
+      "repo": "chu0119/vc-strike",
+      "url": "https://github.com/chu0119/vc-strike",
+      "sha": "8704f8a55b4e994566f0de22681f039cd688ffe9"
+    },
+    {
+      "id": "w11-107",
+      "repo": "arashkhavari/vsphere-python-sdk",
+      "url": "https://github.com/arashkhavari/vsphere-python-sdk",
+      "sha": "9b5a3ff9000042dfca49fa13dd91eeeaf60edbb7"
+    },
+    {
+      "id": "w11-108",
+      "repo": "skybr34k3r/DeadManSwitch",
+      "url": "https://github.com/skybr34k3r/DeadManSwitch",
+      "sha": "55fcb5a90ec88d838850fc5d763a232403607063"
+    },
+    {
+      "id": "w11-109",
+      "repo": "sp00nznet/opsview",
+      "url": "https://github.com/sp00nznet/opsview",
+      "sha": "dbdca66ebacc1fc1f57ee7b2f17c791f1b58f816"
+    },
+    {
+      "id": "w11-110",
+      "repo": "pedramamirian/vsphere-vm-deployment",
+      "url": "https://github.com/pedramamirian/vsphere-vm-deployment",
+      "sha": "a963051a899b6718dbb1db74f3208ed8c963c233"
+    },
+    {
+      "id": "w11-111",
+      "repo": "leekh8/vmpulse",
+      "url": "https://github.com/leekh8/vmpulse",
+      "sha": "72b3307f0f12ca0f968d456bc85ae353f2dd7868"
+    },
+    {
+      "id": "w11-112",
+      "repo": "zipkindev/vFleet",
+      "url": "https://github.com/zipkindev/vFleet",
+      "sha": "57b8fa0caaccf58b39f0e70178e4b4d874176a7d"
+    },
+    {
+      "id": "w11-113",
+      "repo": "nullbyter19/vcenter-vmdir-srp-bypass",
+      "url": "https://github.com/nullbyter19/vcenter-vmdir-srp-bypass",
+      "sha": "085ba981ebf2b307a85abceee20fabb0ccb0dec2"
+    },
+    {
+      "id": "w11-114",
+      "repo": "abdomitov/ova-exporter-gui",
+      "url": "https://github.com/abdomitov/ova-exporter-gui",
+      "sha": "9d13032be6bffa8466b03152a627a793c59a6841"
+    },
+    {
+      "id": "w11-115",
+      "repo": "michaelrice/vcenter-mcp",
+      "url": "https://github.com/michaelrice/vcenter-mcp",
+      "sha": "67f9f0a0588da9bbde05d831707985b44fc9c410"
+    },
+    {
+      "id": "w11-116",
+      "repo": "noahfarshad/nsx-host-cleanup",
+      "url": "https://github.com/noahfarshad/nsx-host-cleanup",
+      "sha": "673988e083852e7a8aed9c8fcb9c5e9463c4e772"
+    },
+    {
+      "id": "w11-117",
+      "repo": "maladwani/esxi-telegram-bot",
+      "url": "https://github.com/maladwani/esxi-telegram-bot",
+      "sha": "d3dbd5aea180e4770ab553f69fdd93424ce3fef7"
+    },
+    {
+      "id": "w11-118",
+      "repo": "fmatsch/esxi-auto-backupper",
+      "url": "https://github.com/fmatsch/esxi-auto-backupper",
+      "sha": "e4137f087ccc95a1013127a637ee817597021cc6"
+    },
+    {
+      "id": "w11-119",
+      "repo": "MagicStephen/Hypervisor-Manager",
+      "url": "https://github.com/MagicStephen/Hypervisor-Manager",
+      "sha": "1339afa764829d32a44dbfb7c4bd1ccb846a057c"
+    },
+    {
+      "id": "w11-120",
+      "repo": "vmware/pyvmomi-community-samples",
+      "url": "https://github.com/vmware/pyvmomi-community-samples",
+      "sha": "ec890d5286c966ddd8fe48f4eedda2e20620610f"
+    },
+    {
+      "id": "w11-121",
+      "repo": "lgeeklee/python-vmstats",
+      "url": "https://github.com/lgeeklee/python-vmstats",
+      "sha": "fc5ab24fe0585bede1febfaf4c94d750078a5763"
+    },
+    {
+      "id": "w11-122",
+      "repo": "lgeeklee/pyvinga",
+      "url": "https://github.com/lgeeklee/pyvinga",
+      "sha": "a1872508f20021953d8010981e902de4c777b346"
+    },
+    {
+      "id": "w11-123",
+      "repo": "ellieayla/send-keys-to-vm",
+      "url": "https://github.com/ellieayla/send-keys-to-vm",
+      "sha": "15cfe46744d7ed7e5f43110fc4148927a2fac3b6"
+    },
+    {
+      "id": "w11-124",
+      "repo": "zackgq2009/pyvmomiCommissionSamples",
+      "url": "https://github.com/zackgq2009/pyvmomiCommissionSamples",
+      "sha": "8b9816206997e2bc5060d8fc0e8ffb54e86d9bb2"
+    },
+    {
+      "id": "w11-125",
+      "repo": "Jangari-nTK/pyvmomi-instant-clone-sample",
+      "url": "https://github.com/Jangari-nTK/pyvmomi-instant-clone-sample",
+      "sha": "7a0752fc5280ebc62531448658bc680529ff6b42"
+    },
+    {
+      "id": "w11-126",
+      "repo": "2spmohanty/pyvmomi-utilities",
+      "url": "https://github.com/2spmohanty/pyvmomi-utilities",
+      "sha": "b94ed13c5a18e85ce8567fc26ac2389be3648e23"
+    },
+    {
+      "id": "w11-127",
+      "repo": "Larik1329/VCSA-pyVmomi-Scripts",
+      "url": "https://github.com/Larik1329/VCSA-pyVmomi-Scripts",
+      "sha": "c16a189b19f43b7484c5314c9b5c7801ea121001"
+    },
+    {
+      "id": "w11-128",
+      "repo": "zhaopf1112/vmware-pyVmomi",
+      "url": "https://github.com/zhaopf1112/vmware-pyVmomi",
+      "sha": "e48d0512dced6ad4e34723b174ee583ae7627ba7"
+    },
+    {
+      "id": "w11-129",
+      "repo": "clement10601/flask-vmomi",
+      "url": "https://github.com/clement10601/flask-vmomi",
+      "sha": "06ec1f6fc497940fda822c5e6002ab03c01ffcd1"
+    },
+    {
+      "id": "w11-130",
+      "repo": "btalebali/pyvmomi",
+      "url": "https://github.com/btalebali/pyvmomi",
+      "sha": "d0d0b10fbe872dc023b3520a56810ab817a96d52"
+    },
+    {
+      "id": "w11-131",
+      "repo": "whchoi98/whchoi_pyvmomi-community-samples",
+      "url": "https://github.com/whchoi98/whchoi_pyvmomi-community-samples",
+      "sha": "4bc90d0780267d9c14382ae72b50ef3475a96e46"
+    },
+    {
+      "id": "w11-132",
+      "repo": "befortime/mymomi",
+      "url": "https://github.com/befortime/mymomi",
+      "sha": "464182cfb80cc2432a365cba31651e41737896be"
+    },
+    {
+      "id": "w11-133",
+      "repo": "relent0r/pyvmomi",
+      "url": "https://github.com/relent0r/pyvmomi",
+      "sha": "f6be932a5eb06c923eb3aa9ef85aee095466d46a"
+    },
+    {
+      "id": "w11-134",
+      "repo": "celia-li/pyvmomi",
+      "url": "https://github.com/celia-li/pyvmomi",
+      "sha": "3c6df9c76b7fd32f452fa0af1eec9523d694f3fa"
+    },
+    {
+      "id": "w11-135",
+      "repo": "JasonYLong/pyvmomi-master",
+      "url": "https://github.com/JasonYLong/pyvmomi-master",
+      "sha": "08d8fb1dfb00232915918c3592d66f285385b910"
+    },
+    {
+      "id": "w11-136",
+      "repo": "ShitalKat/vmware_pyvmomi",
+      "url": "https://github.com/ShitalKat/vmware_pyvmomi",
+      "sha": "74a3455ac3093d58332f78ddd58d626aee23b490"
+    },
+    {
+      "id": "w11-137",
+      "repo": "jcrubrik/pyvmomi-community-samples",
+      "url": "https://github.com/jcrubrik/pyvmomi-community-samples",
+      "sha": "0423c56a06e83e0a064a0553e4a7dc933c0a9ac3"
+    }
+  ],
+  "negativeControls": [
+    {
+      "repo": "Tangruwo/RuwoScan",
+      "url": "https://github.com/Tangruwo/RuwoScan",
+      "sha": "d4248112791ef6ee92dad689990334380386c604"
+    },
+    {
+      "repo": "nealbridges/VulnHunter",
+      "url": "https://github.com/nealbridges/VulnHunter",
+      "sha": "273acbab4b1cef27acd7ed9237c2dcfe7863f9eb"
+    },
+    {
+      "repo": "KimJeju/cpguard",
+      "url": "https://github.com/KimJeju/cpguard",
+      "sha": "2c6189526e9a11c0f592820ffadd7af3d8bd248b"
+    },
+    {
+      "repo": "MottaSec/ICS-Ninja-Scanner",
+      "url": "https://github.com/MottaSec/ICS-Ninja-Scanner",
+      "sha": "0b9244b757d8c9bbfa2b1a23aade3d512bc9c850"
+    },
+    {
+      "repo": "chad-loder/pyhaul",
+      "url": "https://github.com/chad-loder/pyhaul",
+      "sha": "6a8ba90a96c4d1e493f57cf3f75aa0c62806cacc"
+    },
+    {
+      "repo": "x-haose/hs-net",
+      "url": "https://github.com/x-haose/hs-net",
+      "sha": "3aa467bb515c8a73d8fb97f57e8d8d63ff4ea658"
+    },
+    {
+      "repo": "MarketSquare/robotframework-requests",
+      "url": "https://github.com/MarketSquare/robotframework-requests",
+      "sha": "3f83f5d38a40b0ca0ddfd2c5c3d96f7baab6f83d"
+    },
+    {
+      "repo": "Trinkle23897/learn2018-autodown",
+      "url": "https://github.com/Trinkle23897/learn2018-autodown",
+      "sha": "4b5bd47070f51a49ba8a6eab323eddf6f5e5923e"
+    },
+    {
+      "repo": "monosans/pywttr",
+      "url": "https://github.com/monosans/pywttr",
+      "sha": "08721261bb529a6ae2ad99016f8be296a30949b9"
+    },
+    {
+      "repo": "monosans/pygismeteo",
+      "url": "https://github.com/monosans/pygismeteo",
+      "sha": "e090cd20008e7c0917dd3cb59e73037afc3ed76d"
+    },
+    {
+      "repo": "BlackIQ/tgju-api",
+      "url": "https://github.com/BlackIQ/tgju-api",
+      "sha": "e2773aeebf6f6e73909a41835bc464dc523513c7"
+    },
+    {
+      "repo": "insolor/async-tkinter-loop",
+      "url": "https://github.com/insolor/async-tkinter-loop",
+      "sha": "6205865d1d8d35b8c5974101b2d939bc45e4eede"
+    }
+  ]
+}

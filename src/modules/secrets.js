@@ -14,6 +14,7 @@ const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = req
 const { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues } = require('../core/ast-secrets');
 const { safeReadTextFile, resolveProjectRoot, ensureResult, recordFileNotChecked } = require('../core/module-file-guard');
 const { checkEnvTemplates } = require('./secrets-env-template');
+const { isAgentCredentialPath, redactProviderKeys, findStructuredSecrets, buildSecretCheckPayload } = require('./secrets-structured');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -562,7 +563,7 @@ function redactSecrets(text) {
     const flags = p.regex.flags.includes('g') ? p.regex.flags : `${p.regex.flags}g`;
     out = out.replace(new RegExp(p.regex.source, flags), `[REDACTED ${p.type}]`);
   }
-  return out;
+  return redactProviderKeys(out);
 }
 
 /**
@@ -1345,6 +1346,7 @@ class SecretsModule extends BaseModule {
    */
   _findInContent(content, file, relUnix, relPath, result) {
     const lines = content.split(/\r?\n/);
+    const scanLines = new Array(lines.length).fill(null);
     const found = [];
     const documentedLines = [];
     this._readNames = envNamesReadIn(content);
@@ -1443,8 +1445,8 @@ class SecretsModule extends BaseModule {
         );
       }
 
-      // Skip comment lines
       if (isFullLineComment) continue;
+      scanLines[i] = scanLine;
 
       // An UNQUOTED multi-word value in a dotenv file: `ADMIN_PASSWORD=orbit
       // cactus lantern velvet`. Every pattern below needs a quote, so a
@@ -1567,7 +1569,7 @@ class SecretsModule extends BaseModule {
             // text inside a long JSON string (a ledger note naming a
             // command). Agent files (settings, transcripts) never take it:
             // a token pasted into an allow-rule is exactly what they hold.
-            if (ext === '.json' && !isSecretScanPath(relUnix) && !jsonKeyIsCredential(line) && this._valueInsideProseString(scanLine, m)) { if (!pattern.regex.global) break; continue; }
+            if (ext === '.json' && !(isSecretScanPath(relUnix) || isAgentCredentialPath(relUnix)) && !jsonKeyIsCredential(line) && this._valueInsideProseString(scanLine, m)) { if (!pattern.regex.global) break; continue; }
             if (this._isOAuthEnumValue(scanLine, m)) { if (!pattern.regex.global) break; continue; }
             if (DOCTEST_LINE_RE.test(line)) { if (!pattern.regex.global) break; continue; }
             if (masked && this._inDocContext(lines, masked, i, python)) { if (!pattern.regex.global) break; continue; }
@@ -1627,7 +1629,23 @@ class SecretsModule extends BaseModule {
       });
     }
 
-    return { found, documentedLines };
+    const structured = findStructuredSecrets({
+      content, relUnix, lines, scanLines, foundLines,
+      ctx: {
+        safePreview,
+        documentedExamplesIn,
+        isRegexLiteral: masked ? (idx, col) => this._inRegexLiteral(lines, masked, idx, col) : null,
+        isLiveCredential: (label, tok, idx) => matchIsLiveCredential(label, tok, lines, idx),
+        isLineSuppressed: (lineNum) => {
+          const cur = lines[lineNum - 1] || '';
+          const prev = lineNum > 1 ? (lines[lineNum - 2] || '') : '';
+          return honoured('secrets-ok', /\bsecrets-ok\b/.test(cur) || /\bsecrets-ok\b/.test(prev))
+            || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(cur) || /\bgitleaks:allow\b/i.test(prev));
+        },
+      },
+    });
+    found.push(...structured.findings);
+    return { found, documentedLines, unparsedFiles: structured.unparsedFiles };
   }
 
   async run(result, config) {
@@ -1670,7 +1688,11 @@ class SecretsModule extends BaseModule {
 
       const read = safeReadTextFile(file);
       if (!read.ok) { recordFileNotChecked(result, 'secrets', relPath, read); notCheckedFiles += 1; continue; }
-      const { found, documentedLines } = this._findInContent(read.content, file, relUnix, relPath, result);
+      const { found, documentedLines, unparsedFiles } = this._findInContent(read.content, file, relUnix, relPath, result);
+      if (unparsedFiles && unparsedFiles.length > 0) {
+        recordFileNotChecked(result, 'secrets', relPath, { reason: 'scan-error', error: unparsedFiles.map((u) => u.reason).join('; ') });
+        notCheckedFiles += 1;
+      }
 
       // ONE DETECTOR PER LINE: a line `security:secret` reports in this same
       // run is reported there, per line (the diff-only comment attributes a
@@ -1692,81 +1714,9 @@ class SecretsModule extends BaseModule {
 
       if (found.length > 0) {
         totalSecrets += found.length;
-        // One definition of "test path" for the whole engine (base-module
-        // TEST_PATH_RE). The private copy this replaced did not know
-        // `js_tests/` or `runtime-tests/`, so django's QUnit fixtures blocked.
         const isTest = this._isTestPath(relUnix);
-
-        // PROSE vs CONFIG vs CODE.
-        //
-        // Documentation is read for credentials (a key pasted into a README is
-        // leaked), but documentation is also the one place a generic
-        // `password: "myPassword"` is expected rather than alarming. Measured
-        // on axios @81df7a5: nine findings across its HTTP Basic auth docs in
-        // four languages, all of them the library explaining itself.
-        //
-        // So in prose, only a VENDOR-SHAPED credential is confident enough to
-        // block. Those are unmistakable by their value alone — nobody writes
-        // `AKIA…` or a PEM header to illustrate a concept. Generic
-        // identifier-keyed patterns keep default scoring, which applies the
-        // doc-file discount and leaves them visible but non-blocking.
-        //
-        // Config formats are deliberately NOT prose. A credential in a
-        // `.yaml`, `.toml`, `.ini` or `.env` is real, and that boundary is
-        // the one someone will be tempted to move later.
         const isProse = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i.test(relUnix);
-        // A vendor-shaped value that is not a published example, not visibly
-        // synthetic, and (for a PEM) has key material behind it — see
-        // PUBLISHED_EXAMPLE_CREDENTIALS. Everything else in a test tree or
-        // in prose is an illustration: reported at info so it stays on the
-        // record without becoming a Code Scanning alert on every pull
-        // request (the SARIF reporter drops info; 53 test files and two docs
-        // were alerts on 2026-09-13). The tiers, in order:
-        //   src/                       error   (nothing here applies)
-        //   test tree, could be live   warning ("a test file does not make an AWS key fake")
-        //   test tree, fixture         info
-        //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
-        //   prose, illustration        info
-        const live = found.some((f) => f.live);
-        const details = found.map(({ live: _live, liveCredential: _lc, shape: _shape, ...f }) => f);
-        // Craig 2026-11-30: a provider-shaped live credential outside a test tree always blocks (standingDecision).
-        const liveCredential = !isTest && found.some((f) => f.liveCredential);
-        // Pattern name, line, first four characters and length of each match,
-        // never a value: what the owner needs to triage (stored as `evidence`).
-        const evidence = found.slice(0, 5)
-          .map((f) => `${f.type} at line ${f.line}: ${f.shape}`)
-          .join('; ') + (found.length > 5 ? `; and ${found.length - 5} more` : '');
-        let severity = 'error';
-        let message = `${found.length} potential secret(s) found (${[...new Set(found.map((f) => f.type))].slice(0, 4).join(', ')})`;
-        let suggestion = 'Move secrets to environment variables and add file to .gitignore';
-        if (isTest && !live) {
-          severity = 'info';
-          message = `${found.length} credential-shaped fixture(s) in a test file — on record, not a leak`;
-          suggestion = 'Nothing to change unless one of these is a real credential — then it does not belong in a test either: read it from an env var.';
-        } else if (isTest) {
-          severity = 'warning';
-        } else if (isProse && !live) {
-          severity = 'info';
-          message = `${found.length} credential-shaped example(s) in documentation — on record, not a leak`;
-          suggestion = 'Nothing to change unless one of these is a real credential — then rotate it and replace it with a placeholder such as `<your-api-key>`.';
-        }
-
-        result.addCheck(`secrets:${relPath}`, false, {
-          severity,
-          file: relPath,
-          // One finding per file, but it names a line: the first match is
-          // where an inline annotation or a surgical fix goes; every match
-          // keeps its own line in `details` (#842 DR-b).
-          line: found[0].line,
-          message,
-          evidence,
-          details,
-          // An explicit confidence wins over the signal-based score, so this
-          // lifts a vendor-shaped credential back out of the doc discount.
-          ...(isProse && live ? { confidence: 1 } : {}),
-          ...(liveCredential ? { liveCredential: true } : {}),
-          suggestion,
-        });
+        result.addCheck(`secrets:${relPath}`, false, buildSecretCheckPayload(found, { relPath, isTest, isProse }));
       }
       } catch (err) { recordFileNotChecked(result, 'secrets', relPath, err); notCheckedFiles += 1; }
     }

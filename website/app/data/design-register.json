@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "rule": "DESIGN.md section 0. Every page in site-inventory.json has one entry. A new page enters as approved (Craig sign-off with its Figma frames, Higgsfield images and 1440/390 shots). pre-standard pages were live before 2026-11-29; that set only shrinks.",
+  "rule": "DESIGN.md section 0. Every page in site-inventory.json has one entry. A new page enters as approved (Craig sign-off with its design frames, Higgsfield images and 1440/390 shots). pre-standard pages were live before 2026-11-29; that set only shrinks.",
   "preStandardCeiling": 113,
   "imageReuseRule": "DESIGN.md section 0 rule 3: no picture on more than one page or template. imageReuseDebt is the reuse live on 2026-11-29; an entry may only lose files or disappear, never gain one, and no new picture may be reused.",
   "imageReuseDebt": {
@@ -154,6 +154,15 @@
     "/no-slop": {"status":"pre-standard"},
     "/noise": {"status":"pre-standard"},
     "/pipeline-trace": {"status":"pre-standard"},
+    "/packs": {
+      "status":"approved",
+      "approvedBy":"Craig",
+      "approvedAt":"2026-11-29",
+      "frames":"docs/design/frames/packs/",
+      "higgsfield":["website/public/images/packs/lens-tray-2400.webp","website/public/images/packs/lens-tray-1200.webp","website/public/images/packs/lens-tray-sq-900.webp"],
+      "shots":{"1440":"docs/design/frames/packs/shot-1440.webp","390":"docs/design/frames/packs/shot-390.webp"},
+      "built":{"1440":"docs/design/frames/packs/built-1440.webp","390":"docs/design/frames/packs/built-390.webp"}
+    },
     "/playground": {"status":"pre-standard"},
     "/precision": {"status":"pre-standard"},
     "/pricing": {"status":"pre-standard"},

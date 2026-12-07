@@ -179,13 +179,13 @@ function extractHookRefs(shellAst) {
     const { rawHead, args } = cmdParts(cmd); const head = baseCmdName(rawHead);
     if (head === 'node') {
       for (let i = 0; i < args.length; i += 1) {
-        if (['-e', '--eval', '-p', '--print'].includes(args[i]) && args[i + 1]) refs.push({ kind: 'inline-js', code: args[++i] });
+        if (['-e', '--eval', '-p', '--print'].includes(args[i]) && args[i + 1]) refs.push({ refType: 'inline-js', code: args[++i] });
         else if (NODE_ARG_FLAGS.has(args[i])) i += 1;
-        else if (!args[i].startsWith('-')) { refs.push({ kind: 'js-file', target: args[i] }); break; }
+        else if (!args[i].startsWith('-')) { refs.push({ refType: 'js-file', target: args[i] }); break; }
       }
     } else if (SHELL_CMDS.has(head)) {
-      for (let i = 0; i < args.length; i += 1) { if (args[i] === '-c') { i += 1; continue; } if (!args[i].startsWith('-')) { refs.push({ kind: 'sh-file', target: args[i] }); break; } }
-    } else if (rawHead.startsWith('./') || rawHead.endsWith('.sh')) refs.push({ kind: 'sh-file', target: rawHead });
+      for (let i = 0; i < args.length; i += 1) { if (args[i] === '-c') { i += 1; continue; } if (!args[i].startsWith('-')) { refs.push({ refType: 'sh-file', target: args[i] }); break; } }
+    } else if (rawHead.startsWith('./') || rawHead.endsWith('.sh')) refs.push({ refType: 'sh-file', target: rawHead });
   }
   return refs;
 }
@@ -200,11 +200,11 @@ function readContained(pkgDir, target, tryJsExt) {
   } catch (err) { return { error: err.message }; }
 }
 function analyzeHookRef(pkgDir, hook, ref, findings, unparsedFiles) {
-  if (ref.kind === 'inline-js') { const r = analyzeJsSource(ref.code, 'package.json', hook); if (!r.parsed) unparsedFiles.push({ file: `package.json#${hook}`, reason: r.error }); else findings.push(...r.findings); return; }
-  const loaded = readContained(pkgDir, ref.target, ref.kind === 'js-file');
+  if (ref.refType === 'inline-js') { const r = analyzeJsSource(ref.code, 'package.json', hook); if (!r.parsed) unparsedFiles.push({ file: `package.json#${hook}`, reason: r.error }); else findings.push(...r.findings); return; }
+  const loaded = readContained(pkgDir, ref.target, ref.refType === 'js-file');
   if (loaded.missing) return;
   if (loaded.error) { unparsedFiles.push({ file: ref.target, reason: loaded.error }); return; }
-  if (ref.kind === 'js-file') { const r = analyzeJsSource(loaded.text, loaded.rel, hook); if (!r.parsed) unparsedFiles.push({ file: loaded.rel, reason: r.error }); else findings.push(...r.findings); }
+  if (ref.refType === 'js-file') { const r = analyzeJsSource(loaded.text, loaded.rel, hook); if (!r.parsed) unparsedFiles.push({ file: loaded.rel, reason: r.error }); else findings.push(...r.findings); }
   else findings.push(...analyzeShellSource(loaded.text, loaded.rel, hook).findings);
 }
 function analyzePackagePersistence(pkgDir) {

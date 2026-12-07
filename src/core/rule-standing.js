@@ -7,15 +7,10 @@
  * The Wilson function, the thresholds and the protected-family list live here
  * and nowhere else; tests/rule-standing.test.js refuses a second copy.
  *
- * Stage 0 labelled; STAGE 1 (ADR-021, decided by the lead) ENFORCES, and the
- * grace period ended on 2026-11-29 (Craig): only a proven rule blocks.
- * `standingDecision` is the ONE function that turns a stamp
- * into an effect (block / warn / not checked); the runner applies it once in
- * `addCheck`, so every reporter and the hosted verdict read the finding's
- * severity and need no second rule. Enforcement is on for a hosted scan, or
- * with `gate.enforceStanding`, `--enforce-standing` or
- * GATETEST_ENFORCE_STANDING=1 (`=0` forces it off); the CLI default flips at
- * Stage 2.
+ * Stage 0 labelled; STAGE 1 enforced hosted scans; STAGE 2 (KI 242) enforces
+ * plain CLI scans by default (grace ended 2026-11-29): only proven rules block.
+ * `standingDecision` maps stamps to block / warn / not-checked once in
+ * `addCheck`. `GATETEST_ENFORCE_STANDING=0` or `--no-enforce-standing` opts out.
  *
  * Three standings (ADR-021's `provisional` / `not_checked` read as
  * `warning` / `unproven` here; the same conditions):
@@ -37,6 +32,7 @@ const {
   verdictKeys, bySourceOrder, VERDICT_CLASS, clusterRows, resolveRows,
   applyRepoSampling, promotionCaps,
 } = require('./rule-standing-guards');
+const { createDemotionEngine } = require('./rule-standing-demotion');
 
 const Z = 1.96; // Wilson 95%
 const MIN_JUDGED = 20;
@@ -282,15 +278,15 @@ function applyStanding(check, opts = {}) {
 
 /**
  * Is standing enforced? `explicit` is the option / config value; the env
- * switch beats it both ways; hosted scans default on (Stage 1).
+ * switch beats it both ways; hosted and CLI scans default on (Stage 2, KI 242).
  */
-function enforcementOn({ explicit, hosted, env = process.env } = {}) {
+function enforcementOn({ explicit, hosted, cli, env = process.env } = {}) {
   if (env.GATETEST_ENFORCE_STANDING === '0') return false;
-  // off-by-default: 2026-11-19 force-on for local runs (class b): hosted scans already default on (Stage 1); a local run opts in; docs/ops/FEATURE-SWITCHES.md
+  // opt-out-switch: ADR-021 Stage 2 enforces standing by default on hosted and CLI scans; =1 forces on, =0 turns off everywhere
   if (env.GATETEST_ENFORCE_STANDING === '1') return true;
   if (explicit === true) return true;
   if (explicit === false) return false;
-  return hosted === true;
+  return hosted === true || cli === true;
 }
 
 /**
@@ -514,58 +510,63 @@ function actionableSummary(ledger) {
 let _cache = null;
 let _ledgerOverride = null;
 
-/** Load the ledger once per process (falling back to lib/rule-standing.json in published tarballs without website/). Never throws. */
-function loadLedger(filePath) {
-  const target = filePath !== undefined ? filePath : (_ledgerOverride || DEFAULT_LEDGER_PATH);
+/** Load the ledger once per process (falling back to lib/rule-standing.json in published tarballs). Never throws. */
+function loadLedger(filePath, opts = {}) {
+  const hosted = Boolean(opts && opts.hosted === true);
+  const envLedger = !hosted && filePath === undefined && !_ledgerOverride ? process.env.GATETEST_STANDING_LEDGER : null;
+  const target = filePath !== undefined ? filePath : (_ledgerOverride || envLedger || DEFAULT_LEDGER_PATH);
   if (_cache && _cache.filePath === target) return _cache.value;
   let value;
   try {
     let raw;
     try { raw = fs.readFileSync(target, 'utf8'); } catch (e) {
-      if (filePath === undefined && !_ledgerOverride && e && e.code === 'ENOENT') raw = fs.readFileSync(SHIPPED_LEDGER_PATH, 'utf8');
+      if (filePath === undefined && !_ledgerOverride && !envLedger && e && e.code === 'ENOENT') raw = fs.readFileSync(SHIPPED_LEDGER_PATH, 'utf8');
       else throw e;
     }
-    const ledger = JSON.parse(raw);
-    if (!ledger || !Array.isArray(ledger.rules)) throw new Error('no rules array');
+    let ledger;
+    try { ledger = JSON.parse(raw); } catch { throw Object.assign(new Error('invalid JSON'), { safeReason: 'invalid JSON' }); }
+    if (!ledger || !Array.isArray(ledger.rules)) throw Object.assign(new Error('invalid schema'), { safeReason: 'invalid schema' });
     value = {
       status: 'ok', ledger, sha256: crypto.createHash('sha256').update(raw).digest('hex'),
       byRule: new Map(ledger.rules.map((r) => [r.ruleId, r])), memo: new Map(),
     };
   } catch (err) {
-    value = { status: 'not-checked', reason: `rule-standing ledger unavailable (${err.code || err.message})` };
+    const detail = err && typeof err.code === 'string' ? err.code : ((err && err.safeReason) || 'unreadable');
+    value = { status: 'not-checked', reason: `rule-standing ledger unavailable (${detail})` };
   }
   _cache = { filePath: target, value };
   return value;
 }
 
-/** Test-only: forget the cached ledger. */
-function _resetCache() { _cache = null; _ledgerOverride = null; }
-
-/** Test-only: read this ledger file instead of the committed one. */
+/** Test-only: forget the cached ledger and field demotions. */
+function _resetCache() { _cache = null; _ledgerOverride = null; demotionApi._resetDemotionCache(); }
 function _useLedger(file) { _ledgerOverride = file; _cache = null; }
 
-/**
- * The stamp for one finding, or null when there is no ledger (not checked).
- * A rule the ledger has never seen has no judged finding and no control pair,
- * so it is computed by the same function from empty evidence.
- * @param {string} ruleId rule identity (src/core/rule-identity.js)
- * @param {string|null} module
- */
+const demotionApi = createDemotionEngine({
+  PROTECTED_FAMILIES,
+  protectedFamilyFor,
+  onResetCache: () => { if (_cache && _cache.value && _cache.value.memo) _cache.value.memo.clear(); },
+});
+
+/** Stamp for one finding, or null when no ledger is available (not checked). */
 function standingFor(ruleId, module, opts = {}) {
   const loaded = opts.ledger
     ? { status: 'ok', byRule: new Map(opts.ledger.rules.map((r) => [r.ruleId, r])), memo: new Map() }
-    : loadLedger(opts.ledgerPath);
+    : loadLedger(opts.ledgerPath, { hosted: opts.hosted === true });
   if (loaded.status !== 'ok' || !ruleId) return null;
-  const key = `${module || ''}\u0000${ruleId}\u0000${opts.cls || ''}`;
+  const demotionOpts = opts.demotions === false ? null : {
+    module: module || null, cls: opts.cls,
+    ...(opts.demotions ? { demotions: opts.demotions } : {}),
+    ...(opts.demotionsPath ? { demotionsPath: opts.demotionsPath } : {}),
+  };
+  const fieldDemoted = Boolean(demotionOpts && demotionApi.applyDemotion(ruleId, 'error', demotionOpts).demotion);
+  const key = `${module || ''}\u0000${ruleId}\u0000${opts.cls || ''}\u0000${fieldDemoted ? '1' : '0'}`;
   let stamp = loaded.memo.get(key);
   if (!stamp) {
     const e = loaded.byRule.get(ruleId) || {};
-    // Recomputed from the ledger's evidence with the module the finding came
-    // from, so a protected family's floor holds even for a rule the ledger
-    // learned from a control-pair marker alone (module unknown there).
     const c = computeStanding({
       rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp,
-      controlPairs: e.controlPairs, demoted: e.demoted, cls: opts.cls,
+      controlPairs: e.controlPairs, demoted: Boolean(e.demoted || fieldDemoted), cls: opts.cls,
       evidenceNote: e.evidenceNote, capAtWarning: e.capAtWarning, capNotes: e.capNotes,
     });
     stamp = Object.freeze({ state: c.standing, n: c.n, fp: c.fp, bound: c.lowerBound, controlPair: c.controlPair, reason: c.reason });
@@ -574,28 +575,18 @@ function standingFor(ruleId, module, opts = {}) {
   return stamp;
 }
 
-/**
- * The one provenance line (ADR-021 2.4): which ledger stamped this report.
- * `enforcement` is 'shadow' or 'enforced'.
- */
+/** Provenance line (ADR-021 2.4): which ledger stamped this report. */
 function provenanceLine(opts = {}) {
   const enforcement = opts.enforce ? 'enforced' : 'shadow';
-  const loaded = loadLedger(opts.ledgerPath);
+  const loaded = loadLedger(opts.ledgerPath, { hosted: opts.hosted === true });
   if (loaded.status !== 'ok') return { status: 'not checked', reason: loaded.reason, enforcement };
   const l = loaded.ledger;
-  return {
-    status: 'ok',
-    source: 'website/app/data/rule-standing.json',
-    sourceGeneratedAt: l.sourceGeneratedAt || null,
-    sha256: loaded.sha256,
-    counts: l.counts,
-    enforcement,
-  };
+  return { status: 'ok', source: 'website/app/data/rule-standing.json', sourceGeneratedAt: l.sourceGeneratedAt || null, sha256: loaded.sha256, counts: l.counts, enforcement };
 }
 
 module.exports = {
   Z, CLOPPER_PEARSON_ALPHA, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, MAX_PER_REPO, MIN_DISTINCT_REPOS, minDistinctRepos, STANDINGS, LIVE_CREDENTIAL_LABEL,
   FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
   wilsonLowerBound, clopperPearsonLowerBound, reconciledLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
-  loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
+  loadLedger, standingFor, provenanceLine, _resetCache, _useLedger, ...demotionApi,
 };

@@ -14,6 +14,6 @@ export const canada: CountryProfile = {
     "Canada spans six time zones, and a team can span several. The scan runs in your pipeline on every push and leaves its result on the pull request for whoever opens it next.",
   teamLine: "Your repository, your pull requests, your pace. Here is how a Canadian team gets involved.",
   enterpriseLine:
-    "Rolling GateTest out across an organization? Enterprise is contact-based: organization-wide scanning, signed reports and the compliance evidence pack, scoped with you.",
+    "Rolling GateTest out across an organization? Enterprise is contact-based: organization-wide scanning, signed reports and the evidence pack, scoped with you.",
   regulationPages: [],
 };
