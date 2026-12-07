@@ -10,8 +10,8 @@
 
 const { indentOf, isCodeAt } = require('./shared');
 const { isPythonStartupFileExec, isInteractivePromptEval } = require('../language-idioms');
-const { pythonSqlIsBoundOrQuoted, bindingSites, scopeOf, closingParen, isEscaperCall, assignedFromEscaper } = require('../python-sql-safety');
-const { nameSites, defBody, INPUT_RE, IDENT_RE } = require('../python-cross-def');
+const { pythonSqlIsBoundOrQuoted } = require('../python-sql-safety');
+const { isBeginOrSequenceSqlCallSafe } = require('../python-sql-idioms');
 const { pythonMultilineSqlFlow } = require('../multiline-sql-flow');
 const { constantSinkProof } = require('../python-const-sink');
 const { isConfigFileExec } = require('../python-config-file-exec');
@@ -297,112 +297,6 @@ function shellInjection(ctx) {
     }
   }
   return true;
-}
-
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const rawCodeAt = (lines, masked, i) => lines[i].replace(/\r$/, '').slice(0, masked[i].trimEnd().length);
-const BEGIN_F_RE = /^\s*BEGIN\s+\{([^{}]+)\}(?:\s+TRANSACTION)?\s*$/i;
-const BEGIN_P_RE = /^\s*BEGIN\s+%s(?:\s+TRANSACTION)?\s*$/i;
-const BEGIN_FMT_RE = /^\s*BEGIN\s+\{\}(?:\s+TRANSACTION)?\s*$/i;
-const TX_ATTR_RE = /^self\s*\.\s*(_?(?:transaction_mode|isolation_level))$/;
-const TX_MODES = new Set(['DEFERRED', 'IMMEDIATE', 'EXCLUSIVE', 'READ UNCOMMITTED', 'READ COMMITTED', 'REPEATABLE READ', 'SERIALIZABLE']);
-const PY_KW = new Set(['self', 'cls', 'None', 'True', 'False', 'if', 'else', 'and', 'or', 'not', 'in', 'is']);
-const SEQ_F_RE = /^\s*(?:SELECT\s+)?"?\{([^{}]+)\}"?\.(?:currval|nextval)(?:\s+FROM\s+DUAL)?\s*$/i;
-const SEQ_P_RE = /^\s*(?:SELECT\s+)?"?%s"?\.(?:currval|nextval)(?:\s+FROM\s+DUAL)?\s*$/i;
-const SEQ_FMT_RE = /^\s*(?:SELECT\s+)?"?\{\}"?\.(?:currval|nextval)(?:\s+FROM\s+DUAL)?\s*$/i;
-const SEQ_HELPER_RE = /^(?:[A-Za-z_]\w*\s*\.\s*)*(_?(?:get_)?(?:[a-z_]*_)?sequence_name)\s*\(/;
-
-function anyIdentTainted(expr, lines, masked, scope, limit) {
-  for (const m of expr.matchAll(/(?<![.\w])([A-Za-z_]\w*)\b/g)) {
-    if (!PY_KW.has(m[1]) && bindingSites(masked, scope, m[1]).some((s) => s <= limit && INPUT_RE.test(rawCodeAt(lines, masked, s)))) return true;
-  }
-  return false;
-}
-
-function enclosingClassRange(masked, at) {
-  let limit = indentOf(masked[at]);
-  for (let i = at - 1; i >= 0; i -= 1) {
-    const ml = masked[i];
-    if (!ml.trim() || indentOf(ml) >= limit) continue;
-    const ind = indentOf(ml);
-    if (/^\s*class\s+\w+/.test(ml)) {
-      let end = masked.length - 1;
-      for (let j = i + 1; j < masked.length; j += 1) { if (masked[j].trim() && indentOf(masked[j]) <= ind) { end = j - 1; break; } }
-      return { start: i, end };
-    }
-    limit = ind;
-  }
-  return { start: 0, end: masked.length - 1 };
-}
-
-function isBeginModeSafe(lines, masked, at, expr) {
-  const e = expr.trim();
-  if (!e || INPUT_RE.test(e)) return false;
-  const attrM = TX_ATTR_RE.exec(e);
-  if (attrM) {
-    const range = enclosingClassRange(masked, at);
-    const assignRe = new RegExp(`self\\s*\\.\\s*${escapeRe(attrM[1])}\\s*(?:[+*/%&|^@]|//|\\*\\*|<<|>>)?=(?!=)\\s*(.+)$`);
-    for (let i = range.start; i <= range.end; i += 1) {
-      const am = assignRe.exec(rawCodeAt(lines, masked, i));
-      if (am && (INPUT_RE.test(am[1]) || anyIdentTainted(am[1], lines, masked, scopeOf(masked, i), i))) return false;
-    }
-    return true;
-  }
-  if (!IDENT_RE.test(e)) return false;
-  const scope = scopeOf(masked, at);
-  if (anyIdentTainted(e, lines, masked, scope, at)) return false;
-  const sites = bindingSites(masked, scope, e);
-  if (sites.length === 1 && sites[0] < at && sites[0] !== scope.defLine) {
-    const litM = new RegExp(`^\\s*${escapeRe(e)}\\s*=(?!=)\\s*(["'])([^"'\\\\]+)\\1\\s*$`).exec(rawCodeAt(lines, masked, sites[0]));
-    if (litM && TX_MODES.has(litM[2].trim().toUpperCase())) return true;
-  }
-  const guardRe = new RegExp(`\\b${escapeRe(e)}(?:\\s*\\.\\s*upper\\s*\\(\\s*\\))?\\s+(?:not\\s+)?in\\s+(.+):`);
-  for (let i = Math.max(scope.start, scope.defLine + 1); i < at; i += 1) {
-    const gm = guardRe.exec(lines[i]);
-    if (!gm) continue;
-    const lits = [...gm[1].matchAll(/(["'])([^"'\\]+)\1/g)].map((m) => m[2].trim().toUpperCase());
-    if (lits.length > 0 && lits.every((l) => TX_MODES.has(l))) return true;
-  }
-  return false;
-}
-
-function isSeqHelperCall(expr, lines, masked, scope, at, repo) {
-  const e = expr.trim();
-  const m = SEQ_HELPER_RE.exec(e);
-  if (!m || closingParen(e, m[0].length - 1) !== e.length - 1 || INPUT_RE.test(e)) return false;
-  if (anyIdentTainted(e.slice(m[0].length, -1), lines, masked, scope, at)) return false;
-  const sites = repo && nameSites(repo, m[1]);
-  return !(sites && sites.defs.length > 0 && sites.defs.some((d) => INPUT_RE.test(defBody(d.masked, d.at).join('\n'))));
-}
-
-function isSequenceNameSafe(lines, masked, at, expr, repo) {
-  const e = expr.trim();
-  if (!e || INPUT_RE.test(e)) return false;
-  if (isEscaperCall(e)) return true;
-  const scope = scopeOf(masked, at);
-  if (isSeqHelperCall(e, lines, masked, scope, at, repo)) return true;
-  if (!IDENT_RE.test(e)) return false;
-  if (assignedFromEscaper(lines, at, e)) return true;
-  const sites = bindingSites(masked, scope, e);
-  if (sites.length !== 1 || sites[0] >= at || sites[0] === scope.defLine) return false;
-  const am = new RegExp(`^\\s*${escapeRe(e)}\\s*=(?!=)\\s*(.+?)\\s*$`).exec(rawCodeAt(lines, masked, sites[0]));
-  return Boolean(am) && isSeqHelperCall(am[1], lines, masked, scope, sites[0], repo);
-}
-
-/** Shapes 6 & 7: SQLite `BEGIN <mode>` and Oracle `'"%s".currval'` / `.nextval` single-hole idioms. */
-function isBeginOrSequenceSqlCallSafe({ style, inner, args, lines, masked, at, repo }) {
-  if (style === 'fstring') {
-    if (inner.includes('{{') || inner.includes('}}')) return false;
-    const txM = BEGIN_F_RE.exec(inner);
-    if (txM && isBeginModeSafe(lines, masked, at, txM[1])) return true;
-    const seqM = SEQ_F_RE.exec(inner);
-    return Boolean(seqM) && isSequenceNameSafe(lines, masked, at, seqM[1], repo);
-  }
-  if (!args || args.length !== 1) return false;
-  const isTx = style === 'percent' ? BEGIN_P_RE.test(inner) : BEGIN_FMT_RE.test(inner);
-  if (isTx && isBeginModeSafe(lines, masked, at, args[0])) return true;
-  const isSeq = style === 'percent' ? SEQ_P_RE.test(inner) : SEQ_FMT_RE.test(inner);
-  return isSeq && isSequenceNameSafe(lines, masked, at, args[0], repo);
 }
 
 const PYTHON_SPEC = {

@@ -451,17 +451,6 @@ function methodNeverMutatesArg(repo, method, argIndex, className = null) {
   return true;
 }
 
-const DDL_SUFFIX_CALL_RE = /^self\s*\.\s*(_?(?:sql_table_creation_suffix|get_database_create_suffix|[a-z_]*creation_suffix|[a-z_]*create_suffix))\s*\(/;
-
-function isDdlSuffixHelperCall(expr, repo, className) {
-  const e = expr.trim();
-  if (e === '""' || e === "''") return true;
-  const m = repo && !INPUT_RE.test(e) && DDL_SUFFIX_CALL_RE.exec(e);
-  const sites = m && closing(e, m[0].length - 1) === e.length - 1 && nameSites(repo, m[1]);
-  return Boolean(sites && sites.defs.length > 0 && !computedNameCouldBe(repo, m[1], className)
-    && sites.defs.every((d) => !INPUT_RE.test(defBody(d.masked, d.at).join('\n'))));
-}
-
 function dictParamAlwaysQuoted(lines, at, ident, keys, repo, opts, helpers) {
   const masked = repo && keys.length > 0 ? helpers.maskedLinesOf(lines) : null;
   const scope = masked && helpers.scopeOf(masked, at);
@@ -470,9 +459,9 @@ function dictParamAlwaysQuoted(lines, at, ident, keys, repo, opts, helpers) {
   const selfB = fnName ? helpers.bindingSites(masked, scope, ident) : [];
   const sites = selfB.length === 1 && selfB[0] === scope.defLine ? nameSites(repo, fnName) : null;
   const spec = sites && sites.defs.length > 0 && sites.calls.length > 0 ? sharedParamSpec(sites, ident) : null;
-  if (!spec || sites.defs.some((d) => dynamicallyReachable(repo, fnName, d.src, enclosingClass(d.masked, d.at)))
+  if (!spec || !spec.bound || sites.defs.some((d) => dynamicallyReachable(repo, fnName, d.src, enclosingClass(d.masked, d.at)))
     || dynamicLookups(repo).some((d) => d.fromInput && d.called)
-    || (spec.bound && !methodNeverMutatesArg(repo, fnName, spec.index - 1, helpers.classOf(masked, scope.defLine)))) return false;
+    || !methodNeverMutatesArg(repo, fnName, spec.index - 1, helpers.classOf(masked, scope.defLine))) return false;
   let rootCalls = 0;
   for (const c of sites.calls) {
     const args = argumentFor(c, ident, spec.index, spec.bound);
@@ -492,4 +481,4 @@ function dictParamAlwaysQuoted(lines, at, ident, keys, repo, opts, helpers) {
   return rootCalls > 0;
 }
 
-module.exports = { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, dynamicLookups, enclosingClass, defParams, defBody, isDdlSuffixHelperCall, dictParamAlwaysQuoted, closingBracket: closing, INPUT_RE, STRING_LITERAL_RE, IDENT_RE };
+module.exports = { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, dynamicLookups, enclosingClass, classAncestry, maskedOf, defParams, defBody, argumentFor, dictParamAlwaysQuoted, closingBracket: closing, INPUT_RE, STRING_LITERAL_RE, IDENT_RE };

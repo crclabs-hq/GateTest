@@ -37,7 +37,8 @@
  * default answer is "not safe".
  */
 const { splitTopLevel, stripPythonStringsAndComments } = require('./source-strip');
-const { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, enclosingClass, isDdlSuffixHelperCall, dictParamAlwaysQuoted, closingBracket } = require('./python-cross-def');
+const { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, enclosingClass, dictParamAlwaysQuoted, closingBracket } = require('./python-cross-def');
+const { isDdlSuffixHelperCall } = require('./python-sql-idioms');
 
 // Named, not "anything with quote in it" (Doctrine §5: tokens). The names the
 // DB-API backends actually use for identifier quoting.
@@ -286,7 +287,7 @@ function dictValuesAreSafe(values, keys, repo, masked, defLine, opts = {}) {
     const vs = values.get(k);
     if (!vs) return false;
     if (vs.every((v) => isEscaperCall(v) || isQuoteWrapperCall(v, repo, masked, defLine))) { hasQuoted = true; continue; }
-    if (!opts.allowDdlSuffix || !vs.every((v) => isDdlSuffixHelperCall(v, repo, classOf(masked, defLine)))) return false;
+    if (!opts.allowDdlSuffix || !vs.every((v) => isDdlSuffixHelperCall(v, repo, masked, defLine, idiomHelpers))) return false;
   }
   return hasQuoted;
 }
@@ -417,6 +418,7 @@ function isPlaceholderArg(lines, at, expr) {
 }
 
 const dictHelpers = { maskedLinesOf, scopeOf, bindingSites, classOf, quotedDictOperand, inlineDictIsSafe };
+const idiomHelpers = { bindingSites, scopeOf, closingParen, isEscaperCall, assignedFromEscaper, classDefines, isQuoteWrapperCall, classOf };
 
 function ddlArgsAreSafe(lines, at, args, repo, masked) {
   const defLine = scopeOf(masked, at).defLine;
@@ -425,7 +427,7 @@ function ddlArgsAreSafe(lines, at, args, repo, masked) {
     const a = arg.trim();
     if (!a) return false;
     if (isEscaperCall(a) || (IDENT_RE.test(a) && assignedFromEscaper(lines, at, a)) || isQuoteWrapperCall(a, repo, masked, defLine)) { hasQuoted = true; continue; }
-    if (!isDdlSuffixHelperCall(a, repo, classOf(masked, defLine))) return false;
+    if (!isDdlSuffixHelperCall(a, repo, masked, defLine, idiomHelpers)) return false;
   }
   return hasQuoted;
 }
@@ -440,7 +442,7 @@ function callIsSafe(lines, at, line, code, open, repo, extraCallSafe) {
         const inner = line.slice(start + 1, end);
         const holes = extractFStringHoles(inner);
         if (holes && holes.length > 0 && holes.every((h) => isPlaceholderArg(lines, at, h))) return true;
-        if (extraCallSafe && extraCallSafe({ style: 'fstring', inner, args: holes, lines, masked, at, repo })) return true;
+        if (extraCallSafe && extraCallSafe({ style: 'fstring', inner, args: holes, lines, masked, at, repo, helpers: idiomHelpers })) return true;
         if (holes && holes.length > 0 && isDdlDatabaseSql(inner) && ddlArgsAreSafe(lines, at, holes, repo, masked)) return true;
       }
     }
@@ -464,7 +466,7 @@ function callIsSafe(lines, at, line, code, open, repo, extraCallSafe) {
     const fmtArgs = splitTopLevel(line.slice(fmtOpen + 1, fmtClose), ',').map((p) => p.trim()).filter(Boolean);
     if (fmtArgs.length === 0) return false;
     if (fmtArgs.every((p) => isPlaceholderArg(lines, at, p))) return true;
-    if (extraCallSafe && extraCallSafe({ style: 'format', inner, args: fmtArgs, lines, masked, at, repo })) return true;
+    if (extraCallSafe && extraCallSafe({ style: 'format', inner, args: fmtArgs, lines, masked, at, repo, helpers: idiomHelpers })) return true;
     return isDdlDatabaseSql(inner) && ddlArgsAreSafe(lines, at, fmtArgs, repo, masked);
   }
   if (!/^\s*%/.test(rest) || close === -1) return false;
@@ -481,7 +483,7 @@ function callIsSafe(lines, at, line, code, open, repo, extraCallSafe) {
   if (operand.startsWith('(') && closingParen(operand, 0) === operand.length - 1) operand = operand.slice(1, -1);
   const parts = splitTopLevel(operand, ',').map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return false;
-  if (extraCallSafe && extraCallSafe({ style: 'percent', inner, args: parts, lines, masked, at, repo })) return true;
+  if (extraCallSafe && extraCallSafe({ style: 'percent', inner, args: parts, lines, masked, at, repo, helpers: idiomHelpers })) return true;
   return parts.every((p) => operandIsSafe(lines, at, p, repo)) || (allowDdlSuffix && ddlArgsAreSafe(lines, at, parts, repo, masked));
 }
 
