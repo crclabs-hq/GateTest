@@ -23,7 +23,7 @@ const intakeStore = require('../website/app/lib/estate-intake-store');
 const verdictCli = require('../scripts/ops/daily-full-scan-verdict');
 const { buildForensicRepoReport, requestGuardedSecondOpinion } = require('../website/app/lib/forensic-repo-report');
 
-const SIGNING_KEY = 'estate-test-signing-key-0123456789abcdef';
+const SIGNING_KEY = 'estate-test-signing-key-0123456789abcdef'; // merjax:allow-secret (deliberate unit-test fixture key)
 const COMMIT_SHA = 'a'.repeat(40);
 const NOW_ISO = new Date().toISOString();
 
