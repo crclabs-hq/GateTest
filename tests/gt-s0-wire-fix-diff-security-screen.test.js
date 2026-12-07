@@ -15,7 +15,7 @@ const path = require('node:path');
 
 const { aiFix } = require('../src/core/ai-fix-engine');
 const { runFixOrchestration } = require('../src/core/cli-fix-orchestrator');
-const { toScreenRelativePath } = require('../src/core/fix-diff-security-screen');
+const { toScreenRelativePath, interpretFixDiffVerdict } = require('../src/core/fix-diff-security-screen');
 
 const DELIMS = [
   '=== GATETEST_HYPOTHESIS_ALPHA ===',
@@ -27,36 +27,41 @@ const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gt-s0-diffscreen-'));
 const rmTmp = (d) => { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* error-ok */ } };
 const hyps = (a, b, c) => [DELIMS[0], a, DELIMS[1], b, DELIMS[2], c].join('\n');
 
-const SAMPLE_LINES = [
-  "'use strict';",
-  "const cp = require('child_process');",
+const SAMPLE_ORIG = [
+  "'use strict';", "const cp = require('child_process');",
   'function fmt(v) { return String(v).trim(); }',
   'function legacyEval(req) { return eval(req.body.legacy); }',
   'function clamp(n, lo, hi) { return Math.min(hi, Math.max(lo, n)); }',
-  'function parseFlag(req) {',
-  '  const ok = req.body.kind == "item";',
-  '  return ok;',
-  '}',
-  'function runHelper(req) {',
-  '  const cmd = fmt(req.query.x);',
-  '  return cmd.length > 0;',
-  '}',
-  'module.exports = { fmt, legacyEval, clamp, parseFlag, runHelper, cp };',
-  '',
-];
-const SAMPLE_ORIG = SAMPLE_LINES.join('\n');
+  'function parseFlag(req) {', '  const ok = req.body.kind == "item";', '  return ok;', '}',
+  'function runHelper(req) {', '  const cmd = fmt(req.query.x);', '  return cmd.length > 0;', '}',
+  'module.exports = { fmt, legacyEval, clamp, parseFlag, runHelper, cp };', '',
+].join('\n');
 
-describe('GT-S.0 — toScreenRelativePath normalization', () => {
-  it('computes clean POSIX repo-relative paths and falls back to basename when outside root', () => {
+describe('GT-S.0 — toScreenRelativePath & interpretFixDiffVerdict fail-closed guards', () => {
+  it('normalizes POSIX/Windows/UNC/..dir paths and fails closed on contradictory verdicts', () => {
     const dir = mkTmp();
     try {
-      const sub = path.join(dir, 'src', 'routes', 'handler.js');
-      assert.equal(toScreenRelativePath(sub, dir), 'src/routes/handler.js');
+      assert.equal(toScreenRelativePath(path.join(dir, 'src', 'routes', 'handler.js'), dir), 'src/routes/handler.js');
+      assert.equal(toScreenRelativePath(path.join(dir, '..dir', 'foo.js'), dir), '..dir/foo.js');
       assert.equal(toScreenRelativePath('/abs/elsewhere/app.js', dir), 'app.js');
       assert.equal(toScreenRelativePath('/abs/only/file.js'), 'file.js');
       assert.equal(toScreenRelativePath('C:\\repo\\src\\win.js'), 'win.js');
+      assert.equal(toScreenRelativePath('C:\\repo\\src\\win.js', dir), 'win.js');
+      assert.equal(toScreenRelativePath('\\\\server\\share\\dir\\unc.js'), 'unc.js');
+      assert.equal(toScreenRelativePath('\\\\server\\share\\dir\\unc.js', dir), 'unc.js');
       assert.equal(toScreenRelativePath('src/lib/a.js'), 'src/lib/a.js');
       assert.equal(toScreenRelativePath(''), '');
+
+      for (const bad of [
+        { status: 'PASSED', allowed: true, withheld: true, newFindings: [] },
+        { status: 'PASSED', allowed: true, withheld: false, newFindings: [{ module: 'injection', rule: 'ast-screen:eval' }] },
+      ]) {
+        const res = interpretFixDiffVerdict(bad);
+        assert.equal(res.ok, false);
+        assert.equal(res.blocked, true);
+        assert.equal(res.notChecked, true);
+        assert.match(res.reason, /NOT CHECKED/i);
+      }
     } finally { rmTmp(dir); }
   });
 });
@@ -70,15 +75,8 @@ describe('GT-S.0 — ai-fix-engine.js wires real screenFixDiffWithEngine', () =>
       fs.writeFileSync(target, SAMPLE_ORIG, 'utf-8');
 
       const badProposed = SAMPLE_ORIG.replace('const ok = req.body.kind == "item";', 'const ok = eval(req.body.cmd);');
-      const res = await aiFix({
-        filePath: target, projectRoot: dir, issueTitle: 'eqeq',
-        issueMessage: 'Use strict equality', lineNumber: 7, apiKey: 'test-key-not-real',
-        _callAnthropic: async () => badProposed.trimEnd(),
-      });
-
-      assert.equal(res.fixed, false);
-      assert.equal(res.blocked, true);
-      assert.equal(res.notChecked, undefined);
+      const res = await aiFix({ filePath: target, projectRoot: dir, issueTitle: 'eqeq', issueMessage: 'Use strict equality', lineNumber: 7, apiKey: 'test-key-not-real', _callAnthropic: async () => badProposed.trimEnd() });
+      assert.equal(res.fixed, false); assert.equal(res.blocked, true); assert.equal(res.notChecked, undefined);
       assert.match(res.description, /output blocked by security screen/i);
       assert.match(res.description, /injection|security/i);
       assert.equal(fs.readFileSync(target, 'utf-8'), SAMPLE_ORIG);
@@ -91,33 +89,16 @@ describe('GT-S.0 — ai-fix-engine.js wires real screenFixDiffWithEngine', () =>
     try {
       const target = path.join(dir, 'handler.js');
       fs.writeFileSync(target, SAMPLE_ORIG, 'utf-8');
-
-      const newFnProposed = SAMPLE_ORIG.replace(
-        'const ok = req.body.kind == "item";',
-        'const ok = new Function("x", req.body.expr)(1);',
-      );
-      const r1 = await aiFix({
-        filePath: target, projectRoot: dir, issueTitle: 'eqeq',
-        issueMessage: 'Use strict equality', apiKey: 'test-key-not-real',
-        _callAnthropic: async () => JSON.stringify({ fixed: true, correctedContent: newFnProposed, description: 'fix' }),
-      });
-      assert.equal(r1.fixed, false);
-      assert.equal(r1.blocked, true);
+      const newFnProposed = SAMPLE_ORIG.replace('const ok = req.body.kind == "item";', 'const ok = new Function("x", req.body.expr)(1);');
+      const r1 = await aiFix({ filePath: target, projectRoot: dir, issueTitle: 'eqeq', issueMessage: 'Use strict equality', apiKey: 'test-key-not-real', _callAnthropic: async () => JSON.stringify({ fixed: true, correctedContent: newFnProposed, description: 'fix' }) });
+      assert.equal(r1.fixed, false); assert.equal(r1.blocked, true);
       assert.match(r1.description, /output blocked by security screen/i);
       assert.match(r1.description, /injection|new-function/i);
       assert.equal(fs.readFileSync(target, 'utf-8'), SAMPLE_ORIG);
 
-      const execProposed = SAMPLE_ORIG.replace(
-        'return cmd.length > 0;',
-        'return cp.execSync(req.query.x).toString();',
-      );
-      const r2 = await aiFix({
-        filePath: target, projectRoot: dir, issueTitle: 'helper',
-        issueMessage: 'Fix helper', apiKey: 'test-key-not-real',
-        _callAnthropic: async () => JSON.stringify({ fixed: true, correctedContent: execProposed, description: 'fix' }),
-      });
-      assert.equal(r2.fixed, false);
-      assert.equal(r2.blocked, true);
+      const execProposed = SAMPLE_ORIG.replace('return cmd.length > 0;', 'return cp.execSync(req.query.x).toString();');
+      const r2 = await aiFix({ filePath: target, projectRoot: dir, issueTitle: 'helper', issueMessage: 'Fix helper', apiKey: 'test-key-not-real', _callAnthropic: async () => JSON.stringify({ fixed: true, correctedContent: execProposed, description: 'fix' }) });
+      assert.equal(r2.fixed, false); assert.equal(r2.blocked, true);
       assert.match(r2.description, /output blocked by security screen/i);
       assert.match(r2.description, /injection|dynamic-exec/i);
       assert.equal(fs.readFileSync(target, 'utf-8'), SAMPLE_ORIG);
@@ -159,43 +140,57 @@ describe('GT-S.0 — ai-fix-engine.js wires real screenFixDiffWithEngine', () =>
       fs.writeFileSync(target, SAMPLE_ORIG, 'utf-8');
       const unparseable = SAMPLE_ORIG.replace('const ok = req.body.kind == "item";', 'const x = {{{');
 
-      const rParse = await aiFix({
-        filePath: target, projectRoot: dir, issueTitle: 'eqeq',
-        issueMessage: 'Use strict equality', lineNumber: 7, apiKey: 'test-key-not-real',
-        _callAnthropic: async () => unparseable.trimEnd(),
-      });
-      assert.equal(rParse.fixed, false);
-      assert.equal(rParse.blocked, true);
-      assert.equal(rParse.notChecked, true);
+      const rParse = await aiFix({ filePath: target, projectRoot: dir, issueTitle: 'eqeq', issueMessage: 'Use strict equality', lineNumber: 7, apiKey: 'test-key-not-real', _callAnthropic: async () => unparseable.trimEnd() });
+      assert.equal(rParse.fixed, false); assert.equal(rParse.blocked, true); assert.equal(rParse.notChecked, true);
       assert.match(rParse.description, /output withheld by security screen \(NOT CHECKED\)/i);
       assert.match(rParse.description, /parse/i);
       assert.equal(fs.readFileSync(target, 'utf-8'), SAMPLE_ORIG);
 
       const cleanProposed = SAMPLE_ORIG.replace('== "item"', '=== "item"');
-      const rTimeout = await aiFix({
-        filePath: target, projectRoot: dir, issueTitle: 'eqeq',
-        issueMessage: 'Use strict equality', apiKey: 'test-key-not-real',
-        _callAnthropic: async () => JSON.stringify({ fixed: true, correctedContent: cleanProposed, description: 'Use ===' }),
-        _screenFixDiff: async () => ({ allowed: false, withheld: true, status: 'NOT_CHECKED', modulesRun: [], newFindings: [], reason: 'fix diff security screen timed out after 15000ms' }),
-      });
-      assert.equal(rTimeout.fixed, false);
-      assert.equal(rTimeout.blocked, true);
-      assert.equal(rTimeout.notChecked, true);
+      const rTimeout = await aiFix({ filePath: target, projectRoot: dir, issueTitle: 'eqeq', issueMessage: 'Use strict equality', apiKey: 'test-key-not-real', _callAnthropic: async () => JSON.stringify({ fixed: true, correctedContent: cleanProposed, description: 'Use ===' }), _screenFixDiff: async () => ({ allowed: false, withheld: true, status: 'NOT_CHECKED', modulesRun: [], newFindings: [], reason: 'fix diff security screen timed out after 15000ms' }) });
+      assert.equal(rTimeout.fixed, false); assert.equal(rTimeout.blocked, true); assert.equal(rTimeout.notChecked, true);
       assert.match(rTimeout.description, /output withheld by security screen \(NOT CHECKED\):.*timed out/i);
       assert.equal(fs.readFileSync(target, 'utf-8'), SAMPLE_ORIG);
 
-      const rThrow = await aiFix({
-        filePath: target, projectRoot: dir, issueTitle: 'eqeq',
-        issueMessage: 'Use strict equality', lineNumber: 7, apiKey: 'test-key-not-real',
-        _callAnthropic: async () => cleanProposed.trimEnd(),
-        _screenFixDiff: async () => { throw new Error('screen worker crashed'); },
-      });
-      assert.equal(rThrow.fixed, false);
-      assert.equal(rThrow.blocked, true);
-      assert.equal(rThrow.notChecked, true);
+      const rThrow = await aiFix({ filePath: target, projectRoot: dir, issueTitle: 'eqeq', issueMessage: 'Use strict equality', lineNumber: 7, apiKey: 'test-key-not-real', _callAnthropic: async () => cleanProposed.trimEnd(), _screenFixDiff: async () => { throw new Error('screen worker crashed'); } });
+      assert.equal(rThrow.fixed, false); assert.equal(rThrow.blocked, true); assert.equal(rThrow.notChecked, true);
       assert.match(rThrow.description, /output withheld by security screen \(NOT CHECKED\):.*screen worker crashed/i);
       assert.equal(fs.readFileSync(target, 'utf-8'), SAMPLE_ORIG);
     } finally { rmTmp(dir); }
+  });
+
+  it('Auth-bypass control (omitted projectRoot): preserves pages/api/ via cwd and blocks getServerSession removal', async () => {
+    const dir = mkTmp();
+    const prevCwd = process.cwd();
+    try {
+      const target = path.join(dir, 'pages', 'api', 'users.js');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const apiOrig = [
+        "import { getServerSession } from 'next-auth';",
+        'export async function POST(req) {',
+        '  const session = await getServerSession(req);',
+        '  if (!session) return new Response("unauth", { status: 401 });',
+        '  const ok = req.body.kind == "user";',
+        '  return Response.json({ ok });',
+        '}',
+        '',
+      ].join('\n');
+      fs.writeFileSync(target, apiOrig, 'utf-8');
+      process.chdir(dir);
+
+      const strippedAuth = apiOrig
+        .replace('  const session = await getServerSession(req);\n', '')
+        .replace('  if (!session) return new Response("unauth", { status: 401 });\n', '');
+      const blocked = await aiFix({
+        filePath: target, issueTitle: 'eqeq', issueMessage: 'Use strict equality',
+        lineNumber: 5, apiKey: 'test-key-not-real', _callAnthropic: async () => strippedAuth.trimEnd(),
+      });
+      assert.equal(blocked.fixed, false);
+      assert.equal(blocked.blocked, true);
+      assert.match(blocked.description, /output blocked by security screen/i);
+      assert.match(blocked.description, /authBypass/i);
+      assert.equal(fs.readFileSync(target, 'utf-8'), apiOrig);
+    } finally { process.chdir(prevCwd); rmTmp(dir); }
   });
 });
 
@@ -268,6 +263,37 @@ describe('GT-S.0 — cli-fix-orchestrator.js wires real screenFixDiffWithEngine'
       assert.equal(allNotChecked.notChecked, true);
       assert.match(allNotChecked.reason, /output withheld by security screen \(NOT CHECKED\)/i);
       assert.equal(fs.readFileSync(target, 'utf-8'), SAMPLE_ORIG);
+    } finally { rmTmp(dir); }
+  });
+
+  it('Recipe playback blocks a 2nd eval() regression while allowing a clean recipe under pre-existing eval()', async () => {
+    const dir = mkTmp();
+    try {
+      const target = path.join(dir, 'handler.js');
+      fs.writeFileSync(target, SAMPLE_ORIG, 'utf-8');
+      const storePath = path.join(dir, 'recipes.json');
+      const ruleKey = 'lint:eqeq';
+      const writeRecipe = (after) => fs.writeFileSync(storePath, JSON.stringify({
+        version: 1,
+        recipes: [{ id: 'r1', ruleKey, module: 'unknown', fileExt: '.js', before: 'const ok = req.body.kind == "item";', after, confidence: 'stable', applicationCount: 0, derivationCount: 0 }],
+      }));
+
+      writeRecipe('const ok = eval(req.body.cmd);');
+      const blocked = await runFixOrchestration({
+        filePath: target, projectRoot: dir, issues: [ruleKey], recipePath: storePath, apiKey: '',
+      });
+      assert.equal(blocked.fixed, false);
+      assert.equal(blocked.blocked, true);
+      assert.match(blocked.reason, /output blocked by security screen/i);
+      assert.equal(fs.readFileSync(target, 'utf-8'), SAMPLE_ORIG);
+
+      writeRecipe('const ok = req.body.kind === "item";');
+      const clean = await runFixOrchestration({
+        filePath: target, projectRoot: dir, issues: [ruleKey], recipePath: storePath, apiKey: '',
+      });
+      assert.equal(clean.fixed, true, clean.reason);
+      assert.equal(clean.playback, true);
+      assert.ok(fs.readFileSync(target, 'utf-8').includes('=== "item"'));
     } finally { rmTmp(dir); }
   });
 });

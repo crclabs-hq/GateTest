@@ -279,7 +279,7 @@ async function aiFix(opts) {
     if (!screen.ok) return { fixed: false, description: screen.reason, filesChanged: [], blocked: true };
 
     const diffScreen = await runFixDiffGate({
-      filePath, projectRoot: opts.projectRoot, originalContent, proposedContent: fixedContent,
+      filePath, projectRoot, originalContent, proposedContent: fixedContent,
       screenFixDiff: diffScreener,
     });
     if (!diffScreen.ok) {
@@ -333,7 +333,7 @@ async function aiFix(opts) {
   }
 
   const diffScreen = await runFixDiffGate({
-    filePath, projectRoot: opts.projectRoot, originalContent, proposedContent,
+    filePath, projectRoot, originalContent, proposedContent,
     screenFixDiff: diffScreener,
   });
   if (!diffScreen.ok) {

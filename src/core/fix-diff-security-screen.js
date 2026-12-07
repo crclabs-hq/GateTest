@@ -45,21 +45,23 @@ const ACORN_BASE = Object.freeze({
   allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true,
 });
 
+const isForeignAbsPath = (p) => process.platform !== 'win32' && (/^[A-Za-z]:[\\/]/.test(p) || /^\\\\/.test(p));
+const isOutsideRel = (p) => !p || p === '..' || /^\.\.[\\/]/.test(p) || path.isAbsolute(p);
+
 function toScreenRelativePath(filePath, projectRoot) {
   if (typeof filePath !== 'string' || !filePath.trim()) return '';
   const trimmed = filePath.trim();
+  const foreignTarget = isForeignAbsPath(trimmed);
   let rel = '';
-  if (projectRoot && typeof projectRoot === 'string' && projectRoot.trim()) {
+  if (!foreignTarget && projectRoot && typeof projectRoot === 'string' && projectRoot.trim() && !isForeignAbsPath(projectRoot.trim())) {
     const absTarget = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(projectRoot, trimmed);
     const absRoot = path.resolve(projectRoot);
     let candidate = path.relative(absRoot, absTarget);
-    if (!candidate || candidate.startsWith('..') || path.isAbsolute(candidate)) {
-      try {
-        candidate = path.relative(fs.realpathSync(absRoot), fs.realpathSync(absTarget));
-      } catch { /* error-ok: target or root may not exist on disk yet */ }
+    if (isOutsideRel(candidate)) {
+      try { candidate = path.relative(fs.realpathSync(absRoot), fs.realpathSync(absTarget)); } catch { /* error-ok: path may not exist yet */ }
     }
-    if (candidate && !candidate.startsWith('..') && !path.isAbsolute(candidate)) rel = candidate;
-  } else if (!path.isAbsolute(trimmed) && !/^[A-Za-z]:[\\/]/.test(trimmed)) {
+    if (!isOutsideRel(candidate)) rel = candidate;
+  } else if (!foreignTarget && !path.isAbsolute(trimmed)) {
     rel = trimmed;
   }
   const chosen = rel || path.basename(trimmed.replace(/\\/g, '/'));
@@ -286,7 +288,11 @@ function formatFindingIds(findings) {
 }
 
 function interpretFixDiffVerdict(verdict) {
-  if (verdict && verdict.status === 'PASSED' && verdict.allowed === true) {
+  if (
+    verdict && verdict.status === 'PASSED' && verdict.allowed === true
+    && verdict.withheld !== true
+    && (!Array.isArray(verdict.newFindings) || verdict.newFindings.length === 0)
+  ) {
     return { ok: true, blocked: false, notChecked: false, reason: null, verdict };
   }
   if (verdict && verdict.status === 'BLOCKED') {
