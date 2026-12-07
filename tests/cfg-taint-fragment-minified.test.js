@@ -101,4 +101,16 @@ describe('cfg-taint: a long data line does not silence real taint', () => {
     assert.strictEqual(r.status, 'not_checked_minified');
     assert.deepStrictEqual(r.findings, []);
   });
+  it('CONTROL PAIR: long template-literal prose shrinks cleanly without breaking syntax, fires taint in ${...}/HTML, and broken syntax stays parse_error', () => {
+    const prose = `const jobs = [{ p: \`intro\n${'word '.repeat(250)}\` }];\n`;
+    const clean = analyzeJsTaint(prose, '/app/brief.js');
+    assert.strictEqual(clean.status, 'analyzed');
+    assert.deepStrictEqual(clean.notChecked, []);
+    const interp = `const x = \`\n${'word '.repeat(250)}\${eval(req.query.c)}\`;\n`;
+    const rEval = fires(interp);
+    assert.strictEqual(rEval.findings[0].line, 2);
+    const htmlTpl = `app.get('/h',(req,res)=>{res.send(\`<div class="${'a'.repeat(1100)}">\${req.query.q}</div>\`);});\n`;
+    assert.ok(analyzeJsTaint(htmlTpl, '/app/h.js').findings.some((f) => f.sink === 'xss'));
+    assert.strictEqual(analyzeJsTaint(`const ok = 1;\nconst bad = \`unterminated\n${'word '.repeat(250)}\n`, '/app/broken.js').status, 'parse_error');
+  });
 });

@@ -10,7 +10,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const { parseShardSpec, selectShard } = require('../scripts/lib/test-shards');
-const { collectCrashedModules, projectModuleResultAtThreshold, evaluateUnifiedReport, formatSummary, validateExtraArgs } = require('../scripts/ci/unified-self-scan');
+const { buildChildEnv, collectCrashedModules, projectModuleResultAtThreshold, evaluateUnifiedReport, formatSummary, validateExtraArgs } = require('../scripts/ci/unified-self-scan');
 const { DEFAULT_CONFIG } = require('../src/core/config');
 const { BLOCK_THRESHOLD } = require('../src/core/confidence');
 const { VERDICT } = require('../src/core/unified-suite-derivation');
@@ -152,5 +152,20 @@ describe('[GT-1.4] unified-self-scan: single full scan enforces BOTH full (0.95)
     for (const bad of [['--suite', 'quick'], ['--suite=minimal'], ['--suite', 'full']]) {
       assert.throws(() => validateExtraArgs(bad), /always runs --suite full/);
     }
+  });
+
+  it('CONTROL 6: buildChildEnv adds website/node_modules to NODE_PATH when present and leaves it untouched when absent', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-unified-env-'));
+    try {
+      const absent = buildChildEnv({ NODE_PATH: '/custom/nm' }, '/tmp/r', tmp);
+      assert.equal(absent.NODE_PATH, '/custom/nm');
+      assert.equal(absent.GATETEST_NO_TELEMETRY, '1');
+      assert.equal(absent.GATETEST_REPORT_DIR, '/tmp/r');
+      const webNm = path.join(tmp, 'website', 'node_modules');
+      fs.mkdirSync(webNm, { recursive: true });
+      const withWeb = buildChildEnv({ NODE_PATH: '/custom/nm' }, '/tmp/r', tmp);
+      assert.equal(withWeb.NODE_PATH, `/custom/nm${path.delimiter}${webNm}`);
+      assert.equal(buildChildEnv({ NODE_PATH: webNm }, '/tmp/r', tmp).NODE_PATH, webNm);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });

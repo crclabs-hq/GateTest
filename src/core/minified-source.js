@@ -22,13 +22,35 @@
  * One definition (Doctrine #4): import this, do not re-derive it.
  */
 
+const { markJsStringLiteralOffsets } = require('./string-literal-lexer');
+
 const LONG_LINE = 1000;
 const SINGLE_LINE_MIN = 500;
 const SINGLE_LINE_WHITESPACE = 0.08;
+const MIN_LITERAL_SHRINK = 80;
 // Quoted string of 80+ characters, escapes honoured; an array of 40+ numbers. Each match ends at the next quote / bracket, so a scan is linear.
 const LONG_STRING = /(["'])(?:(?!\1)[^\\\n]|\\.){80,}\1/g;
 const NUMBER_RUN = /\[\s*(?:-?\d+(?:\.\d+)?\s*,\s*){40,}-?\d+(?:\.\d+)?\s*\]/g;
+const HTML_TAG_PRESERVE_RE = /<[a-z][a-z0-9]*[\s/>]/i;
 const shrinkLiterals = (line) => line.replace(LONG_STRING, (m, q) => q + q).replace(NUMBER_RUN, '[]');
+
+function shrinkMaskedLine(line, lineStart, mask) {
+  const cr = line.endsWith('\r') ? '\r' : '';
+  const len = cr ? line.length - 1 : line.length;
+  let out = '';
+  for (let i = 0; i < len;) {
+    const inside = mask[lineStart + i] === 1;
+    let j = i + 1;
+    while (j < len && (mask[lineStart + j] === 1) === inside) j += 1;
+    if (!inside || j - i < MIN_LITERAL_SHRINK) out += line.slice(i, j);
+    else {
+      const tag = HTML_TAG_PRESERVE_RE.exec(line.slice(i, j));
+      if (tag) out += tag[0];
+    }
+    i = j;
+  }
+  return out + cr;
+}
 
 function whitespaceRatio(text) {
   let ws = 0;
@@ -53,10 +75,17 @@ function splitMinified(code) {
   const none = { reason: null, code, skippedLines: [] };
   if (typeof code !== 'string' || code.length < SINGLE_LINE_MIN) return none;
   const skippedLines = [];
+  let offset = 0;
+  let mask = null;
   const kept = code.split('\n').map((l, i) => {
+    const lineStart = offset;
+    offset += l.length + 1;
     if (l.length <= LONG_LINE) return l;
     const shrunk = shrinkLiterals(l);
     if (shrunk.length <= LONG_LINE) return shrunk;
+    if (!mask) mask = markJsStringLiteralOffsets(code);
+    const maskedShrunk = shrinkMaskedLine(l, lineStart, mask).replace(NUMBER_RUN, '[]');
+    if (maskedShrunk.length <= LONG_LINE) return maskedShrunk;
     skippedLines.push(i + 1);
     return l.endsWith('\r') ? '\r' : '';
   });
