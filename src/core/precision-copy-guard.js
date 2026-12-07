@@ -23,16 +23,30 @@ const PATTERNS = Object.freeze([
 
 const INLINE_TAG_RE = /<\/?(?:span|strong|em|code|b|i|small|mark|u)(?:\s[^>\n]{0,200})?>/gi;
 const MD_EMPH_RE = /\*{1,3}|__|`/g;
-const STANDALONE_DATED_RE = /^\s*(?:\{\/\*|<!--|\/\/|\/\*)\s*precision-copy-dated:\s*(20\d{2}-\d{2}-\d{2})\s*(?:\*\/\}|-->|\*\/)?\s*$/i;
+const BABEL_OPTS = Object.freeze({ sourceType: 'module', plugins: ['typescript', 'jsx'], tokens: false });
+const DATED_COMMENT_BODY_RE = /^\s*precision-copy-dated:\s*(20\d{2}-\d{2}-\d{2})\s*$/i;
+const STANDALONE_MD_DATED_RE = /^\s*<!--\s*precision-copy-dated:\s*(20\d{2}-\d{2}-\d{2})\s*-->\s*$/i;
+const STANDALONE_TSX_LINE_RE = /^(?:\{\s*\})?$/;
 const ISO_DATE_RE = /\b(20\d{2}-\d{2}-\d{2})\b/g;
 const HISTORICAL_CUES_RE = /\b(?:measured\s{1,3}on|recorded\s{1,3}on|snapshot|as\s{1,3}of|historical\s{1,3}measurement)\b/i;
 const GENERATED_IMPORT_RE = /(?:from|require\()\s{0,4}['"][^'"]{1,200}(?:public-precision-page-data|rule-standing\.json|site-stats\.json|precision\.json)['"]/;
-const REGEX_PRECEDERS = /[=([,:;!?&|{\n]/;
-const REGEX_KEYWORDS = new Set(['return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'else', 'do', 'yield', 'await']);
-const QUOTE_KEYWORDS = new Set([...REGEX_KEYWORDS, 'from', 'import', 'export', 'new']);
-const ID_CHAR_RE = /[A-Za-z0-9_$]/;
 const norm = (p) => String(p).split(path.sep).join('/');
 const maskKeepNl = (s) => s.replace(/[^\n\r]/g, ' ');
+
+let _babelParser;
+function loadBabelParser(rootDir) {
+  if (_babelParser) return _babelParser;
+  const dirs = [null, path.resolve(__dirname, '..', '..', 'website')];
+  if (rootDir) dirs.push(rootDir, path.join(rootDir, 'website'));
+  for (const e of (process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean)) dirs.push(e, path.resolve(e, '..', 'website'));
+  for (const dir of dirs) {
+    try {
+      const mod = require(dir ? require.resolve('@babel/parser', { paths: [dir] }) : '@babel/parser');
+      if (mod && typeof mod.parse === 'function') { _babelParser = mod; return mod; }
+    } catch (err) { if (!err || err.code !== 'MODULE_NOT_FOUND') throw err; }
+  }
+  return null;
+}
 
 function isValidIsoDate(str) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
@@ -42,91 +56,49 @@ function isValidIsoDate(str) {
   return Boolean(dt && dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d);
 }
 
-/** O(N) TSX comment stripper preserving URLs (://), regex literals, JSX apostrophes, and line numbers. */
-function stripTsxComments(src) {
-  const n = src.length, parts = [], holeStack = [];
-  let copyFrom = 0, lastSig = '\n', lastWord = '', inTemplate = false;
-  let lineCacheEnd = -1, lineLastSingle = -1, lineLastDouble = -1, noRegexUntil = -1;
-  const emitMasked = (from, to) => { if (from > copyFrom) parts.push(src.slice(copyFrom, from)); parts.push(maskKeepNl(src.slice(from, to))); copyFrom = to; };
-  const refreshLineQuotes = (pos) => {
-    if (pos <= lineCacheEnd) return;
-    const end = src.indexOf('\n', pos);
-    lineCacheEnd = end === -1 ? n : end;
-    lineLastSingle = -1; lineLastDouble = -1;
-    for (let k = pos; k < lineCacheEnd; k += 1) {
-      if (src[k] === '\\') k += 1;
-      else if (src[k] === '\'') lineLastSingle = k;
-      else if (src[k] === '"') lineLastDouble = k;
-    }
-  };
-  for (let i = 0; i < n;) {
-    const ch = src[i];
-    if (inTemplate) {
-      if (ch === '\\') { i += 2; continue; }
-      if (ch === '`') { inTemplate = false; lastSig = '`'; lastWord = ''; i += 1; continue; }
-      if (ch === '$' && src[i + 1] === '{') { inTemplate = false; holeStack.push(1); lastSig = '{'; lastWord = ''; i += 2; continue; }
-      i += 1; continue;
-    }
-    if (holeStack.length > 0 && (ch === '{' || ch === '}')) {
-      if (ch === '{') holeStack[holeStack.length - 1] += 1;
-      else if ((holeStack[holeStack.length - 1] -= 1) === 0) { holeStack.pop(); inTemplate = true; }
-      lastSig = ch; lastWord = ''; i += 1; continue;
-    }
-    if (ch === '`') { inTemplate = true; i += 1; continue; }
-    if (ch === '\'' || ch === '"') {
-      const isApos = ch === '\'' && i > 0 && ID_CHAR_RE.test(src[i - 1]) && !QUOTE_KEYWORDS.has(lastWord);
-      if (!isApos) {
-        refreshLineQuotes(i);
-        if (i < (ch === '\'' ? lineLastSingle : lineLastDouble)) {
-          let j = i + 1;
-          while (j < n && src[j] !== '\n') { if (src[j] === '\\') j += 2; else if (src[j] === ch) { j += 1; break; } else j += 1; }
-          i = j; lastSig = ch; lastWord = ''; continue;
-        }
-      }
-      lastSig = ch; lastWord = ''; i += 1; continue;
-    }
-    if (ch === '/') {
-      const next = src[i + 1] || '';
-      if (next === '/') {
-        if (i >= 2 && src[i - 1] === ':' && /[A-Za-z0-9+.-]/.test(src[i - 2])) { lastSig = '/'; lastWord = ''; i += 2; continue; }
-        const end = src.indexOf('\n', i + 2), stop = end === -1 ? n : end;
-        emitMasked(i, stop); i = stop; lastSig = '\n'; lastWord = ''; continue;
-      }
-      if (next === '*') {
-        const end = src.indexOf('*/', i + 2), stop = end === -1 ? n : end + 2;
-        emitMasked(i, stop); i = stop; continue;
-      }
-      const isJsxSlash = (i > 0 && src[i - 1] === '<') || (next === '>' && (lastSig === '}' || lastSig === '>' || lastSig === '\n'));
-      if (i >= noRegexUntil && !isJsxSlash && (REGEX_PRECEDERS.test(lastSig) || (ID_CHAR_RE.test(lastSig) && REGEX_KEYWORDS.has(lastWord)))) {
-        let j = i + 1, inClass = false;
-        while (j < n && src[j] !== '\n') {
-          if (src[j] === '\\') j += 2;
-          else if (inClass) { if (src[j] === ']') inClass = false; j += 1; }
-          else if (src[j] === '[') { inClass = true; j += 1; }
-          else if (src[j] === '/') break;
-          else j += 1;
-        }
-        if (j < n && src[j] === '/') {
-          let k = j + 1;
-          while (k < n && /[gimsuydv]/i.test(src[k])) k += 1;
-          i = k; lastSig = '/'; lastWord = ''; continue;
-        }
-        noRegexUntil = j;
-      }
-      lastSig = '/'; lastWord = ''; i += 1; continue;
-    }
-    if (ID_CHAR_RE.test(ch)) {
-      let j = i + 1;
-      while (j < n && ID_CHAR_RE.test(src[j])) j += 1;
-      lastWord = src.slice(i, j); lastSig = src[j - 1]; i = j; continue;
-    }
-    if (ch === '\n') { lastSig = '\n'; lastWord = ''; }
-    else if (ch !== ' ' && ch !== '\t' && ch !== '\r') { lastSig = ch; lastWord = ''; }
-    i += 1;
+function maskCommentSpans(src, comments) {
+  if (!Array.isArray(comments) || comments.length === 0) return src;
+  const parts = [];
+  let cur = 0;
+  for (const c of comments.slice().sort((a, b) => a.start - b.start)) {
+    if (typeof c.start !== 'number' || typeof c.end !== 'number' || c.end <= cur) continue;
+    const from = Math.max(c.start, cur);
+    if (from > cur) parts.push(src.slice(cur, from));
+    parts.push(maskKeepNl(src.slice(from, c.end)));
+    cur = c.end;
   }
-  if (copyFrom < n) parts.push(src.slice(copyFrom));
+  if (cur < src.length) parts.push(src.slice(cur));
   return parts.join('');
 }
+
+/** Lossless AST-backed TSX comment stripper using @babel/parser comment spans. */
+function parseAndStripTsx(src, options = {}) {
+  const parser = options && Object.prototype.hasOwnProperty.call(options, 'babelParser') ? options.babelParser : loadBabelParser(options && options.rootDir);
+  if (!parser || typeof parser.parse !== 'function') {
+    throw Object.assign(new Error('babel_parser_unavailable: @babel/parser is required to parse .tsx files'), { code: 'BABEL_PARSER_UNAVAILABLE' });
+  }
+  let ast;
+  try { ast = parser.parse(src, BABEL_OPTS); } catch (cause) {
+    throw Object.assign(new Error(`parse_failed: ${String((cause && cause.message) || cause).split('\n')[0]}`), { code: 'TSX_PARSE_FAILED' });
+  }
+  const comments = Array.isArray(ast.comments) ? ast.comments : [];
+  const stripped = maskCommentSpans(src, comments), strippedLines = stripped.split(/\r?\n/);
+  const perLine = new Map();
+  for (const c of comments) {
+    for (let ln = c?.loc?.start?.line || 0, end = c?.loc?.end?.line || 0; ln > 0 && ln <= end; ln += 1) perLine.set(ln, (perLine.get(ln) || 0) + 1);
+  }
+  const datedNextLineIdx = new Set();
+  for (const c of comments) {
+    if (!c?.loc?.start || c.loc.start.line !== c.loc.end?.line || perLine.get(c.loc.start.line) !== 1) continue;
+    const m = DATED_COMMENT_BODY_RE.exec(c.value || '');
+    if (!m || !isValidIsoDate(m[1])) continue;
+    const rem = (strippedLines[c.loc.start.line - 1] || '').trim();
+    if (c.type === 'CommentLine' ? rem === '' : STANDALONE_TSX_LINE_RE.test(rem)) datedNextLineIdx.add(c.loc.start.line);
+  }
+  return { stripped, strippedLines, datedNextLineIdx };
+}
+
+const stripTsxComments = (src, options = {}) => parseAndStripTsx(String(src), options).stripped;
 
 function stripMdComments(src) {
   let out = '';
@@ -141,15 +113,16 @@ function stripMdComments(src) {
 
 const normalizeCopyLine = (line) => line.replace(INLINE_TAG_RE, ' ').replace(MD_EMPH_RE, ' ').replace(/[ \t]+/g, ' ').trim();
 
-function isDatedRecord(strippedLine, prevRawLine) {
-  const ann = STANDALONE_DATED_RE.exec(prevRawLine || '');
-  if (ann && isValidIsoDate(ann[1])) return true;
+function isDatedRecord(strippedLine, hasPrevDatedComment) {
+  if (hasPrevDatedComment) return true;
   if (!HISTORICAL_CUES_RE.test(strippedLine)) return false;
   ISO_DATE_RE.lastIndex = 0;
   let m;
   while ((m = ISO_DATE_RE.exec(strippedLine)) !== null) if (isValidIsoDate(m[1])) return true;
   return false;
 }
+
+const isStandaloneMdDated = (line) => { const m = STANDALONE_MD_DATED_RE.exec(line || ''); return Boolean(m && isValidIsoDate(m[1])); };
 
 const isAllowlisted = (rel, lineNum, matchText, allowlist) => allowlist.some((e) => e.file === rel && (typeof e.line !== 'number' || e.line === lineNum) && (!(e.pattern instanceof RegExp) || e.pattern.test(matchText)) && (typeof e.pattern !== 'string' || matchText.includes(e.pattern)));
 
@@ -160,10 +133,10 @@ function findMatchesOnText(text) {
     let m;
     while ((m = pat.regex.exec(text)) !== null) {
       if (m[0].length === 0) { pat.regex.lastIndex += 1; continue; }
-      let s = m.index, e = s + m[0].length;
-      while (s < e && /\s/.test(text[s])) s += 1;
-      while (e > s && /\s/.test(text[e - 1])) e -= 1;
-      if (e > s) raw.push({ start: s, end: e, ruleId: pat.ruleId, match: text.slice(s, e), reason: pat.reason });
+      const trimmed = m[0].trim();
+      if (!trimmed) continue;
+      const s = m.index + m[0].indexOf(trimmed);
+      raw.push({ start: s, end: s + trimmed.length, ruleId: pat.ruleId, match: trimmed, reason: pat.reason });
     }
   }
   raw.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
@@ -176,9 +149,10 @@ function scanSource(relPath, content, options = {}) {
   const rel = norm(relPath), text = String(content);
   const allowlist = Array.isArray(options.allowlist) ? options.allowlist : DEFAULT_ALLOWLIST;
   const rawLines = text.split(/\r?\n/);
-  const strippedLines = (rel.endsWith('.tsx') ? stripTsxComments(text) : (rel.endsWith('.md') ? stripMdComments(text) : text)).split(/\r?\n/);
+  const tsx = rel.endsWith('.tsx') ? parseAndStripTsx(text, options) : null;
+  const strippedLines = tsx ? tsx.strippedLines : (rel.endsWith('.md') ? stripMdComments(text) : text).split(/\r?\n/);
   const normLines = strippedLines.map(normalizeCopyLine);
-  const datedFlags = strippedLines.map((ln, idx) => isDatedRecord(ln, idx > 0 ? rawLines[idx - 1] : ''));
+  const datedFlags = strippedLines.map((ln, idx) => isDatedRecord(ln, tsx ? tsx.datedNextLineIdx.has(idx) : (idx > 0 && isStandaloneMdDated(rawLines[idx - 1]))));
   const findings = [];
   let allowlistedCount = 0;
   const record = (lineNum, rawExcerpt, hit) => {
@@ -257,18 +231,22 @@ function scanPrecisionCopy(rootDir, options = {}) {
   const { files, unreadableFiles } = collectTargetFiles(root);
   const findings = [];
   let scannedFiles = 0, generatedImportFiles = 0, allowlistedCount = 0;
+  const scanOpts = { ...options, rootDir: root };
   for (const rel of files) {
     try {
-      const res = scanSource(rel, fs.readFileSync(path.join(root, rel), 'utf8'), options);
+      const res = scanSource(rel, fs.readFileSync(path.join(root, rel), 'utf8'), scanOpts);
       scannedFiles += 1;
       if (res.usesGeneratedImport) generatedImportFiles += 1;
       allowlistedCount += res.allowlistedCount;
       findings.push(...res.findings);
-    } catch (err) { unreadableFiles.push({ path: rel, error: err.code || err.message }); }
+    } catch (err) {
+      const msg = err && (err.code === 'TSX_PARSE_FAILED' || err.code === 'BABEL_PARSER_UNAVAILABLE') ? err.message : (err.code || err.message);
+      unreadableFiles.push({ path: rel, error: msg });
+    }
   }
   const status = unreadableFiles.length > 0 || scannedFiles === 0 ? 'NOT CHECKED' : (findings.length > 0 ? 'BLOCKED' : 'PASSED');
   const exitCode = status === 'PASSED' ? 0 : (status === 'BLOCKED' ? 1 : 2);
-  const reason = unreadableFiles.length > 0 ? `${unreadableFiles.length} path(s) could not be read.`
+  const reason = unreadableFiles.length > 0 ? `${unreadableFiles.length} path(s) could not be read or parsed.`
     : scannedFiles === 0 ? 'No shipped website/app/**/*.tsx or packages/*/README.md files found under root.'
       : findings.length > 0 ? `Found ${findings.length} hand-typed precision/recall figure(s) in shipped copy.`
         : 'No hand-typed precision/recall figures found in shipped copy.';
