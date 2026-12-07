@@ -92,7 +92,9 @@ function parseStatement(c) {
 function parseCompound(c, kw, lo) {
   const start = c.i;
   c.i += 1;
+  const hdrStart = c.i;
   if (isOp(c.peek(), '(')) c.parens();
+  const hdrToks = c.toks.slice(hdrStart, c.i);
   const body = [];
   if (!c.done()) body.push(parseStatement(c));
   while (kw === 'try' && (isId(c.peek(), 'catch') || isId(c.peek(), 'finally'))) {
@@ -102,7 +104,7 @@ function parseCompound(c, kw, lo) {
   }
   if (kw === 'do' && isId(c.peek(), 'while')) { c.i += 1; c.parens(); c.until(';'); }
   const toks = c.toks.slice(start, c.i);
-  return { kind: kw, lo, hi: (c.toks[c.i - 1] || { line: lo }).line, toks, body, hdrHi: lo };
+  return { kind: kw, lo, hi: (c.toks[c.i - 1] || { line: lo }).line, toks, hdrToks, body, hdrHi: lo };
 }
 
 function parseSwitchBody(c) {
@@ -195,6 +197,39 @@ function applyOpaque(node, S) {
 
 const contains = (n, t) => n.lo <= t && t <= n.hi;
 
+/**
+ * Evaluate a Java 14+ arrow switch expression (`switch (x) { case 0 -> "a"; default -> "b"; }`)
+ * when every branch yields a compile-time scalar constant. Returns a constant-set lattice
+ * value `{ k: 'c', v }` or null if any branch is non-constant or uses block/throw bodies.
+ */
+function evalArrowSwitchExpr(toks, S) {
+  if (!isId(toks[0], 'switch') || !isOp(toks[1], '(')) return null;
+  const c = new Cursor(toks);
+  c.i = 1;
+  c.parens();
+  if (!isOp(c.peek(), '{')) return null;
+  c.i += 1;
+  const values = [];
+  let hasDefault = false;
+  while (!c.done() && !isOp(c.peek(), '}')) {
+    const kw = c.peek();
+    if (!isId(kw, 'case') && !isId(kw, 'default')) return null;
+    if (isId(kw, 'default')) hasDefault = true;
+    c.i += 1;
+    const lbl = c.until('->');
+    if (!isId(kw, 'default') && lbl.length === 0) return null;
+    if (isOp(c.peek(), '{')) return null;
+    const exprToks = c.until(';');
+    if (exprToks.length === 0) return null;
+    const ast = parseTokens(exprToks, 'java');
+    const v = ast ? F.scalar(F.evalNode(ast, S)) : null;
+    if (!v || v.k !== 'c') return null;
+    values.push(...v.v);
+  }
+  if (!isOp(c.peek(), '}') || !hasDefault || values.length === 0) return null;
+  return F.cset(values);
+}
+
 function simple(node, S) {
   const toks = node.toks;
   let depth = 0;
@@ -213,9 +248,15 @@ function simple(node, S) {
   const lhs = toks.filter((x, i) => i < eq && !isId(x, 'final'));
   const name = lhs.length && isId(lhs[lhs.length - 1]) && lhs.every((x) => isId(x) || isOp(x, '.') || isOp(x, '<') || isOp(x, '>') || isOp(x, ',') || isOp(x, '[') || isOp(x, ']')) ? lhs[lhs.length - 1].v : null;
   const decl = name && (lhs.length === 1 || isId(lhs[lhs.length - 2]) || isOp(lhs[lhs.length - 2], '>') || isOp(lhs[lhs.length - 2], ']'));
-  const rhs = parseTokens(toks.slice(eq + 1), 'java');
-  if (!name || !decl || !rhs || (lhs.length > 1 && lhs.some((x) => isOp(x, '[')))) { applyOpaque(node, S); return; }
+  const rhsToks = toks.slice(eq + 1);
   const op = toks[eq].v;
+  if (name && decl && op === '=' && !(lhs.length > 1 && lhs.some((x) => isOp(x, '['))) && isId(rhsToks[0], 'switch')) {
+    const swVal = evalArrowSwitchExpr(rhsToks, S);
+    if (swVal) S.vars.set(name, swVal); else S.vars.delete(name);
+    return;
+  }
+  const rhs = parseTokens(rhsToks, 'java');
+  if (!name || !decl || !rhs || (lhs.length > 1 && lhs.some((x) => isOp(x, '[')))) { applyOpaque(node, S); return; }
   let value;
   if (op === '=') value = F.evalNode(rhs, S);
   else value = F.scalar(F.evalNode({ t: 'bin', op: op[0], l: { t: 'name', n: name }, r: rhs }, S));
@@ -297,8 +338,13 @@ function enter(n, S, target) {
     if (g) return runBlock(g.stmts, F.cloneState(S), target);
   }
   const sub = F.cloneState(S);
-  if (n.kind === 'try' || n.kind === 'synchronized') applyOpaque({ ...n, body: [] }, sub); else applyOpaque(n, sub);
   const inner = (n.body || []).find((b) => contains(b, target));
+  if (n.kind === 'try' || n.kind === 'synchronized') {
+    applyOpaque({ toks: n.hdrToks || [] }, sub);
+    if (inner && n.body && inner !== n.body[0]) applyOpaque(n.body[0], sub);
+  } else {
+    applyOpaque(n, sub);
+  }
   return inner ? runBlock([inner], sub, target) : { state: sub, reached: false, dead: false };
 }
 

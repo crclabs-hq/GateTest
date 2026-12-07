@@ -51,12 +51,14 @@ function tlsInsecureSkipVerify(ctx) {
 }
 
 /**
- * True when the block containing `defer` unconditionally returns at the same
- * indentation level before looping (e.g., `case <-ctx.Done(): defer cancel(); return ...`
- * or a retry loop's success exit). Conditional `if err != nil { return err }`
- * sits at deeper indentation and does NOT prevent loop accumulation.
+ * True when the block containing `defer` unconditionally exits the loop or
+ * function at the same indentation level (`return`, `os.Exit`, `log.Fatal`,
+ * `panic`, or — when no inner `switch`/`select` sits between the defer and
+ * the `for` header — `break`). Closing `}` lines at `deferIndent` belong to
+ * nested `if`/`switch` blocks opened inside this block and are skipped; only
+ * `ind < deferIndent` closes the enclosing block.
  */
-function blockUnconditionallyReturns(maskedLines, index, deferIndent) {
+function blockUnconditionallyExits(maskedLines, index, deferIndent, allowBreak) {
   for (let k = index + 1; k < maskedLines.length; k += 1) {
     const raw = maskedLines[k];
     const trimmed = raw.trim();
@@ -64,10 +66,84 @@ function blockUnconditionallyReturns(maskedLines, index, deferIndent) {
     const ind = indentOf(raw);
     if (ind < deferIndent) return false;
     if (ind > deferIndent) continue;
-    if (/^return\b/.test(trimmed)) return true;
-    if (/^(?:continue|goto)\b/.test(trimmed) || trimmed.startsWith('}') || /^(?:case\b|default\s*:)/.test(trimmed)) return false;
+    if (/^(?:return\b|os\.Exit\s*\(|log\.Fatal\w*\s*\(|panic\s*\()/.test(trimmed)) return true;
+    if (allowBreak && /^break\b/.test(trimmed)) return true;
+    if (/^(?:continue|goto)\b/.test(trimmed) || /^(?:case\b|default\s*:)/.test(trimmed)) return false;
   }
   return false;
+}
+
+/**
+ * Find the closing line index of the block opened at `headerIdx` (at `headerIndent`).
+ */
+function blockEndLine(maskedLines, headerIdx, headerIndent) {
+  for (let k = headerIdx + 1; k < maskedLines.length; k += 1) {
+    const trimmed = maskedLines[k].trim();
+    if (!trimmed) continue;
+    const ind = indentOf(maskedLines[k]);
+    if (ind < headerIndent) return k - 1;
+    if (ind === headerIndent && trimmed.startsWith('}')) return k;
+  }
+  return maskedLines.length - 1;
+}
+
+/**
+ * True when a `defer` sits inside a one-time lazy-init `if` guard (`if x == nil`
+ * with `x = ...` inside, or `if !flag` with `flag = true` inside) so the defer
+ * executes at most once across all iterations of the enclosing loop.
+ */
+function isOneTimeLazyInitGuard(maskedLines, ifIdx, deferIdx) {
+  const header = maskedLines[ifIdx].trim();
+  const nilMatch = /^if\s+([A-Za-z_]\w*)\s*==\s*nil\s*\{/.exec(header);
+  if (nilMatch) {
+    const v = nilMatch[1];
+    const assignRe = new RegExp(`\\b${v}\\b[^=\\n]*=(?!=)`);
+    for (let k = ifIdx + 1; k < deferIdx; k += 1) {
+      if (assignRe.test(maskedLines[k])) return true;
+    }
+  }
+  const flagMatch = /^if\s+!\s*([A-Za-z_]\w*)\s*\{/.exec(header);
+  if (flagMatch) {
+    const f = flagMatch[1];
+    const setTrueRe = new RegExp(`\\b${f}\\s*=\\s*true\\b`);
+    for (let k = ifIdx + 1; k < deferIdx; k += 1) {
+      if (setTrueRe.test(maskedLines[k])) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when the deferred handle is stored into a slice or map container inside
+ * the loop (`files = append(files, f)` / `readers[i] = file`), meaning the
+ * caller intentionally keeps every handle alive for use after the loop.
+ */
+function deferredResourceCollected(maskedLines, deferLine, loopStart, loopEnd) {
+  const m = /^\s*defer\s+(?:([A-Za-z_]\w*)\.(?:Close|Shutdown)\s*\(|os\.Remove(?:All)?\s*\(\s*([A-Za-z_]\w*)\s*\))/.exec(deferLine);
+  const v = m && (m[1] || m[2]);
+  if (!v) return false;
+  const appendRe = new RegExp(`\\bappend\\s*\\([^\\n]*\\b${v}\\b`);
+  const indexStoreRe = new RegExp(`\\]\\s*=\\s*[^=\\n]*\\b${v}\\b`);
+  for (let k = loopStart + 1; k < loopEnd; k += 1) {
+    const l = maskedLines[k];
+    if (appendRe.test(l) || indexStoreRe.test(l)) return true;
+  }
+  return false;
+}
+
+/**
+ * True when a loop only registers `Unlock()` / `RUnlock()` / `Shutdown()` calls
+ * (no substantive work after the `defer` inside the loop body), acquiring a
+ * batch of locks or server shutdowns for the remainder of the function.
+ */
+function isBatchCleanupRegistration(maskedLines, deferIdx, deferIndent, loopEnd) {
+  if (!/^\s*defer\s+[\w.]+\.(?:R?Unlock|Shutdown)\s*\(\s*\)/.test(maskedLines[deferIdx])) return false;
+  for (let k = deferIdx + 1; k < loopEnd; k += 1) {
+    const trimmed = maskedLines[k].trim();
+    if (!trimmed || trimmed === '}') continue;
+    if (indentOf(maskedLines[k]) >= deferIndent) return false;
+  }
+  return true;
 }
 
 /**
@@ -80,17 +156,27 @@ function blockUnconditionallyReturns(maskedLines, index, deferIndent) {
 function deferInLoop(ctx) {
   if (!/^\s*defer\s/.test(ctx.masked)) return false;
   const deferIndent = indentOf(ctx.masked);
-  if (blockUnconditionallyReturns(ctx.maskedLines, ctx.index, deferIndent)) return false;
   let indent = deferIndent;
   let k = enclosingHeader(ctx.maskedLines, ctx.index, indent);
+  let sawSwitchOrSelect = false;
+  let lazyInitGuarded = false;
+  let forIdx = -1;
   while (k >= 0) {
     const header = ctx.maskedLines[k];
     if (/\bfunc\b/.test(header)) return false;
-    if (/^\s*for\b/.test(header)) return true;
+    if (/^\s*for\b/.test(header)) { forIdx = k; break; }
+    if (/^\s*(?:switch|select)\b/.test(header)) sawSwitchOrSelect = true;
+    if (/^\s*if\b/.test(header) && isOneTimeLazyInitGuard(ctx.maskedLines, k, ctx.index)) lazyInitGuarded = true;
     indent = indentOf(header);
     k = enclosingHeader(ctx.maskedLines, k, indent);
   }
-  return false;
+  if (forIdx < 0) return false;
+  if (lazyInitGuarded) return false;
+  if (blockUnconditionallyExits(ctx.maskedLines, ctx.index, deferIndent, !sawSwitchOrSelect)) return false;
+  const loopEnd = blockEndLine(ctx.maskedLines, forIdx, indentOf(ctx.maskedLines[forIdx]));
+  if (deferredResourceCollected(ctx.maskedLines, ctx.masked, forIdx, loopEnd)) return false;
+  if (isBatchCleanupRegistration(ctx.maskedLines, ctx.index, deferIndent, loopEnd)) return false;
+  return true;
 }
 
 // A `%s`/`%v`/`%q` verb. %d / %f cannot carry a quote; these can.

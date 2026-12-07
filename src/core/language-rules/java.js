@@ -9,6 +9,9 @@
 
 const { codeMatches, stringLiteralAt } = require('./shared');
 const { javaMultilineSqlFlow } = require('../multiline-sql-flow');
+const F = require('../const-flow');
+const javaFlow = require('../const-flow-java');
+const { tokenize, parseTokens } = require('../const-flow-parse');
 
 const CATCH_RE = /\bcatch\s*\(([^)]*)\)\s*\{(.*)$/;
 
@@ -53,37 +56,57 @@ function emptyCatchIsDeliberate(ctx) {
 
 /**
  * `"SELECT … FROM " + TABLE` concatenates a compile-time constant, which
- * cannot carry input. Every operand after the literal must be another
- * literal or a SCREAMING_CASE constant for the line to be quiet.
+ * cannot carry input. Walk across continuation lines up to the matching `)`
+ * that closes the call (depth 1 → 0); every operand after the literal must be
+ * another string/char/numeric literal or a SCREAMING_CASE constant for the
+ * call to be quiet.
  */
 function onlyConstantsConcatenated(ctx, matchEnd) {
   // The argument runs from the match to the top-level comma or parenthesis
   // that ends the first call argument (depth 1 -> 0), spanning continuation
-  // lines (bounded to 20 lines) so multi-line string-literal SQL
+  // lines (bounded to 24 lines) so multi-line string-literal SQL
   // (`"SELECT … " +\n "FROM …"`) is judged on its full expression.
   let depth = 1;
-  let body = '';
-  for (let k = ctx.index; k < ctx.maskedLines.length && k < ctx.index + 20; k += 1) {
-    const line = k === ctx.index ? ctx.maskedLines[k].slice(matchEnd) : ctx.maskedLines[k];
-    for (let i = 0; i < line.length; i += 1) {
-      const ch = line[i];
+  let argText = '';
+  const maxLines = Math.min(ctx.maskedLines.length, ctx.index + 24);
+  for (let lineIdx = ctx.index; lineIdx < maxLines && depth > 0; lineIdx += 1) {
+    const line = ctx.maskedLines[lineIdx];
+    const start = lineIdx === ctx.index ? matchEnd : 0;
+    let end = line.length;
+    for (let pos = start; pos < line.length; pos += 1) {
+      const ch = line[pos];
       if (ch === '(') depth += 1;
       else if (ch === ')') {
         depth -= 1;
-        if (depth === 0) break;
+        if (depth === 0) { end = pos; break; }
       } else if (ch === ',' && depth === 1) {
         depth = 0;
+        end = pos;
         break;
       }
-      body += ch;
     }
-    if (depth === 0) break;
-    body += ' ';
+    argText += ` ${line.slice(start, end)}`;
   }
   if (depth !== 0) return null;
-  const operands = body.split('+').map((s) => s.trim());
-  const constant = (s) => /^"\s*"$/.test(s) || /^(?:[\w$]+\.)*[A-Z][A-Z0-9_]*$/.test(s);
-  return operands.length > 0 && operands.every(constant) ? 'only compile-time constants are concatenated' : null;
+  const operands = argText.split('+').map((s) => s.trim()).filter(Boolean);
+  if (operands.length === 0) return null;
+  const constant = (s) => /^"\s*"$/.test(s)
+    || /^'\s*'$/.test(s)
+    || /^\d+(?:\.\d+)?[lLfFdD]?$/.test(s)
+    || /^(?:[\w$]+\.)*[A-Z][A-Z0-9_]*$/.test(s);
+  if (operands.every(constant)) return 'only compile-time constants are concatenated';
+  try {
+    const state = javaFlow.stateBefore(ctx.rawLines, ctx.maskedLines, ctx.index);
+    if (!state) return null;
+    const allFlowConst = operands.every((op) => {
+      if (constant(op)) return true;
+      const toks = tokenize(op, 'java');
+      const ast = toks ? parseTokens(toks, 'java') : null;
+      const v = ast ? F.scalar(F.evalNode(ast, state)) : null;
+      return Boolean(v) && v.k === 'c';
+    });
+    return allFlowConst ? 'every concatenated operand resolves to a compile-time constant' : null;
+  } catch { return null; }
 }
 
 const SQL_EXEC_RE = /\.(?:executeQuery|executeUpdate|executeLargeUpdate|execute|prepareStatement|prepareCall|addBatch|createQuery|createNativeQuery)\s*\(\s*"[^"\n]*"\s*\+/g;
