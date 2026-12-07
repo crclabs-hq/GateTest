@@ -171,7 +171,7 @@ function collectAstFindings(ast) {
 
 async function runEngineOnContent(relPath, content, timeoutMs) {
   const { TestResult } = require('./runner');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-fixdiff-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `gt-fixdiff-${process.pid}-`));
   try {
     const full = path.join(root, relPath);
     fs.mkdirSync(path.dirname(full), { recursive: true });
