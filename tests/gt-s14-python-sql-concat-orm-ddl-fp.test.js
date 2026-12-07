@@ -125,4 +125,47 @@ describe('GT-S.14 python:sql-concat — ORM DDL, sequence currval, and BEGIN tra
       }, ['a.py:9', 'b.py:10']],
     ]);
   });
+
+  it('ADVERSARIAL BYPASS REGRESSIONS (Round 5): quote-fill f-strings, loop back-edges, cross-file dyn-attr, dotted-base, staticmethod', async () => {
+    await runAll([
+      ['r5_quote_fill_fstring', {
+        'a.py': 'def f(cursor, mode, x):\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    _ = f"{x:\'<10}{(mode := evil)}"\n    cursor.execute(f"BEGIN {mode}")\n',
+        'b.py': 'def f(cursor, mode, x):\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    _ = f\'{x:"<10}{(mode := evil)}\'\n    cursor.execute(f"BEGIN {mode}")\n',
+        'c.py': ddl('    def sql_table_creation_suffix(self, x):\n        suffix = []\n        _ = f"{x:\'<10}{suffix.append(evil)}"\n        return " ".join(suffix)\n'),
+      }, ['a.py:5', 'b.py:5', 'c.py:8']],
+      ['r5_loop_backedge', {
+        'a.py': 'def f(cursor, mode):\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    for _ in range(2):\n        cursor.execute(f"BEGIN {mode}")\n        mode = evil\n',
+        'b.py': 'def f(cursor, mode):\n    if mode in ("DEFERRED",):\n        while cond():\n            cursor.execute(f"BEGIN {mode}")\n            mode = evil\n',
+        'c.py': 'class O:\n    def _get_sequence_name(self, cursor, table, pk):\n        cursor.execute("SELECT 1 WHERE t = %s", [table])\n        return cursor.fetchone()[0]\n    def f(self, cursor, request, pk):\n        table = "safe"\n        for _ in range(2):\n            cursor.execute(\'"%s".currval\' % self._get_sequence_name(cursor, table, pk))\n            table = request.GET["t"]\n',
+        'd.py': 'class O:\n    def _get_sequence_name(self, cursor, table, pk):\n        cursor.execute("SELECT 1 WHERE t = %s", [table])\n        return cursor.fetchone()[0]\n    def f(self, cursor, request, pk):\n        a, b = "safe", "safe"\n        for _ in range(2):\n            cursor.execute(\'"%s".currval\' % self._get_sequence_name(cursor, a, pk))\n            a = b\n            b = request.GET["t"]\n',
+      }, ['a.py:5', 'b.py:4', 'c.py:8', 'd.py:8']],
+      ['r5_crossfile_dyn_sub_setattr', {
+        'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n',
+        'b.py': 'from a import C\nclass Sub(C):\n    def poison(self, k, v):\n        setattr(self, k, v)\n',
+      }, ['a.py:4']],
+      ['r5_crossfile_dyn_base_dict', {
+        'base.py': 'class Base:\n    def poison(self, k, v):\n        self.__dict__[k] = v\n',
+        'sub.py': 'from base import Base\nclass C(Base):\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n',
+      }, ['sub.py:5']],
+      ['r5_crossfile_dyn_sub_vars', {
+        'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n',
+        'b.py': 'from a import C\nclass Sub(C):\n    def poison(self, k, v):\n        vars(self)[k] = v\n',
+      }, ['a.py:4']],
+      ['r5_crossfile_dyn_sub_dunder', {
+        'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n',
+        'b.py': 'from a import C\nclass Sub(C):\n    def poison(self, k, v):\n        self.__setattr__(k, v)\n',
+      }, ['a.py:4']],
+      ['r5_dotted_external_base', {
+        'good.py': 'class Base:\n    def sql_table_creation_suffix(self):\n        return ""\n    def _get_sequence_name(self, cursor, table):\n        cursor.execute("SELECT 1")\n        return cursor.fetchone()[0]\n',
+        'evil_ddl.py': 'import ext\nclass EvilCreation(ext.Base):\n    def create(self, cursor, name):\n        p = {"dbname": self.connection.ops.quote_name(name), "suffix": self.sql_table_creation_suffix()}\n        cursor.execute("CREATE DATABASE %(dbname)s %(suffix)s" % p)\n',
+        'evil_seq.py': 'import ext\nclass EvilOps(ext.Base):\n    def f(self, cursor, table):\n        cursor.execute(\'"%s".currval\' % self._get_sequence_name(cursor, table))\n',
+      }, ['evil_ddl.py:5', 'evil_seq.py:4']],
+      ['r5_staticmethod_classmethod', {
+        'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    @staticmethod\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n',
+        'b.py': 'class C:\n    transaction_mode = "DEFERRED"\n    @classmethod\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n',
+        'c.py': 'class C:\n    transaction_mode = "DEFERRED"\n    @staticmethod\n    @other\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n',
+        'd.py': 'class C:\n    transaction_modes = frozenset(["DEFERRED"])\n    @staticmethod\n    def f(self, cursor, mode):\n        if mode not in self.transaction_modes:\n            raise ValueError()\n        cursor.execute(f"BEGIN {mode}")\n',
+      }, ['a.py:5', 'b.py:5', 'c.py:6', 'd.py:7']],
+    ]);
+  });
 });
