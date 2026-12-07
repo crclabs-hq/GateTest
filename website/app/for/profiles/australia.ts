@@ -14,6 +14,6 @@ export const australia: CountryProfile = {
     "Your working day ends while much of the world's begins. The scan runs in your own pipeline when you push, so the result is on the pull request before you log off.",
   teamLine: "Your repository, your pull requests, your pace. Here is how an Australian team gets involved.",
   enterpriseLine:
-    "Rolling GateTest out across an organisation? Enterprise is contact-based: organisation-wide scanning, signed reports and the compliance evidence pack, scoped with you.",
+    "Rolling GateTest out across an organisation? Enterprise is contact-based: organisation-wide scanning, signed reports and the evidence pack, scoped with you.",
   regulationPages: [],
 };

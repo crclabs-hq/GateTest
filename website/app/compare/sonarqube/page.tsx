@@ -48,8 +48,8 @@ const DATA: CompareData = {
   ],
   both: "Teams with SonarQube quality gates in place can keep them and add GateTest as a second opinion on security and supply chain at the pull request. Teams without one can start with GateTest's CLI and no server.",
   faq: [
-    { q: "Do I need to host anything to use GateTest?", a: "No. The CLI runs where you run it, and the free scan runs in the browser on a public repository." },
-    { q: "Can GateTest read my existing SonarQube setup?", a: "No. It does not import SonarQube configuration or results." }
+    { q: "Do I need to host a server to use GateTest?", a: "No. The CLI runs where you run it, and the free scan runs in the browser on a public repository." },
+    { q: "Can GateTest read my existing SonarQube setup?", a: "No. GateTest uses its own configuration and leaves your existing setup separate." }
   ],
 };
 

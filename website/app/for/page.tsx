@@ -130,7 +130,7 @@ export default function ForIndex() {
 
       <Journey />
       <BuiltWithYou teamLine="Your repository, your pull requests, your pace. Here is how any team gets involved." zoneNote="The CLI and the GitHub Action run when your pipeline runs, in whatever time zone you work." />
-      <EnterpriseBand line="Rolling GateTest out across an organization? Enterprise is contact-based: org-wide scanning, signed reports and the compliance evidence pack, scoped with you." />
+      <EnterpriseBand line="Rolling GateTest out across an organization? Enterprise is contact-based: org-wide scanning, signed reports and the evidence pack, scoped with you." />
 
       <PaidPlans team="organisation" />
 

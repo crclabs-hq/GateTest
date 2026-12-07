@@ -34,10 +34,10 @@ export default function LanguageRecall() {
   return (
     <section className="mt-12" aria-labelledby="language-recall-heading">
       <h2 id="language-recall-heading" className={label}>
-        Languages — planted bugs from public write-ups
+        Languages — recall on our own written fixtures, not real-world code
       </h2>
       <p className="text-foreground-secondary max-w-[66ch] leading-relaxed mb-4">
-        The Go, Python, Java and Rust checks are line rules. Each one is held to bugs taken from a public
+        These figures are recall on fixtures GateTest wrote itself, not on real-world code, so they say nothing about how many real bugs are caught. The Go, Python, Java and Rust checks are line rules. Each one is held to bugs taken from a public
         write-up &mdash; a post-mortem, the language&rsquo;s own documentation, an OWASP cheat sheet &mdash;
         planted in a small file, with the safe idiom that most resembles it in a file beside it.{" "}
         <em>Caught</em> means the rule reported the planted line; a <em>finding elsewhere</em> is any report

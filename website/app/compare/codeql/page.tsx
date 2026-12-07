@@ -33,7 +33,7 @@ const DATA: CompareData = {
   whatSrc: SRC.codeql_docs,
   leads: [
     // source: https://codeql.github.com/docs/
-    { text: "Queries treat code as data, so one query can find every variant of a vulnerability once you have described it.", src: SRC.codeql_docs },
+    { text: "Queries treat code as data, so one query can find variants of a vulnerability once you have described it.", src: SRC.codeql_docs },
     // source: https://docs.github.com/en/code-security/code-scanning/introduction-to-code-scanning/about-code-scanning
     { text: "It is the engine behind GitHub code scanning, so alerts appear natively in the repository.", src: SRC.gh_cs },
     // source: https://docs.github.com/en/code-security/code-scanning/introduction-to-code-scanning/about-code-scanning
@@ -41,16 +41,16 @@ const DATA: CompareData = {
   ],
   rows: [
     // source (their side): https://codeql.github.com/docs/
-    { topic: "How checks are defined", them: "Queries over your code, run through GitHub code scanning.", themSrc: SRC.codeql_docs, us: `Maintained modules that ship with the engine: ${TOTAL_MODULES} of them, across categories beyond code queries.` },
+    { topic: "How checks are defined", them: "Queries over your code, run through GitHub code scanning.", themSrc: SRC.codeql_docs, us: `Maintained modules that ship with the engine: ${TOTAL_MODULES} of them, covering supply chain, accessibility, security and runtime patterns.` },
     // source (their side): https://docs.github.com/en/code-security/code-scanning/introduction-to-code-scanning/about-code-scanning
     { topic: "Getting results into GitHub", them: "Native in code scanning.", themSrc: SRC.gh_cs, us: "SARIF output (the --sarif flag) can be uploaded to code scanning; see the SARIF use case." },
     // source (their side): https://docs.github.com/en/code-security/code-scanning/introduction-to-code-scanning/about-code-scanning
     { topic: "Fixes", them: "Copilot Autofix suggests fixes for code scanning alerts.", themSrc: SRC.gh_cs, us: "Fix tiers: a model writes a patch for a located finding, the gate re-runs on it and a regression test is added." }
   ],
-  both: "Run CodeQL through code scanning for the deep queries GitHub maintains, and run GateTest for the wider gate. Upload GateTest's SARIF to code scanning and both appear in the same Security tab.",
+  both: "Run CodeQL through code scanning for the deep queries GitHub maintains, and run GateTest for its maintained checks. Upload GateTest's SARIF to code scanning and both appear in the same Security tab.",
   faq: [
     { q: "Does GateTest use CodeQL?", a: "No. GateTest is its own engine. It can emit SARIF so its findings sit beside CodeQL's in GitHub code scanning." },
-    { q: "Do I need GitHub to use GateTest?", a: "No. The CLI runs in any CI or your terminal, and the engine is host-neutral." }
+    { q: "Do I need GitHub to use GateTest?", a: "No. The CLI runs in your CI or terminal, and the engine is host-neutral." }
   ],
 };
 

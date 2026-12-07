@@ -39,7 +39,7 @@ export function HomeHero({ scan, install }: { scan: ReactNode; install: ReactNod
         </div>
         <div className="hm-hero-scrim" aria-hidden="true" />
         <div className="hm-in hm-hero-in">
-          <h1 id="hm-h1">Nothing ships unchecked.</h1>
+          <h1 id="hm-h1">Scan your code. Read the report.</h1>
           <div className="hm-hero-b">
             <div className="hm-hero-l">
               <p>
