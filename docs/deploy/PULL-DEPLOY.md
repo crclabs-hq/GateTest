@@ -1,6 +1,6 @@
 # Pull-based deploy — the box deploys itself
 
-**Last updated:** 2026-12-07 (verified current against `scripts/deploy/`, including per-invocation `mktemp` response-body isolation in `tick.sh`).
+**Last updated:** 2026-12-07 (verified current against `scripts/deploy/`, including per-invocation `mktemp` response-body isolation in `tick.sh` and the GT-3.9 break-glass deploy verifier & runbook).
 
 > **Box 161 is retired (measured 2026-11-21) and its layout is removed from the repo.**
 > It was destroyed; production is `gatetest-1`, which restarts the single
@@ -30,22 +30,7 @@
 
 ## "Up to date" ignores the deploy script's own dirty files
 
-Every real deploy leaves the tree with a handful of tracked files modified —
-`deploy-on-box.sh`'s own `SELF_DIRTIED` list: `package-lock.json`,
-`website/package-lock.json`, `website/app/data/build-info.json`,
-`website/app/data/changelog.json` (confirmed present after the 2026-09-19
-15:02Z recovery deploy), and since 2026-10-15
-`website/app/data/fp-ledger-stats.json` (the prebuild regenerates it from
-`docs/precision/retractions.json`; on a consistent checkout the bytes are
-identical, so it is listed for the day they are not). `pull-deploy.sh`'s up-to-date fast path judges
-"nothing to do" **purely by comparing commits** (`git rev-parse HEAD` vs
-`git rev-parse origin/main`) — it never runs `git status` and never treats a
-dirty tree as a reason to deploy or to refuse. Working-tree cleanliness is
-`deploy-on-box.sh`'s own job (`SELF_DIRTIED` in that script), and it only
-runs at all once `pull-deploy.sh` has already decided `origin/main` moved.
-`tests/pull-deploy.test.js` pins this: a box with exactly those four files
-dirty and `origin/main` unchanged still reports `up-to-date` and never
-invokes the deploy script.
+Every real deploy leaves the tree with a handful of tracked files modified — `deploy-on-box.sh`'s own `SELF_DIRTIED` list: `package-lock.json`, `website/package-lock.json`, `website/app/data/build-info.json`, `website/app/data/changelog.json` (confirmed present after the 2026-09-19 15:02Z recovery deploy), and since 2026-10-15 `website/app/data/fp-ledger-stats.json` (the prebuild regenerates it from `docs/precision/retractions.json`; on a consistent checkout the bytes are identical, so it is listed for the day they are not). `pull-deploy.sh`'s up-to-date fast path judges "nothing to do" **purely by comparing commits** (`git rev-parse HEAD` vs `git rev-parse origin/main`) — it never runs `git status` and never treats a dirty tree as a reason to deploy or to refuse. Working-tree cleanliness is `deploy-on-box.sh`'s own job (`SELF_DIRTIED` in that script), and it only runs at all once `pull-deploy.sh` has already decided `origin/main` moved. `tests/pull-deploy.test.js` pins this: a box with exactly those four files dirty and `origin/main` unchanged still reports `up-to-date` and never invokes the deploy script.
 
 ## Security model — read this before installing
 
@@ -858,24 +843,18 @@ it, or fix the migration in a new PR. Only if a human has judged the deploy safe
 one-shot override file (`skip-migrate`, with a reason) lets a deploy through without any
 migration.
 
-**Commits from before PR 7013 deploy too.** Their `website/package.json` has
-no `engines` field, so the `toolchain` step prints `[deploy] toolchain: no
-engines.node in this commit — floor not checked` and builds without a Node
-floor check (the status line records `nodeFloor: "unchecked"` when the timer
-deploys one). Check the box's Node by hand first: such a commit still needs
-Node ≥ 20.9.0 for Next 16 (see "The build's Node floor"). A commit whose
-`engines.node` is present but malformed is still refused (exit 17).
+**Commits from before PR 7013 deploy too.** Their `website/package.json` has no `engines` field, so the `toolchain` step prints `[deploy] toolchain: no engines.node in this commit — floor not checked` and builds without a Node floor check (the status line records `nodeFloor: "unchecked"` when the timer deploys one). Check the box's Node by hand first: such a commit still needs Node ≥ 20.9.0 for Next 16 (see "The build's Node floor"). A commit whose `engines.node` is present but malformed is still refused (exit 17).
+
+## Break-glass deploy (git host outage, GT-3.9)
+
+When Merjax is unreachable, `scripts/deploy/pull-deploy.sh` stops safely and production keeps serving the last good build. To ship a verified hotfix or plan an offline rollback without the primary git host, follow the full runbook in `docs/deploy/BREAK-GLASS-DEPLOY.md`:
+
+- **Offline bundle & rollback verifier:** `node scripts/ops/break-glass-deploy-verify.js` (wrapping `src/core/break-glass-deploy-verify.js`) verifies the release tarball SHA-256, manifest metadata, and optional Ed25519 signature (`verify`), selects the newest verified healthy rollback release (`select-lkg`), and emits an atomic `ln -sfn` + `mv -Tf` switch plan (`plan-switch`) with zero network calls and strict three-state exit codes (`0` = `PASSED`, `1` = `BLOCKED`, `2` = `NOT CHECKED`).
+- **Pre-flight gated mirror deploy:** `scripts/ops/break-glass-deploy.sh --verify-only` checks the bundle offline; `--run-pull-deploy --mirror-origin <url>` runs the verifier first and invokes `scripts/deploy/pull-deploy.sh` with `PULL_DEPLOY_EXPECTED_ORIGIN` and `PULL_DEPLOY_RETRY_NOW=1` only on exit `0` (refusing fail-closed on `1` or `2`).
 
 ## Why `deploy-box.yml` no longer turns red on every push
 
-`.github/workflows/deploy-box.yml`'s `deploy` job (the SSH path) now only runs
-on a manual `workflow_dispatch` — kept for the day SSH-over-mesh exists, not
-for every push, since a push can no longer reach the box that way. A push
-instead triggers `poll-pull-deploy`, which polls `/api/platform-status` (the
-`commit` field — **not** `/api/status`, which is the operator-readiness probe
-and carries no commit stamp at all) for up to 15 minutes via
-`scripts/ops/verify-deploy.js`, and goes red only if the pull timer has not
-picked up the pushed commit in that window.
+`.github/workflows/deploy-box.yml`'s `deploy` job (the SSH path) now only runs on a manual `workflow_dispatch` — kept for the day SSH-over-mesh exists, not for every push, since a push can no longer reach the box that way. A push instead triggers `poll-pull-deploy`, which polls `/api/platform-status` (the `commit` field — **not** `/api/status`, which is the operator-readiness probe and carries no commit stamp at all) for up to 15 minutes via `scripts/ops/verify-deploy.js`, and goes red only if the pull timer has not picked up the pushed commit in that window.
 
 ## History
 

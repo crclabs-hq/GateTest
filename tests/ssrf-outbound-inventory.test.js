@@ -173,7 +173,6 @@ const EXEMPT_SITES = [
   ["website/app/lib/watch-tick-calls.js", "fetch(", "`${baseUrl}/api/scan/server`", OWN, 1],
   ["website/app/lib/watch-tick-calls.js", "fetch(", "`${baseUrl}/api/scan/run`", OWN, 1],
   ["website/app/lib/watch-tick-calls.js", "fetch(", "`${baseUrl}/api/scan/fix`", OWN, 1],
-  ["website/app/compare/snyk/page.tsx", "fetch(", "req.query.url", DOC, 1],
   ["website/app/components/howitworks/modules-data.ts", "fetch(", "req.query.url", DOC, 1],
   ["website/app/docs/api/page.tsx", "fetch(", "\"${SITE_URL}/api/v1/scan\"", DOC, 1],
   ["website/app/find/cwe-catalog.ts", "fetch(", "req.query.url", DOC, 1],

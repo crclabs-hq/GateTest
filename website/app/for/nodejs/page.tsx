@@ -1,12 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
-import PageHero from "../../components/site/PageHero";
-import Section from "../../components/site/Section";
-import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { FREE_SCAN_LABEL } from "@/app/components/ScanCta";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
-import { moduleLabel } from "@/app/lib/module-label";
+import { MarketingPage, Block } from "../../components/marketing/MarketingPage";
+import { ModuleGrid, ExampleList } from "../../components/marketing/blocks";
 
 const DESCRIPTION =
   "Security headers, SQL injection detection, N+1 queries, resource leaks, SSRF vulnerabilities, ReDoS patterns, race conditions — GateTest covers the Node.js failure modes linters miss.";
@@ -144,129 +142,33 @@ const invisibleBugs = [
   },
 ];
 
-const severityTone = (severity: string) =>
-  severity === "error" ? "text-danger bg-danger/10 border-danger/20" : "text-warning bg-warning/10 border-warning/20";
-
 export default function NodeJsPage() {
-  const jsonLd = {
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    mainEntity: faqItems.map((item) => ({
-      "@type": "Question",
-      name: item.q,
-      acceptedAnswer: { "@type": "Answer", text: item.a },
-    })),
-  };
-
   return (
-    <main>
-      <NonceScript
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-      />
-
-      <div className="section-alt relative z-10 -mb-8">
-        <nav aria-label="Breadcrumb" className="mx-auto max-w-7xl px-6 pt-6 flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">GateTest</Link>
-          <span aria-hidden="true">/</span>
-          <Link href="/for" className="hover:text-foreground transition-colors">For</Link>
-          <span aria-hidden="true">/</span>
-          <span className="text-foreground-secondary">Node.js</span>
-        </nav>
-      </div>
-
-      <PageHero
-        eyebrow="Runtime-specific scanning"
-        title={
-          <>
-            Node.js Security
-            <br />
-            <span className="text-accent">&amp; Quality Scanning</span>
-          </>
-        }
-        lede={
-          <>
-            Node.js has a unique failure-mode profile: SSRF from request-to-fetch data flows,
-            N+1 queries hidden inside async loops, race conditions in concurrent request handlers,
-            resource leaks from unclosed streams, and ReDoS that can halt the event loop.
-            GateTest has a dedicated detector for each of them.
-          </>
-        }
-        actions={
-          <>
-            <ScanCta href="/" className="btn-cta px-6 py-3 text-sm" label="Scan My Node.js App" />
-            <Link href="/" className="btn-secondary px-6 py-3 text-sm">
-              See All {TOTAL_MODULES} Modules
-            </Link>
-          </>
-        }
-      />
-
-      <Section title="Node.js-specific modules">
-        <div className="grid sm:grid-cols-2 gap-4">
-          {nodeModules.map((mod) => (
-            <div key={mod.name} className="card p-5">
-              <div className="flex items-center justify-between gap-3 mb-2">
-                <code className="text-accent text-xs font-mono">{moduleLabel(mod.name)}</code>
-                <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${severityTone(mod.severity)}`}>{mod.severity}</span>
-              </div>
-              <div className="text-foreground text-sm font-medium mb-1.5">{mod.label}</div>
-              <p className="text-foreground-secondary text-xs leading-relaxed">{mod.what}</p>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      <Section
-        alt
-        title="Why these bugs survive code review"
-        lede={
-          <>
-            SSRF, N+1, race conditions, and resource leaks are invisible to linters and most static analysis tools. They require understanding <em>what code does</em>, not just <em>how it looks</em>. GateTest uses data-flow analysis and AI reasoning to find bugs that pattern-matching tools miss entirely.
-          </>
-        }
-      >
-        <div className="grid sm:grid-cols-3 gap-4">
-          {invisibleBugs.map((item) => (
-            <div key={item.title} className="card p-4">
-              <div className="text-foreground text-xs font-medium mb-2">{item.title}</div>
-              <pre className="text-xs font-mono bg-panel text-panel-foreground border border-panel-border rounded p-3 mb-2 overflow-x-auto leading-relaxed whitespace-pre-wrap">{item.code}</pre>
-              <code className="text-accent text-xs">→ caught by {moduleLabel(item.module)}</code>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      <Section title="Frequently asked questions">
-        <div className="space-y-4">
-          {faqItems.map((item) => (
-            <div key={item.q} className="card p-5">
-              <h3 className="text-foreground font-semibold mb-3 leading-snug">{item.q}</h3>
-              <p className="text-foreground-secondary text-sm leading-relaxed">{item.a}</p>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      <Section alt>
-        <div className="rounded-2xl border border-accent/20 bg-accent/5 p-8 sm:p-10 text-center">
-          <h2 className="font-display text-3xl font-bold text-foreground mb-4">
-            Find the bugs that survive code review.
-          </h2>
-          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            SSRF, N+1, race conditions, resource leaks, ReDoS — GateTest catches the Node.js failure modes that survive code review. One-time payment per scan.
-          </p>
-          <ScanCta href="/" className="btn-cta px-8 py-4" label="Scan My Node.js App" />
-          <PaidOnly><p className="text-muted text-xs mt-6">
-            One-time payment per scan via Stripe — no auto-renew on per-scan tiers. Continuous ($49/mo) is the optional subscription for every-push scanning.
-          </p></PaidOnly>
-        </div>
-        <p className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-muted">
-          <span>Also for:</span>
-          <Link href="/for/nextjs" className="hover:text-accent transition-colors">Next.js</Link>
-          <Link href="/for/typescript" className="hover:text-accent transition-colors">TypeScript</Link>
-        </p>
-      </Section>
-    </main>
+    <MarketingPage
+      breadcrumbs={[{ name: "Home", path: "/" }, { name: "For", path: "/for" }, { name: "Node.js" }]}
+      hero={{
+        badge: "For Node.js",
+        title: "Catch the Node.js bugs that survive code review.",
+        lede: "Request-to-fetch SSRF, N+1 queries hidden in async loops, race conditions, resource leaks and ReDoS that can halt the event loop. Each has a dedicated detector.",
+        audience: "backend teams running Node.js services who want these failure modes blocked at the pull request.",
+        secondary: { label: `See all ${TOTAL_MODULES} modules`, href: "/modules" },
+        buy: { tier: "full", label: "Buy a Full Scan" },
+      }}
+      faq={faqItems}
+      closing={{ title: "Find the bugs that survive code review.", body: `${FREE_SCAN_LABEL} on a public repository, no signup.`, secondary: { label: "Also for TypeScript", href: "/for/typescript" } }}
+    >
+      <Block title="Node.js-specific modules">
+        <ModuleGrid items={nodeModules.map((m) => ({ name: m.name, label: m.label, note: m.what, tag: m.severity }))} />
+      </Block>
+      <Block title="Why these bugs survive code review" lede="They need an understanding of what the code does, not how it looks, so a linter does not see them.">
+        <ExampleList items={invisibleBugs.map((b) => ({ title: b.title, code: b.code, module: b.module }))} />
+      </Block>
+      <Block title="Also for">
+        <ul className="mk-chips">
+          <li><Link href="/for/typescript">TypeScript</Link></li>
+          <li><Link href="/for/nextjs">Next.js</Link></li>
+        </ul>
+      </Block>
+    </MarketingPage>
   );
 }

@@ -42,6 +42,7 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
 const { checkWebhook } = require('./dead-repo-guard');
+const { quotaRefusalResponse } = require('./scan-queue-fairness');
 const { defaultBranchName, BASE_SOURCES, baseSourceName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
@@ -362,12 +363,21 @@ async function processPushEvent({
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
       ...(queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource) } : {}),
+      env,
       sql,
     });
   } catch (err) {
     const msg = err && err.message ? err.message : 'enqueue failed';
     console.error('[events-push] enqueueScan failed:', msg);
     return { status: 500, body: { error: msg } };
+  }
+  const quotaRefused = quotaRefusalResponse(enq);
+  if (quotaRefused) {
+    return {
+      status: quotaRefused.status,
+      body: { ...quotaRefused.body, eventId: payload.eventId },
+      headers: { 'Retry-After': quotaRefused.retryAfter },
+    };
   }
 
   // Fire-and-forget kick to the worker so a push during a cron gap still

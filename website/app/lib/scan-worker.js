@@ -786,26 +786,22 @@ async function claimAndRunNextJob({
   // deferred (work is due but every capacity slot is taken, GT-3.13) are
   // different answers and must not both read "idle". A queue-store double
   // without it falls back to the legacy job-or-null claim.
-  let job;
-  let deferred = null;
-  let concurrency;
+  let job, deferred = null, concurrency, claimOutcome = null;
   try {
     if (typeof queueStore.claimNextJobOutcome === 'function') {
-      ({ job, deferred, concurrency } = await queueStore.claimNextJobOutcome(sql));
+      claimOutcome = await queueStore.claimNextJobOutcome(sql, { env });
+      ({ job, deferred, concurrency } = claimOutcome);
     } else {
-      job = await queueStore.claimNextJob(sql);
+      job = await queueStore.claimNextJob(sql, { env });
     }
   } catch (err) {
-    return {
-      ok: false,
-      reclaimed,
-      error: loggedFailure('scan-worker', err, 'claimNextJob failed'),
-    };
+    return { ok: false, reclaimed, error: loggedFailure('scan-worker', err, 'claimNextJob failed') };
   }
-
   if (!job) {
     if (deferred) {
-      return { ok: true, deferred, concurrency, reclaimed };
+      return claimOutcome && claimOutcome.notChecked
+        ? { ok: true, deferred, notChecked: true, pauseReason: claimOutcome.reason || 'not checked: paused', concurrency, reclaimed }
+        : { ok: true, deferred, concurrency, reclaimed };
     }
     return { ok: true, idle: true, reclaimed };
   }

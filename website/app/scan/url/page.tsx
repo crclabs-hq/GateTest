@@ -314,7 +314,7 @@ function UrlScanInner() {
 
             {/* Issue #643 / Voice rule 6 — state the limit in the same
                 breath as the claim: this is a shallow header/HTML probe,
-                not the 125-module engine, and the hosted scan is right
+                not the full engine, and the hosted scan is right
                 there for anyone who wants the real thing. */}
             <p className="text-xs text-muted text-center sm:text-left">
               Quick checks on the fetched page, not the full engine.{" "}

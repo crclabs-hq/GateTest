@@ -14,11 +14,13 @@ const { liveMemoryBudget } = require("../../lib/scan-memory-live") as { liveMemo
 import * as patchSla from "../../../../src/core/patch-sla";
 import * as deployLag from "../../../../src/core/deploy-lag";
 import * as dbHealth from "@/app/lib/db-health";
+import * as scanQueueHealth from "@/app/lib/scan-queue-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
 import { readConsoleSchemaStatus } from "@/app/lib/control/migrate";
 import type { Sql as ControlSql } from "@/app/lib/control/contracts";
 import { readPlatformHealth } from "@/app/lib/platform-health-read";
+import * as estateIntakeStore from "@/app/lib/estate-intake-store";
 
 // The build stamp comes from the ONE definition every surface imports
 // (app/lib/engine-build.js), read per request: the real git SHA baked at
@@ -62,18 +64,29 @@ export async function GET() {
   const lastPullDeploy = pullDeployStatus.readLastPullDeploy();
   const { version, commit, builtAt } = engineBuild.buildStamp();
 
-  // GT-F.121: oldest open transaction age (what stalls vacuum under the queue).
-  // Three-state: a missing database or a denied read is `checked: false`.
-  let oldestTransaction;
+  // GT-F.121: oldest open transaction age + scan_queue vacuum health & archival posture.
+  // Three-state: a missing database or a denied read is `checked: false` / `NOT CHECKED`.
+  let oldestTransaction: { checked: boolean; seconds?: number; warn?: boolean; reason?: string };
   try {
     oldestTransaction = await Promise.race([
       dbHealth.readOldestTransactionAge(getDb()),
-      new Promise((resolve) =>
+      new Promise<{ checked: false; reason: string }>((resolve) =>
         setTimeout(() => resolve({ checked: false, reason: "not checked: database read timed out" }), 2500),
       ),
     ]);
   } catch {
     oldestTransaction = { checked: false, reason: "not checked: no database connection" };
+  }
+  let queueVacuum;
+  try {
+    queueVacuum = await Promise.race([
+      scanQueueHealth.readQueueVacuumHealth(getDb(), { oldestTransaction }),
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ checked: false, status: "NOT CHECKED", reason: "not checked: vacuum read timed out" }), 2500),
+      ),
+    ]);
+  } catch {
+    queueVacuum = { checked: false, status: "NOT CHECKED", reason: "not checked: no database connection" };
   }
 
   // ADR-003 stage 3: the applied schema version against the newest migration this
@@ -104,6 +117,7 @@ export async function GET() {
   const { backups, selfScan, healthy, healthReasons, healthNotes } = await readPlatformHealth({ sql: patchSql, commit, builtAt });
 
   const deploy = await readDeploy(commit);
+  const estate = await readEstateStatus(patchSql);
 
   return NextResponse.json(
     {
@@ -125,6 +139,9 @@ export async function GET() {
       // health files; never throws (a missing file is not_checked).
       backups,
       selfScan,
+      // ADR-027 (GT-F.240): 26h daily estate full-scan freshness across owned repos.
+      // green / red / not_checked; never throws or blocks deploys.
+      estate,
       patch,
       // The memory budget as this box really is (scan-memory-live.js): the process's own cgroup limits, the web RSS, the engine
       // child heap and concurrency, whether the configured budget holds (true, false, not_checked) and whether the unit file
@@ -133,6 +150,7 @@ export async function GET() {
       database: { oldestTransaction },
       schema,
       consoleSchema,
+      queueVacuum,
     },
     {
       headers: {
@@ -180,5 +198,25 @@ async function readDeploy(commit: string) {
     return { live: r.live, main: r.main, behind_minutes: r.behind_minutes, state: r.state, reason: r.code };
   } catch {
     return { live: null, main: null, behind_minutes: null, state: "not_checked" as const, reason: "unreadable" };
+  }
+}
+
+/** ADR-027 26h estate full-scan freshness (`green` | `red` | `not_checked`). Never throws. */
+async function readEstateStatus(sql: unknown) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      estateIntakeStore.readEstateFreshness({ sql }),
+      new Promise((resolve) => {
+        timer = setTimeout(
+          () => resolve({ status: "not_checked", checked: false, healthy: false, freshHours: estateIntakeStore.ESTATE_FRESH_HOURS, reason: "intake_store_timeout", platforms: [], staleRepos: [] }),
+          2000,
+        );
+      }),
+    ]);
+  } catch {
+    return { status: "not_checked", checked: false, healthy: false, freshHours: estateIntakeStore.ESTATE_FRESH_HOURS, reason: "intake_store_unreadable", platforms: [], staleRepos: [] };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }

@@ -3,7 +3,9 @@
  * Unified single-read standing and telemetry demotion evaluator (GT-S.12).
  *
  * Reads and indexes the standing ledger and field demotion map ONCE at scan
- * startup (readsCount === 1, stats().ledgerReads === 1), enforcing Doctrine 16:
+ * startup (readsCount === 1, stats().ledgerReads === 1), delegating all
+ * field-demotion and protected-family checks to src/core/rule-standing.js
+ * (single source of truth, including GT-S.16 telemetry-poisoning guards):
  *   - lowerBound >= 0.95 (proven) and not demoted -> blocking ('error')
  *   - 0.80 <= lowerBound < 0.95 (or unproven / demoted) -> advisory ('warning')
  *   - lowerBound < 0.80 -> not_checked (printed with reason, never passed;
@@ -13,9 +15,8 @@
 const fs = require('fs');
 const {
   MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, DEFAULT_LEDGER_PATH,
-  PROTECTED_FAMILIES, protectedFamily, protectedFamilyFor,
+  DEFAULT_DEMOTION_PATH, applyDemotion, getProtectedSecurityFamily,
 } = require('./rule-standing');
-const { DEFAULT_PATH: DEFAULT_DEMOTION_PATH } = require('./rule-demotion');
 const { ruleIdentity, classRuleId, isPooledClass } = require('./rule-identity');
 
 function fmtBound(value) {
@@ -53,43 +54,40 @@ function indexStandingLedger(raw) {
   return { status: 'ok', byRule, error: null };
 }
 
-function normalizeDemotionEntry(val) {
-  if (val === true) return { from: 'error', to: 'warning', reason: 'telemetry demoted' };
-  if (!val || typeof val !== 'object' || val.demoted === false || (val.to && val.to !== 'warning')) return null;
-  return {
-    from: val.from || 'error', to: 'warning', reason: val.reason || 'telemetry demotion',
-    ...(typeof val.silencedRate === 'number' ? { silencedRate: val.silencedRate } : {}),
-    ...(typeof val.sampleSize === 'number' ? { sampleSize: val.sampleSize } : {}),
-  };
-}
-
-function indexDemotionMap(raw) {
-  const byDemotion = new Map();
-  if (!raw || typeof raw !== 'object') return { status: 'unavailable', byDemotion };
-  const table = (raw.demotions && typeof raw.demotions === 'object' && !(raw instanceof Map)) ? raw.demotions : raw;
-  const entries = table instanceof Map ? [...table.entries()] : Object.entries(table);
+function indexDemotionTable(raw) {
+  const table = {};
+  let count = 0;
+  if (!raw || typeof raw !== 'object') return { status: 'unavailable', table, count };
+  const src = (raw.demotions && typeof raw.demotions === 'object' && !(raw instanceof Map)) ? raw.demotions : raw;
+  const entries = src instanceof Map ? [...src.entries()] : Object.entries(src);
   for (const [ruleId, val] of entries) {
-    const norm = normalizeDemotionEntry(val);
-    if (ruleId && norm) byDemotion.set(ruleId, norm);
+    if (!ruleId || val === false || val == null) continue;
+    if (val === true) {
+      table[ruleId] = { from: 'error', to: 'warning', reason: 'telemetry demoted' };
+      count += 1;
+    } else if (typeof val === 'object' && val.demoted !== false) {
+      table[ruleId] = val;
+      count += 1;
+    }
   }
-  return { status: 'ok', byDemotion };
+  return { status: 'ok', table, count };
 }
 
 function resolveFamily(ruleId, entry, meta) {
-  const mod = (meta && meta.module) || (entry && entry.module) || null;
-  const cls = (meta && (meta.cls || meta.class)) || null;
-  const direct = protectedFamilyFor({ module: mod, rule: ruleId, cls });
-  if (direct) return direct;
-  const lead = String(ruleId || '').split(':')[0];
-  return Object.prototype.hasOwnProperty.call(PROTECTED_FAMILIES, lead) ? lead : protectedFamily(lead);
+  return getProtectedSecurityFamily(ruleId, {
+    module: (meta && meta.module) || (entry && entry.module) || undefined,
+    cls: (meta && (meta.cls || meta.class)) || undefined,
+  });
 }
 
-function lookupDemotion(ruleId, byDemotion) {
-  if (!ruleId || !byDemotion.size) return null;
-  for (const id of [ruleId, classRuleId(ruleId)]) {
-    if (id && !isPooledClass(id) && byDemotion.has(id)) return byDemotion.get(id);
-  }
-  return null;
+function lookupDemotion(ruleId, demotions, meta, entry) {
+  if (!ruleId || !demotions || demotions.count === 0) return null;
+  const applied = applyDemotion(ruleId, 'error', {
+    demotions: demotions.table,
+    module: (meta && meta.module) || (entry && entry.module) || undefined,
+    cls: (meta && (meta.cls || meta.class)) || undefined,
+  });
+  return applied.demotion || null;
 }
 
 function makeDecision(f) {
@@ -180,7 +178,7 @@ function loadStartupState(options) {
     || (options.demotionMap === undefined && options.standingLedger === undefined && !options.ledgerPath ? DEFAULT_DEMOTION_PATH : null);
   const demotionRaw = (options.demotionMap !== undefined || demotionFallback)
     ? readSourceOnce(options.demotionMap, demotionFallback, readFile) : { ok: true, data: {}, error: null, reads: 0 };
-  const demotions = demotionRaw.ok ? indexDemotionMap(demotionRaw.data) : { status: 'unavailable', byDemotion: new Map() };
+  const demotions = demotionRaw.ok ? indexDemotionTable(demotionRaw.data) : { status: 'unavailable', table: {}, count: 0 };
   return { ledger, ledgerRaw, demotions, demotionRaw };
 }
 
@@ -218,7 +216,7 @@ function createStandingEvaluator(options = {}) {
     const clsId = classRuleId(id);
     const entry = ledger.byRule.get(id) || (clsId && !isPooledClass(clsId) ? ledger.byRule.get(clsId) : null) || null;
     const decision = evaluateDecision({
-      ruleId: id, sev, entry, demotion: lookupDemotion(id, demotions.byDemotion),
+      ruleId: id, sev, entry, demotion: lookupDemotion(id, demotions, meta, entry),
       family: resolveFamily(id, entry, meta), ledgerStatus: ledger.status, ledgerError: ledger.error,
       blockingBar, notCheckedBar,
     });
@@ -232,7 +230,7 @@ function createStandingEvaluator(options = {}) {
     formatNotCheckedLine,
     stats: () => ({
       readsCount: 1, ledgerReads: ledgerRaw.reads, demotionReads: demotionRaw.reads, evaluations,
-      indexedRules: ledger.byRule.size, indexedDemotions: demotions.byDemotion.size,
+      indexedRules: ledger.byRule.size, indexedDemotions: demotions.count,
       ledgerStatus: ledger.status, demotionStatus: demotions.status,
     }),
   });

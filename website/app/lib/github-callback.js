@@ -32,6 +32,8 @@ const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
 const { skipLabelOf, notCheckedStatus, partialReadStatus } = require('./skip-reason');
 const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { amberCommentLines } = require('./hosted-verdict-adapter');
+const { extractEngineFixMeta, formatGithubEngineFixNote } = require('./engine-fix-rescan-worker');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -99,36 +101,12 @@ function resolveGitHubToken(env) {
 }
 
 /**
- * Map a scan result to a GitHub commit-status state.
- *
- * Mode handling (Option A — advisory by default, opt-in to strict):
- *   - 'advisory' (default): findings DO NOT turn the check red. Customer
- *     sees the count + advisory note. Their gate stays green so a mature
- *     codebase can install GateTest without spamming every PR red on
- *     install day. This matches the workflow's `--report-only` default.
- *     Customer flips `.gatetest.json` `mode` to `strict` when ready.
- *   - 'strict': any error-severity finding → failure check, branch
- *     protection rules block the merge. The traditional gate behaviour.
- *
- * Scan-execution failures (scan errored, never completed, etc.) always
- * return 'error' regardless of mode — that's a GateTest problem, not a
- * customer-code finding, and the customer needs to know about it.
- *
- * The decision itself lives in gate-verdict.js (shared with the Gluecron
- * callback): only CONFIDENT errors fail, and only ones IN THIS CHANGE when
- * the base commit was known. The previous body of this function read
- * `module.checks` as an array; the engine emits a number, so strict mode
- * could never go red (measured 2026-09-02).
- *
- * @param {object} scanResult
- * @param {'advisory'|'strict'|'admin'} [mode='advisory']
- * A partial scan with no blocking finding is 'error' (KI 169), never 'success'.
- *
+ * Map a scan result to a GitHub commit-status state ('advisory'|'strict'|'admin').
+ * Shared verdict decision lives in gate-verdict.js; partial runs with no blocker stay 'error'.
  * @returns {'success'|'failure'|'error'|'pending'}
  */
 function toCommitState(scanResult, mode = 'advisory', opts = {}) {
   const verdict = computeGateVerdict(scanResult, mode, opts);
-  // The one definition of the commit state is gate-verdict.js's (KI 169, Doctrine 6).
   return commitStateOf(scanResult, verdict);
 }
 
@@ -222,14 +200,17 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const found = totalIssues === 0 ? 'clean' : `${totalIssues} issue${totalIssues === 1 ? '' : 's'}`;
     return `Diff-scoped: ${diffScope.changedFiles} changed file${diffScope.changedFiles === 1 ? '' : 's'} ${found} · ${diffScope.repoWideChecks.ranWholeTree.length} repo-wide checks ran${suffix}`.slice(0, 140);
   }
-  // A module that could not look here (cveFeed with undetailed advisories) is a green status with an asterisk,
-  // never "All N modules passed" (Doctrine 1, 6): the count of not-checked ones is in the 140 characters.
+  const efNote = formatGithubEngineFixNote(opts);
+  const withEf = (text) => (efNote ? `${text}${efNote.statusSuffix}` : text).slice(0, 140);
   const notChecked = notCheckedModulesOf(scanResult);
   if (notChecked.length > 0 && totalIssues === 0) {
-    return notCheckedStatus(`${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked`, notChecked, ' — 0 issues found', suffix);
+    return withEf(notCheckedStatus(`${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked`, notChecked, ' — 0 issues found', suffix));
+  }
+  if (verdict.amber && totalIssues === 0 && verdict.hostedVerdict) {
+    return withEf(`${GATE_SHAPES.PARTIAL} ${verdict.hostedVerdict.label}${suffix}`);
   }
   if (totalIssues === 0) {
-    return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
+    return withEf(`All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`);
   }
   // A red check names what made it red; a green one with findings names
   // what was held back. "N issues found" on its own explains neither.
@@ -521,23 +502,15 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   const ownerRepoParts = String(repository || '').split('/');
   const owner = ownerRepoParts[0] || '';
   const repoName = ownerRepoParts[1] || '';
-  const verdict = computeGateVerdict(scanResult, mode);
+  const verdict = computeGateVerdict(scanResult, mode, opts);
   const state = verdict.state;
   const totalIssues = typeof (scanResult && scanResult.totalIssues) === 'number' ? scanResult.totalIssues : 0;
-  // Advisory mode with findings: surface them in the comment body, but
-  // ICON stays neutral and headline calls it out as advisory.
   const advisoryWithFindings = mode === 'advisory' && totalIssues > 0 && state === 'success';
-  // Enforcing mode, findings present, but none of them blocking in THIS
-  // change — the tick is green and the headline must say why, or the
-  // reader assumes the scanner missed what it actually held back.
   const heldBack = verdict.enforced && state === 'success' && totalIssues > 0;
-  // A pass from the in-memory fallback is a pass over a subset of modules
-  // — it may not wear the green tick (move 17).
   const fallbackPartial = isEngineFallback(scanResult);
-  // Same rule for a scan the time budget cut short: success state, never the
-  // green mark, and the headline names the budget (not an engine fallback).
   const budgetCut = state === 'success' ? verdict.cut : null;
-  const partial = fallbackPartial || !!budgetCut;
+  const amberPartial = state === 'success' && !budgetCut && !fallbackPartial && Boolean(verdict.amber && verdict.hostedVerdict);
+  const partial = fallbackPartial || !!budgetCut || amberPartial;
   const icon = headlineMark(state, advisoryWithFindings || partial);
   const budgetHeadline = budgetCut ? cutHeadline(budgetCut) : null;
   const headline = state === 'error'
@@ -546,14 +519,15 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
       ? budgetHeadline
       : state === 'failure'
         ? `${verdict.blockingInChange} blocking finding${verdict.blockingInChange === 1 ? '' : 's'}${verdict.attributed ? ' in this change' : ''}`
-        // An engine fallback ran a subset: it is partial, never "Passed".
         : fallbackPartial
           ? `Partial scan, not a pass — engine fallback${totalIssues > 0 ? `, ${totalIssues} finding${totalIssues === 1 ? '' : 's'}, none blocking` : ''}`
           : advisoryWithFindings
             ? `${totalIssues} finding${totalIssues === 1 ? '' : 's'} (advisory)`
             : heldBack
               ? `Passed — ${totalIssues} finding${totalIssues === 1 ? '' : 's'}, none blocking${verdict.attributed ? ' in this change' : ''}`
-              : 'All checks passed';
+              : amberPartial
+                ? verdict.hostedVerdict.label
+                : 'All checks passed';
   const shortSha = sha ? sha.slice(0, 7) : '???????';
 
   const lines = [
@@ -575,12 +549,11 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
     lines.push(`**${modules.length} modules** scanned in **${durationSec}s** — **${totalIssues} issue${totalIssues === 1 ? '' : 's'}** found`);
     lines.push('');
 
-    // What this scan did NOT check (the Fifty, move 17). A report that only
-    // lists findings implies the rest was verified. Three things can make
-    // that implication false, and until 2026-09-05 none of them reached
-    // the reader: the full engine falling back to the in-memory tier, the
-    // file cap truncating coverage, and modules deferred or skipped.
     for (const l of notCheckedLines(scanResult, modules)) lines.push(l);
+    const amberLines = amberCommentLines(verdict.hostedVerdict);
+    if (amberLines.length) lines.push(...amberLines, '');
+    const efNote = formatGithubEngineFixNote(opts);
+    if (efNote) lines.push(efNote.commentLine, '');
 
     // Modules with issues first, then passed modules (collapsed).
     const failed = modules.filter((m) => m.issues > 0 || m.status === 'failed');
@@ -1123,8 +1096,10 @@ async function sendGithubCallback(opts) {
   // to 'strict' via .gatetest.json when ready.
   const mode = await fetchRepoMode(owner, repo, token, doFetch, mergedEnv);
 
-  const state = toCommitState(scanResult, mode, { readRetrying });
-  const description = buildDescription(scanResult, mode, { readRetrying });
+  const engineFixMeta = extractEngineFixMeta(opts);
+  const verdictOpts = { readRetrying, isPaidScan: Boolean(opts.isPaidScan), ...(engineFixMeta ? { engineFix: engineFixMeta } : {}) };
+  const state = toCommitState(scanResult, mode, verdictOpts);
+  const description = buildDescription(scanResult, mode, verdictOpts);
 
   const statusResult = await postCommitStatus({
     owner, repo, sha, state, description, targetUrl, token, fetchImpl: doFetch,
@@ -1160,7 +1135,7 @@ async function sendGithubCallback(opts) {
       // displays advisory headline/upgrade-note when appropriate. The body
       // includes GATETEST_PR_COMMENT_MARKER at the bottom which postPrComment
       // auto-detects to PATCH a prior bot comment instead of stacking.
-      const body = buildMarkdownComment(repository, sha, scanResult, targetUrl, mode);
+      const body = buildMarkdownComment(repository, sha, scanResult, targetUrl, mode, verdictOpts);
       commentResult = await postPrComment({
         owner, repo, prNumber: pullRequestNumber, body, token, fetchImpl: doFetch,
       });
@@ -1179,6 +1154,7 @@ async function sendGithubCallback(opts) {
     // what they returned before.
     ...(commentMode === 'public' ? { commentMode, visibility, commentAction: commentResult.action } : {}),
     ...(commentMode !== 'public' && visibility === VISIBILITY.NOT_CHECKED && pullRequestNumber ? { visibility } : {}),
+    ...(engineFixMeta ? { engineFix: { source: engineFixMeta.source, engine_version: engineFixMeta.engineVersion, supersedes_event_id: engineFixMeta.supersedesEventId } } : {}),
   };
 }
 

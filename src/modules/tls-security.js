@@ -71,7 +71,8 @@ function _enclosingCallName(maskedLines, lineIdx, col) {
         if (depth === 0) {
           const head = text.slice(0, p);
           const m = head.match(/([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/);
-          return m ? m[1].replace(/\s+/g, '') : null;
+          if (!m || /(?:^|[^\w.])(?:async\s+)?def\s+$/.test(head.slice(0, m.index))) return null;
+          return m[1].replace(/\s+/g, '');
         }
         depth -= 1;
       }
@@ -81,8 +82,9 @@ function _enclosingCallName(maskedLines, lineIdx, col) {
 }
 
 // Python patterns.
-// `verify=False`, `verify_ssl=False`, `ssl=False` — preceded by `,` or `(` (an argument).
-const PY_VERIFY_FALSE_RE = /[,(]\s*(verify|verify_ssl|ssl)\s*=\s*False\b/;
+// `verify=False`, `verify_ssl=False`, `ssl=False` as call arguments (single- or multi-line).
+const PY_VERIFY_FALSE_RE = /(?:^|[,(])\s*(verify|verify_ssl|ssl)\s*=\s*False\b/g;
+const PY_HTTP_VERIFY_CALLEE_RE = /(?:(?:^|[._])(?:requests|httpx|urllib3|aiohttp|curl_cffi|cloudscraper|http|session|sess|client|adapter)|(?:^|\.)self\._?s)\.(?:get|post|put|patch|delete|head|options|request|stream|send|open|fetch)$|(?:^|\.)(?:Client|AsyncClient|Session|ClientSession|TCPConnector|create_ssl_context|PoolManager)$/;
 const PY_UNVERIFIED_CTX_RE = /\bssl\._create_unverified_context\s*\(/;
 const PY_CHECK_HOSTNAME_FALSE_RE = /(?:(?:^|[^\w.\])])([\w.]+))?\.check_hostname\s*=\s*False\b/g;
 const PY_VERIFY_MODE_CERT_NONE_RE = /(?:(?:^|[^\w.\])])([\w.]+))?\.verify_mode\s*=\s*ssl\.CERT_NONE\b/g;
@@ -385,6 +387,13 @@ class TlsSecurityModule extends BaseModule {
     return false;
   }
 
+  _isPyVerifyFalseCall(maskedLines, i, m) {
+    const callee = _enclosingCallName(maskedLines, i, m.index + m[0].indexOf(m[1]));
+    if (!callee || /\.assert_called/.test(callee)) return false;
+    if (m[1] === 'verify_ssl' || m[1] === 'ssl') return true;
+    return PY_HTTP_VERIFY_CALLEE_RE.test(callee);
+  }
+
   _scanPy(rel, text, result) {
     const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
@@ -402,7 +411,8 @@ class TlsSecurityModule extends BaseModule {
 
       if (this._suppressed(lines, i)) continue;
 
-      if (PY_VERIFY_FALSE_RE.test(codeLine)) {
+      for (const vfMatch of codeLine.matchAll(PY_VERIFY_FALSE_RE)) {
+        if (!this._isPyVerifyFalseCall(maskedLines, i, vfMatch)) continue;
         result.addCheck(`tls-security:py-verify-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`verify=False` / `verify_ssl=False` / `ssl=False` disables TLS cert validation in requests / httpx / aiohttp. MITM risk.',
@@ -410,6 +420,7 @@ class TlsSecurityModule extends BaseModule {
           line: i + 1,
         });
         issues += 1;
+        break;
       }
       if (PY_UNVERIFIED_CTX_RE.test(codeLine)) {
         result.addCheck(`tls-security:py-unverified-context:${rel}:${i + 1}`, false, {

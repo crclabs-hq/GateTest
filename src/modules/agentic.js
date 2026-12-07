@@ -25,6 +25,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { auditAgentConfigs } = require('../core/agent-config-runner');
 const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
@@ -46,6 +47,14 @@ class AgenticModule extends BaseModule {
   }
 
   async run(result, config) {
+    if (config && config.projectRoot && !this._isUrlOnlyScan(config)) {
+      auditAgentConfigs(result, config, {
+        scanPathFilter: this._scanPathFilter || null,
+        emitCleanCheck: false,
+        emitNoFilesCheck: false,
+      });
+    }
+
     const apiKey = process.env.ANTHROPIC_API_KEY;
 
     if (!apiKey) {

@@ -140,6 +140,17 @@ Figures sit on **one glass plate holding one figure row**, never a grid of separ
 - Quiet and short: a hover lifts a card 4 px to 6 px or a button's highlight sweeps once (150 ms to 600 ms as set in section 4); nothing bounces or pulses. Only a deliberately slow marquee loops, and it pauses on hover.
 - `prefers-reduced-motion: reduce` removes every transition and animation, including the button sweep and the marquee, and replaces the hero film with its still. No animation carries meaning that the still state does not also carry.
 
+### Craft rules & browser verification (GT-F.136)
+
+Every UI agent loads this file before changing interface code. The five deterministic craft rules enforced by `src/core/ui-taste-rules.js` and `scripts/ops/ui-taste-check.js` bind every CSS, SCSS, TSX, and JSX surface:
+
+- **Focus-visible rings (`ui-taste:focus-outline-removed`):** Every interactive element keeps a visible `:focus-visible` ring (2 px to 3 px `--sky`, offset 2 px to 3 px). Never strip `outline` (`outline: none`, `outline: 0`, `outline-none`, `outline-0`) without a visible `:focus-visible` ring or outline replacement.
+- **No `transition-all` (`ui-taste:no-transition-all`):** Never write `transition-all` or `transition: all`; transition explicit properties (`transform`, `opacity`, or colour tokens).
+- **Short GPU-composited motion (`ui-taste:motion-over-300ms`):** Keep transitions and animations `<= 300ms` on `transform` and `opacity` only; never animate layout properties (`width`, `height`, `top`, `left`). (Only the section 4 hero button sheen sweep is an explicit exception.)
+- **Reduced motion (`ui-taste:missing-reduced-motion`):** Guard every CSS animation, keyframe, or transition and every Tailwind `animate-*` utility with `@media (prefers-reduced-motion: reduce)` or `motion-reduce:` / `motion-safe:`.
+- **Pointer-scoped hover (`ui-taste:unscoped-hover`):** Wrap raw CSS `:hover` rules inside `@media (hover: hover)` so touch devices never stick in hover state.
+- **One-shot browser verification & reference screenshots:** Verify changed UI pages with `node scripts/ops/ui-screenshot-verify.js` (one-shot Playwright capture at `1440x900` and `390x844` plus `ui-taste-rules.js` static verification, rather than an always-on browser MCP server) against the reference-screenshot set under `docs/design/frames/` and sign-off records in `website/app/data/design-register.json`.
+
 ## 7. Layout
 
 - Page gutter `clamp(16px, 5vw, 72px)`; public content is capped at 1560 px, the report at 1232 px.

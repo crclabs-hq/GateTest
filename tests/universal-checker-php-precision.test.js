@@ -1,7 +1,10 @@
-const { describe, test, expect, beforeEach, afterEach } = require('bun:test');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+'use strict';
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { runLanguageChecks } = require('../src/core/universal-checker');
 
 function makeResult() {
@@ -38,7 +41,7 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
   });
 
   describe('php:mysql-legacy', () => {
-    test('flags removed mysql_* functions at error severity in production code', () => {
+    it('flags removed mysql_* functions at error severity in production code', () => {
       writeFile(
         tmpDir,
         'src/legacy_db.php',
@@ -61,19 +64,19 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       const stats = runLanguageChecks('php', tmpDir, result);
       const hits = findingsFor(result, 'mysql-legacy');
 
-      expect(stats).toEqual({ filesScanned: 1, issuesFound: 10 });
-      expect(hits).toHaveLength(10);
-      expect(hits.map((h) => h.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      assert.deepEqual(stats, { filesScanned: 1, issuesFound: 10 });
+      assert.equal(hits.length, 10);
+      assert.deepEqual(hits.map((h) => h.line), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
       for (const hit of hits) {
-        expect(hit.passed).toBe(false);
-        expect(hit.severity).toBe('error');
-        expect(hit.file).toBe('src/legacy_db.php');
-        expect(hit.message).toContain('[PHP] mysql_* functions removed in PHP 7');
-        expect(hit.suggestion).toContain('PDO');
+        assert.equal(hit.passed, false);
+        assert.equal(hit.severity, 'error');
+        assert.equal(hit.file, 'src/legacy_db.php');
+        assert.ok(hit.message.includes('[PHP] mysql_* functions removed in PHP 7'));
+        assert.ok(hit.suggestion.includes('PDO'));
       }
     });
 
-    test('ignores method calls, static calls, definitions, prefixed names, strings, comments, and mysqli', () => {
+    it('ignores method calls, static calls, definitions, prefixed names, strings, comments, and mysqli', () => {
       writeFile(
         tmpDir,
         'src/safe_db.php',
@@ -99,11 +102,11 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       const result = makeResult();
       const stats = runLanguageChecks('php', tmpDir, result);
 
-      expect(stats).toEqual({ filesScanned: 1, issuesFound: 0 });
-      expect(findingsFor(result, 'mysql-legacy')).toHaveLength(0);
+      assert.deepEqual(stats, { filesScanned: 1, issuesFound: 0 });
+      assert.equal(findingsFor(result, 'mysql-legacy').length, 0);
     });
 
-    test('still flags a real mysql_query() call on the same line after a quoted mention', () => {
+    it('still flags a real mysql_query() call on the same line after a quoted mention', () => {
       writeFile(
         tmpDir,
         'src/mixed_line.php',
@@ -117,14 +120,14 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       runLanguageChecks('php', tmpDir, result);
       const hits = findingsFor(result, 'mysql-legacy');
 
-      expect(hits).toHaveLength(1);
-      expect(hits[0].line).toBe(2);
-      expect(hits[0].severity).toBe('error');
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].line, 2);
+      assert.equal(hits[0].severity, 'error');
     });
   });
 
   describe('php:unescaped-super', () => {
-    test('flags unescaped request superglobals across echo, print, printf, and short-echo at error severity', () => {
+    it('flags unescaped request superglobals across echo, print, printf, and short-echo at error severity', () => {
       writeFile(
         tmpDir,
         'src/output.php',
@@ -144,23 +147,25 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       const stats = runLanguageChecks('php', tmpDir, result);
       const hits = findingsFor(result, 'unescaped-super');
 
-      expect(stats).toEqual({ filesScanned: 2, issuesFound: 7 });
-      expect(hits).toHaveLength(7);
-      expect(
+      assert.deepEqual(stats, { filesScanned: 2, issuesFound: 7 });
+      assert.equal(hits.length, 7);
+      assert.deepEqual(
         hits.filter((h) => h.file === 'src/output.php').map((h) => h.line),
-      ).toEqual([2, 3, 4, 5, 6, 7]);
-      expect(
+        [2, 3, 4, 5, 6, 7],
+      );
+      assert.deepEqual(
         hits.filter((h) => h.file === 'src/view.php').map((h) => h.line),
-      ).toEqual([1]);
+        [1],
+      );
       for (const hit of hits) {
-        expect(hit.passed).toBe(false);
-        expect(hit.severity).toBe('error');
-        expect(hit.message).toContain('Unescaped request value');
-        expect(hit.suggestion).toContain('htmlspecialchars');
+        assert.equal(hit.passed, false);
+        assert.equal(hit.severity, 'error');
+        assert.ok(hit.message.includes('Unescaped request value'));
+        assert.ok(hit.suggestion.includes('htmlspecialchars'));
       }
     });
 
-    test('flags non-HTML-escaping wrappers and partially escaped output expressions', () => {
+    it('flags non-HTML-escaping wrappers and partially escaped output expressions', () => {
       writeFile(
         tmpDir,
         'src/non_escaping.php',
@@ -178,14 +183,14 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       runLanguageChecks('php', tmpDir, result);
       const hits = findingsFor(result, 'unescaped-super');
 
-      expect(hits).toHaveLength(5);
-      expect(hits.map((h) => h.line)).toEqual([2, 3, 4, 5, 6]);
+      assert.equal(hits.length, 5);
+      assert.deepEqual(hits.map((h) => h.line), [2, 3, 4, 5, 6]);
       for (const hit of hits) {
-        expect(hit.severity).toBe('error');
+        assert.equal(hit.severity, 'error');
       }
     });
 
-    test('does not flag properly escaped values, numeric casts, string literals, or comments', () => {
+    it('does not flag properly escaped values, numeric casts, string literals, or comments', () => {
       writeFile(
         tmpDir,
         'src/safe_output.php',
@@ -209,13 +214,13 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       const result = makeResult();
       const stats = runLanguageChecks('php', tmpDir, result);
 
-      expect(stats).toEqual({ filesScanned: 2, issuesFound: 0 });
-      expect(findingsFor(result, 'unescaped-super')).toHaveLength(0);
+      assert.deepEqual(stats, { filesScanned: 2, issuesFound: 0 });
+      assert.equal(findingsFor(result, 'unescaped-super').length, 0);
     });
   });
 
   describe('php:eval and php:var-dump', () => {
-    test('flags bare eval() calls while ignoring Redis methods, method definitions, and quoted text', () => {
+    it('flags bare eval() calls while ignoring Redis methods, method definitions, and quoted text', () => {
       writeFile(
         tmpDir,
         'src/danger.php',
@@ -243,14 +248,14 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       runLanguageChecks('php', tmpDir, result);
       const hits = findingsFor(result, 'eval');
 
-      expect(hits).toHaveLength(2);
-      expect(hits.map((h) => [h.file, h.line, h.severity])).toEqual([
+      assert.equal(hits.length, 2);
+      assert.deepEqual(hits.map((h) => [h.file, h.line, h.severity]), [
         ['src/danger.php', 2, 'error'],
         ['src/danger.php', 3, 'error'],
       ]);
     });
 
-    test('flags var_dump and print_r at warning severity in production code', () => {
+    it('flags var_dump and print_r at warning severity in production code', () => {
       writeFile(
         tmpDir,
         'src/debug.php',
@@ -261,9 +266,9 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       const stats = runLanguageChecks('php', tmpDir, result);
       const hits = findingsFor(result, 'var-dump');
 
-      expect(stats).toEqual({ filesScanned: 1, issuesFound: 2 });
-      expect(hits).toHaveLength(2);
-      expect(hits.map((h) => [h.line, h.severity])).toEqual([
+      assert.deepEqual(stats, { filesScanned: 1, issuesFound: 2 });
+      assert.equal(hits.length, 2);
+      assert.deepEqual(hits.map((h) => [h.line, h.severity]), [
         [2, 'warning'],
         [3, 'warning'],
       ]);
@@ -271,7 +276,7 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
   });
 
   describe('test-scope severity downgrade and runner options', () => {
-    test('downgrades errors to warnings and warnings to info inside PHP test files', () => {
+    it('downgrades errors to warnings and warnings to info inside PHP test files', () => {
       const fixture = [
         '<?php',
         'mysql_query($sql);',
@@ -286,51 +291,51 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       const result = makeResult();
       const stats = runLanguageChecks('php', tmpDir, result);
 
-      expect(stats).toEqual({ filesScanned: 2, issuesFound: 6 });
-      expect(findingsFor(result, 'mysql-legacy').map((h) => h.severity)).toEqual([
+      assert.deepEqual(stats, { filesScanned: 2, issuesFound: 6 });
+      assert.deepEqual(findingsFor(result, 'mysql-legacy').map((h) => h.severity), [
         'warning',
         'warning',
       ]);
-      expect(findingsFor(result, 'unescaped-super').map((h) => h.severity)).toEqual([
+      assert.deepEqual(findingsFor(result, 'unescaped-super').map((h) => h.severity), [
         'warning',
         'warning',
       ]);
-      expect(findingsFor(result, 'eval').map((h) => h.severity)).toEqual([
+      assert.deepEqual(findingsFor(result, 'eval').map((h) => h.severity), [
         'warning',
         'warning',
       ]);
-      expect(findingsFor(result, 'var-dump').map((h) => h.severity)).toEqual([
+      assert.deepEqual(findingsFor(result, 'var-dump').map((h) => h.severity), [
         'info',
         'info',
       ]);
 
       const summary = result.checks.find((c) => c.name === 'php:summary');
-      expect(summary).toBeDefined();
-      expect(summary.passed).toBe(true);
-      expect(summary.message).toContain('scanned 2 file(s), 6 issue(s) found, 2 informational note(s)');
+      assert.notEqual(summary, undefined);
+      assert.equal(summary.passed, true);
+      assert.ok(summary.message.includes('scanned 2 file(s), 6 issue(s) found, 2 informational note(s)'));
     });
 
-    test('handles unknown language key and projects with no PHP files', () => {
+    it('handles unknown language key and projects with no PHP files', () => {
       const unknownResult = makeResult();
       const unknownStats = runLanguageChecks('cobol', tmpDir, unknownResult);
 
-      expect(unknownStats).toEqual({ filesScanned: 0, issuesFound: 0 });
-      expect(unknownResult.checks).toHaveLength(1);
-      expect(unknownResult.checks[0].name).toBe('cobol:unknown-language');
-      expect(unknownResult.checks[0].passed).toBe(false);
-      expect(unknownResult.checks[0].severity).toBe('warning');
+      assert.deepEqual(unknownStats, { filesScanned: 0, issuesFound: 0 });
+      assert.equal(unknownResult.checks.length, 1);
+      assert.equal(unknownResult.checks[0].name, 'cobol:unknown-language');
+      assert.equal(unknownResult.checks[0].passed, false);
+      assert.equal(unknownResult.checks[0].severity, 'warning');
 
       const emptyResult = makeResult();
       const emptyStats = runLanguageChecks('php', tmpDir, emptyResult);
 
-      expect(emptyStats).toEqual({ filesScanned: 0, issuesFound: 0 });
-      expect(emptyResult.checks).toHaveLength(1);
-      expect(emptyResult.checks[0].name).toBe('php:no-files');
-      expect(emptyResult.checks[0].passed).toBe(true);
-      expect(emptyResult.checks[0].message).toBe('No PHP files found in project');
+      assert.deepEqual(emptyStats, { filesScanned: 0, issuesFound: 0 });
+      assert.equal(emptyResult.checks.length, 1);
+      assert.equal(emptyResult.checks[0].name, 'php:no-files');
+      assert.equal(emptyResult.checks[0].passed, true);
+      assert.equal(emptyResult.checks[0].message, 'No PHP files found in project');
     });
 
-    test('filters files with non-empty incrementalFiles Set and falls back to full scan on empty Set', () => {
+    it('filters files with non-empty incrementalFiles Set and falls back to full scan on empty Set', () => {
       const fileA = writeFile(tmpDir, 'src/a.php', '<?php\nmysql_query($sql);\n');
       writeFile(tmpDir, 'src/b.php', "<?php\necho $_GET['x'];\n");
 
@@ -338,23 +343,23 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       const filteredStats = runLanguageChecks('php', tmpDir, filteredResult, {
         incrementalFiles: new Set([fileA]),
       });
-      expect(filteredStats).toEqual({ filesScanned: 1, issuesFound: 1 });
-      expect(findingsFor(filteredResult, 'mysql-legacy')).toHaveLength(1);
-      expect(findingsFor(filteredResult, 'unescaped-super')).toHaveLength(0);
+      assert.deepEqual(filteredStats, { filesScanned: 1, issuesFound: 1 });
+      assert.equal(findingsFor(filteredResult, 'mysql-legacy').length, 1);
+      assert.equal(findingsFor(filteredResult, 'unescaped-super').length, 0);
 
       const unmatchedResult = makeResult();
       const unmatchedStats = runLanguageChecks('php', tmpDir, unmatchedResult, {
         incrementalFiles: new Set([path.join(tmpDir, 'src/other.php')]),
       });
-      expect(unmatchedStats).toEqual({ filesScanned: 0, issuesFound: 0 });
-      expect(unmatchedResult.checks[0].name).toBe('php:no-files');
-      expect(unmatchedResult.checks[0].message).toBe('No PHP files changed since base ref');
+      assert.deepEqual(unmatchedStats, { filesScanned: 0, issuesFound: 0 });
+      assert.equal(unmatchedResult.checks[0].name, 'php:no-files');
+      assert.equal(unmatchedResult.checks[0].message, 'No PHP files changed since base ref');
 
       const emptySetResult = makeResult();
       const emptySetStats = runLanguageChecks('php', tmpDir, emptySetResult, {
         incrementalFiles: new Set(),
       });
-      expect(emptySetStats).toEqual({ filesScanned: 2, issuesFound: 2 });
+      assert.deepEqual(emptySetStats, { filesScanned: 2, issuesFound: 2 });
     });
   });
 });

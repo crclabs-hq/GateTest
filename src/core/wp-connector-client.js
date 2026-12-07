@@ -157,7 +157,17 @@ function buildWpConnectorScanRequest(options) {
   const { plugins: activePlugins, truncated: activePluginsTruncated } = boundActivePlugins(options.activePlugins);
   const rawToken = typeof options.apiToken === 'string' ? options.apiToken.trim() : '';
   const endpoint = `${apiBase}/api/wp/scan`;
-  const payload = { source: 'wordpress-plugin', siteUrl, wpVersion, phpVersion, pluginVersion, activePlugins, activePluginsTruncated };
+  const payload = {
+    url: siteUrl,
+    fullReport: options.fullReport === true,
+    source: 'wordpress-plugin',
+    siteUrl,
+    wpVersion,
+    phpVersion,
+    pluginVersion,
+    activePlugins,
+    activePluginsTruncated,
+  };
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json',

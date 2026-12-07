@@ -21,7 +21,18 @@ const { resolveGradePage } = require("@/app/lib/grade-page") as {
     getSql: () => unknown;
   }) => Promise<
     | { kind: "not_found" }
-    | { kind: "page"; model: GradeModel }
+    | {
+      kind: "page";
+      model: GradeModel;
+      guard: {
+        eligible: boolean;
+        canonicalPath: string;
+        badgeState: string;
+        canShowPassingGrade: boolean;
+        disclosure: string | null;
+      };
+      headers: Record<string, string>;
+    }
   >;
 };
 
@@ -52,16 +63,19 @@ async function load(params: Params) {
 
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
   const found = await load(params);
-  if (found.kind !== "page") return { robots: { index: false, follow: false } };
-  const { model } = found;
+  if (found.kind !== "page" || !found.guard.eligible) return { robots: { index: false, follow: false } };
+  const { model, guard, headers } = found;
+  const robotsTag = String(headers["X-Robots-Tag"] || "");
+  const indexable = robotsTag.includes("index") && !robotsTag.includes("noindex");
   const title = `${model.repository}: ${model.grade ? `grade ${model.grade}` : "grade not checked"} - GateTest`;
   const description = model.grade
     ? `Grade ${model.grade} for ${model.repository} from a requested scan, with what was not checked listed on the page.`
     : `A requested scan of ${model.repository}. No grade is given: the page lists what was not checked.`;
-  const url = siteUrl(`/r/${model.repository}`);
+  const url = siteUrl(guard.canonicalPath || `/r/${model.repository}`);
   return withDefaultOgImage({
     title,
     description,
+    robots: { index: indexable, follow: indexable },
     alternates: { canonical: url },
     openGraph: { title, description, url, type: "website", siteName: "GateTest" },
     twitter: { card: "summary", title, description },
@@ -70,8 +84,12 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
 
 export default async function GradePage({ params }: { params: Params }) {
   const found = await load(params);
-  if (found.kind !== "page") notFound();
-  const m = (found as { kind: "page"; model: GradeModel }).model;
+  if (found.kind !== "page" || !found.guard.eligible) notFound();
+  const { model: m, guard } = found as {
+    kind: "page";
+    model: GradeModel;
+    guard: { canShowPassingGrade: boolean; disclosure: string | null };
+  };
   const date = m.scannedAt ? m.scannedAt.slice(0, 10) : "date not recorded";
 
   return (
@@ -104,6 +122,9 @@ export default async function GradePage({ params }: { params: Params }) {
             {m.score !== null ? ` (${m.score}/100)` : ""}
           </h2>
           {m.summary && <p className="mt-1" style={{ color: "var(--foreground-secondary)" }}>{m.summary}</p>}
+          {!guard.canShowPassingGrade && guard.disclosure && (
+            <p className="mt-1 text-sm" style={{ color: "var(--muted)" }}>{guard.disclosure}</p>
+          )}
           {m.countLabel && <p className="mt-1 text-sm" style={{ color: "var(--muted)" }}>{m.countLabel}</p>}
           <p className="mt-3 text-sm" style={{ color: "var(--muted)" }}>
             Scanned {date}

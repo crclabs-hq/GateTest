@@ -43,6 +43,14 @@ const {
 const {
   extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance, MIN_PER_OWNER_CAP, MAX_PER_OWNER_CAP,
 } = require('../../../src/core/queue-owner-round-robin');
+const {
+  QUEUE_PAUSED_CONTROL_KEY, DEFERRED_PAUSED, QUEUE_PAUSED_REASON,
+  isQueuePausedByEnv, buildPausedOutcome, readScanQueuePauseState, setScanQueuePaused,
+} = require('./scan-queue-pause');
+const {
+  resolveTenantDailyQuota, quotaRefusalResponse, checkTenantQueueQuota, selectFairQueueCandidate,
+  assignTenantShard, claimNextJobInShards, selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
+} = require('./scan-queue-fairness');
 
 const MAX_ATTEMPTS = 5;
 /** Per-tier stuck thresholds (minutes) from hosted-budget.js (D-AS), bound as JSONB in reclaimStuck/countRunning. */
@@ -428,9 +436,7 @@ async function enqueueScan({
   metadata = null,
   supersedes = false,
   supersedesEventId = null,
-  emit = false,
-  sink = undefined,
-  sql,
+  dailyQuota = null, shardCount = null, checkPaused = false, emit = false, sink = undefined, env = process.env, sql,
 }) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('enqueueScan: sql tagged-template is required');
@@ -458,14 +464,25 @@ async function enqueueScan({
     safeTriggeredBy = triggeredBy;
   }
 
-  let metadataJson = null;
+  let metaObj = null;
   if (metadata !== null && metadata !== undefined) {
     if (typeof metadata !== 'object' || Array.isArray(metadata)) {
       throw new Error('enqueueScan: metadata must be a plain object when supplied');
     }
-    metadataJson = jsonbSafeStringify(metadata);
+    metaObj = { ...metadata };
   }
-  if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metadataJson = jsonbSafeStringify({ ...(metadata || {}), supersedable: true });
+  if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metaObj = { ...(metaObj || {}), supersedable: true };
+  if (shardCount !== null && shardCount !== undefined) {
+    const shard = assignTenantShard(repository, { shardCount });
+    if (shard.status !== 'ok') throw new Error(`enqueueScan: unable to assign tenant shard (${shard.reason})`);
+    metaObj = { ...(metaObj || {}), shardKey: shard.shardId, shardCount: shard.shardCount };
+  }
+  const metadataJson = metaObj === null ? null : jsonbSafeStringify(metaObj);
+  const quotaCfg = resolveTenantDailyQuota({ dailyQuota, env });
+  if (quotaCfg.enforced) {
+    const quota = await checkTenantQueueQuota(sql, { repository, dailyLimit: quotaCfg.dailyLimit, host: safeHost });
+    if (!quota.allowed) return { duplicate: false, id: null, superseded: 0, supersededIds: [], notChecked: true, quota };
+  }
 
   // NO host notice is sent for a superseded head, on purpose. Merjax's GateTest hook
   // (src/routes/hooks.ts, gate-check-display.ts gateTestCallbackRead) accepts only
@@ -532,7 +549,12 @@ async function enqueueScan({
       // A superseded head is a terminal transition too (not_checked): it reaches the feed like any other.
       for (const sid of supersededIds) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.notChecked, sid, undefined, safeHost, sink);
     }
-    return { duplicate: false, id: rows[0].id ?? null, superseded: Number(rows[0].superseded) || 0, supersededIds };
+    const base = { duplicate: false, id: rows[0].id ?? null, superseded: Number(rows[0].superseded) || 0, supersededIds };
+    if (checkPaused === true) {
+      const pauseState = await readScanQueuePauseState(sql);
+      return { ...base, queuePaused: Boolean(pauseState.paused), pauseState };
+    }
+    return base;
   }
   // ON CONFLICT fired — no row returned, the event was already queued.
   return { duplicate: true, id: null, superseded: 0, supersededIds: [] };
@@ -590,14 +612,16 @@ async function claimNextJobOutcome(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') throw new Error('claimNextJob: sql tagged-template is required');
   const concurrency = resolveConcurrency(opts, 'claimNextJob');
   const ownerCap = resolveOwnerCap(opts, concurrency);
+  if (isQueuePausedByEnv(opts.env)) return buildPausedOutcome(concurrency);
   // A missing scan_slots table is the baseline's to create (ADR-003): the error propagates.
   const rows = await runSlotClaim(sql, concurrency, ownerCap);
   let outcome = interpretClaim(rows);
-  if (outcome.deferred && outcome.slots < concurrency) {
+  if (outcome.deferred === DEFERRED_CONCURRENCY_CAP && outcome.slots < concurrency) {
     await ensureScanSlots(sql, { concurrency });
     outcome = interpretClaim(await runSlotClaim(sql, concurrency, ownerCap));
   }
   if (outcome.job && opts.emit === true) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.claimed, outcome.job.id, outcome.job.attempts, outcome.job.host, opts.sink);
+  if (outcome.notChecked) return { job: null, deferred: outcome.deferred, notChecked: true, reason: outcome.reason, concurrency };
   return { job: outcome.job, deferred: outcome.deferred, concurrency };
 }
 
@@ -607,6 +631,7 @@ async function claimNextJob(sql, opts = {}) { return (await claimNextJobOutcome(
 function interpretClaim(rows) {
   const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
   if (!row) return { job: null, deferred: null, slots: 0 };
+  if (row.outcome === 'paused') return { job: null, deferred: DEFERRED_PAUSED, notChecked: true, reason: QUEUE_PAUSED_REASON, slots: 0 };
   if (row.outcome === 'at-cap') return { job: null, deferred: DEFERRED_CONCURRENCY_CAP, slots: Number(row.slots) || 0 };
   // eslint-disable-next-line no-unused-vars
   const { outcome, slots, ...job } = row;
@@ -641,9 +666,16 @@ function runSlotClaim(sql, concurrency, ownerCap = ownerCapFor(concurrency)) {
              ${JOIN_HOSTS_JSON}::jsonb AS join_hosts,
              ${JOIN_IGNORED_JSON}::jsonb AS join_ignored,
              ${COVER_IGNORED_JSON}::jsonb AS cover_ignored
+    ), paused AS (
+      SELECT EXISTS (
+        SELECT 1 FROM medic_controls
+        WHERE key = 'scan_queue_paused'
+          AND lower(btrim(value)) IN ('1', 'true', 'on', 'paused', 'yes')
+      ) AS is_paused
     ), slot AS (
       SELECT s.slot FROM scan_slots s, cfg
       WHERE s.slot <= cfg.n
+        AND NOT (SELECT is_paused FROM paused)
         AND (s.job_id IS NULL
              OR s.claimed_at < NOW() - make_interval(secs => cfg.stale_s))
         AND NOT EXISTS (
@@ -741,6 +773,11 @@ function runSlotClaim(sql, concurrency, ownerCap = ownerCapFor(concurrency)) {
            c.triggered_by, c.metadata, c.created_at, NULL::int AS slots
     FROM claimed c
     UNION ALL
+    SELECT 'paused', NULL::bigint, NULL::text, NULL::text, NULL::text, NULL::text,
+           NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb, NULL::timestamptz,
+           NULL::int
+    WHERE (SELECT is_paused FROM paused)
+    UNION ALL
     SELECT 'at-cap', NULL::bigint, NULL::text, NULL::text, NULL::text, NULL::text,
            NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb, NULL::timestamptz,
            (SELECT COUNT(*)::int FROM scan_slots z WHERE z.slot <= (SELECT n FROM cfg))
@@ -749,6 +786,7 @@ function runSlotClaim(sql, concurrency, ownerCap = ownerCapFor(concurrency)) {
         SELECT 1 FROM scan_queue d
         WHERE d.status = 'queued' AND d.next_run_at <= NOW()
           AND d.attempts < (SELECT max_attempts FROM cfg))
+      AND NOT (SELECT is_paused FROM paused)
   `;
 }
 
@@ -1819,76 +1857,25 @@ async function countRunning(sql) {
 }
 
 module.exports = {
-  MERGE_GATE_REASON,
-  REREQUEST_REASON,
-  PRIORITY_STARVE_MINUTES,
-  FAIRNESS_EVERY, ownerCapFor, extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance,
-  CLAIM_WINDOW,
-  COVER_IGNORED_METADATA_KEYS,
-  QUEUE_REASON_MAX_LEN,
-  SUPERSEDES_MAX_LEN,
-  JOIN_IGNORED_METADATA_KEYS,
-  withQueueEvents,
-  QUEUE_EVENT_KINDS,
-  emitQueueEvent,
-  ensureScanQueueTable,
-  ensureScanSlots,
-  scanConcurrency,
-  enqueueScan,
-  claimNextJob,
-  claimNextJobOutcome,
-  claimOf,
-  heartbeatSlot,
-  getScanByEventId,
-  getScanById,
-  recordCallbackVia,
-  recordCallbackDelivery,
-  buildCallbackRecord,
-  CALLBACK_OUTCOMES,
-  markDone,
-  markFailed,
-  requeueForReadRetry,
-  releaseForShutdown,
-  markNotChecked,
-  deadLetter,
-  getQueueDepth,
-  getQueueStats,
-  readRecentTerminal,
-  readDuplicateShaRows,
-  readSlotUsage,
-  classifySlotUsage,
-  describeSlotUsage,
-  reclaimStuck,
-  isTerminalScanError,
-  finalAttemptText,
-  isTerminalScanResult,
-  deferForMemory,
-  normalizeHost,
-  publicStatusFor,
-  PUBLIC_STATUS_MAP,
-  KNOWN_HOSTS,
-  REPO_HOSTS,
-  DEFAULT_HOST,
-  MAX_ATTEMPTS,
-  RECLAIM_BACKOFF_BASE_SECONDS,
-  RECLAIM_BACKOFF_MAX_SECONDS,
-  SCAN_CONCURRENCY_DEFAULT,
-  SCAN_CONCURRENCY_MAX,
-  SLOT_HEARTBEAT_SECONDS,
-  SLOT_STALE_SECONDS,
-  DEFERRED_CONCURRENCY_CAP,
-  WORKER_LOST_PREFIX,
-  WORKER_LOST_SUFFIX,
-  STUCK_RUNNING_MINUTES,
-  countRunning,
-  STUCK_MARGIN_MINUTES,
-  STUCK_GRACE_MS,
-  HOSTED_SCAN_BUDGET_MS,
-  HOSTED_LOAD_ALLOWANCE_MS,
-  TIER_SCAN_BUDGET_MS,
-  normalizeBudgetTier,
-  getHostedScanBudgetMs,
-  getStuckScanThresholdMinutes,
-  getStuckScanThresholdMs,
-  RETRY_BACKOFF_SECONDS,
+  MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, FAIRNESS_EVERY,
+  ownerCapFor, extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance,
+  CLAIM_WINDOW, COVER_IGNORED_METADATA_KEYS, QUEUE_REASON_MAX_LEN, SUPERSEDES_MAX_LEN, JOIN_IGNORED_METADATA_KEYS,
+  withQueueEvents, QUEUE_EVENT_KINDS, emitQueueEvent, ensureScanQueueTable, ensureScanSlots, scanConcurrency,
+  enqueueScan, claimNextJob, claimNextJobOutcome, claimOf, heartbeatSlot,
+  getScanByEventId, getScanById, recordCallbackVia, recordCallbackDelivery, buildCallbackRecord, CALLBACK_OUTCOMES,
+  markDone, markFailed, requeueForReadRetry, releaseForShutdown, markNotChecked, deadLetter,
+  getQueueDepth, getQueueStats, readRecentTerminal, readDuplicateShaRows,
+  readSlotUsage, classifySlotUsage, describeSlotUsage, reclaimStuck,
+  isTerminalScanError, finalAttemptText, isTerminalScanResult, deferForMemory,
+  normalizeHost, publicStatusFor, PUBLIC_STATUS_MAP, KNOWN_HOSTS, REPO_HOSTS, DEFAULT_HOST,
+  MAX_ATTEMPTS, RECLAIM_BACKOFF_BASE_SECONDS, RECLAIM_BACKOFF_MAX_SECONDS,
+  SCAN_CONCURRENCY_DEFAULT, SCAN_CONCURRENCY_MAX, SLOT_HEARTBEAT_SECONDS, SLOT_STALE_SECONDS,
+  DEFERRED_CONCURRENCY_CAP, DEFERRED_PAUSED, QUEUE_PAUSED_REASON, QUEUE_PAUSED_CONTROL_KEY,
+  readScanQueuePauseState, setScanQueuePaused, isQueuePausedByEnv,
+  resolveTenantDailyQuota, quotaRefusalResponse, checkTenantQueueQuota, selectFairQueueCandidate, assignTenantShard, claimNextJobInShards,
+  selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
+  WORKER_LOST_PREFIX, WORKER_LOST_SUFFIX, STUCK_RUNNING_MINUTES, countRunning,
+  STUCK_MARGIN_MINUTES, STUCK_GRACE_MS, HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS,
+  TIER_SCAN_BUDGET_MS, normalizeBudgetTier, getHostedScanBudgetMs,
+  getStuckScanThresholdMinutes, getStuckScanThresholdMs, RETRY_BACKOFF_SECONDS,
 };

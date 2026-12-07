@@ -95,7 +95,7 @@ const OPTIONAL = [
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
   "GATETEST_HOSTED_PARALLEL", "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
-  "GATETEST_SCAN_CONCURRENCY", "GATETEST_ENGINE_WORKER_HEAP_MB",
+  "GATETEST_SCAN_CONCURRENCY", "GATETEST_QUEUE_PAUSED", "GATETEST_TENANT_DAILY_SCAN_QUOTA", "GATETEST_ENGINE_WORKER_HEAP_MB",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
@@ -135,6 +135,7 @@ const OPTIONAL = [
   // the repo-root lib/, so the drift walk below does not see it —
   // tests/client-ip.test.js pins these two names instead).
   "GATETEST_TRUSTED_PROXY_HOPS", "GATETEST_TRUSTED_PROXY_CIDRS",
+  "GATETEST_ESTATE_INTAKE_TOKENS", "GATETEST_ESTATE_SUBMIT_TOKEN", "GATETEST_ESTATE_SUBMIT_REPO",
 ];
 
 // One `why` per OPTIONAL name — the secrets panel shows it next to the row.
@@ -227,6 +228,11 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SECRETS_MASTER_KEY_NEXT", why: "only during a master-key rotation: new writes use it, reads accept both (docs/ops/secrets-panel.md)" },
   { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (the box's front door, Caddy, alone; Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Caddy, or Cloudflare proxying) appends too" },
   { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
+  { name: "GATETEST_QUEUE_PAUSED", why: "emergency scan-queue kill switch (KI 129, website/app/lib/scan-queue-pause.js) — unset or 0 lets workers claim normally (subject to the database scan_queue_paused control); 1/true/on/paused pauses claiming immediately with not checked: paused and never drops queued jobs" },
+  { name: "GATETEST_TENANT_DAILY_SCAN_QUOTA", why: "per-tenant UTC daily scan admission quota enforced in scan-queue-store.js enqueueScan (GT-S.22) — unset/blank leaves daily quota unconfigured; non-negative integer caps per-owner daily scans (429 not_checked when exceeded); invalid values fail closed (503 not_checked)" },
+  { name: "GATETEST_ESTATE_INTAKE_TOKENS", why: "ADR-027 daily estate full-scan intake: JSON list/map of per-repo bearer tokens, bound repos, and HMAC signing keys for POST /api/estate/intake; unset fails closed (503 not_checked) unless GATETEST_ESTATE_SUBMIT_TOKEN is set" },
+  { name: "GATETEST_ESTATE_SUBMIT_TOKEN", why: "ADR-027 single-repo fallback bearer token for POST /api/estate/intake paired with GATETEST_ESTATE_SUBMIT_REPO and GATETEST_REPORT_SIGNING_KEY; unset leaves intake disabled unless GATETEST_ESTATE_INTAKE_TOKENS is set" },
+  { name: "GATETEST_ESTATE_SUBMIT_REPO", why: "bound owner/repo (or comma-separated list) for GATETEST_ESTATE_SUBMIT_TOKEN on POST /api/estate/intake; unset rejects all single-token submissions as repo-not-in-scope" },
 ];
 const OPTIONAL_WHY = Object.freeze(Object.fromEntries(OPTIONAL_WHY_LIST.map((v) => [v.name, v.why])));
 

@@ -140,6 +140,10 @@ async function enqueueFirstScans({ installationId, deps = {}, limit = MAX_FIRST_
         host: 'github',
         sql,
       });
+      if (res && res.quota && !res.quota.allowed) {
+        skipped.push({ repository: fullName, reason: `tenant-quota:${res.quota.status || 'not_checked'}` });
+        continue;
+      }
       queued.push({ repository: fullName, sha: head.sha, duplicate: Boolean(res && res.duplicate) });
     } catch (err) {
       skipped.push({ repository: fullName, reason: loggedFailure('onboarding', err, 'enqueue: the scan could not be queued') });

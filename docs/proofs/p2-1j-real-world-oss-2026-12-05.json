@@ -1,0 +1,729 @@
+{
+  "wave": "P2.1j",
+  "date": "2026-12-05",
+  "source": "real-world-oss-2026-12-05-wave10",
+  "methodology": "ADR-034 §3 real third-party public GitHub OSS sweep (zero overlap with holdout, real-world, P2.1-P2.1i; MAX_PER_REPO=5; FPs never dropped).",
+  "ruleFixes": [
+    "src/modules/dockerfile.js: honor stage-scoped APT::Install-Recommends \"false\"/\"0\" configuration via COPY heredoc, RUN apt.conf writes, or -o APT::Install-Recommends=false (eliminated FP on lbausch/laravel-ci)"
+  ],
+  "summary": {
+    "dockerfile:apt-recommends": {
+      "tp": 269,
+      "fp": 0,
+      "n": 269,
+      "distinctRepos": 108
+    }
+  },
+  "repositories": [
+    {
+      "id": "w10-001",
+      "repo": "Oefenweb/ansible-pycharm",
+      "url": "https://github.com/Oefenweb/ansible-pycharm",
+      "sha": "0a14c80944a327055e69e8f866d222b8d5087abe"
+    },
+    {
+      "id": "w10-002",
+      "repo": "Oefenweb/ansible-user",
+      "url": "https://github.com/Oefenweb/ansible-user",
+      "sha": "9c88a8becb4f6ebf093790713ce116cebc062224"
+    },
+    {
+      "id": "w10-003",
+      "repo": "Oefenweb/ansible-yarn",
+      "url": "https://github.com/Oefenweb/ansible-yarn",
+      "sha": "d1be449d2337bde87ddc100cd5aed85eb1c18a3c"
+    },
+    {
+      "id": "w10-004",
+      "repo": "Oefenweb/ansible-tinyproxy",
+      "url": "https://github.com/Oefenweb/ansible-tinyproxy",
+      "sha": "98d57b52d6f373ddf1ee695494c1717e35cb06fb"
+    },
+    {
+      "id": "w10-005",
+      "repo": "teeks99/clang-ubuntu-docker",
+      "url": "https://github.com/teeks99/clang-ubuntu-docker",
+      "sha": "185569458acf7f05ec665cbc5111993e77a7b309"
+    },
+    {
+      "id": "w10-006",
+      "repo": "teeks99/gcc-ubuntu-docker",
+      "url": "https://github.com/teeks99/gcc-ubuntu-docker",
+      "sha": "7e0aed1c1c8ec399522edcffb106573479231230"
+    },
+    {
+      "id": "w10-007",
+      "repo": "Oefenweb/ansible-duplicity",
+      "url": "https://github.com/Oefenweb/ansible-duplicity",
+      "sha": "a9b08701a21e7eed70b01d47dfbcc7f652565a89"
+    },
+    {
+      "id": "w10-008",
+      "repo": "Oefenweb/ansible-shiny-server",
+      "url": "https://github.com/Oefenweb/ansible-shiny-server",
+      "sha": "268ac8b68dbbb9bf6e76e105b19e84455172ae80"
+    },
+    {
+      "id": "w10-009",
+      "repo": "Oefenweb/ansible-vim",
+      "url": "https://github.com/Oefenweb/ansible-vim",
+      "sha": "b73af740c7c5e3f4a3fb41403a717fd1d590bb17"
+    },
+    {
+      "id": "w10-010",
+      "repo": "membraneframework-labs/docker_membrane",
+      "url": "https://github.com/membraneframework-labs/docker_membrane",
+      "sha": "0bdc6d7b86119b44a6c922b2614f90ed20a9d0a1"
+    },
+    {
+      "id": "w10-011",
+      "repo": "Oefenweb/ansible-virtualbox",
+      "url": "https://github.com/Oefenweb/ansible-virtualbox",
+      "sha": "0857a8de65f9662e4713037f5b77d751df243c39"
+    },
+    {
+      "id": "w10-012",
+      "repo": "selkies-project/docker-selkies-egl-desktop",
+      "url": "https://github.com/selkies-project/docker-selkies-egl-desktop",
+      "sha": "bbb9eb2fb937ac9023f16939115e009785328455"
+    },
+    {
+      "id": "w10-013",
+      "repo": "willhallonline/docker-ansible",
+      "url": "https://github.com/willhallonline/docker-ansible",
+      "sha": "4cc29bc36d9a6c54f36f2e9ff38c0f964d5538cf"
+    },
+    {
+      "id": "w10-014",
+      "repo": "accetto/ubuntu-vnc-xfce-g3",
+      "url": "https://github.com/accetto/ubuntu-vnc-xfce-g3",
+      "sha": "63111fd507f21b8f8e20aedb3c37608a7c00d00b"
+    },
+    {
+      "id": "w10-015",
+      "repo": "Oefenweb/ansible-nodejs",
+      "url": "https://github.com/Oefenweb/ansible-nodejs",
+      "sha": "4b403a9e0f08a72dfcd524b69eee04f832ce6309"
+    },
+    {
+      "id": "w10-016",
+      "repo": "Oefenweb/ansible-ssh-keys",
+      "url": "https://github.com/Oefenweb/ansible-ssh-keys",
+      "sha": "2cfc9eb29b36ef9c2349efd63db1f4059cbc44a7"
+    },
+    {
+      "id": "w10-017",
+      "repo": "Oefenweb/ansible-rc-local",
+      "url": "https://github.com/Oefenweb/ansible-rc-local",
+      "sha": "a026539fad98f39d8806bbaa82040f6cd70e53f4"
+    },
+    {
+      "id": "w10-018",
+      "repo": "Oefenweb/ansible-sysctl",
+      "url": "https://github.com/Oefenweb/ansible-sysctl",
+      "sha": "4af0d5ff5bb39c931a868ae28c88916fa7425930"
+    },
+    {
+      "id": "w10-019",
+      "repo": "Oefenweb/ansible-packer-io",
+      "url": "https://github.com/Oefenweb/ansible-packer-io",
+      "sha": "26a191dfe41ca574e6e0a74d361417ed7222010f"
+    },
+    {
+      "id": "w10-020",
+      "repo": "Oefenweb/ansible-percona-server-tools",
+      "url": "https://github.com/Oefenweb/ansible-percona-server-tools",
+      "sha": "5227ff2720575427198f7b3bc247e9205135653f"
+    },
+    {
+      "id": "w10-021",
+      "repo": "Oefenweb/ansible-duply",
+      "url": "https://github.com/Oefenweb/ansible-duply",
+      "sha": "098d04393a80668205463999ee82abe07532360e"
+    },
+    {
+      "id": "w10-022",
+      "repo": "Oefenweb/ansible-mydumper",
+      "url": "https://github.com/Oefenweb/ansible-mydumper",
+      "sha": "532bef252636323761b14c90a5e39b2025301926"
+    },
+    {
+      "id": "w10-023",
+      "repo": "Oefenweb/ansible-htop",
+      "url": "https://github.com/Oefenweb/ansible-htop",
+      "sha": "d4bb4da1ee6491585fbeb81ee03c7cb032768393"
+    },
+    {
+      "id": "w10-024",
+      "repo": "Oefenweb/ansible-rstudio-server",
+      "url": "https://github.com/Oefenweb/ansible-rstudio-server",
+      "sha": "635793fb0b4074f6837037f4e632ef134d2c1b98"
+    },
+    {
+      "id": "w10-025",
+      "repo": "Oefenweb/ansible-rstudio",
+      "url": "https://github.com/Oefenweb/ansible-rstudio",
+      "sha": "19863017b3d8912b496e5696b1d609eb3f8e5636"
+    },
+    {
+      "id": "w10-026",
+      "repo": "Oefenweb/ansible-dnsmasq",
+      "url": "https://github.com/Oefenweb/ansible-dnsmasq",
+      "sha": "f0bf9d21ce56f8cfbfcda19c9cd2bba6ef4e7ebd"
+    },
+    {
+      "id": "w10-027",
+      "repo": "Oefenweb/ansible-autossh-tunnel-server",
+      "url": "https://github.com/Oefenweb/ansible-autossh-tunnel-server",
+      "sha": "438e7dcf893aa58645a354fab00d8cd35d480ca9"
+    },
+    {
+      "id": "w10-028",
+      "repo": "Oefenweb/ansible-ca-certificates",
+      "url": "https://github.com/Oefenweb/ansible-ca-certificates",
+      "sha": "66a2778bf34cd9b04934a4ee26e1534137ebd3e7"
+    },
+    {
+      "id": "w10-029",
+      "repo": "jz543fm/kali-dockerized",
+      "url": "https://github.com/jz543fm/kali-dockerized",
+      "sha": "e18972795f1447d08231749abb8e8b73fd2b2a94"
+    },
+    {
+      "id": "w10-030",
+      "repo": "bluet/ubuntu-tw-docker",
+      "url": "https://github.com/bluet/ubuntu-tw-docker",
+      "sha": "c5c4a05fea3af9a0537681552d711649c376e14e"
+    },
+    {
+      "id": "w10-031",
+      "repo": "manzolo/myshell-openvoice-docker",
+      "url": "https://github.com/manzolo/myshell-openvoice-docker",
+      "sha": "c186350b7f660b46eefc60564df1284b13663feb"
+    },
+    {
+      "id": "w10-032",
+      "repo": "MiKTeX/docker-miktex-build-ubuntu",
+      "url": "https://github.com/MiKTeX/docker-miktex-build-ubuntu",
+      "sha": "e0cf5522dc0896b2bc2f840f1ffb1925e23cb820"
+    },
+    {
+      "id": "w10-033",
+      "repo": "vaamonde/vava-docker",
+      "url": "https://github.com/vaamonde/vava-docker",
+      "sha": "2042e11be4edf8a20d32de645bec6f20308a4bd0"
+    },
+    {
+      "id": "w10-034",
+      "repo": "simeononsecurity/docker-ubuntu-hardened",
+      "url": "https://github.com/simeononsecurity/docker-ubuntu-hardened",
+      "sha": "0d0be42025f8aaf68f89ee3e5b23a828416b0d98"
+    },
+    {
+      "id": "w10-035",
+      "repo": "prasad89/dind-ubuntu-nvidia",
+      "url": "https://github.com/prasad89/dind-ubuntu-nvidia",
+      "sha": "f3e158cd5cd7d1d48f86158e7cb3bed6a46e5fc1"
+    },
+    {
+      "id": "w10-036",
+      "repo": "sitkevij/ffmpeg",
+      "url": "https://github.com/sitkevij/ffmpeg",
+      "sha": "dc9e4146479651e405d73f4d3364c17a9fe05c53"
+    },
+    {
+      "id": "w10-037",
+      "repo": "norio-nomura/docker-swiftlint",
+      "url": "https://github.com/norio-nomura/docker-swiftlint",
+      "sha": "894c1a0d16ca9f52c86d708009e7761de9ff55f1"
+    },
+    {
+      "id": "w10-038",
+      "repo": "tshenolo/docker-sftp-server-with-sshkey",
+      "url": "https://github.com/tshenolo/docker-sftp-server-with-sshkey",
+      "sha": "658cb37aa582636119e5548e79a3d8697c58ee78"
+    },
+    {
+      "id": "w10-039",
+      "repo": "wallneradam/docker-flatcar-toolbox-ubuntu",
+      "url": "https://github.com/wallneradam/docker-flatcar-toolbox-ubuntu",
+      "sha": "393b8ba7e46e6800dfc954415a0ca0e39de39ff0"
+    },
+    {
+      "id": "w10-040",
+      "repo": "andrewmackrodt/dockerfiles",
+      "url": "https://github.com/andrewmackrodt/dockerfiles",
+      "sha": "ba4dd80dd93e33629fbde3e149b2a73dd022d3b0"
+    },
+    {
+      "id": "w10-041",
+      "repo": "gezp/docker-ubuntu-desktop",
+      "url": "https://github.com/gezp/docker-ubuntu-desktop",
+      "sha": "af400e46e9251541e1a34bbaa8f3c71075a17a78"
+    },
+    {
+      "id": "w10-042",
+      "repo": "markosamuli/ansible-linuxbrew",
+      "url": "https://github.com/markosamuli/ansible-linuxbrew",
+      "sha": "1712f9c10cb847d892982e6a5cb7f488946e6434"
+    },
+    {
+      "id": "w10-043",
+      "repo": "themartiano/MacOS-Valgrind",
+      "url": "https://github.com/themartiano/MacOS-Valgrind",
+      "sha": "e106d8ed752455e53a9ae524dd28f5e7dbcc4acf"
+    },
+    {
+      "id": "w10-044",
+      "repo": "PINTO0309/realsense-cuda-opengl-docker",
+      "url": "https://github.com/PINTO0309/realsense-cuda-opengl-docker",
+      "sha": "25f79cd30a01d313cce0b046bf1ec8c95e4fe49e"
+    },
+    {
+      "id": "w10-045",
+      "repo": "tldrrun/docker-ubuntu-desktop",
+      "url": "https://github.com/tldrrun/docker-ubuntu-desktop",
+      "sha": "eeb333d8eb43b5ffc01c2975bb2bd1d977c09a4e"
+    },
+    {
+      "id": "w10-046",
+      "repo": "nekonenene/imagemagick_heic_image",
+      "url": "https://github.com/nekonenene/imagemagick_heic_image",
+      "sha": "f035560015294da7e759f5247f0ef5dc106ea049"
+    },
+    {
+      "id": "w10-047",
+      "repo": "lander2k2/crashcart",
+      "url": "https://github.com/lander2k2/crashcart",
+      "sha": "0c92f7afea4cdfb6812ed5570a110d6ed8d1250b"
+    },
+    {
+      "id": "w10-048",
+      "repo": "felixd/docker-harbour",
+      "url": "https://github.com/felixd/docker-harbour",
+      "sha": "df78ce8a5c6ea78ae21b19a0c325861b7092bb79"
+    },
+    {
+      "id": "w10-049",
+      "repo": "geem-lab/docker-hpc",
+      "url": "https://github.com/geem-lab/docker-hpc",
+      "sha": "5ddfacacad14b16947ba34d32c53807dd2058e11"
+    },
+    {
+      "id": "w10-050",
+      "repo": "ivangabriele/docker-cuda-desktop",
+      "url": "https://github.com/ivangabriele/docker-cuda-desktop",
+      "sha": "f8ee6192ca329b24c43ac06f2864612544173dd0"
+    },
+    {
+      "id": "w10-051",
+      "repo": "uphy/ubuntu-desktop-jp",
+      "url": "https://github.com/uphy/ubuntu-desktop-jp",
+      "sha": "9bd31d6f04b125d75461f32ef8e34ade52903abf"
+    },
+    {
+      "id": "w10-052",
+      "repo": "accetto/xubuntu-vnc-novnc",
+      "url": "https://github.com/accetto/xubuntu-vnc-novnc",
+      "sha": "b117ecedeeef113e170a4a70865791df78fb7a56"
+    },
+    {
+      "id": "w10-053",
+      "repo": "fatihbaltaci/docker-files",
+      "url": "https://github.com/fatihbaltaci/docker-files",
+      "sha": "fe8caa9671379efb40c3c9f49129d22fa33eb291"
+    },
+    {
+      "id": "w10-054",
+      "repo": "federicoperezmarina/101_docker_first_steps",
+      "url": "https://github.com/federicoperezmarina/101_docker_first_steps",
+      "sha": "e2acb10d66852f0920c5efad2d4395da36c92758"
+    },
+    {
+      "id": "w10-055",
+      "repo": "accetto/ubuntu-vnc-xfce",
+      "url": "https://github.com/accetto/ubuntu-vnc-xfce",
+      "sha": "a72a572ca7ef2c06d94fcdf7fe88f529deced4ef"
+    },
+    {
+      "id": "w10-056",
+      "repo": "chusiang/vim-and-vi-mode.ansible.role",
+      "url": "https://github.com/chusiang/vim-and-vi-mode.ansible.role",
+      "sha": "908c5c24347bd18d51249fe132d74d1d23a8edb5"
+    },
+    {
+      "id": "w10-057",
+      "repo": "stefanvangastel/docker-cakephp",
+      "url": "https://github.com/stefanvangastel/docker-cakephp",
+      "sha": "f232c93ee451d4c127003b41d089879225a4ef9b"
+    },
+    {
+      "id": "w10-058",
+      "repo": "guangrei/c9.id",
+      "url": "https://github.com/guangrei/c9.id",
+      "sha": "742c1beb49d46b79b769241cb4b849fd708e48ef"
+    },
+    {
+      "id": "w10-059",
+      "repo": "pwittchen/dockerfiles-java",
+      "url": "https://github.com/pwittchen/dockerfiles-java",
+      "sha": "93d30a0698f1be1725679bb623e7c7daecc8c913"
+    },
+    {
+      "id": "w10-060",
+      "repo": "chusiang/testlink.ansible.role",
+      "url": "https://github.com/chusiang/testlink.ansible.role",
+      "sha": "ebd1eb3b10b265d1d40de73b686dc5e2610d8d31"
+    },
+    {
+      "id": "w10-061",
+      "repo": "rbecheras/docker-ubuntu-node",
+      "url": "https://github.com/rbecheras/docker-ubuntu-node",
+      "sha": "50a3b72c37d205458a38476507a44ff5ad7d6827"
+    },
+    {
+      "id": "w10-062",
+      "repo": "JonasAlfredsson/docker-bind",
+      "url": "https://github.com/JonasAlfredsson/docker-bind",
+      "sha": "996085996db4f860e177e14399fd5cb50e3f41fc"
+    },
+    {
+      "id": "w10-063",
+      "repo": "ivangabriele/docker-tauri",
+      "url": "https://github.com/ivangabriele/docker-tauri",
+      "sha": "3aa88e207cae569038437e2359eb78925722d2ac"
+    },
+    {
+      "id": "w10-064",
+      "repo": "JonasAlfredsson/docker-kea",
+      "url": "https://github.com/JonasAlfredsson/docker-kea",
+      "sha": "85a6803ced47890a64306c755287ea815e99dae0"
+    },
+    {
+      "id": "w10-065",
+      "repo": "loong64/docker-ce-packaging",
+      "url": "https://github.com/loong64/docker-ce-packaging",
+      "sha": "b5edd7ffae33252a8e3b4f7a2f65e92958d52328"
+    },
+    {
+      "id": "w10-066",
+      "repo": "AdityaHalder/Kaali-Linux",
+      "url": "https://github.com/AdityaHalder/Kaali-Linux",
+      "sha": "434a7deb5424f5378e8979b083b9cb7bed3743f0"
+    },
+    {
+      "id": "w10-067",
+      "repo": "simeononsecurity/docker-debian-hardened",
+      "url": "https://github.com/simeononsecurity/docker-debian-hardened",
+      "sha": "ee7b9702fb4755d008ec3f002e9f6b8967f31cfc"
+    },
+    {
+      "id": "w10-068",
+      "repo": "Oefenweb/ansible-netbeans-ide",
+      "url": "https://github.com/Oefenweb/ansible-netbeans-ide",
+      "sha": "214e52603ed7984a1bd32fc2317aa54701661112"
+    },
+    {
+      "id": "w10-069",
+      "repo": "sar/code-container",
+      "url": "https://github.com/sar/code-container",
+      "sha": "fbf030165752a8d2a8618d542a2c7557b9d86485"
+    },
+    {
+      "id": "w10-070",
+      "repo": "accetto/debian-vnc-xfce-g3",
+      "url": "https://github.com/accetto/debian-vnc-xfce-g3",
+      "sha": "23aa47021c99f31c2c525ce2407017fd2464bfdf"
+    },
+    {
+      "id": "w10-071",
+      "repo": "anroe/docker-nginx-headers-more",
+      "url": "https://github.com/anroe/docker-nginx-headers-more",
+      "sha": "540153445e6aeac3016cf7e1b21477be08f141d5"
+    },
+    {
+      "id": "w10-072",
+      "repo": "anroe/docker-nginx-geoip2",
+      "url": "https://github.com/anroe/docker-nginx-geoip2",
+      "sha": "54f857a0ced845e2b26ab1977dc78988d831acf5"
+    },
+    {
+      "id": "w10-073",
+      "repo": "AndreySenov/firebase-tools-docker",
+      "url": "https://github.com/AndreySenov/firebase-tools-docker",
+      "sha": "0167db13c3f742b09c9a82a16d2ed05f33df9049"
+    },
+    {
+      "id": "w10-074",
+      "repo": "fike/dockerfiles",
+      "url": "https://github.com/fike/dockerfiles",
+      "sha": "44935ea5d1845410aba0491ecd2049edce89c57b"
+    },
+    {
+      "id": "w10-075",
+      "repo": "dockette/devstack",
+      "url": "https://github.com/dockette/devstack",
+      "sha": "a509cee03f56f44e2fe76ea53d7f7eb4e29e78e7"
+    },
+    {
+      "id": "w10-076",
+      "repo": "pcvolkmer/docker-jenkins-slave-nodejs",
+      "url": "https://github.com/pcvolkmer/docker-jenkins-slave-nodejs",
+      "sha": "d4b0016ecd2a33a9c69288d4028187d4c43bde76"
+    },
+    {
+      "id": "w10-077",
+      "repo": "lirantal/nodejs-docker-image-best-practices",
+      "url": "https://github.com/lirantal/nodejs-docker-image-best-practices",
+      "sha": "0aa1721b9d5426ffe5fa1b2148735cb996f8c15d"
+    },
+    {
+      "id": "w10-078",
+      "repo": "jkaninda/nginx-php-fpm",
+      "url": "https://github.com/jkaninda/nginx-php-fpm",
+      "sha": "c859f092fe89d7ff3d99cf1dd0eb90d4df88591f"
+    },
+    {
+      "id": "w10-079",
+      "repo": "reg-viz/node-xcb",
+      "url": "https://github.com/reg-viz/node-xcb",
+      "sha": "c8d27e96e35de407155c4bb714a84e0d31b9c8ba"
+    },
+    {
+      "id": "w10-080",
+      "repo": "emibcn/badge-action",
+      "url": "https://github.com/emibcn/badge-action",
+      "sha": "cb962548c7b6ac759661e5b9a42396cf8e2ea3de"
+    },
+    {
+      "id": "w10-081",
+      "repo": "vvarodi/ft_server",
+      "url": "https://github.com/vvarodi/ft_server",
+      "sha": "065ad8cc6d91e402cf928272a15c9eb05ff24e03"
+    },
+    {
+      "id": "w10-082",
+      "repo": "nodedock/nodedock",
+      "url": "https://github.com/nodedock/nodedock",
+      "sha": "a02a656eb7178a73d2a8c58347ce75af129b8d75"
+    },
+    {
+      "id": "w10-083",
+      "repo": "geralexgr/ado-course",
+      "url": "https://github.com/geralexgr/ado-course",
+      "sha": "c34901dcd9acbbd584233dcca543a22f75166261"
+    },
+    {
+      "id": "w10-084",
+      "repo": "enclaive/enclaive-docker-nodejs-sgx",
+      "url": "https://github.com/enclaive/enclaive-docker-nodejs-sgx",
+      "sha": "34a8ec673731b197641973b33a63c4cbe3da791a"
+    },
+    {
+      "id": "w10-085",
+      "repo": "dreygur/github-actions-yarn",
+      "url": "https://github.com/dreygur/github-actions-yarn",
+      "sha": "122cef2b28fd39d3a9e0da1659aadae0752e5a16"
+    },
+    {
+      "id": "w10-086",
+      "repo": "marlon360/gltf-to-usdz-service",
+      "url": "https://github.com/marlon360/gltf-to-usdz-service",
+      "sha": "70aad9c5c1d0ba0e08823f3cbc24e8510e455ff5"
+    },
+    {
+      "id": "w10-087",
+      "repo": "samc621/headful-puppeteer-docker",
+      "url": "https://github.com/samc621/headful-puppeteer-docker",
+      "sha": "1de4496726aee9ab711e62502c6ed0e412738870"
+    },
+    {
+      "id": "w10-088",
+      "repo": "chrisnharvey/magicLAMP",
+      "url": "https://github.com/chrisnharvey/magicLAMP",
+      "sha": "553ba3c092271f6293fadc4f95b15d38c0982fc6"
+    },
+    {
+      "id": "w10-089",
+      "repo": "nezvinskiy/devdock",
+      "url": "https://github.com/nezvinskiy/devdock",
+      "sha": "092d114f948538d2414587fa373ee9d2e7cc44f9"
+    },
+    {
+      "id": "w10-090",
+      "repo": "phvia/dkc",
+      "url": "https://github.com/phvia/dkc",
+      "sha": "5076c8ba98517040886d48808958c464b62cb28b"
+    },
+    {
+      "id": "w10-091",
+      "repo": "SoftInstigate/lektor-docker",
+      "url": "https://github.com/SoftInstigate/lektor-docker",
+      "sha": "9c038ca81fc3db509540da9249b009860ba93f68"
+    },
+    {
+      "id": "w10-092",
+      "repo": "zinan/docker-dev-farm",
+      "url": "https://github.com/zinan/docker-dev-farm",
+      "sha": "168c8ab7a5db6c13c886b1325400e05b7b7e95a0"
+    },
+    {
+      "id": "w10-093",
+      "repo": "justadudewhohacks/opencv4nodejs-docker-images",
+      "url": "https://github.com/justadudewhohacks/opencv4nodejs-docker-images",
+      "sha": "01b6ad5bbe2aeaf5d9edff8578ba3060f5c8ab86"
+    },
+    {
+      "id": "w10-094",
+      "repo": "northsea4/mdcx-docker",
+      "url": "https://github.com/northsea4/mdcx-docker",
+      "sha": "275608b3a92381c9b922be0b44b0c53b68dee6dc"
+    },
+    {
+      "id": "w10-095",
+      "repo": "ismoilovdevml/devops-tools",
+      "url": "https://github.com/ismoilovdevml/devops-tools",
+      "sha": "2cdd62de1427031b82f61c81ae42cb168a99a69d"
+    },
+    {
+      "id": "w10-096",
+      "repo": "szepeviktor/debian-server-tools",
+      "url": "https://github.com/szepeviktor/debian-server-tools",
+      "sha": "5f4a639ae140b5241f1cac931346f76992d257ff"
+    },
+    {
+      "id": "w10-097",
+      "repo": "electerm/electerm-web-docker",
+      "url": "https://github.com/electerm/electerm-web-docker",
+      "sha": "2d7a48f5bb918af0d5bee6e5b3f290dd7b52b03a"
+    },
+    {
+      "id": "w10-098",
+      "repo": "manhinhang/ib-gateway-docker",
+      "url": "https://github.com/manhinhang/ib-gateway-docker",
+      "sha": "18b2edb104f460442eb997c776276ad691b68e3c"
+    },
+    {
+      "id": "w10-099",
+      "repo": "selkies-project/docker-selkies-glx-desktop",
+      "url": "https://github.com/selkies-project/docker-selkies-glx-desktop",
+      "sha": "eef019f40147adf7f91019e698f805a80af978db"
+    },
+    {
+      "id": "w10-100",
+      "repo": "GeiserX/genieacs-container",
+      "url": "https://github.com/GeiserX/genieacs-container",
+      "sha": "a42af73691f188812038d726b53eabc974fa5989"
+    },
+    {
+      "id": "w10-101",
+      "repo": "felddy/weewx-docker",
+      "url": "https://github.com/felddy/weewx-docker",
+      "sha": "5096483bc97894f14507da2a6fc2bb5f6183eff2"
+    },
+    {
+      "id": "w10-102",
+      "repo": "blinklabs-io/docker-cardano-node",
+      "url": "https://github.com/blinklabs-io/docker-cardano-node",
+      "sha": "3fa01c6484cf01403bb4b829381a0731287a8bee"
+    },
+    {
+      "id": "w10-103",
+      "repo": "altstackHQ/altstack-data",
+      "url": "https://github.com/altstackHQ/altstack-data",
+      "sha": "d0a17b81988f2ebd3f05369d51f76e27417d07e9"
+    },
+    {
+      "id": "w10-104",
+      "repo": "netbrain/zwift",
+      "url": "https://github.com/netbrain/zwift",
+      "sha": "a07f2132602272b8bf7b0cd71cd6251607deb44f"
+    },
+    {
+      "id": "w10-105",
+      "repo": "EnigmaCurry/d.rymcg.tech",
+      "url": "https://github.com/EnigmaCurry/d.rymcg.tech",
+      "sha": "f6c0f8384b7d40ebe0f37b4e8263f3dd02d97ea2"
+    },
+    {
+      "id": "w10-106",
+      "repo": "Aterfax/pbs-client-docker",
+      "url": "https://github.com/Aterfax/pbs-client-docker",
+      "sha": "d7cef65f1192fbd4c63bea0cb8d9c53b52674477"
+    },
+    {
+      "id": "w10-107",
+      "repo": "codelibs/docker-fess",
+      "url": "https://github.com/codelibs/docker-fess",
+      "sha": "b84ec514e9db01b0e10523b2337e3728365777da"
+    },
+    {
+      "id": "w10-108",
+      "repo": "Graylog2/graylog-docker",
+      "url": "https://github.com/Graylog2/graylog-docker",
+      "sha": "f5c832f7114c559057ac193175f5e9948b38889d"
+    }
+  ],
+  "negativeControls": [
+    {
+      "repo": "hifis-net/ubuntu-systemd",
+      "url": "https://github.com/hifis-net/ubuntu-systemd",
+      "sha": "93b7499846156e713e0d1a19c619fada2b531fe6"
+    },
+    {
+      "repo": "trfore/docker-ubuntu2404-systemd",
+      "url": "https://github.com/trfore/docker-ubuntu2404-systemd",
+      "sha": "5af39109ed31282115dba1452a95d4e6e975fbea"
+    },
+    {
+      "repo": "BrammyS/necesse-docker-server",
+      "url": "https://github.com/BrammyS/necesse-docker-server",
+      "sha": "d30920a0c57518636fe3e26293e25e91057b43c7"
+    },
+    {
+      "repo": "ItzLevvie/dind",
+      "url": "https://github.com/ItzLevvie/dind",
+      "sha": "76c6eb0034806439b277a657bde751f84eaaf8f2"
+    },
+    {
+      "repo": "trfore/docker-ubuntu2204-systemd",
+      "url": "https://github.com/trfore/docker-ubuntu2204-systemd",
+      "sha": "02a57ec465f5dac6711d5639c62f129301d94711"
+    },
+    {
+      "repo": "ahpnils/cours-server-linux",
+      "url": "https://github.com/ahpnils/cours-server-linux",
+      "sha": "5f9d4d8290aceb810ed16e1ce8fead40135169cf"
+    },
+    {
+      "repo": "PlugFox/docker_flutter",
+      "url": "https://github.com/PlugFox/docker_flutter",
+      "sha": "a232440c62bed030f5efde964e9e90d491966b1b"
+    },
+    {
+      "repo": "TexasInstruments/ti-docker-images",
+      "url": "https://github.com/TexasInstruments/ti-docker-images",
+      "sha": "c3145dc850f4aa7194c53ec28a8d6c2ec4f8bd73"
+    },
+    {
+      "repo": "gslin/rtorrent-docker",
+      "url": "https://github.com/gslin/rtorrent-docker",
+      "sha": "d7535063b01d235a13a51810bad2d483d7b79401"
+    },
+    {
+      "repo": "geerlingguy/docker-ubuntu2204-ansible",
+      "url": "https://github.com/geerlingguy/docker-ubuntu2204-ansible",
+      "sha": "5a3ef18f5be5d49aea25dfd9902d618ee927e0bb"
+    },
+    {
+      "repo": "jitesoft/docker-tesseract-ocr",
+      "url": "https://github.com/jitesoft/docker-tesseract-ocr",
+      "sha": "10f93949013aa7d5e56f4d017fdd5c86e790c3f0"
+    },
+    {
+      "repo": "DeepVAC/TorchPod",
+      "url": "https://github.com/DeepVAC/TorchPod",
+      "sha": "08bab671e3940685bce2527b681adb209e4746b3"
+    }
+  ]
+}

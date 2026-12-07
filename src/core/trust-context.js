@@ -131,9 +131,9 @@ const CONFIG_SOFTENING = Object.freeze([
     find: (cfg, defaults) => (isObj(cfg.ci) && cfg.ci.host !== undefined && !same(cfg.ci.host, isObj(defaults.ci) ? defaults.ci.host : undefined) ? [['ci', 'host']] : []),
   },
   {
-    id: 'configGate', roots: ['gate'], source: '`gate.blockOnFailure: false` and `gate.enforceStanding` (either value) in .gatetest.json', effect: 'stops a blocked gate failing the process, or turns rule-standing enforcement on or off (ADR-021; an off-switch would let an unproven rule block, a hosted scan must not be switched)',
+    id: 'configGate', roots: ['gate'], source: '`gate.blockOnFailure: false`, `gate.enforceStanding`, and `gate.aiReferee` in .gatetest.json', effect: 'stops a blocked gate failing the process, toggles rule-standing enforcement, or enables demote-only AI refereeing',
     find: (cfg) => (isObj(cfg.gate)
-      ? [...(cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []), ...(typeof cfg.gate.enforceStanding === 'boolean' ? [['gate', 'enforceStanding']] : [])]
+      ? [...(cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []), ...(typeof cfg.gate.enforceStanding === 'boolean' ? [['gate', 'enforceStanding']] : []), ...(cfg.gate.aiReferee ? [['gate', 'aiReferee']] : [])]
       : []),
   },
   {
