@@ -128,7 +128,7 @@ class RuntimeErrorsModule extends BaseModule {
       userAgent: botUserAgent(),
     });
     const page = await ctx.newPage();
-    await installThirdPartyStubs(page);
+    await installThirdPartyStubs(page, { targetUrl: url });
 
     /** @type {{pageErrors:Array, consoleErrors:Array, consoleWarnings:Array, requestFailures:Array, cspViolations:Array, mixedContent:Array, hydration:Array, deprecations:Array, navigationFailure:string|null, finalUrl:string|null, status:number|null}} */
     const captured = {

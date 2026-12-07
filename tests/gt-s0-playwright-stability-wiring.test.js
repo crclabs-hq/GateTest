@@ -36,12 +36,14 @@ function makeRuntimeBrowser(gotoImpl) {
   };
 }
 
-function makeCrawlerPlaywright(gotoImpl) {
-  let routeInstalled = false;
+function makeCrawlerPlaywright(gotoImpl, { brokenImgs = [] } = {}) {
+  const listeners = new Map();
+  let routeHandler = null;
   const page = {
-    on() {},
-    route: async () => { routeInstalled = true; },
-    goto: gotoImpl,
+    on(ev, fn) { listeners.set(ev, [...(listeners.get(ev) || []), fn]); },
+    emit(ev, payload) { for (const fn of listeners.get(ev) || []) fn(payload); },
+    route: async (_p, h) => { routeHandler = h; },
+    goto: (url, opts) => gotoImpl(page, url, opts),
     url: () => 'http://127.0.0.1:4123/',
     content: async () => `<html><head><title>OK</title></head><body>${'visible text '.repeat(10)}</body></html>`,
     title: async () => 'OK',
@@ -49,13 +51,15 @@ function makeCrawlerPlaywright(gotoImpl) {
       if (typeof arg === 'string') return [];
       const src = String(fn);
       if (src.includes('innerText')) return 'visible text '.repeat(10);
+      if (src.includes('naturalWidth')) return brokenImgs;
       return src.includes('canonical') ? null : [];
     },
   };
   const context = { newPage: async () => page, route: async () => {}, addCookies: async () => {} };
   return {
     playwright: { chromium: { launch: async () => ({ newContext: async () => context, close: async () => {} }) } },
-    wasRouteInstalled: () => routeInstalled,
+    wasRouteInstalled: () => typeof routeHandler === 'function',
+    getRouteHandler: () => routeHandler,
   };
 }
 
@@ -65,6 +69,23 @@ const makeCrawlerCtx = (extra = {}) => ({
   brokenLinks: [], brokenImages: [], queue: ['http://127.0.0.1:4123/'], redirects: [],
   timedOutPages: [], rateLimited: [], guard: null, auth: undefined, ...extra,
 });
+const okCrawlResp = (status = 200) => ({ status: () => status, request: () => ({ timing: () => ({ responseStart: 5 }) }), headers: () => ({}) });
+
+async function runStubs(opts, reqs) {
+  let handler;
+  const counters = await installThirdPartyStubs({ route: async (_p, h) => { handler = h; } }, opts);
+  const actions = [];
+  for (const r of reqs) {
+    const req = { url: () => r.url, ...(r.type ? { resourceType: () => r.type } : {}), ...(r.nav ? { isNavigationRequest: () => true } : {}) };
+    await handler({
+      request: () => req,
+      fulfill: async (resp) => actions.push({ url: r.url, action: 'fulfill', status: resp.status, resp }),
+      fallback: async () => actions.push({ url: r.url, action: 'fallback' }),
+      continue: async () => actions.push({ url: r.url, action: 'continue' }),
+    }, req);
+  }
+  return { counters, actions };
+}
 
 describe('GT-S.0 positive control — transient ERR_CONNECTION_RESET recovers on retry', () => {
   it('runtime-errors retries once, clears stale attempt-1 failure noise, and succeeds', async () => {
@@ -93,7 +114,7 @@ describe('GT-S.0 positive control — transient ERR_CONNECTION_RESET recovers on
     let attempts = 0;
     const { playwright, wasRouteInstalled } = makeCrawlerPlaywright(async () => {
       if (++attempts === 1) throw new Error('page.goto: net::ERR_CONNECTION_RESET');
-      return { status: () => 200, request: () => ({ timing: () => ({ responseStart: 5 }) }), headers: () => ({}) };
+      return okCrawlResp(200);
     });
     const ctx = makeCrawlerCtx();
     await crawlWithBrowser(playwright, ctx);
@@ -102,6 +123,26 @@ describe('GT-S.0 positive control — transient ERR_CONNECTION_RESET recovers on
     assert.equal(ctx.pages.length, 1);
     assert.equal(ctx.pages[0].status, 200);
     assert.equal(ctx.errors.length, 0);
+  });
+
+  it('live-crawler-browser-engine rolls back transient attempt-1 console error on retry, keeps real attempt-2 error', async () => {
+    const runRetry = async (emitOnAttempt2) => {
+      let attempt = 0;
+      const { playwright } = makeCrawlerPlaywright(async (page) => {
+        if (++attempt === 1) {
+          page.emit('console', { type: () => 'error', text: () => 'transient attempt-1 noise' });
+          throw new Error('page.goto: net::ERR_CONNECTION_RESET');
+        }
+        if (emitOnAttempt2) page.emit('console', { type: () => 'error', text: () => 'real attempt-2 failure' });
+        return okCrawlResp(200);
+      });
+      const ctx = makeCrawlerCtx();
+      await crawlWithBrowser(playwright, ctx);
+      return ctx.errors.find((e) => e.type === 'console-errors') || null;
+    };
+    assert.equal(await runRetry(false), null);
+    const ce = await runRetry(true);
+    assert.ok(ce && ce.details.length === 1 && ce.details[0].text === 'real attempt-2 failure');
   });
 
   it('chaos _preflight recovers from transient reset on baseline load', async () => {
@@ -123,14 +164,9 @@ describe('GT-S.0 positive control — transient ERR_CONNECTION_RESET recovers on
 describe('GT-S.0 negative control — permanent failures fail closed & HTTP 500 is never masked', () => {
   it('permanent ERR_NAME_NOT_RESOLVED fails closed on attempt 1 with zero retries', async () => {
     let attempts = 0;
-    const { browser } = makeRuntimeBrowser(async () => {
-      attempts += 1;
-      throw new Error('page.goto: net::ERR_NAME_NOT_RESOLVED');
-    });
+    const { browser } = makeRuntimeBrowser(async () => { attempts += 1; throw new Error('page.goto: net::ERR_NAME_NOT_RESOLVED'); });
     const mod = new RuntimeErrorsModule();
-    const captured = await mod._captureRuntime(browser, 'https://nonexistent.invalid/', {
-      timeoutMs: 5000, backoffMs: 1, retries: 3, memoryCheckMs: 0,
-    });
+    const captured = await mod._captureRuntime(browser, 'https://nonexistent.invalid/', { timeoutMs: 5000, backoffMs: 1, retries: 3, memoryCheckMs: 0 });
     assert.equal(attempts, 1, 'permanent DNS failure must not waste retries');
     assert.match(captured.navigationFailure, /ERR_NAME_NOT_RESOLVED/);
     const checks = [];
@@ -140,13 +176,8 @@ describe('GT-S.0 negative control — permanent failures fail closed & HTTP 500 
 
   it('3 consecutive transient failures exhaust retries and fail closed', async () => {
     let attempts = 0;
-    const { browser } = makeRuntimeBrowser(async () => {
-      attempts += 1;
-      throw new Error('page.goto: net::ERR_CONNECTION_RESET');
-    });
-    const captured = await new RuntimeErrorsModule()._captureRuntime(browser, 'http://127.0.0.1:4123/', {
-      timeoutMs: 5000, backoffMs: 1, retries: 3, memoryCheckMs: 0,
-    });
+    const { browser } = makeRuntimeBrowser(async () => { attempts += 1; throw new Error('page.goto: net::ERR_CONNECTION_RESET'); });
+    const captured = await new RuntimeErrorsModule()._captureRuntime(browser, 'http://127.0.0.1:4123/', { timeoutMs: 5000, backoffMs: 1, retries: 3, memoryCheckMs: 0 });
     assert.equal(attempts, 3);
     assert.match(captured.navigationFailure, /all 3 attempts failed/);
   });
@@ -163,27 +194,17 @@ describe('GT-S.0 negative control — permanent failures fail closed & HTTP 500 
     assert.equal(rtChecks.find((c) => c.name === 'runtime-errors:initial-status')?.passed, false);
 
     let crawlAttempts = 0;
-    const { playwright } = makeCrawlerPlaywright(async () => {
-      crawlAttempts += 1;
-      return { status: () => 500, request: () => ({ timing: () => ({ responseStart: 4 }) }), headers: () => ({}) };
-    });
+    const { playwright } = makeCrawlerPlaywright(async () => { crawlAttempts += 1; return okCrawlResp(500); });
     const ctx = makeCrawlerCtx();
     await crawlWithBrowser(playwright, ctx);
     assert.equal(crawlAttempts, 1);
     assert.ok(ctx.errors.some((e) => e.type === 'http-error' && e.status === 500));
 
     let chaosAttempts = 0;
-    const chaosPage = {
-      route: async () => {},
-      context: () => ({ newCDPSession: async () => ({ send: async () => {} }) }),
-      goto: async () => { chaosAttempts += 1; return { status: () => 500 }; },
-      evaluate: async () => 120,
-    };
+    const chaosPage = { route: async () => {}, context: () => ({ newCDPSession: async () => ({ send: async () => {} }) }), goto: async () => { chaosAttempts += 1; return { status: () => 500 }; }, evaluate: async () => 120 };
     const chaosBrowser = { newContext: async () => ({ newPage: async () => chaosPage, close: async () => {} }) };
     const chaosChecks = [];
-    await new ChaosModule()._testSlowNetwork(chaosBrowser, 'http://127.0.0.1:4123/', {
-      addCheck: (name, passed, meta) => chaosChecks.push({ name, passed, meta }),
-    });
+    await new ChaosModule()._testSlowNetwork(chaosBrowser, 'http://127.0.0.1:4123/', { addCheck: (name, passed, meta) => chaosChecks.push({ name, passed, meta }) });
     assert.equal(chaosAttempts, 1);
     assert.equal(chaosChecks.find((c) => c.name === 'chaos:slow-network')?.passed, false);
   });
@@ -206,25 +227,15 @@ describe('GT-S.0 negative control — permanent failures fail closed & HTTP 500 
 
 describe('GT-S.0 same-origin / localhost control — third-party stubs never block target app', () => {
   it('stubs trackers with 204 and passes localhost/target URLs via route.fallback()', async () => {
-    let handler;
-    const counters = await installThirdPartyStubs({ route: async (_p, h) => { handler = h; } });
-    const actions = [];
-    const dispatch = async (url) => {
-      const route = {
-        request: () => ({ url: () => url }),
-        fulfill: async (resp) => actions.push({ url, action: 'fulfill', status: resp.status }),
-        fallback: async () => actions.push({ url, action: 'fallback' }),
-        continue: async () => actions.push({ url, action: 'continue' }),
-      };
-      await handler(route, route.request());
-    };
-    await dispatch('https://www.google-analytics.com/collect');
-    await dispatch('https://static.hotjar.com/c/hotjar-123.js');
-    await dispatch('http://127.0.0.1:3000/');
-    await dispatch('http://127.0.0.1:3000/?ref=google-analytics.com');
-    await dispatch('https://target.example.com/api/data');
+    const { counters, actions } = await runStubs(undefined, [
+      { url: 'https://www.google-analytics.com/collect' },
+      { url: 'https://static.hotjar.com/c/hotjar-123.js' },
+      { url: 'http://127.0.0.1:3000/' },
+      { url: 'http://127.0.0.1:3000/?ref=google-analytics.com' },
+      { url: 'https://target.example.com/api/data' },
+    ]);
     assert.equal(counters.stubbed, 2);
-    assert.deepEqual(actions, [
+    assert.deepEqual(actions.map(({ url, action, status }) => (status ? { url, action, status } : { url, action })), [
       { url: 'https://www.google-analytics.com/collect', action: 'fulfill', status: 204 },
       { url: 'https://static.hotjar.com/c/hotjar-123.js', action: 'fulfill', status: 204 },
       { url: 'http://127.0.0.1:3000/', action: 'fallback' },
@@ -232,6 +243,44 @@ describe('GT-S.0 same-origin / localhost control — third-party stubs never blo
       { url: 'https://target.example.com/api/data', action: 'fallback' },
     ]);
     assert.equal(isThirdPartyUrl('http://localhost:3000/docs/sentry.io'), false);
+  });
+
+  it('fulfills tracker <img> pixels with 1x1 GIF while real broken same-origin <img> still reports', async () => {
+    const { actions } = await runStubs({ targetUrl: 'http://127.0.0.1:4123/' }, [
+      { url: 'https://www.google-analytics.com/collect?v=1', type: 'image' },
+      { url: 'http://127.0.0.1:4123/missing.png', type: 'image' },
+    ]);
+    const gif = actions[0].resp;
+    assert.equal(gif?.status, 200);
+    assert.equal(gif?.contentType, 'image/gif');
+    assert.ok(Buffer.isBuffer(gif?.body) && gif.body.length === 43 && gif.body.subarray(0, 6).toString('ascii') === 'GIF89a' && gif.body.readUInt16LE(6) === 1);
+    assert.equal(actions[1].action, 'fallback');
+
+    const ctxPixel = makeCrawlerCtx();
+    await crawlWithBrowser(makeCrawlerPlaywright(async () => okCrawlResp(), { brokenImgs: [] }).playwright, ctxPixel);
+    assert.equal(ctxPixel.brokenImages.length, 0);
+    const ctxBroken = makeCrawlerCtx();
+    await crawlWithBrowser(makeCrawlerPlaywright(async () => okCrawlResp(), { brokenImgs: ['http://127.0.0.1:4123/missing.png'] }).playwright, ctxBroken);
+    assert.deepEqual(ctxBroken.brokenImages.map((b) => b.image), ['http://127.0.0.1:4123/missing.png']);
+  });
+
+  it('never stubs main-frame navigation or first-party assets when target is in THIRD_PARTY_HOSTS', async () => {
+    const { counters, actions } = await runStubs({ targetUrl: 'https://sentry.io/' }, [
+      { url: 'https://sentry.io/', type: 'document', nav: true },
+      { url: 'https://sentry.io/app.js', type: 'script' },
+      { url: 'https://cdn.sentry.io/app.js', type: 'script' },
+      { url: 'https://www.google-analytics.com/analytics.js', type: 'script' },
+    ]);
+    assert.equal(counters.stubbed, 1);
+    assert.deepEqual(actions.map(({ url, action, status }) => (status ? { url, action, status } : { url, action })), [
+      { url: 'https://sentry.io/', action: 'fallback' },
+      { url: 'https://sentry.io/app.js', action: 'fallback' },
+      { url: 'https://cdn.sentry.io/app.js', action: 'fallback' },
+      { url: 'https://www.google-analytics.com/analytics.js', action: 'fulfill', status: 204 },
+    ]);
+    assert.equal(isThirdPartyUrl('https://cdn.sentry.io/app.js', { targetUrl: 'https://www.sentry.io/' }), false);
+    const navNoTarget = await runStubs(undefined, [{ url: 'https://sentry.io/', type: 'document', nav: true }]);
+    assert.equal(navNoTarget.actions[0].action, 'fallback');
   });
 });
 

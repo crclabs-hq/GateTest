@@ -14,7 +14,7 @@
  *
  * Public API:
  *   stableGoto(page, url, opts)        — 3-strike navigation with backoff
- *   installThirdPartyStubs(page)       — route-block tracking + analytics
+ *   installThirdPartyStubs(page, opts) — route-block tracking + analytics
  *   stabilisedContext(browser, opts)   — context + stubs installed
  *
  * RESILIENCE: never throws on stub-installation failure (best-effort).
@@ -29,6 +29,7 @@ const DEFAULT_RETRIES = 3;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_BACKOFF_MS = 500;
 const NON_RETRYABLE_NAVIGATION_RE = /ERR_NAME_NOT_RESOLVED|ERR_BLOCKED_BY_CLIENT|ERR_INVALID_URL|ERR_CERT_|ERR_DISALLOWED_URL_SCHEME/i;
+const TRANSPARENT_GIF_1X1 = Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', 'base64');
 
 // ---------------------------------------------------------------------------
 // Third-party patterns — block requests to known tracking domains and
@@ -70,22 +71,52 @@ function matchesHost(host, target) {
   return host === target || host.endsWith(`.${target}`);
 }
 
-function isThirdPartyUrl(url) {
+function extractTargetHost(opts) {
+  const raw = opts && typeof opts === 'object' ? (opts.targetHost || opts.targetUrl || opts.targetOrigin) : opts;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const s = raw.trim();
+  try {
+    return new URL(s.includes('://') ? s : `https://${s}`).hostname.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+function isFirstPartyForTarget(reqHost, targetHost, matchedEntries) {
+  if (!targetHost) return false;
+  if (matchesHost(reqHost, targetHost) || matchesHost(targetHost, reqHost)) return true;
+  if (targetHost.startsWith('www.') && targetHost.indexOf('.', 4) !== -1 && matchesHost(reqHost, targetHost.slice(4))) return true;
+  return matchedEntries.some((e) => {
+    const slash = e.indexOf('/');
+    return matchesHost(targetHost, slash === -1 ? e : e.slice(0, slash));
+  });
+}
+
+function isMainFrameNavigation(req) {
+  if (!req) return false;
+  let frame = null;
+  if (typeof req.frame === 'function') {
+    try { frame = req.frame(); } catch { frame = null; }
+  }
+  if (frame && typeof frame.parentFrame === 'function' && frame.parentFrame()) return false;
+  return (typeof req.isNavigationRequest === 'function' && req.isNavigationRequest())
+    || (typeof req.resourceType === 'function' && req.resourceType() === 'document');
+}
+
+function isThirdPartyUrl(url, opts) {
   if (typeof url !== 'string') return false;
   let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
+  try { parsed = new URL(url); } catch { return false; }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
   const host = parsed.hostname.toLowerCase();
   const pathname = parsed.pathname.toLowerCase();
-  return THIRD_PARTY_HOSTS.some((entry) => {
+  const matched = THIRD_PARTY_HOSTS.filter((entry) => {
     const slash = entry.indexOf('/');
-    if (slash === -1) return matchesHost(host, entry);
-    return matchesHost(host, entry.slice(0, slash)) && pathname.startsWith(entry.slice(slash));
+    return slash === -1 ? matchesHost(host, entry) : matchesHost(host, entry.slice(0, slash)) && pathname.startsWith(entry.slice(slash));
   });
+  if (matched.length === 0) return false;
+  const targetHost = extractTargetHost(opts);
+  return !(targetHost && isFirstPartyForTarget(host, targetHost, matched));
 }
 
 function isNonRetryableError(err) {
@@ -168,12 +199,16 @@ function sleep(ms) {
  * Best-effort: if page.route is not a function, returns silently.
  *
  * @param {object} page
+ * @param {object} [opts]
+ * @param {string} [opts.targetUrl]    Target URL whose host/subdomains stay first-party
  * @returns {Promise<{ stubbed: number }>}
  */
-async function installThirdPartyStubs(page) {
+async function installThirdPartyStubs(page, opts = {}) {
   if (!page || typeof page.route !== 'function') {
     return { stubbed: 0 };
   }
+  const targetHost = extractTargetHost(opts);
+  const targetOpts = targetHost ? { targetHost } : undefined;
   let stubbed = 0;
   try {
     await page.route('**', async (route, request) => {
@@ -183,14 +218,18 @@ async function installThirdPartyStubs(page) {
       const passThrough = () => (typeof route.fallback === 'function' ? route.fallback() : route.continue());
       try {
         const req = request || (typeof route.request === 'function' ? route.request() : null);
+        if (isMainFrameNavigation(req)) {
+          await passThrough();
+          return;
+        }
         const url = req && typeof req.url === 'function' ? req.url() : '';
-        if (isThirdPartyUrl(url)) {
+        if (isThirdPartyUrl(url, targetOpts)) {
           stubbed += 1;
-          await route.fulfill({
-            status: 204,
-            body: '',
-            headers: { 'content-type': 'text/plain' },
-          });
+          if (req && typeof req.resourceType === 'function' && req.resourceType() === 'image') {
+            await route.fulfill({ status: 200, contentType: 'image/gif', body: TRANSPARENT_GIF_1X1 });
+          } else {
+            await route.fulfill({ status: 204, body: '', headers: { 'content-type': 'text/plain' } });
+          }
           return;
         }
         await passThrough();
@@ -231,7 +270,7 @@ async function stabilisedContext(browser, opts = {}) {
   }
   const context = await guardBrowser(browser, opts.hosted !== false).newContext(opts.contextOpts || {});
   const page = await context.newPage();
-  const counters = await installThirdPartyStubs(page);
+  const counters = await installThirdPartyStubs(page, opts);
   return { context, page, counters };
 }
 

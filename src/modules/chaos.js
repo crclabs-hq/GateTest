@@ -95,7 +95,7 @@ class ChaosModule extends BaseModule {
     const context = await browser.newContext();
     try {
       const page = await context.newPage();
-      await installThirdPartyStubs(page);
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       let response;
       try {
         response = await stableGoto(page, baseUrl, {
@@ -125,7 +125,7 @@ class ChaosModule extends BaseModule {
     const page = await context.newPage();
 
     try {
-      await installThirdPartyStubs(page);
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       // Simulate slow 3G
       const client = await page.context().newCDPSession(page);
       await client.send('Network.emulateNetworkConditions', {
@@ -189,7 +189,7 @@ class ChaosModule extends BaseModule {
     try {
       // Install third-party stubs before the API-failure route so Playwright's LIFO
       // route ordering lets **/api/** fault injection run first untouched.
-      await installThirdPartyStubs(page);
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       // Intercept API calls and fail 50% of them
       await page.route('**/api/**', (route) => {
         if (Math.random() > 0.5) {
@@ -242,7 +242,7 @@ class ChaosModule extends BaseModule {
     const page = await context.newPage();
 
     try {
-      await installThirdPartyStubs(page);
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       // Load page first (let service worker install)
       await stableGoto(page, baseUrl, {
         timeout: 15000,
@@ -289,7 +289,7 @@ class ChaosModule extends BaseModule {
 
     try {
       // Install third-party stubs before the CSS blocker so **/*.css runs first (LIFO).
-      await installThirdPartyStubs(page);
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       // Block CSS and JS files
       await page.route('**/*.css', (route) => {
         blockedResources.push(route.request().url());

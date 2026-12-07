@@ -92,7 +92,7 @@ async function crawlWithBrowser(playwright, ctx) {
     const jsErrors = [];
 
     const page = await context.newPage();
-    await installThirdPartyStubs(page);
+    await installThirdPartyStubs(page, { targetUrl: baseUrl });
 
     page.on('console', msg => {
       if (msg.type() === 'error') {
@@ -120,6 +120,8 @@ async function crawlWithBrowser(playwright, ctx) {
 
       await paceHost(url, pageMeter);
       const pageStartedAt = Date.now();
+      const consoleStart = consoleErrors.length;
+      const jsStart = jsErrors.length;
       try {
         // Same per-page budget as the HTTP engine (live-crawler.js's
         // pageTimeout, one definition) — a page that never settles must not
@@ -130,6 +132,10 @@ async function crawlWithBrowser(playwright, ctx) {
           retries: Number.isFinite(ctx.gotoRetries) ? ctx.gotoRetries : 2,
           backoffMs: Number.isFinite(ctx.gotoBackoffMs) ? ctx.gotoBackoffMs : 250,
           waitUntil: 'networkidle',
+          onRetry: () => {
+            consoleErrors.length = consoleStart;
+            jsErrors.length = jsStart;
+          },
         });
         const status = response?.status() || 0;
         const body = await page.content();
