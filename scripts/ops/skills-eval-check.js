@@ -168,7 +168,13 @@ function runSkillsEvalCheck(opts = {}) {
   if (dirStat.isSymbolicLink()) return makeNotCheckedReport({ ...ctx, code: 'symlink-refused', reason: `Skills directory symlink refused: ${skillsDir}` });
   if (!dirStat.isDirectory()) return makeNotCheckedReport({ ...ctx, code: 'not-a-directory', reason: `Skills path is not a directory: ${skillsDir}` });
 
-  const skillNames = fs.readdirSync(skillsDir, { withFileTypes: true })
+  let dirEntries;
+  try {
+    dirEntries = fs.readdirSync(skillsDir, { withFileTypes: true });
+  } catch (err) {
+    return makeNotCheckedReport({ ...ctx, code: 'dir-unreadable', reason: `Skills directory unreadable (${skillsDir}): ${(err && (err.code || err.message)) || 'unreadable'}` });
+  }
+  const skillNames = dirEntries
     .filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'evals')
     .map((e) => e.name)
     .sort();

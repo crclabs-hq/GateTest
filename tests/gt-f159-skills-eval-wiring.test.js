@@ -182,7 +182,7 @@ describe('[GT-F.159] scripts/ops/skills-eval-check.js production wiring', () => 
     });
   });
 
-  it('NOT CHECKED CONTROLS: corrupt JSON, missing README, missing RESULTS, symlink, and FIFO DoS exit 2 without hanging', () => {
+  it('NOT CHECKED CONTROLS: corrupt JSON, missing README, missing RESULTS, unreadable skillsDir, symlink, and FIFO DoS exit 2', () => {
     withTempDir('gt-f159-corrupt-', (root) => {
       const fx = plantFixture(root, { skills: ['alpha'], results: '{not-valid-json' });
       const res = runCli(['--skills-dir', fx.skillsDir, '--results', fx.resultsPath, '--json']);
@@ -202,8 +202,36 @@ describe('[GT-F.159] scripts/ops/skills-eval-check.js production wiring', () => 
       assert.equal(res.status, 2);
       const report = JSON.parse(res.stdout);
       assert.equal(report.status, 'NOT CHECKED');
-      assert.ok(report.findings.some((f) => f.code === 'not-found'));
+      assert.ok(report.findings.some((f) => f.code === 'not-found' && f.message.includes('README.md')));
     });
+
+    withTempDir('gt-f159-noresults-', (root) => {
+      const fx = plantFixture(root, { skills: ['alpha'], results: null });
+      const res = runCli(['--skills-dir', fx.skillsDir, '--results', fx.resultsPath, '--json']);
+      assert.equal(res.status, 2);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.status, 'NOT CHECKED');
+      assert.ok(report.findings.some((f) => f.code === 'not-found' && f.message.includes('RESULTS.json')));
+    });
+
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      withTempDir('gt-f159-eacces-', (root) => {
+        const fx = plantFixture(root, {
+          skills: ['alpha'],
+          results: { date: '2026-12-06', model: 'not-executed', commit: '90b82f9fd', skills: { alpha: { positive: 'NOT CHECKED', negative: 'NOT CHECKED' } } },
+        });
+        fs.chmodSync(fx.skillsDir, 0o000);
+        try {
+          const res = runCli(['--skills-dir', fx.skillsDir, '--results', fx.resultsPath, '--json']);
+          assert.equal(res.status, 2, res.stdout + res.stderr);
+          const report = JSON.parse(res.stdout);
+          assert.equal(report.status, 'NOT CHECKED');
+          assert.ok(report.findings.some((f) => f.code === 'dir-unreadable'));
+        } finally {
+          fs.chmodSync(fx.skillsDir, 0o700);
+        }
+      });
+    }
 
     withTempDir('gt-f159-symlink-', (root) => {
       const fx = plantFixture(root, { skills: ['alpha'], results: null });
