@@ -140,6 +140,7 @@ function normalizeFindings(results, opts = {}) {
         // (advisory because unproven, not blocking, or not checked), with its
         // reason. Null when standing is not enforced or changed nothing.
         standingEffect: c.standingEffect || null,
+        ...(c.refereeStatus ? { refereeStatus: c.refereeStatus, refereed: c.refereed === true, ...(c.refereeReason ? { refereeReason: c.refereeReason } : {}) } : {}),
         // An ACTIVE accepted-risk override (src/core/accept-risk.js, set on
         // the check by runner.js) keeps the finding visible but off the
         // gate — exactly `blockingErrorChecks`'s rule. Until move 3's audit

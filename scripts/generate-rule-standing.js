@@ -32,9 +32,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
-const { buildLedger, DEFAULT_LEDGER_PATH } = require(path.join(ROOT, 'src', 'core', 'rule-standing'));
+const { buildLedger, DEFAULT_LEDGER_PATH, loadDemotions } = require(path.join(ROOT, 'src', 'core', 'rule-standing'));
 const { controlPairCounts } = require(path.join(ROOT, 'src', 'core', 'control-pairs'));
-const { loadDemotions } = require(path.join(ROOT, 'src', 'core', 'rule-demotion'));
 const {
   diffStandingLedgers,
   evaluateStandingRatchet,

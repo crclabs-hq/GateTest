@@ -86,16 +86,12 @@ const { isOffline: _isOffline } = require('./offline');
 const { resolveGateStatus } = require('./gate-status');
 const { buildStandingSummary } = require('./standing-summary-line');
 
-// Field-measured demotions (the Fifty, move 08) — a rule the field has
-// silenced past the retirement line, with enough findings to trust the
-// rate, ships as a warning instead of an error. Loaded defensively so a
-// missing/malformed data/rule-demotions.json never blocks a scan.
-let _ruleDemotion = null;
-try { _ruleDemotion = require('./rule-demotion'); } catch { _ruleDemotion = null; }
-// Rule standing (ADR-021 Stage 0): a read-only label stamped on each failing
-// check. It never touches severity or `blocking`; see src/core/rule-standing.js.
+// Rule standing + field-measured demotions (GT-S.12 / ADR-015 / ADR-021): one home.
 let _ruleStanding = null;
 try { _ruleStanding = require('./rule-standing'); } catch { _ruleStanding = null; }
+// Demote-only BYOK AI referee (GT-F.329 / ADR-034 section 9): off by default.
+let _runnerAiReferee = null;
+try { _runnerAiReferee = require('./runner-ai-referee'); } catch { _runnerAiReferee = null; }
 // Unified Sovereign policy bridge: connects `--sovereign` to `sovereign-policy.js`
 // and calibrated AST/CFG provers without altering non-sovereign behavior.
 let _sovereignBridge = null;
@@ -301,16 +297,11 @@ class TestResult {
       }
     }
 
-    // Field-measured demotion (the Fifty, move 08): applied here — the one
-    // place every module's severity is finalised — so no individual module
-    // has to know about field data. Only a failing 'error' can be demoted,
-    // and only down to 'warning'; the finding still appears, with the
-    // reason attached as `check.demotedBy` below.
+    // Field-measured demotion (GT-S.12 / move 08): single home in rule-standing.js.
     let demotedBy = null;
-    if (!passed && severity === Severity.ERROR && _ruleDemotion) {
-      const filePath = details.file || details.filePath;
-      const ruleId = _ruleIdentity({ name, file: filePath });
-      const applied = _ruleDemotion.applyDemotion(ruleId, severity);
+    if (!passed && severity === Severity.ERROR && _ruleStanding && typeof _ruleStanding.applyDemotion === 'function') {
+      const ruleId = _ruleIdentity({ name, file: details.file || details.filePath });
+      const applied = _ruleStanding.applyDemotion(ruleId, severity, { module: this.module });
       severity = applied.severity;
       demotedBy = applied.demotion;
     }
@@ -615,12 +606,7 @@ class TestResult {
     );
   }
 
-  /**
-   * Findings demoted error -> warning by field silence data (the Fifty,
-   * move 08, src/core/rule-demotion.js). Reported, not hidden — the same
-   * disclosure reasoning as `flywheelSoftenedChecks`: a scan output must
-   * never let a softened finding pass as if no field data existed.
-   */
+  /** Findings demoted error -> warning by field silence data (GT-S.12, src/core/rule-standing.js). */
   get demotedChecks() {
     return this.checks.filter(c => !c.passed && !c.suppressed && c.demotedBy);
   }
@@ -1175,6 +1161,14 @@ class GateTestRunner extends EventEmitter {
     if (this.options.autoFix) {
       await this._runAutoFixes();
     }
+
+    // Demote-only BYOK AI referee (GT-F.329): off by default; fail-closed on errors/missing key.
+    this._aiRefereeSummary = _runnerAiReferee
+      ? await _runnerAiReferee.applyRunnerAiReferee(this.results, {
+          config: this.config, options: this.options, sourceCache: this._sourceCache,
+          blockThreshold: this._blockThreshold, modelVerdictsBlock: this._modelVerdictsBlock, trust: this._trust,
+        })
+      : null;
 
     const endTime = Date.now();
     const summary = this._buildSummary(startTime, endTime);
@@ -2323,13 +2317,10 @@ class GateTestRunner extends EventEmitter {
       // the reports folded into it, and the file:line they share. Empty when
       // nothing folded. Each folded check also carries `foldedInto`.
       blockingFolds: blockingFold.folds,
-      // The active demotion list (the Fifty, move 08) — a static fact about
-      // this run's data/rule-demotions.json, independent of whether any
-      // rule on it actually fired this scan. `checks.demoted` above is the
-      // per-scan count of findings it actually softened.
-      demotedRuleCount: _ruleDemotion ? _ruleDemotion.activeDemotionCount() : 0,
-      // ADR-021 Stage 1: what rule standing did to this run's findings.
+      // Active field-demotion count from rule-standing.js (GT-S.12) and standing/referee summaries.
+      demotedRuleCount: _ruleStanding && typeof _ruleStanding.activeDemotionCount === 'function' ? _ruleStanding.activeDemotionCount() : 0,
       standing: this._standingSummary(),
+      ...(this._aiRefereeSummary ? { aiReferee: this._aiRefereeSummary } : {}),
       fixes: {
         total: totalFixes,
         details: this.results.flatMap(r => r.fixes),
