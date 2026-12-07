@@ -6,7 +6,7 @@
  * once `/api/v2/repos/:owner/:repo/compare/:base...:head` is served).
  * Never throws; unavailable, truncated, or malformed compare data fails closed.
  */
-import { gluecronApi, withoutServerCredential, fetchCommitOnBranch, readCappedText, RESPONSE_TOO_LARGE } from "./gluecron-client"; // retired-ok: compatibility module path
+import { gluecronApi, withoutServerCredential, fetchCommitOnBranch, readCappedText, RESPONSE_TOO_LARGE, type UnreadWhy } from "./gluecron-client"; // retired-ok: compatibility module path
 import type { changedLines } from "./changed-lines";
 import * as hostCredential from "./host-credential";
 import * as diffBase from "../../../src/core/diff-base";
@@ -75,9 +75,9 @@ export async function resolveHostedPrCompare(input: { owner: string; repo: strin
   return { baseRef: nextBase, prCompare: cmp, prScopeMeta: null };
 }
 
-export function applyHostedPrCompare(input: { prCompare: PrCompareData | null; changedAll: Map<string, ReturnType<typeof changedLines>>; readable: Array<{ path: string; content: string }>; headTreePaths: string[]; deletedFiles: string[]; unreadableChanged: string[]; headTreeIncomplete?: boolean; headSha: string; baseSha: string | null }): { changedAll: Map<string, ReturnType<typeof changedLines>>; deletedFiles: string[]; prScopeApplied: boolean; prScopeMeta: Record<string, unknown> | null } {
+export function applyHostedPrCompare(input: { prCompare: PrCompareData | null; changedAll: Map<string, ReturnType<typeof changedLines>>; readable: Array<{ path: string; content: string }>; headTreePaths: string[]; deletedFiles: string[]; unreadableChanged: string[]; unreadWhy?: UnreadWhy; headTreeIncomplete?: boolean; headSha: string; baseSha: string | null }): { changedAll: Map<string, ReturnType<typeof changedLines>>; deletedFiles: string[]; prScopeApplied: boolean; prScopeMeta: Record<string, unknown> | null } {
   if (!input.prCompare) return { changedAll: input.changedAll, deletedFiles: input.deletedFiles, prScopeApplied: false, prScopeMeta: null };
-  const scoped = prDiffScope.applyComparePrDiffScope({ compareApiFiles: input.prCompare.files, compareDeletedFiles: input.prCompare.deletedFiles, twoDotChanged: input.changedAll, readable: input.readable, headTreePaths: input.headTreePaths, unreadableChanged: input.unreadableChanged, headTreeIncomplete: Boolean(input.headTreeIncomplete), headSha: input.headSha, baseSha: input.baseSha, mergeBaseSha: input.prCompare.mergeBaseSha });
+  const scoped = prDiffScope.applyComparePrDiffScope({ compareApiFiles: input.prCompare.files, compareDeletedFiles: input.prCompare.deletedFiles, twoDotChanged: input.changedAll, readable: input.readable, headTreePaths: input.headTreePaths, unreadableChanged: input.unreadableChanged, unreadWhy: input.unreadWhy, headTreeIncomplete: Boolean(input.headTreeIncomplete), headSha: input.headSha, baseSha: input.baseSha, mergeBaseSha: input.prCompare.mergeBaseSha });
   const prScopeMeta = prDiffScope.summarizePrDiffScope(scoped.prScope);
   if (!scoped.applied || !scoped.changedAll) return { changedAll: input.changedAll, deletedFiles: input.deletedFiles, prScopeApplied: false, prScopeMeta };
   input.unreadableChanged.splice(0, input.unreadableChanged.length, ...(scoped.unreadableChanged ?? []));

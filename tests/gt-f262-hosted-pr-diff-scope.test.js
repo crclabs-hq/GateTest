@@ -281,4 +281,66 @@ describe('GT-F.262 hosted wiring: real git repo + scan-executor preserve PR diff
     assert.equal(truncPresentRes.changedAllRead, null);
     assert.equal(truncPresentRes.engineMeta.diffScope, undefined);
   });
+
+  it('Control 5 (unreadWhy non-scannable vs fail-closed): binary/filtered/empty PR files stay diff-scoped; oversize/heap-budget/file-capped fail closed', async (t) => {
+    const repo = buildMergeMainHostedRepo(t);
+    const filter = (p) => !/(^|\/)(dist|vendor|node_modules)\/|\.min\.(js|css)$|\.map$|(^|\/)bun\.lockb$/.test(p);
+
+    // 5a. Quiet control (direct + end-to-end runScan): normal PR source + binary image + filtered minified asset + 0-byte file
+    const quietWhy = { skipped: new Map([['assets/logo.png', 'binary'], ['dist/app.min.js', 'oversize']]), empty: new Set(['.gitkeep']), filter };
+    const quietDirect = applyComparePrDiffScope({
+      compareApiFiles: [{ filename: 'src/pr-only.js' }, { filename: 'assets/logo.png' }, { filename: 'dist/app.min.js' }, { filename: '.gitkeep' }],
+      readable: [{ path: 'src/pr-only.js', content: LOG_SNIPPET }],
+      headTreePaths: ['src/pr-only.js', 'assets/logo.png', 'dist/app.min.js', '.gitkeep'],
+      unreadWhy: quietWhy,
+    });
+    assert.equal(quietDirect.applied, true);
+    assert.deepEqual(quietDirect.unreadableChanged, []);
+    assert.deepEqual([...quietDirect.changedAll.keys()], ['src/pr-only.js']);
+
+    const quietEx = loadHostedExecutor({
+      repoDir: repo.dir,
+      ghCompare: (b, h) => {
+        const cmp = compareJsonFromGit(repo.dir, b, h, { includeMergeBase: true });
+        cmp.files.push({ filename: 'assets/logo.png', status: 'added' }, { filename: 'dist/app.min.js', status: 'added' }, { filename: '.gitkeep', status: 'added' });
+        return { status: 200, body: cmp };
+      },
+      treeTransform: (ref, tree) => (ref === repo.laterHead
+        ? { ...tree, paths: [...tree.paths, 'assets/logo.png', 'dist/app.min.js', '.gitkeep'], unreadWhy: quietWhy }
+        : tree),
+    });
+    t.after(quietEx.restore);
+    const quietRes = await quietEx.runScan('https://github.com/acme/demo', 'deterministic', prOpts(repo.laterHead, repo.mainAfterMerge));
+    assert.equal(quietRes.changedAllRead, true);
+    assert.equal(quietRes.changedUnread, undefined);
+    assert.equal(quietRes.engineMeta.diffScope.scope, 'diff');
+    assert.equal(quietRes.engineMeta.diffScope.changedFiles, 3);
+
+    // 5b. Firing control (direct + end-to-end runScan): oversize, heap-budget, and file-capped text files fail closed
+    for (const [label, pathName, unreadWhy, truncated] of [
+      ['oversize', 'src/huge.js', { skipped: new Map([['src/huge.js', 'oversize']]), empty: new Set(), filter }, false],
+      ['heap-budget', 'src/budget.js', { skipped: new Map([['src/budget.js', 'heap-budget']]), empty: new Set(), filter }, false],
+      ['file-capped', 'src/capped.js', { skipped: new Map(), empty: new Set(), filter }, true],
+    ]) {
+      const direct = applyComparePrDiffScope({
+        compareApiFiles: [{ filename: 'src/pr-only.js' }, { filename: pathName }],
+        readable: [{ path: 'src/pr-only.js', content: LOG_SNIPPET }],
+        headTreePaths: ['src/pr-only.js', pathName],
+        unreadWhy,
+      });
+      assert.equal(direct.applied, true, label);
+      assert.deepEqual(direct.unreadableChanged, [pathName], `${label} must stay in unreadableChanged`);
+
+      const firingEx = loadHostedExecutor({
+        repoDir: repo.dir,
+        ghCompare: (b, h) => { const cmp = compareJsonFromGit(repo.dir, b, h, { includeMergeBase: true }); cmp.files.push({ filename: pathName, status: 'added' }); return { status: 200, body: cmp }; },
+        treeTransform: (ref, tree) => (ref === repo.laterHead ? { ...tree, paths: [...tree.paths, pathName], truncated, unreadWhy } : tree),
+      });
+      t.after(firingEx.restore);
+      const res = await firingEx.runScan('https://github.com/acme/demo', 'deterministic', prOpts(repo.laterHead, repo.mainAfterMerge));
+      assert.equal(res.changedAllRead, false, `${label} must fail closed`);
+      assert.ok(res.changedUnread.paths.includes(pathName), `${label} must list ${pathName} in changedUnread.paths`);
+      if (truncated) assert.equal(res.engineMeta.diffScope, undefined, `${label} must refuse diff narrowing`);
+    }
+  });
 });

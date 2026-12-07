@@ -739,7 +739,7 @@ export async function runScan(
       for (const f of readable) {
         if (!sameAsHead.has(f.path)) changedAll.set(f.path, changedLines(baseByPath.get(f.path), f.content));
       }
-      const prApplied = applyHostedPrCompare({ prCompare: prResolved.prCompare, changedAll, readable, headTreePaths: files, deletedFiles, unreadableChanged, headTreeIncomplete, headSha: ref, baseSha: baseRef });
+      const prApplied = applyHostedPrCompare({ prCompare: prResolved.prCompare, changedAll, readable, headTreePaths: files, deletedFiles, unreadableChanged, unreadWhy: loaded.unreadWhy, headTreeIncomplete, headSha: ref, baseSha: baseRef });
       if (prApplied.prScopeMeta) prScopeMeta = prApplied.prScopeMeta;
       changedAll = prApplied.changedAll;
       deletedFiles = prApplied.deletedFiles;

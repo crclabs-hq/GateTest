@@ -271,9 +271,25 @@ function selectCompareBase({ baseRef, origBaseRef, baseSource, defaultBranch } =
   return typeof baseRef === 'string' && isSafeRevision(baseRef) ? baseRef : null;
 }
 
+function isIntentionallyNonScannable(p, rawPath, unreadWhy) {
+  if (!unreadWhy || typeof unreadWhy !== 'object') return false;
+  if (typeof unreadWhy.filter === 'function') {
+    if (!unreadWhy.filter(p)) return true;
+    if (rawPath && rawPath !== p && !unreadWhy.filter(rawPath)) return true;
+  }
+  const empty = unreadWhy.empty;
+  if (empty && typeof empty.has === 'function' && (empty.has(p) || (rawPath && rawPath !== p && empty.has(rawPath)))) return true;
+  const skipped = unreadWhy.skipped;
+  if (skipped && typeof skipped.get === 'function') {
+    const why = skipped.get(p) ?? (rawPath && rawPath !== p ? skipped.get(rawPath) : undefined);
+    if (why === 'binary') return true;
+  }
+  return false;
+}
+
 function applyComparePrDiffScope({
   compareApiFiles, compareDeletedFiles = [], twoDotChanged, readable = [], headTreePaths = [], unreadableChanged = [],
-  headTreeIncomplete = false, headSha = null, baseSha = null, mergeBaseSha = null, reason,
+  unreadWhy = null, headTreeIncomplete = false, headSha = null, baseSha = null, mergeBaseSha = null, reason,
 } = {}) {
   const twoDotList = twoDotChanged instanceof Map ? [...twoDotChanged.keys()] : [];
   const prScope = resolvePrDiffScope({ compareApiFiles, twoDotDiffFiles: twoDotList, headSha, baseSha, mergeBaseSha, reason });
@@ -281,7 +297,11 @@ function applyComparePrDiffScope({
 
   const readableByPath = new Map();
   for (const f of readable) if (f && typeof f.path === 'string') readableByPath.set(normalizeRepoPath(f.path), f);
-  const headTreeSet = new Set(headTreePaths.map(normalizeRepoPath).filter(Boolean));
+  const headTreeByNorm = new Map();
+  for (const raw of headTreePaths) {
+    const norm = normalizeRepoPath(raw);
+    if (norm && !headTreeByNorm.has(norm)) headTreeByNorm.set(norm, raw);
+  }
   const twoDotByNorm = new Map();
   if (twoDotChanged instanceof Map) for (const [k, v] of twoDotChanged.entries()) twoDotByNorm.set(normalizeRepoPath(k), v);
   const exactMergeBase = Boolean(mergeBaseSha && baseSha && mergeBaseSha.toLowerCase() === baseSha.toLowerCase());
@@ -292,13 +312,16 @@ function applyComparePrDiffScope({
   const scopedUnreadable = new Set((Array.isArray(unreadableChanged) ? unreadableChanged : []).map(normalizeRepoPath).filter((p) => p && scopedSet.has(p)));
 
   for (const p of prScope.files) {
-    if (!headTreeSet.has(p)) {
+    if (!headTreeByNorm.has(p)) {
       if (headTreeIncomplete) scopedUnreadable.add(p);
       else scopedDeleted.add(p);
       continue;
     }
     const headEntry = readableByPath.get(p);
-    if (!headEntry) { scopedUnreadable.add(p); continue; }
+    if (!headEntry) {
+      if (!isIntentionallyNonScannable(p, headTreeByNorm.get(p), unreadWhy)) scopedUnreadable.add(p);
+      continue;
+    }
     const patchLines = prScope.addedLinesByFile[p];
     const hasTwoDot = twoDotByNorm.has(p);
     const lineSet = (exactMergeBase && hasTwoDot) ? twoDotByNorm.get(p)
