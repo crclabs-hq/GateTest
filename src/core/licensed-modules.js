@@ -86,7 +86,8 @@ function none(notChecked, keyReason = null) {
 
 /**
  * Resolve this run's entitlements once.
- * Precedence: hosted dispatcher, first-party script grant, GATETEST_API_KEY, none.
+ * Precedence: hosted dispatcher, first-party script grant, GATETEST_API_KEY /
+ * GATETEST_OFFLINE_ENTITLEMENT_TOKEN, none.
  *
  * @param {object} args
  * @param {Record<string,string|undefined>} [args.env]
@@ -94,9 +95,10 @@ function none(notChecked, keyReason = null) {
  * @param {{ hosted?: boolean, licensedModules?: string[] }} [args.hosted] the runner options
  * @param {Function} [args.fetch] test seam for the verifier call
  * @param {string} [args.baseUrl]
- * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'first-party'|'none', notChecked: string|null }>}
+ * @param {number|string|Date} [args.now] test seam for offline token clock evaluation
+ * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'offline_token'|'first-party'|'none', notChecked: string|null }>}
  */
-async function resolveEntitlements({ env = process.env, hosted, fetch, baseUrl } = {}) {
+async function resolveEntitlements({ env = process.env, hosted, fetch, baseUrl, now } = {}) {
   const opts = hosted || {};
   if (Array.isArray(opts.licensedModules)) {
     const entitlements = new Set(opts.licensedModules.filter(isLicensed).map(entitlementFor));
@@ -111,9 +113,19 @@ async function resolveEntitlements({ env = process.env, hosted, fetch, baseUrl }
   // A `.gatetest.json` owner marker is customer-writable text and grants nothing.
   // Our own CI and scripts take the first-party grant in-process (scripts/lib/first-party-cli.js).
   const key = env && typeof env[KEY_ENV_VAR] === 'string' ? env[KEY_ENV_VAR].trim() : '';
-  if (key) {
-    const verdict = await licenseClient.verify(key, { fetch, baseUrl });
-    if (verdict.ok) return { entitlements: new Set(verdict.entitlements), source: 'key', notChecked: null };
+  const offlineToken = env && typeof env[licenseClient.OFFLINE_TOKEN_ENV_VAR] === 'string'
+    ? env[licenseClient.OFFLINE_TOKEN_ENV_VAR].trim() : '';
+  if (key || offlineToken) {
+    const verdict = await licenseClient.verify(key, { fetch, baseUrl, env, now });
+    if (verdict.ok) {
+      const source = verdict.source === 'offline_token' ? 'offline_token' : 'key';
+      return {
+        entitlements: new Set(verdict.entitlements),
+        source,
+        notChecked: null,
+        ...(verdict.grace ? { grace: true, warning: verdict.warning || null } : {}),
+      };
+    }
     return none(`No-Slop Gate: ${verdict.reason.replace(/^not checked: /, '')}`, verdict.reason);
   }
   return none(NOT_CHECKED_NO_KEY);
