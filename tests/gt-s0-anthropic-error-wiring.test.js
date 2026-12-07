@@ -87,7 +87,7 @@ describe('anthropic-error redaction hardening', () => {
     assert.ok(c.raw.length <= 200);
   });
 
-  it('handles object bodies (including circular objects) and redacts secrets cleanly', () => {
+  it('handles object bodies (including circular objects), Error instances, and >220-char credit-balance bodies cleanly', () => {
     const obj = { error: { message: `credit_balance_too_low for ${SYNTHETIC_KEY}` } };
     const c = classifyAnthropicError(400, obj);
     assert.equal(c.kind, KIND_OUT_OF_CREDIT);
@@ -95,6 +95,17 @@ describe('anthropic-error redaction hardening', () => {
     const circular = {};
     circular.self = circular;
     assert.equal(classifyAnthropicError(503, circular).kind, KIND_DOWN);
+
+    const errClass = classifyAnthropicError(500, new Error(`boom ${SYNTHETIC_KEY}`));
+    assert.equal(errClass.kind, KIND_DOWN);
+    assert.ok(errClass.raw.includes('boom'), `expected Error message in raw, got: ${errClass.raw}`);
+    assert.ok(errClass.raw.includes('[REDACTED:anthropic_key]'));
+    assert.ok(!errClass.raw.includes(SYNTHETIC_KEY));
+
+    const lateCredit = `${'x'.repeat(230)} Your credit balance is too low to access the API`;
+    const lateClass = classifyAnthropicError(400, lateCredit);
+    assert.equal(lateClass.kind, KIND_OUT_OF_CREDIT);
+    assert.ok(lateClass.raw.length <= 200);
   });
 });
 
@@ -147,18 +158,21 @@ describe('hosted AI callers over real loopback HTTP server', () => {
     assert.match(ok.details[0], /Unchecked null dereference/);
   });
 
-  it('api/scan/guidance/route.ts: surfaces classified diagnostics & aiGenerated=0 on 401/402/429/529/503 with zero secret leak; 200 succeeds', async () => {
-    const { POST } = loadRoute('website/app/api/scan/guidance/route.ts', {
+  it('api/scan/guidance/route.ts: admin callers get classified providerError & aiGenerated=0 on outages/fallbacks; non-admin customer/MCP callers stay strictly vendor-neutral', async () => {
+    const baseMocks = {
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
-      '@/app/lib/admin-auth-origin': { isAdminRequestSameOriginAsync: async () => true },
       '@/app/lib/server-spend-guard': { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({ recorded: true }) },
       '@/app/lib/db': { getDb: () => null },
+    };
+    const { POST: adminPOST } = loadRoute('website/app/api/scan/guidance/route.ts', {
+      ...baseMocks,
+      '@/app/lib/admin-auth-origin': { isAdminRequestSameOriginAsync: async () => true },
     });
     const req = () => ({ json: async () => ({ issues: [{ module: 'security', detail: 'unmatched custom edge case' }] }), headers: new Headers(), url: 'http://localhost/api/scan/guidance' });
 
     for (const { status, kind, match } of ERROR_CASES) {
       setResponse(status, { error: { message: `upstream failure ${SYNTHETIC_KEY}` } });
-      const res = await POST(req());
+      const res = await adminPOST(req());
       const body = await res.json();
       assert.equal(body.aiGenerated, 0, `HTTP ${status}: outage must not count as aiGenerated`);
       assert.equal(body.guidance[0].title, 'AI guidance unavailable');
@@ -171,12 +185,45 @@ describe('hosted AI callers over real loopback HTTP server', () => {
       assert.ok(!JSON.stringify(body).includes(SYNTHETIC_KEY), `HTTP ${status}: secret leaked`);
     }
 
+    // Non-admin control: signed-in customer & hosted MCP callers must NEVER see vendor names, console/status URLs, ANTHROPIC_API_KEY, or credit balance copy
+    const VENDOR_LEAK_RE = /anthropic|claude|console\.anthropic|status\.anthropic|ANTHROPIC_API_KEY|credit balance/i;
+    const { POST: customerPOST } = loadRoute('website/app/api/scan/guidance/route.ts', {
+      ...baseMocks,
+      '@/app/lib/admin-auth-origin': { isAdminRequestSameOriginAsync: async () => false },
+      '@/app/lib/verified-account': { accountFromToken: () => ({ state: 'verified', email: 'cust@example.com' }) },
+      '@/app/lib/password-auth-http': { csrfOk: () => true },
+    });
+    const { POST: mcpPOST } = loadRoute('website/app/api/scan/guidance/route.ts', {
+      ...baseMocks,
+      '@/app/lib/admin-auth-origin': { isAdminRequestSameOriginAsync: async () => false },
+      '@/app/lib/verified-account': { accountFromToken: () => ({ state: 'none' }) },
+      '@/app/lib/mcp-fix-entitlement': { verifyMcpFixEntitlement: async () => ({ state: 'active', customerEmail: 'mcp@example.com', subscriptionId: 'sub_1' }) },
+    });
+    for (const [label, handler] of [['customer', customerPOST], ['mcp', mcpPOST]]) {
+      for (const status of [401, 402, 429, 529, 503]) {
+        setResponse(status, { error: { message: `credit balance low ${SYNTHETIC_KEY}` } });
+        const res = await handler(req());
+        const body = await res.json();
+        const serialized = JSON.stringify(body);
+        assert.equal(body.aiGenerated, 0, `${label} HTTP ${status}: aiGenerated must be 0`);
+        assert.equal(body.guidance[0].title, 'AI guidance unavailable');
+        assert.equal(body.guidance[0].providerError, undefined, `${label} HTTP ${status}: must not expose providerError`);
+        assert.doesNotMatch(serialized, VENDOR_LEAK_RE, `${label} HTTP ${status}: leaked vendor/internal text: ${serialized}`);
+        assert.ok(!serialized.includes(SYNTHETIC_KEY), `${label} HTTP ${status}: secret leaked`);
+      }
+    }
+
+    // Fallback honesty: malformed 200 JSON (catch branch) must report aiGenerated=0
+    setResponse(200, { usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text: 'not json at all' }] });
+    const fallbackBody = await (await customerPOST(req())).json();
+    assert.equal(fallbackBody.aiGenerated, 0, 'caught parse fallback must not count as aiGenerated');
+
     // Positive control: 200 returns AI-generated guidance
     setResponse(200, {
       usage: { input_tokens: 50, output_tokens: 25 },
       content: [{ type: 'text', text: JSON.stringify({ title: 'Fix null check', why: 'Prevents crash', steps: ['Add guard'] }) }],
     });
-    const okRes = await POST(req());
+    const okRes = await customerPOST(req());
     const okBody = await okRes.json();
     assert.equal(okBody.aiGenerated, 1);
     assert.equal(okBody.guidance[0].title, 'Fix null check');

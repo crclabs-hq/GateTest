@@ -27,7 +27,7 @@ const MAX_INPUT_CHARS = 4096;
 const MAX_RAW_CHARS = 200;
 
 /**
- * Redact and bound any upstream error body before attaching it to `raw`.
+ * Redact and bound any upstream error body before classification and `raw`.
  * @param {unknown} body
  * @returns {string}
  */
@@ -36,21 +36,24 @@ function sanitizeRawBody(body) {
   let text;
   if (typeof body === 'string') {
     text = body;
+  } else if (body instanceof Error) {
+    text = String(body);
   } else if (typeof body === 'object') {
     try { text = JSON.stringify(body); } catch { text = String(body); } // error-ok — circular object fallback
   } else {
     text = String(body);
   }
-  return redactForLog(text.slice(0, MAX_INPUT_CHARS), MAX_RAW_CHARS);
+  return redactForLog(text.slice(0, MAX_INPUT_CHARS), MAX_INPUT_CHARS);
 }
 
 /**
  * @param {number} status — HTTP status from Anthropic
- * @param {unknown} [body] — optional response body for context (redacted, max 200 chars used)
+ * @param {unknown} [body] — optional response body for context (redacted, max 200 chars in `raw`)
  * @returns {ClassifiedError}
  */
 function classifyAnthropicError(status, body = '') {
-  const snippet = sanitizeRawBody(body);
+  const redacted = sanitizeRawBody(body);
+  const snippet = redacted.slice(0, MAX_RAW_CHARS);
 
   if (status === 401) {
     return {
@@ -64,7 +67,7 @@ function classifyAnthropicError(status, body = '') {
 
   // Anthropic returns 402 for billing problems but the official error code
   // is also "credit_balance_too_low" inside a 400 body. Catch both shapes.
-  if (status === 402 || /credit[_ ]balance|insufficient[_ ]credit|out[_ ]of[_ ]credit/i.test(snippet)) {
+  if (status === 402 || /credit[_ ]balance|insufficient[_ ]credit|out[_ ]of[_ ]credit/i.test(redacted)) {
     return {
       kind: KIND_OUT_OF_CREDIT,
       status,
