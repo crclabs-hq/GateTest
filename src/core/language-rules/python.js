@@ -178,16 +178,21 @@ function fStringInterpolates(ctx, matchEnd) {
   return /\{[^{}]+\}/.test(content.replace(/\{\{|\}\}/g, ''));
 }
 
-function formattedCall(ctx, callRe) {
+const SQL_VERB_RE = /\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|WITH|PRAGMA|SHOW|REPLACE|TRUNCATE|MERGE|CALL|EXEC|EXPLAIN|SET)\b/i;
+
+function formattedCall(ctx, callRe, { requireSqlKeyword = false } = {}) {
   const re = new RegExp(callRe.source + String.raw`\s*\(\s*` + FORMATTED_ARG_SRC, 'g');
   let m;
   while ((m = re.exec(ctx.masked)) !== null) {
-    if (isCodeAt(ctx, m.index) && fStringInterpolates(ctx, m.index + m[0].length)) return true;
+    if (!isCodeAt(ctx, m.index) || !fStringInterpolates(ctx, m.index + m[0].length)) continue;
+    if (requireSqlKeyword && !SQL_VERB_RE.test(ctx.raw.slice(m.index))) continue;
+    return true;
   }
   return false;
 }
 
-const SQL_CALL_RE = /(?<![\w])(?:execute|executemany|query)/;
+const SQL_EXEC_RE = /(?<![\w])(?:execute|executemany)/;
+const SQL_QUERY_RE = /(?<![\w])query/;
 const SHELL_CALL_RE = /\b(?:subprocess\.)?(?:call|run|Popen|check_call|check_output)/;
 const OS_SHELL_RE = /\bos\.(?:system|popen)/;
 
@@ -344,7 +349,7 @@ const PYTHON_SPEC = {
     // still does and is what the proof clears. Not a severity change: the
     // line is not reported at all, and everything it cannot prove still
     // fires.
-    { name: 'sql-concat', detect: (ctx) => formattedCall(ctx, SQL_CALL_RE) || pythonMultilineSqlFlow(ctx), severity: 'error',
+    { name: 'sql-concat', detect: (ctx) => formattedCall(ctx, SQL_EXEC_RE) || formattedCall(ctx, SQL_QUERY_RE, { requireSqlKeyword: true }) || pythonMultilineSqlFlow(ctx), severity: 'error',
       exempt: (line, lines, i, m, content, relPath, repo) => pythonSqlIsBoundOrQuoted(lines, i, repo),
       message: 'Likely SQL string concatenation — SQL injection risk',
       suggestion: 'Use parameterised queries: cursor.execute(sql, params).' },

@@ -35,7 +35,6 @@ export const metadata: Metadata = contentMetadata({
     "Blocking findings from a full GateTest scan of pinned commits of express, Django, Rails, zod, hono and more, with the ceiling each is held to and the recall floor on OWASP NodeGoat. Regenerated from a real run; no number is typed by hand.",
   path: "/precision",
   keywords: [
-    "static analysis false positive rate",
     "code scanner precision benchmark",
     "sast false positives",
     "gatetest precision",
@@ -145,8 +144,8 @@ export default function PrecisionPage() {
         title="Precision, on code we do not control"
         lede={
           <>
-            A scanner tuned against its own repository looks perfect on its own repository. The only
-            honest test is code its authors did not write and cannot quietly adjust. Each repository
+            A scanner tuned against its own repository looks perfect on its own repository, so these repositories are code its authors did not write.
+            They are, however, the corpus the rules are tuned against, so a clean row here is not a promise about code we have never scanned. Each repository
             below is cloned fresh at a pinned commit and scanned with{" "}
             <code className="font-mono text-foreground text-sm">--suite full</code> — exactly what a
             paying Full Scan runs. The number is blocking findings; the ceiling is what CI holds the engine
@@ -194,10 +193,10 @@ export default function PrecisionPage() {
         </section>
 
         <section className="mt-12">
-          <h2 className={label}>Recall — a vulnerable app must keep failing</h2>
+          <h2 className={label}>A vulnerable app must keep failing (a floor, not a recall rate)</h2>
           <p className="text-foreground-secondary max-w-[62ch] leading-relaxed mb-4">
             Precision alone is satisfied by a scanner that reports nothing. So a deliberately vulnerable
-            application is held to a <em>floor</em>: if it ever stops failing, the gate goes red.
+            application is held to a <em>floor</em>: if it ever stops failing, the gate goes red. The number is a count of blocking findings on one known-vulnerable app. It has no denominator, so it is not a recall rate.
           </p>
           <div className="overflow-x-auto">
             <table className="v2-table v2-table-stack">
