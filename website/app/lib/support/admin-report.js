@@ -18,6 +18,7 @@ const { summarizeUsage, startOfUtcDay } = require('../usage-ledger');
 const { SERVER_ACCOUNT_KEY } = require('../server-spend-guard');
 const budget = require('./budget');
 const store = require('./store');
+const { resolveSupportAgentPolicy } = require('./policy');
 const { redactCardData } = require('../feedback-redact');
 
 const RECENT_ESCALATIONS = 25;
@@ -107,12 +108,14 @@ async function escalationSection(sql, now) {
 async function configSection(sql, env, now) {
   const cap = budget.supportDailyCap(env);
   const caps = budget.supportCallCaps(env);
+  const policy = resolveSupportAgentPolicy(env);
   const control = await store.modelControlRow(sql);
   const day = await sql`SELECT held_micros, booked_micros FROM support_spend_day WHERE day = ${store.dayOf(now)}`;
   return {
     dailyCapUsd: cap.valid ? cap.micros / 1e6 : null,
     dailyCap: !cap.configured ? budget.REASON_NOT_CONFIGURED : cap.valid ? 'configured' : budget.REASON_MISCONFIGURED,
     callCaps: caps.ok ? { perConversation: caps.perConversation, perIpPerDay: caps.perIpPerDay } : budget.REASON_CAPS_MISCONFIGURED,
+    policy,
     control: control ? { value: control.value, updatedAt: control.updated_at, updatedBy: control.updated_by } : { value: 'off (no row — default)' },
     modelOn: Boolean(control && control.value === 'on'),
     apiKeyPresent: Boolean(env.ANTHROPIC_API_KEY),

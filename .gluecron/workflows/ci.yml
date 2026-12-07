@@ -220,7 +220,7 @@ jobs:
       - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets, stale-doc, sovereign-oracles)
         run: |
           node scripts/ci/run-lanes.js --timeout-ms 300000 --max-parallel 4 \
-            --lane 'tsc=cd website && npx tsc --noEmit -p .' \
+            --lane 'tsc=cd website && npx tsc --noEmit -p . --incremental false' \
             --lane 'lint=npm run lint' \
             --lane 'modules-load=bash scripts/ci/check-modules-load.sh' \
             --lane 'secrets=bash scripts/ci/check-key-shapes.sh' \
@@ -333,6 +333,7 @@ jobs:
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"
+          trap "rm -rf \"$PWD/website/.pw\"" EXIT
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           bash scripts/ops/playwright-chromium.sh install
           bash scripts/ops/playwright-chromium.sh probe

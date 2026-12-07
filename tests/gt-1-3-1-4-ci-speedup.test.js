@@ -169,3 +169,104 @@ describe('[GT-1.4] unified-self-scan: single full scan enforces BOTH full (0.95)
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });
+
+function loadYaml(text) {
+  let yaml;
+  try {
+    yaml = require(path.join(ROOT, 'node_modules', 'js-yaml'));
+  } catch {
+    yaml = require('js-yaml');
+  }
+  return yaml.load(text);
+}
+
+/** Check GT-1.3 CI runner disk-diet invariants on a workflow YAML string. */
+function ciDiskDietProblems(ymlText) {
+  const problems = [];
+  let wf;
+  try {
+    wf = loadYaml(ymlText);
+  } catch (err) {
+    return [`workflow YAML failed to parse: ${err.message}`];
+  }
+  const steps = Object.values((wf && wf.jobs) || {}).flatMap((j) => (j && j.steps) || []);
+  const lanes = new Map();
+  for (const s of steps) {
+    for (const m of String(s.run || '').matchAll(/--lane '([\w.-]+)(?:@\d+)?=([^']*)'/g)) {
+      lanes.set(m[1], m[2]);
+    }
+  }
+  const tscCmd = lanes.get('tsc');
+  if (!tscCmd) {
+    problems.push('missing tsc lane');
+  } else if (!/\btsc\b[^\n]*--noEmit\b[^\n]*--incremental\s+false\b/.test(tscCmd)) {
+    problems.push('tsc lane must run tsc --noEmit with --incremental false so no tsconfig.tsbuildinfo is written');
+  }
+  const browserCmd = lanes.get('browser-tests');
+  if (!browserCmd) {
+    problems.push('missing browser-tests lane');
+  } else {
+    const trapRe = /^\s*trap\s+["']rm\s+-rf\s+[^\n]*website\/\.pw[^\n]*["']\s+EXIT\b/m;
+    const trapMatch = trapRe.exec(browserCmd);
+    if (!trapMatch) {
+      problems.push('browser-tests lane must install an EXIT trap deleting website/.pw');
+    } else {
+      const installIdx = browserCmd.indexOf('playwright-chromium.sh install');
+      if (installIdx >= 0 && trapMatch.index > installIdx) {
+        problems.push('browser-tests EXIT trap must be registered before playwright-chromium.sh install');
+      }
+    }
+  }
+  return problems;
+}
+
+describe('[GT-1.3] CI runner disk diet (merge-gate workflow)', () => {
+  const requiredChecks = require('../scripts/ops/required-checks');
+  const mergeGate = Object.values(requiredChecks).find((v) => v && typeof v === 'object' && v.workflow);
+  const ciRaw = fs.readFileSync(path.join(ROOT, mergeGate.workflow), 'utf8');
+
+  it('enforces --incremental false on tsc and an EXIT trap cleaning website/.pw on browser-tests', () => {
+    assert.deepEqual(ciDiskDietProblems(ciRaw), []);
+  });
+
+  it('control: catches missing --incremental false, missing EXIT trap, and late trap registration', () => {
+    const withoutIncremental = ciRaw.replace(' --incremental false', '');
+    assert.notEqual(withoutIncremental, ciRaw, 'tsc --incremental false anchor must exist');
+    assert.ok(ciDiskDietProblems(withoutIncremental).some((p) => /--incremental false/.test(p)));
+
+    const withoutTrap = ciRaw.replace(/^\s*trap\s+"rm\s+-rf\s+\\"\\?\$PWD\/website\/\.pw\\""\s+EXIT\r?\n/m, '');
+    assert.notEqual(withoutTrap, ciRaw, 'browser-tests EXIT trap anchor must exist');
+    assert.ok(ciDiskDietProblems(withoutTrap).some((p) => /EXIT trap/.test(p)));
+
+    const lateTrap = withoutTrap.replace(
+      'bash scripts/ops/playwright-chromium.sh install\n',
+      'bash scripts/ops/playwright-chromium.sh install\n          trap "rm -rf \\"$PWD/website/.pw\\"" EXIT\n',
+    );
+    assert.notEqual(lateTrap, withoutTrap, 'late trap mutation must apply');
+    assert.ok(ciDiskDietProblems(lateTrap).some((p) => /before playwright-chromium\.sh install/.test(p)));
+  });
+
+  it('browser-tests EXIT trap from ci.yml actually deletes website/.pw on both pass and failure exits', () => {
+    const wf = loadYaml(ciRaw);
+    const steps = Object.values(wf.jobs).flatMap((j) => j.steps || []);
+    const laneMatch = steps.map((s) => String(s.run || '').match(/--lane 'browser-tests(?:@\d+)?=([^']*)'/)).find(Boolean);
+    assert.ok(laneMatch, 'browser-tests lane must parse cleanly');
+    const trapLine = laneMatch[1].split(/\r?\n/).find((l) => /^\s*trap\s+/.test(l));
+    assert.ok(trapLine, 'browser-tests lane must contain a trap line');
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-pw-trap-'));
+    try {
+      for (const [label, tailCmd, expectedCode] of [['pass', 'exit 0', 0], ['fail', 'exit 7', 7]]) {
+        const pwDir = path.join(dir, 'website', '.pw', 'chromium-headless-shell');
+        fs.mkdirSync(pwDir, { recursive: true });
+        fs.writeFileSync(path.join(pwDir, 'headless_shell'), 'stub');
+        const script = `set -euo pipefail\nexport PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"\n${trapLine.trim()}\n${tailCmd}\n`;
+        const r = spawnSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', timeout: 15000 });
+        assert.equal(r.status, expectedCode, `${label}: expected exit ${expectedCode}, got ${r.status}: ${r.stderr}`);
+        assert.equal(fs.existsSync(path.join(dir, 'website', '.pw')), false, `${label}: website/.pw must be removed on EXIT`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

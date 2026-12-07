@@ -122,7 +122,7 @@ export const RESPONSE_TOO_LARGE = 413;
  * Read a fetch Response body as text, stopping at `maxBytes`: null when the declared length or the streamed
  * bytes pass it (the rest of the body is cancelled, never held).
  */
-async function readCappedText(res: Response, maxBytes: number): Promise<string | null> {
+export async function readCappedText(res: Response, maxBytes: number): Promise<string | null> {
   const declared = Number(res.headers.get("content-length") || 0);
   if (declared > maxBytes) { try { await res.body?.cancel(); } catch { /* error-ok — the body is abandoned */ } return null; }
   if (!res.body) { const t = await res.text(); return Buffer.byteLength(t) > maxBytes ? null : t; }

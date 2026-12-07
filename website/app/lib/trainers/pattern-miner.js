@@ -38,6 +38,10 @@ const readline = require('readline');
 // ---------------------------------------------------------------------------
 
 const { telemetryDir } = require('../../../../src/core/telemetry-home.js');
+const {
+  KNOWN_FIXTURE_RULE_KEYS,
+  splitFixtureAttempts,
+} = require('../../../../src/core/fix-attempts-cleanup.js');
 const { notCheckedLines } = require('./not-checked.js');
 
 // The stores the writers append to, resolved the same way they are
@@ -45,36 +49,6 @@ const { notCheckedLines } = require('./not-checked.js');
 const defaultSessionFixPath = () => path.join(telemetryDir(), 'session-fixes.jsonl');
 const defaultFixAttemptPath = () => path.join(telemetryDir(), 'telemetry', 'fix-attempts.jsonl');
 const defaultMcpTelemetryPath = () => path.join(telemetryDir(), 'mcp-telemetry.jsonl');
-
-// Rule keys that exist only as test fixtures. Until 2026-10-25 the test
-// suite appended to the same ~/.gatetest store this trainer reads (the
-// runner account runs both), so the nightly of that date ranked
-// `totally-novel-rule` (532), `rule-A`, `novel-rule-x`, `no-such-rule` and
-// `test-rule-key` (95 each) as its top rule keys. The writers no longer
-// reach the production store from a test (src/core/telemetry-home.js), but
-// the records already there stay (they are not ours to delete). These keys
-// are excluded from every figure and counted instead; their presence means
-// the store also holds fixture records under real-looking keys
-// (`js-reject-unauthorized`, `missing-header`, `py-float-cast` are written
-// by the same tests), so the fix-attempt figures are reported NOT CHECKED.
-// Source: one run of the fix-path test files with HOME pointed at a temp
-// dir, 2026-10-25 (tests/try-fix, flywheel-playback-engine, auto-distill,
-// recipe-promotion, fix-recipe-store, shipped-rules, ...).
-const KNOWN_FIXTURE_RULE_KEYS = new Set([
-  'totally-novel-rule',
-  'novel-rule-x',
-  'no-such-rule',
-  'test-rule-key',
-  'rule-A',
-  'rule-B',
-  'rule-C',
-  'rule-a',
-  'rule-b',
-  'rule-c',
-  'rare-rule',
-  'old-rule',
-  'src-sensitive-file.js',
-]);
 
 const TOP_MODULES_LIMIT = 10;
 const TOP_RULES_LIMIT = 10;
@@ -144,23 +118,6 @@ async function readInput(input, filePath) {
     return { records, notChecked: { input, reason: `${filePath} is empty (no parseable records), so nothing was read from it` } };
   }
   return { records, notChecked: null };
-}
-
-/** Split fix attempts into production-shaped records and known test fixtures. */
-function splitFixtureAttempts(fixAttempts) {
-  const kept = [];
-  const keys = {};
-  let count = 0;
-  for (const rec of fixAttempts) {
-    const k = rec && rec.issueRuleKey;
-    if (typeof k === 'string' && KNOWN_FIXTURE_RULE_KEYS.has(k)) {
-      keys[k] = (keys[k] || 0) + 1;
-      count += 1;
-      continue;
-    }
-    kept.push(rec);
-  }
-  return { kept, fixtureRecordsExcluded: { count, keys } };
 }
 
 // ---------------------------------------------------------------------------

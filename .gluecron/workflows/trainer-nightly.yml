@@ -152,6 +152,24 @@ jobs:
             console.log('ingest:', JSON.stringify(stats));
           "
 
+      - name: Clean fixture-polluted fix-attempts store
+        run: |
+          mkdir -p .gatetest-train
+          touch .gatetest-train/not-checked.txt
+          STORE="$HOME/.gatetest/telemetry/fix-attempts.jsonl"
+          if [ -L "$STORE" ] || [ -s "$STORE" ]; then
+            RC=0
+            node scripts/ops/clean-fix-attempts.js --path "$STORE" --apply --json > .gatetest-train/fix-attempts-cleanup.json || RC=$?
+            if [ "$RC" -eq 2 ]; then
+              REASON=$(node -e 'const fs=require("fs"); try { const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const s=r&&typeof r.reason==="string"?r.reason.replace(/\s+/g," ").trim():""; process.stdout.write(s||"store empty or unreadable"); } catch { process.stdout.write("store empty or unreadable"); }' .gatetest-train/fix-attempts-cleanup.json)
+              echo "fix-attempts-cleanup: ${REASON} ($STORE)" >> .gatetest-train/not-checked.txt
+              echo "NOT CHECKED: fix-attempts-cleanup: ${REASON} ($STORE)"
+            elif [ "$RC" -ne 0 ]; then
+              echo "fix-attempts-cleanup failed with exit $RC" >&2
+              exit "$RC"
+            fi
+          fi
+
       - name: Run pattern-miner trainer
         run: |
           mkdir -p .gatetest-train

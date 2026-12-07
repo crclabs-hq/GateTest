@@ -1,19 +1,8 @@
 'use strict';
 
-// =============================================================================
-// .gluecron/workflows/precision.yml — the false-positive gate (Doctrine §2),
-// nightly on Gluecron, red by design
-// =============================================================================
-// .github/workflows/reliability-corpus.yml ran the known-good / known-bad
-// corpus, determinism and the real-world corpus on GitHub Actions, which
-// stopped on 2026-10-08; the Gluecron merge gate runs none of the three
-// (docs/ops/off-github.md). This workflow runs them nightly and on demand,
-// the real-world corpus as shard steps (a step is capped at 30 minutes), with
-// the e2e nightly's discipline: anything selected that did not finish is NOT
-// CHECKED and the last step is red on purpose. Each rule below is a predicate
-// run on the real file AND on a deliberately broken copy (Doctrine #3), and
-// the step scripts are run with bash on synthetic states.
-// =============================================================================
+// .gluecron/workflows/precision.yml — nightly precision gate (Doctrine §2), red by design.
+// Each predicate runs on the real file and on deliberately broken copies (Doctrine #3);
+// step scripts run with bash on synthetic states.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -25,16 +14,7 @@ const { makeTempDir } = require('./helpers/tmp-dir');
 
 const ROOT = path.resolve(__dirname, '..');
 const WORKFLOW = '.gluecron/workflows/precision.yml';
-
-function loadYaml(text) {
-  let yaml;
-  try {
-    yaml = require(path.join(ROOT, 'node_modules', 'js-yaml'));
-  } catch {
-    yaml = require('js-yaml');
-  }
-  return yaml.load(text);
-}
+const loadYaml = (text) => { try { return require(path.join(ROOT, 'node_modules', 'js-yaml')).load(text); } catch { return require('js-yaml').load(text); } };
 
 const raw = fs.readFileSync(path.join(ROOT, WORKFLOW), 'utf8').replace(/\r\n/g, '\n');
 /** Comment lines dropped: the header names the things the rules forbid. */
@@ -42,16 +22,11 @@ const code = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n
 
 const MAX_SHARDS = 4;
 const SHARD_STEPS = Array.from({ length: MAX_SHARDS }, (_, i) => `Real-world shard ${i + 1}`);
+const STANDING_STEP = 'Rule standing update (draft PR, ratchet-guarded)';
 const STEP_NAMES = [
-  'Runner facts',
-  'Install root dependencies',
-  'Known-good corpus (strict)',
-  'Known-bad corpus (strict)',
-  'Determinism',
-  ...SHARD_STEPS,
-  'Collect evidence',
-  'Upload evidence',
-  'Restore tracked files (shared checkout)',
+  'Runner facts', 'Install root dependencies', STANDING_STEP, 'Known-good corpus (strict)',
+  'Known-bad corpus (strict)', 'Determinism', ...SHARD_STEPS,
+  'Collect evidence', 'Upload evidence', 'Restore tracked files (shared checkout)',
   'Verdict — what was NOT checked',
 ];
 /** Steps that must run after an earlier red, so one red does not hide another measurement. */
@@ -85,6 +60,10 @@ function shapeProblems(text) {
   const extra = Object.keys(on).filter((t) => !['schedule', 'workflow_dispatch'].includes(t));
   if (extra.length) problems.push(`unexpected triggers ${extra.join(', ')} — nightly + dispatch only, never a PR gate`);
 
+  const perms = wf.permissions || {};
+  if (perms.contents !== 'write' || perms['pull-requests'] !== 'write' || perms.actions !== 'write') {
+    problems.push('permissions must grant contents:write, pull-requests:write and actions:write for the draft standing PR');
+  }
   const jobs = wf.jobs || {};
   const names = Object.keys(jobs);
   if (names.length !== 1) problems.push(`expected one job, found ${names.length}`);
@@ -170,6 +149,14 @@ function shapeProblems(text) {
     if (!/echo "\$RC" > "\$D\/shard-\$K\.exit"[\s\S]*exit "\$RC"/.test(run)) problems.push(`${n}: the exit code is not recorded and returned`);
   });
 
+  const standing = byName[STANDING_STEP] || {};
+  const standingRun = String(standing.run || '');
+  if (stepNames.indexOf(STANDING_STEP) >= stepNames.indexOf(SHARD_STEPS[0])) problems.push(`${STANDING_STEP} must run before ${SHARD_STEPS[0]}`);
+  if (!/node scripts\/ops\/precision-standing-pr\.js --apply --dispatch ci\.yml/.test(standingRun)) problems.push(`${STANDING_STEP} does not run scripts/ops/precision-standing-pr.js --apply --dispatch ci.yml`);
+  if (!/echo "\$RC" > "\$D\/standing-pr\.exit"/.test(standingRun) || !/if \[ "\$RC" -eq 3 \]; then[\s\S]*>> "\$D\/not-checked\.txt"/.test(standingRun)) problems.push(`${STANDING_STEP} does not record standing-pr.exit and treat exit 3 as NOT CHECKED`);
+  if ((standing.env || {}).MERJAX_TOKEN !== '${{ secrets.GITHUB_TOKEN }}') problems.push(`${STANDING_STEP} does not pass per-job secrets.GITHUB_TOKEN as MERJAX_TOKEN`);
+  problems.push(...budgetProblems(STANDING_STEP, standingRun));
+
   const verdict = String(last.run || '');
   const nonEmpty = verdict.indexOf('if [ -s "$NC" ]; then');
   const block = nonEmpty >= 0 ? verdict.slice(nonEmpty, verdict.indexOf('\nfi', nonEmpty)) : '';
@@ -178,6 +165,7 @@ function shapeProblems(text) {
   if (!/for K in \$\(seq 1 "\$N"\); do/.test(verdict)) problems.push('the verdict does not walk shards 1..N');
   if (!/node scripts\/ops\/precision-verdict\.js --not-checked-file "\$NC" "\$\{FILES\[@\]\}"/.test(verdict)) problems.push('the verdict does not run precision-verdict.js over the shard JSONs with --not-checked-file');
   if (!/124\|137\) echo "\$key: stopped by its time limit/.test(verdict)) problems.push('the verdict does not name a time limit (exit 124/137) as NOT CHECKED');
+  if (!/part standing-pr /.test(verdict)) problems.push('the verdict does not judge standing-pr');
   if (!/if grep -q "\^\$key:" "\$NC"; then return 0; fi/.test(verdict)) problems.push('the verdict counts a part twice when its step already recorded NOT CHECKED');
   // pipefail wherever a step pipes (note 5): a pipe stage's failure must not be swallowed by the last stage.
   for (const st of steps) {
@@ -199,7 +187,10 @@ function shapeProblems(text) {
   const restore = String((byName['Restore tracked files (shared checkout)'] || {}).run || '');
   if (!/git diff --name-only/.test(restore) || !/git checkout -- "\$f"/.test(restore)) problems.push('the restore step does not check out the tracked files the run rewrote');
 
-  if (/secrets\./.test(text)) problems.push('references secrets. — this workflow needs none');
+  const badSecrets = [...text.matchAll(/secrets\.([A-Za-z0-9_]+)/g)].map((m) => m[1]).filter((n) => n !== 'GITHUB_TOKEN');
+  if (badSecrets.length) problems.push(`references secrets.${badSecrets.join(', ')} — only per-job secrets.GITHUB_TOKEN on ${STANDING_STEP} is allowed`);
+  for (const st of steps) if (st.name !== STANDING_STEP && /secrets\.|MERJAX_TOKEN|GITHUB_TOKEN/.test(JSON.stringify(st))) problems.push(`step "${st.name}" receives token/secrets — only ${STANDING_STEP} may receive the job token`);
+  if (/--auto-merge|merjax_merge_pr/.test(text)) problems.push('standing PR workflow must never merge or arm auto-merge');
   if (/--ratchet/.test(text)) problems.push('--ratchet appears in the workflow (never from a shard, never from a nightly)');
   if (/\|\|\s*true\b/.test(text)) problems.push('a `|| true` masks a failure (bashSafety pipe-true blocks the gate)');
   if (/\bset \+e\b/.test(text)) problems.push('`set +e` turns failures off');
@@ -292,6 +283,12 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('tar -czf "$D/artifact/reports.tar.gz" -C "$D" reports', 'cp -R "$D/reports" "$D/artifact/"'), /one tarball/],
       [text.replace('for f in "$D"/shard-*.json "$D"/not-checked.txt; do', 'for f in "$D"/not-checked.txt; do'), /copy the shard JSONs/],
       [`${text}\n        env:\n          T: \${{ secrets.X }}`, /references secrets\./],
+      [text.replace('precision-standing-pr.js --apply --dispatch ci.yml', 'precision-standing-pr.js --dry-run'), /precision-standing-pr\.js --apply/],
+      [text.replace('precision-standing-pr.js --apply --dispatch ci.yml', 'precision-standing-pr.js --apply --auto-merge --dispatch ci.yml'), /never merge or arm auto-merge/],
+      [text.replace('if [ "$RC" -eq 3 ]; then', 'if false; then'), /treat exit 3 as NOT CHECKED/],
+      [text.replace('part standing-pr ', 'echo standing-pr '), /verdict does not judge standing-pr/],
+      [shard2(text, '        if: always()\n', '        if: always()\n        env:\n          MERJAX_TOKEN: leaked\n'), /receives token\/secrets/],
+      [(() => { const s = text.indexOf(`      - name: ${STANDING_STEP}`); const e = text.indexOf('      - name: Known-good'); const c = text.indexOf('      - name: Collect evidence'); return text.slice(0, s) + text.slice(e, c) + text.slice(s, e) + text.slice(c); })(), /must run before Real-world shard 1/],
       [text.replace('git status --short --untracked-files=no', 'git status --short --untracked-files=no || true'), /\|\| true/],
     ];
     for (const [mutant, expect] of broken) {
@@ -382,7 +379,7 @@ describe(`${WORKFLOW}: the shard steps`, () => {
     assert.ok(!fs.existsSync(path.join(dir, 'fake.log')), 'the scan never started');
     assert.equal(fs.readFileSync(P(dir, 'not-checked.txt'), 'utf8'), "shard-2: the job's time budget was spent before this step started, so what shard 2/2 would have measured is unknown\n");
     write(dir, 'shard-1.json', shardJson(1, 2, [r('express', 'aaaa', 0, { ceiling: 0 }), r('NodeGoat', 'cccc', 41, { floor: 40 })], ['express', 'NodeGoat']));
-    for (const k of ['known-good', 'known-bad', 'determinism', 'shard-1']) write(dir, `${k}.exit`, '0\n');
+    for (const k of ['known-good', 'known-bad', 'determinism', 'shard-1', 'standing-pr']) write(dir, `${k}.exit`, '0\n');
     const v = runStep('Verdict — what was NOT checked', dir);
     assert.equal(v.code, 1);
     assert.match(v.out, /red on purpose[\s\S]*- shard-2: the job's time budget was spent/);
@@ -420,7 +417,7 @@ describe(`${WORKFLOW}: the verdict on synthetic states`, () => {
   const greenShards = (dir) => {
     write(dir, 'shard-1.json', shardJson(1, 2, [r('express', 'aaaa', 0, { ceiling: 0 }), r('NodeGoat', 'cccc', 41, { floor: 40 })], ['express', 'NodeGoat']));
     write(dir, 'shard-2.json', shardJson(2, 2, [r('gin', 'bbbb', 0, { ceiling: 0 })], ['gin']));
-    for (const k of ['known-good', 'known-bad', 'determinism', 'shard-1', 'shard-2']) write(dir, `${k}.exit`, '0\n');
+    for (const k of ['known-good', 'known-bad', 'determinism', 'shard-1', 'shard-2', 'standing-pr']) write(dir, `${k}.exit`, '0\n');
   };
 
   it('control: every part passed and every repo measured is GREEN, with the gin environment finding printed', () => {

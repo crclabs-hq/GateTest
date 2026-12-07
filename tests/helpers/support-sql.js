@@ -118,6 +118,10 @@ function supportSql({ scans = [], subscriptions = [] } = {}) {
       const [conversationId, limit] = values;
       return state.messages.filter((m) => m.conversation_id === conversationId).slice(-limit).map((m) => ({ role: m.role, content: m.content }));
     }
+    if (t.startsWith("select count(*)::int as count from support_messages where conversation_id = $ and role = 'user'")) {
+      const [conversationId] = values;
+      return [{ count: state.messages.filter((m) => m.conversation_id === conversationId && m.role === 'user').length }];
+    }
 
     // durable counters
     if (t.startsWith('insert into support_rate_hits')) {

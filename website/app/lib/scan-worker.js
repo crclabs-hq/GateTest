@@ -33,7 +33,7 @@ const shutdown = require('./scan-shutdown');
 const drain = require('./scan-drain'); const { withStopDetail } = require('./scan-stop-detail');
 const { handleMemoryDeferral } = require('./scan-memory-deferral');
 const { recordJobOutcome } = require('./dead-repo-guard');
-const { MAX_ATTEMPTS, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, MERGE_GATE_REASON, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -49,6 +49,7 @@ const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
 const { isDataError } = require('../../../src/core/finding-text');
 const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
+const { DEFAULT_MAX_DIFF_FILES, applyDiffSizeBreaker } = require('../../../src/core/diff-size-breaker');
 const { loggedFailure } = require('./api-error');
 
 /**
@@ -110,13 +111,8 @@ function safeEqual(a, b) {
   return timingSafeEqual(bufA, bufB);
 }
 
-// Continuous-tier ($49/mo) diff-size circuit breaker.
-// When a push touches more than this many files, AI-fix is skipped and the
-// customer is prompted to upgrade to Scan + Fix ($199) for whole-repo context.
-// Enforcement point: the AI-on-push path (Known Issue #34) — when that ships
-// the worker checks job.diff_files against this constant before calling Claude.
-// Deterministic scans are never gated — the limit applies to AI invocations only.
-const MAX_DIFF_FILES = 20;
+// Continuous-tier diff-size circuit breaker (GT-F.65 / KI #34); enforced in claimAndRunNextJob.
+const MAX_DIFF_FILES = DEFAULT_MAX_DIFF_FILES;
 
 /**
  * Git-hosting domains the worker treats as "fetchable via runScan" when they
@@ -727,7 +723,7 @@ async function runWorkerTick({
   usageStore,
   recordModuleStats,
   recordEstateTelemetry,
-  tier = 'deterministic',
+  tier = 'deterministic', maxDiffFiles = MAX_DIFF_FILES,
   env = process.env,
   timers,
   githubApp,
@@ -764,7 +760,7 @@ async function runWorkerTick({
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback, queueStore, sql });
 
   const result = await claimAndRunNextJob({
-    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers, githubApp,
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles, env, reclaimed, timers, githubApp,
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
@@ -779,7 +775,7 @@ async function runWorkerTick({
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
 async function claimAndRunNextJob({
-  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers, githubApp,
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles = MAX_DIFF_FILES, env, reclaimed, timers, githubApp,
 }) {
 
   // The outcome form says WHY nothing was claimed: idle (nothing due) and
@@ -897,6 +893,11 @@ async function claimAndRunNextJob({
       }
     }
   }
+  const rowMeta = parseJobMetadata(job) || {};
+  if (continuousSubscription && scanTier === 'full' && paidRun) {
+    const diffOut = await applyDiffSizeBreaker({ job, rowMeta, maxDiffFiles, mergeGateReason: MERGE_GATE_REASON, queueStore, sql, claimOf, isStale, staleTickResult, reclaimed, deliverCallback: (scanResult) => deliverDeadLetterCallback({ job, scanResult, fallbackError: scanResult.detail, sendCallback, callWithRetry, recordDelivery, queueStore, sql, logLabel: 'diff-size hold callback', callbackArgs: { repository, sha: job.sha, ref: job.ref, pullRequestNumber: job.pull_request_number, host: job.host || DEFAULT_HOST, repoVisibility: jobRepoVisibility(job), ...eventIdArgOf(job), ...installationIdArgOf(job), scanResult } }) });
+    if (diffOut && diffOut.downgradeToDeterministic) { scanTier = tier; paidRun = false; } else if (diffOut) return diffOut;
+  }
 
   // ADR-011: the No-Slop Gate entitlement comes from what this run is: a
   // Continuous subscriber's push is entitled (even when its AI allowance is
@@ -920,7 +921,6 @@ async function claimAndRunNextJob({
     // merge gate's body has no PR number: isDiffScopeRow). A Continuous subscriber's run (a paid tier:
     // what it delivers is Craig's decision), a push to a default-looking branch, a tag and an api or
     // checkout row never are.
-    const rowMeta = parseJobMetadata(job) || {};
     const decision = diffScopeRowDecision({ pullRequestNumber: job.pull_request_number, ref: job.ref, defaultBranch: rowMeta.defaultBranch });
     const diffScope = { eligible: decision.eligible && !subscriptionUnknown && !continuousSubscription && !paidRun && scanTier === 'deterministic', decidedBy: decision.decidedBy };
     // What lets the executor prove a merge-of-the-target head may be narrowed (diff-scope.js

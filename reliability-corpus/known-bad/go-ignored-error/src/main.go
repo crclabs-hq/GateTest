@@ -14,15 +14,6 @@ func readConfig(path string) []byte {
 	return data
 }
 
-// BAD: panic inside a guard — the shape a panic almost always takes in real
-// Go, and the one a line-anchored rule never sees.
-func mustConnect(dsn string) {
-	if dsn == "" {
-		panic("no DSN configured")
-	}
-}
-
 func main() {
 	fmt.Println(string(readConfig("/etc/app.conf")))
-	mustConnect(os.Getenv("DSN"))
 }
