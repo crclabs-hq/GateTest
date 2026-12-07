@@ -63,6 +63,19 @@ function pairingAndMarker(label, at, errs) {
   if (named !== null && !knownMarker(named)) errs.push(`marker ${at}.evidence`);
 }
 
+const UNTRUSTED_WEIGHT_SCALE = 0.25;
+const NEARBY_RE = /^fix-touched-nearby\(([1-9]|10)\)$/;
+const parseNearby = (ev) => { const m = NEARBY_RE.exec(String(ev || '')); return m ? Number(m[1]) : null; };
+
+/** Canonical write-time label weight (ADR-025); untrusted scans scale by 0.25. */
+function evidenceWeight(ev, trusted = true) {
+  const n = parseNearby(ev);
+  const base = ev === 'fix-touched-line' ? 1.0
+    : n !== null ? (n <= 3 ? 0.5 : 0.25)
+      : (ev === 'gatetestignore' || ev === 'error-ok' || String(ev).startsWith('inline-marker:')) ? 0.5 : 0;
+  return trusted === true ? base : base * UNTRUSTED_WEIGHT_SCALE;
+}
+
 /** @returns {string[]} errors, empty when the batch is valid */
 function validateBatch(batch, schema = loadSchema()) {
   const errs = [];
@@ -71,4 +84,7 @@ function validateBatch(batch, schema = loadSchema()) {
   return errs;
 }
 
-module.exports = { validateBatch, validate, loadSchema, loadFixture, knownMarker, CONTRACT_DIR };
+module.exports = {
+  validateBatch, validate, loadSchema, loadFixture, knownMarker,
+  parseNearby, evidenceWeight, UNTRUSTED_WEIGHT_SCALE, CONTRACT_DIR,
+};
