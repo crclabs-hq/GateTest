@@ -28,6 +28,7 @@ const { guardBrowser } = require('./ssrf-guard');
 const DEFAULT_RETRIES = 3;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_BACKOFF_MS = 500;
+const NON_RETRYABLE_NAVIGATION_RE = /ERR_NAME_NOT_RESOLVED|ERR_BLOCKED_BY_CLIENT|ERR_INVALID_URL|ERR_CERT_|ERR_DISALLOWED_URL_SCHEME/i;
 
 // ---------------------------------------------------------------------------
 // Third-party patterns — block requests to known tracking domains and
@@ -65,13 +66,31 @@ const THIRD_PARTY_HOSTS = [
 // Pattern matching
 // ---------------------------------------------------------------------------
 
+function matchesHost(host, target) {
+  return host === target || host.endsWith(`.${target}`);
+}
+
 function isThirdPartyUrl(url) {
   if (typeof url !== 'string') return false;
-  const lower = url.toLowerCase();
-  for (const h of THIRD_PARTY_HOSTS) {
-    if (lower.includes(h)) return true;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
   }
-  return false;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  return THIRD_PARTY_HOSTS.some((entry) => {
+    const slash = entry.indexOf('/');
+    if (slash === -1) return matchesHost(host, entry);
+    return matchesHost(host, entry.slice(0, slash)) && pathname.startsWith(entry.slice(slash));
+  });
+}
+
+function isNonRetryableError(err) {
+  const msg = err && err.message ? String(err.message) : String(err || '');
+  return NON_RETRYABLE_NAVIGATION_RE.test(msg);
 }
 
 // ---------------------------------------------------------------------------
@@ -80,36 +99,58 @@ function isThirdPartyUrl(url) {
 
 /**
  * page.goto with a 3-strike retry. Returns the response on success.
+ * HTTP 4xx/5xx responses resolve normally and are returned immediately without
+ * retrying. Deterministic permanent failures (DNS NXDOMAIN, SSRF abort, invalid
+ * URL, TLS cert errors) fail closed without wasting retry backoff.
  *
  * @param {object} page                Playwright Page
  * @param {string} url
  * @param {object} [opts]
  * @param {number} [opts.retries=3]
  * @param {number} [opts.timeout=15000]
+ * @param {number} [opts.budgetMs]     Optional total wall-clock budget across attempts
  * @param {number} [opts.backoffMs=500]
  * @param {string} [opts.waitUntil='networkidle']
+ * @param {Function} [opts.onRetry]    Optional hook invoked before each retry attempt
  * @returns {Promise<object>}          Playwright Response
  */
 async function stableGoto(page, url, opts = {}) {
-  const retries = Number.isFinite(opts.retries) ? opts.retries : DEFAULT_RETRIES;
+  const retries = Number.isFinite(opts.retries) && opts.retries >= 1
+    ? Math.floor(opts.retries)
+    : DEFAULT_RETRIES;
   const timeout = Number.isFinite(opts.timeout) ? opts.timeout : DEFAULT_TIMEOUT_MS;
   const backoffMs = Number.isFinite(opts.backoffMs) ? opts.backoffMs : DEFAULT_BACKOFF_MS;
   const waitUntil = opts.waitUntil || 'networkidle';
+  const deadline = Number.isFinite(opts.budgetMs) ? Date.now() + opts.budgetMs : null;
 
   let lastErr = null;
+  let attemptsUsed = 0;
   for (let attempt = 1; attempt <= retries; attempt++) {
+    const attemptTimeout = deadline === null
+      ? timeout
+      : Math.min(timeout, Math.max(1, deadline - Date.now()));
+    attemptsUsed = attempt;
     try {
-      const response = await page.goto(url, { timeout, waitUntil });
+      const response = await page.goto(url, { timeout: attemptTimeout, waitUntil });
       return response;
     } catch (err) {
       lastErr = err;
+      if (isNonRetryableError(err)) break;
       if (attempt < retries) {
         const wait = backoffMs * Math.pow(2, attempt - 1);
+        if (deadline !== null && Date.now() + wait >= deadline) break;
         await sleep(wait);
+        if (typeof opts.onRetry === 'function') opts.onRetry(attempt, err);
       }
     }
   }
-  throw new Error(`stableGoto: all ${retries} attempts failed for ${url}: ${lastErr && lastErr.message}`);
+  const summary = attemptsUsed === retries
+    ? `all ${retries} attempts failed`
+    : `failed after ${attemptsUsed} of ${retries} attempts`;
+  const wrapped = new Error(`stableGoto: ${summary} for ${url}: ${lastErr && lastErr.message}`);
+  if (lastErr && lastErr.name === 'TimeoutError') wrapped.name = 'TimeoutError';
+  if (lastErr) wrapped.cause = lastErr;
+  throw wrapped;
 }
 
 function sleep(ms) {
@@ -136,8 +177,13 @@ async function installThirdPartyStubs(page) {
   let stubbed = 0;
   try {
     await page.route('**', async (route, request) => {
+      // Use route.fallback() in Playwright so non-third-party requests chain into
+      // earlier page.route handlers and context.route handlers (such as SSRF guard
+      // and same-origin auth headers). Fall back to route.continue() for minimal mocks.
+      const passThrough = () => (typeof route.fallback === 'function' ? route.fallback() : route.continue());
       try {
-        const url = request.url();
+        const req = request || (typeof route.request === 'function' ? route.request() : null);
+        const url = req && typeof req.url === 'function' ? req.url() : '';
         if (isThirdPartyUrl(url)) {
           stubbed += 1;
           await route.fulfill({
@@ -147,9 +193,9 @@ async function installThirdPartyStubs(page) {
           });
           return;
         }
-        await route.continue();
+        await passThrough();
       } catch {
-        try { await route.continue(); } catch { /* error-ok — the route is already handled or the page is gone; nothing to continue */ }
+        try { await passThrough(); } catch { /* error-ok — the route is already handled or the page is gone; nothing to continue */ }
       }
     });
   } catch {

@@ -10,6 +10,7 @@ const { createPolicy } = require('./live-crawler-politeness');
 const { sameOrigin, parseCookiesForBrowser } = require('./live-crawler-auth');
 const { guardBrowserContext } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
+const { stableGoto, installThirdPartyStubs } = require('../core/playwright-stability');
 
 
 
@@ -91,6 +92,7 @@ async function crawlWithBrowser(playwright, ctx) {
     const jsErrors = [];
 
     const page = await context.newPage();
+    await installThirdPartyStubs(page);
 
     page.on('console', msg => {
       if (msg.type() === 'error') {
@@ -122,7 +124,13 @@ async function crawlWithBrowser(playwright, ctx) {
         // Same per-page budget as the HTTP engine (live-crawler.js's
         // pageTimeout, one definition) — a page that never settles must not
         // consume the module's whole wall-clock ceiling on its own.
-        const response = await page.goto(url, { timeout: pageTimeout, waitUntil: 'networkidle' });
+        const response = await stableGoto(page, url, {
+          timeout: pageTimeout,
+          budgetMs: pageTimeout,
+          retries: Number.isFinite(ctx.gotoRetries) ? ctx.gotoRetries : 2,
+          backoffMs: Number.isFinite(ctx.gotoBackoffMs) ? ctx.gotoBackoffMs : 250,
+          waitUntil: 'networkidle',
+        });
         const status = response?.status() || 0;
         const body = await page.content();
         recordBrowserTiming({ url, response, status, body, startedAt: pageStartedAt, pageTimings, pageMeter });

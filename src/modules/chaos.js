@@ -18,6 +18,7 @@ const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
+const { stableGoto, installThirdPartyStubs } = require('../core/playwright-stability');
 const { accessBlock, pageTitle } = require('./live-access');
 
 class ChaosModule extends BaseModule {
@@ -94,9 +95,16 @@ class ChaosModule extends BaseModule {
     const context = await browser.newContext();
     try {
       const page = await context.newPage();
+      await installThirdPartyStubs(page);
       let response;
       try {
-        response = await page.goto(baseUrl, { timeout: 30000, waitUntil: 'domcontentloaded' });
+        response = await stableGoto(page, baseUrl, {
+          timeout: 30000,
+          budgetMs: 30000,
+          retries: 2,
+          backoffMs: 250,
+          waitUntil: 'domcontentloaded',
+        });
       } catch {
         return null; // down / timed out: the chaos tests report it as before
       }
@@ -117,6 +125,7 @@ class ChaosModule extends BaseModule {
     const page = await context.newPage();
 
     try {
+      await installThirdPartyStubs(page);
       // Simulate slow 3G
       const client = await page.context().newCDPSession(page);
       await client.send('Network.emulateNetworkConditions', {
@@ -127,8 +136,10 @@ class ChaosModule extends BaseModule {
       });
 
       const start = Date.now();
-      const response = await page.goto(baseUrl, {
+      // Single attempt so slow-3G timing and crashes are never masked by retries.
+      const response = await stableGoto(page, baseUrl, {
         timeout: 30000,
+        retries: 1,
         waitUntil: 'domcontentloaded',
       });
       const loadTime = Date.now() - start;
@@ -176,6 +187,9 @@ class ChaosModule extends BaseModule {
     let hasErrorScreen = false;
 
     try {
+      // Install third-party stubs before the API-failure route so Playwright's LIFO
+      // route ordering lets **/api/** fault injection run first untouched.
+      await installThirdPartyStubs(page);
       // Intercept API calls and fail 50% of them
       await page.route('**/api/**', (route) => {
         if (Math.random() > 0.5) {
@@ -186,7 +200,13 @@ class ChaosModule extends BaseModule {
         }
       });
 
-      await page.goto(baseUrl, { timeout: 15000, waitUntil: 'networkidle' });
+      await stableGoto(page, baseUrl, {
+        timeout: 15000,
+        budgetMs: 15000,
+        retries: 2,
+        backoffMs: 250,
+        waitUntil: 'networkidle',
+      });
       await page.waitForTimeout(2000);
 
       // Check if the page shows an error boundary or crashes
@@ -222,8 +242,15 @@ class ChaosModule extends BaseModule {
     const page = await context.newPage();
 
     try {
+      await installThirdPartyStubs(page);
       // Load page first (let service worker install)
-      await page.goto(baseUrl, { timeout: 15000, waitUntil: 'networkidle' });
+      await stableGoto(page, baseUrl, {
+        timeout: 15000,
+        budgetMs: 15000,
+        retries: 2,
+        backoffMs: 250,
+        waitUntil: 'networkidle',
+      });
 
       // Go offline
       await context.setOffline(true);
@@ -261,13 +288,21 @@ class ChaosModule extends BaseModule {
     const blockedResources = [];
 
     try {
+      // Install third-party stubs before the CSS blocker so **/*.css runs first (LIFO).
+      await installThirdPartyStubs(page);
       // Block CSS and JS files
       await page.route('**/*.css', (route) => {
         blockedResources.push(route.request().url());
         route.abort('blockedbyclient');
       });
 
-      await page.goto(baseUrl, { timeout: 15000, waitUntil: 'domcontentloaded' });
+      await stableGoto(page, baseUrl, {
+        timeout: 15000,
+        budgetMs: 15000,
+        retries: 2,
+        backoffMs: 250,
+        waitUntil: 'domcontentloaded',
+      });
       await page.waitForTimeout(1000);
 
       // Check if page is still usable without CSS
@@ -303,7 +338,12 @@ class ChaosModule extends BaseModule {
 
       const start = Date.now();
       try {
-        await page.goto(baseUrl, { timeout: 20000, waitUntil: 'domcontentloaded' });
+        // Single attempt so intentional slow-server timeouts are never masked.
+        await stableGoto(page, baseUrl, {
+          timeout: 20000,
+          retries: 1,
+          waitUntil: 'domcontentloaded',
+        });
         const loadTime = Date.now() - start;
 
         result.addCheck('chaos:server-timeout', true, {
