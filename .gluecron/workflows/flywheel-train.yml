@@ -47,6 +47,7 @@ jobs:
       - name: Mine a fresh mutation corpus
         run: |
           mkdir -p .flywheel corpus
+          : > .flywheel/not-checked.txt
           node scripts/mine-mutations.js \
             --root src/ \
             --out corpus/mined-mutations.json \
@@ -63,24 +64,66 @@ jobs:
             > .flywheel/training-run-mined.json
           cp .flywheel/training-run-seed.json .flywheel/training-run.json
 
+      - name: Clean fixture-polluted fix-attempts store
+        run: |
+          export HOME="$PWD/.flywheel-home"
+          mkdir -p .flywheel
+          touch .flywheel/not-checked.txt
+          STORE="$HOME/.gatetest/telemetry/fix-attempts.jsonl"
+          RC=0
+          node scripts/ops/clean-fix-attempts.js --path "$STORE" --apply --json > .flywheel/cleanup-report.json || RC=$?
+          if [ "$RC" -eq 2 ]; then
+            echo "fix-attempts-cleanup: store missing, empty, or unreadable ($STORE)" >> .flywheel/not-checked.txt
+            echo "NOT CHECKED: fix-attempts-cleanup: store missing, empty, or unreadable ($STORE)"
+          elif [ "$RC" -ne 0 ]; then
+            echo "fix-attempts-cleanup failed with exit $RC" >&2
+            exit "$RC"
+          fi
+
+      - name: Run confidence-calibrator check
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          export HOME="$PWD/.flywheel-home"
+          mkdir -p .flywheel
+          touch .flywheel/not-checked.txt
+          case "$DATABASE_URL" in
+            ''|'${{'*)
+              unset DATABASE_URL
+              echo "NOT CHECKED: DATABASE_URL is not set in Merjax secrets, so confidence-calibrator read no finding_dismissals"
+              echo "confidence-calibrator: DATABASE_URL is not set in Merjax secrets, so finding_dismissals were not read" >> .flywheel/not-checked.txt
+              ;;
+          esac
+          rm -f "$HOME/.gatetest/trainers/confidence-calibrator-latest.json"
+          node website/app/lib/trainers/confidence-calibrator.js > .flywheel/confidence-calibrator.md
+          if [ -f "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" ]; then
+            cp "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" .flywheel/confidence-calibrator.json
+          fi
+          node scripts/ops/trainer-not-checked.js \
+            --existing .flywheel/not-checked.txt \
+            confidence-calibrator=.flywheel/confidence-calibrator.json \
+            > .flywheel/calibrator-not-checked.txt
+          if [ -s .flywheel/calibrator-not-checked.txt ]; then
+            sed 's/^/NOT CHECKED: /' .flywheel/calibrator-not-checked.txt
+            cat .flywheel/calibrator-not-checked.txt >> .flywheel/not-checked.txt
+          fi
+
       - name: Telemetry snapshot and summary
         if: always()
         run: |
           export HOME="$PWD/.flywheel-home"
           mkdir -p .flywheel
-          node scripts/flywheel-stats.js \
-            --path "$HOME/.gatetest/telemetry/fix-attempts.jsonl" \
-            --json \
-            > .flywheel/stats-snapshot.json || echo "{}" > .flywheel/stats-snapshot.json
-          node scripts/flywheel-stats.js \
-            --path "$HOME/.gatetest/telemetry/fix-attempts.jsonl" || echo "flywheel-stats summary unavailable (exit $?) — the JSON snapshot is the record"
-          node -e '
+          touch .flywheel/not-checked.txt
+          STORE="$HOME/.gatetest/telemetry/fix-attempts.jsonl"
+          if ! node scripts/flywheel-stats.js --path "$STORE" --json > .flywheel/stats-snapshot.json; then
+            echo "flywheel-stats: failed to write JSON snapshot from $STORE" >> .flywheel/not-checked.txt
+          fi
+          if ! node scripts/flywheel-stats.js --path "$STORE"; then
+            echo "flywheel-stats: human summary failed for $STORE" >> .flywheel/not-checked.txt
+          fi
+          if ! node -e '
             const fs = require("node:fs");
-            let j = null;
-            try { j = JSON.parse(fs.readFileSync(".flywheel/training-run.json", "utf8")); } catch (e) {
-              process.stdout.write(`training-run.json not readable: ${e.message}\n`);
-              process.exit(0);
-            }
+            const j = JSON.parse(fs.readFileSync(".flywheel/training-run.json", "utf8"));
             const s = j.summary || {};
             const l = s.byLayer || {};
             const rows = [
@@ -91,8 +134,30 @@ jobs:
               ["AI-call ratio (lower = better)", `${(s.claudeRatioPct ?? 0).toFixed(1)}%`],
             ];
             process.stdout.write("Flywheel training run\n" + rows.map(([k, v]) => `  ${k}: ${v}`).join("\n") + "\n");
-          '
+          '; then
+            echo "training-run: .flywheel/training-run.json was missing or unreadable" >> .flywheel/not-checked.txt
+          fi
           echo "----- training-run.json"
-          cat .flywheel/training-run.json 2>/dev/null || echo "(not written)"
+          if [ -f .flywheel/training-run.json ]; then
+            cat .flywheel/training-run.json
+          else
+            echo "(not written)"
+          fi
+
+      - name: Verdict — what was NOT checked
+        if: always()
+        run: |
+          NC=.flywheel/not-checked.txt
+          if [ ! -f "$NC" ]; then
+            echo "NOT CHECKED: setup step never ran, so nothing about tonight's inputs is known"
+            exit 1
+          fi
+          if [ -s "$NC" ]; then
+            COUNT=$(wc -l < "$NC" | tr -d ' ')
+            echo "NOT CHECKED tonight (${COUNT} reason(s)). This run is not a clean pass:"
+            sed 's/^/  - /' "$NC"
+            exit 1
+          fi
+          echo "PASSED: all flywheel nightly checks completed with zero NOT CHECKED gaps"
 # Schedule re-sync (2026-10-31): Gluecron had never fired this file's cron (its stored
 # schedule list was never populated); a push touching the file re-syncs it. See docs/ops/off-github.md.

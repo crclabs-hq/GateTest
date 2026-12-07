@@ -152,6 +152,21 @@ jobs:
             console.log('ingest:', JSON.stringify(stats));
           "
 
+      - name: Clean fixture-polluted fix-attempts store
+        run: |
+          STORE="$HOME/.gatetest/telemetry/fix-attempts.jsonl"
+          if [ -f "$STORE" ]; then
+            RC=0
+            node scripts/ops/clean-fix-attempts.js --path "$STORE" --apply --json > .gatetest-train/fix-attempts-cleanup.json || RC=$?
+            if [ "$RC" -eq 2 ]; then
+              echo "fix-attempts-cleanup: store empty or unreadable ($STORE)" >> .gatetest-train/not-checked.txt
+              echo "NOT CHECKED: fix-attempts-cleanup: store empty or unreadable ($STORE)"
+            elif [ "$RC" -ne 0 ]; then
+              echo "fix-attempts-cleanup failed with exit $RC" >&2
+              exit "$RC"
+            fi
+          fi
+
       - name: Run pattern-miner trainer
         run: |
           mkdir -p .gatetest-train

@@ -9,17 +9,13 @@
  */
 
 const fs = require('fs');
+const { KNOWN_FIXTURE_RULE_KEYS } = require('./fix-attempts-cleanup');
 
 const DEFAULT_MAX_AGE_DAYS = 14;
 const DEFAULT_MIN_SAMPLES = 20;
 const MAX_STORE_BYTES = 5 * 1024 * 1024;
 const MS_PER_DAY = 86400000;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const KNOWN_FIXTURE_RULE_KEYS = new Set([
-  'totally-novel-rule', 'novel-rule-x', 'no-such-rule', 'test-rule-key',
-  'rule-A', 'rule-B', 'rule-C', 'rule-a', 'rule-b', 'rule-c',
-  'rare-rule', 'old-rule',
-]);
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isUnitNumber = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;

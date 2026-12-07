@@ -52,10 +52,28 @@ function alreadySaid(existing, line) {
 }
 
 function main(argv, existingPath = '.gatetest-train/not-checked.txt') {
+  let resolvedExisting = existingPath;
+  const pairs = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--existing') {
+      if (argv[i + 1] === undefined) {
+        process.stderr.write('trainer-not-checked: --existing requires a file path\n');
+        return 2;
+      }
+      resolvedExisting = argv[++i];
+      continue;
+    }
+    if (arg.startsWith('--existing=')) {
+      resolvedExisting = arg.slice(11);
+      continue;
+    }
+    pairs.push(arg);
+  }
   let existing = '';
-  try { existing = fs.readFileSync(existingPath, 'utf8'); } catch { /* error-ok — no file means nothing was said before */ }
+  try { existing = fs.readFileSync(resolvedExisting, 'utf8'); } catch { /* error-ok — no file means nothing was said before */ }
   const out = [];
-  for (const arg of argv) {
+  for (const arg of pairs) {
     const eq = arg.indexOf('=');
     if (eq <= 0 || eq === arg.length - 1) {
       process.stderr.write(`trainer-not-checked: expected name=path, got "${arg}"\n`);
