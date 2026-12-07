@@ -25,11 +25,20 @@ const {
 const { createSql, closePools } = require('../../website/app/lib/db-driver');
 
 const EXIT = Object.freeze({ PASSED: 0, BLOCKED: 1, NOT_CHECKED: 2 });
+const MIGRATOR_VIOLATION_IDS = Object.freeze({
+  MIGRATOR_NOT_DISTINCT: 'db-rls:migrator-role-not-distinct',
+  MIGRATOR_SUPERUSER: 'db-rls:migrator-role-superuser',
+  MIGRATOR_OVERPRIVILEGED: 'db-rls:migrator-role-overprivileged',
+  MIGRATOR_BYPASSRLS: 'db-rls:migrator-role-bypassrls',
+  MIGRATOR_MISSING_SCHEMA_CREATE: 'db-rls:migrator-role-missing-schema-create',
+  APP_MEMBER_OF_MIGRATOR: 'db-rls:app-role-member-of-migrator',
+});
 const PG_IDENT_RE = /^[a-z_][a-z0-9_-]*$/i;
 
 function parseArgs(argv) {
   const opts = {
     role: null,
+    migratorRole: null,
     schema: 'public',
     tables: [...TENANT_OWNED_TABLES],
     sqlFiles: [],
@@ -46,6 +55,7 @@ function parseArgs(argv) {
       return v;
     };
     if (a === '--role') opts.role = next().trim();
+    else if (a === '--migrator-role') opts.migratorRole = next().trim();
     else if (a === '--schema') opts.schema = next().trim();
     else if (a === '--tables') {
       opts.tables = next().split(',').map((t) => t.trim()).filter(Boolean);
@@ -56,6 +66,9 @@ function parseArgs(argv) {
     else throw new Error(`unknown argument: ${a}`);
   }
   if (opts.role !== null && !PG_IDENT_RE.test(opts.role)) throw new Error(`invalid --role identifier: "${opts.role}"`);
+  if (opts.migratorRole !== null && !PG_IDENT_RE.test(opts.migratorRole)) {
+    throw new Error(`invalid --migrator-role identifier: "${opts.migratorRole}"`);
+  }
   if (!PG_IDENT_RE.test(opts.schema)) throw new Error(`invalid --schema identifier: "${opts.schema}"`);
   if (!opts.tables.length || opts.tables.some((t) => !PG_IDENT_RE.test(t))) {
     throw new Error('--tables must be a non-empty comma-separated list of PostgreSQL table names');
@@ -139,6 +152,72 @@ function checkSqlFiles(sqlFiles) {
   return verifyTransactionTenantScoping(inputs);
 }
 
+async function verifyMigratorRolePosture(sql, migratorRole, appRole, schemaName) {
+  const roleRows = await sql.query(
+    'SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = $1',
+    [migratorRole],
+  );
+  if (!roleRows[0]) {
+    return {
+      status: 'not_checked',
+      reason: `Migrator role "${migratorRole}" does not exist in pg_roles`,
+      violations: [],
+      posture: null,
+    };
+  }
+  const r = roleRows[0];
+  const nsRows = await sql.query('SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = $1', [schemaName]);
+  if (!nsRows.length) {
+    return {
+      status: 'not_checked',
+      reason: `Schema "${schemaName}" does not exist in pg_namespace`,
+      violations: [],
+      posture: null,
+    };
+  }
+  const [priv] = await sql.query(
+    "SELECT has_schema_privilege($1, $2, 'CREATE') AS has_create, has_schema_privilege($1, $2, 'USAGE') AS has_usage",
+    [migratorRole, schemaName],
+  );
+  const distinct = !appRole || appRole !== migratorRole;
+  let appIsMember = false;
+  if (appRole && distinct) {
+    const [mem] = await sql.query("SELECT pg_has_role($1, $2, 'MEMBER') AS is_member", [appRole, migratorRole]);
+    appIsMember = Boolean(mem && mem.is_member);
+  }
+  const posture = {
+    rolname: String(r.rolname),
+    rolsuper: Boolean(r.rolsuper),
+    rolcreatedb: Boolean(r.rolcreatedb),
+    rolcreaterole: Boolean(r.rolcreaterole),
+    rolbypassrls: Boolean(r.rolbypassrls),
+    hasCreate: Boolean(priv && priv.has_create),
+    hasUsage: Boolean(priv && priv.has_usage),
+    appIsMember,
+  };
+  const violations = [];
+  const add = (id, target, message) => violations.push({ id, severity: 'high', target, message });
+  if (!distinct) {
+    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_NOT_DISTINCT, migratorRole, `Migrator role "${migratorRole}" must be distinct from app role "${appRole}".`);
+  }
+  if (posture.rolsuper) {
+    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_SUPERUSER, migratorRole, `Migrator role "${migratorRole}" must have NOSUPERUSER.`);
+  }
+  if (posture.rolcreatedb || posture.rolcreaterole) {
+    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_OVERPRIVILEGED, migratorRole, `Migrator role "${migratorRole}" must have NOCREATEDB and NOCREATEROLE.`);
+  }
+  if (posture.rolbypassrls) {
+    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_BYPASSRLS, migratorRole, `Migrator role "${migratorRole}" must have NOBYPASSRLS.`);
+  }
+  if (!posture.hasCreate || !posture.hasUsage) {
+    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_MISSING_SCHEMA_CREATE, `${migratorRole}@${schemaName}`, `Migrator role "${migratorRole}" requires USAGE and CREATE on schema "${schemaName}".`);
+  }
+  if (appIsMember) {
+    add(MIGRATOR_VIOLATION_IDS.APP_MEMBER_OF_MIGRATOR, `${appRole}->${migratorRole}`, `App role "${appRole}" must not be a member of migrator role "${migratorRole}".`);
+  }
+  return { status: violations.length ? 'blocked' : 'passed', reason: null, violations, posture };
+}
+
 async function verifyLiveDatabaseRls(opts = {}, env = process.env, deps = {}) {
   const url = env.DATABASE_URL;
   if (!url) {
@@ -147,7 +226,10 @@ async function verifyLiveDatabaseRls(opts = {}, env = process.env, deps = {}) {
       exitCode: EXIT.NOT_CHECKED,
       reason: 'DATABASE_URL is not set',
       roleName: opts.role || null,
+      migratorRole: opts.migratorRole || null,
       schemaName: opts.schema || 'public',
+      schemaPrivileges: null,
+      migratorPosture: null,
       checkedTables: 0,
       violations: [],
       sqlCheck: null,
@@ -165,23 +247,36 @@ async function verifyLiveDatabaseRls(opts = {}, env = process.env, deps = {}) {
       tables: posture.tables,
       schemaName: posture.schemaName,
     });
+    const migratorCheck = opts.migratorRole
+      ? await verifyMigratorRolePosture(sql, opts.migratorRole, verdict.roleName || posture.roleName, posture.schemaName)
+      : null;
     const sqlCheck = checkSqlFiles(opts.sqlFiles || []);
-    const allViolations = [...(verdict.violations || []), ...(sqlCheck ? sqlCheck.violations || [] : [])];
+    const allViolations = [
+      ...(verdict.violations || []),
+      ...(migratorCheck ? migratorCheck.violations || [] : []),
+      ...(sqlCheck ? sqlCheck.violations || [] : []),
+    ];
     let status = verdict.status;
     let reason = verdict.reason || null;
+    if (migratorCheck && migratorCheck.status === 'not_checked' && status !== 'blocked') {
+      status = 'not_checked';
+      reason = reason || migratorCheck.reason;
+    }
     if (sqlCheck && sqlCheck.status === 'not_checked' && status !== 'blocked') {
       status = 'not_checked';
       reason = reason || sqlCheck.reason;
-    } else if (allViolations.length > 0) {
-      status = 'blocked';
     }
+    if (allViolations.length > 0) status = 'blocked';
     const exitCode = status === 'passed' ? EXIT.PASSED : (status === 'blocked' ? EXIT.BLOCKED : EXIT.NOT_CHECKED);
     return {
       status,
       exitCode,
       reason,
       roleName: verdict.roleName || posture.roleName,
+      migratorRole: opts.migratorRole || null,
       schemaName: posture.schemaName,
+      schemaPrivileges: posture.schemaPrivileges,
+      migratorPosture: migratorCheck ? migratorCheck.posture : null,
       checkedTables: verdict.checkedTables || 0,
       violations: allViolations,
       sqlCheck,
@@ -192,7 +287,10 @@ async function verifyLiveDatabaseRls(opts = {}, env = process.env, deps = {}) {
       exitCode: EXIT.NOT_CHECKED,
       reason: err && err.message ? err.message : String(err),
       roleName: opts.role || null,
+      migratorRole: opts.migratorRole || null,
       schemaName: opts.schema || 'public',
+      schemaPrivileges: null,
+      migratorPosture: null,
       checkedTables: 0,
       violations: [],
       sqlCheck: null,
@@ -220,7 +318,7 @@ async function main(argv = process.argv.slice(2), env = process.env, deps = {}) 
   if (opts.help) {
     return {
       exitCode: EXIT.PASSED,
-      output: 'usage: DATABASE_URL=... verify-db-rls [--role <name>] [--schema <name>] [--tables <t1,t2>] [--sql <file>] [--json] [--out <file>]\nexit 0 PASSED · 1 BLOCKED · 2 NOT CHECKED',
+      output: 'usage: DATABASE_URL=... verify-db-rls [--role <name>] [--migrator-role <name>] [--schema <name>] [--tables <t1,t2>] [--sql <file>] [--json] [--out <file>]\nexit 0 PASSED · 1 BLOCKED · 2 NOT CHECKED',
       report: null,
     };
   }
@@ -238,8 +336,10 @@ if (require.main === module) {
 
 module.exports = {
   EXIT,
+  MIGRATOR_VIOLATION_IDS,
   parseArgs,
   collectDatabasePosture,
+  verifyMigratorRolePosture,
   verifyLiveDatabaseRls,
   formatReport,
   main,
