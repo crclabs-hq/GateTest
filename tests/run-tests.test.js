@@ -178,6 +178,7 @@ describe('scripts/run-tests.js — a file that leaves temp entries behind fails,
     const tmp = fresh();
     const cleanEnv = { ...envWithTmp(tmp) };
     delete cleanEnv.NODE_COMPILE_CACHE;
+    delete cleanEnv.NODE_DISABLE_COMPILE_CACHE;
     const { code, out } = run([record], [], cleanEnv);
     assert.strictEqual(code, 0, out);
     assert.strictEqual(line(out, 'files that left temp entries'), 0, out);
