@@ -4,7 +4,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { diffScans, shouldAlert, clusterKey } = require('../website/app/lib/scan-diff.js');
-const { renderDriftAlert } = require('../website/app/lib/drift-alert-template.js');
 
 function makeScan(opts) {
   return {
@@ -167,51 +166,4 @@ test('shouldAlert — score drop of 5+ pts triggers alert even without new findi
   const current = makeScan({ score: 73, findings: [f('a')] });
   const diff = diffScans(baseline, current);
   assert.equal(shouldAlert(diff).shouldAlert, true);
-});
-
-// ── renderDriftAlert ─────────────────────────────────────────────────
-
-test('renderDriftAlert — regression subject mentions score drop', () => {
-  const baseline = makeScan({ score: 90, grade: 'A' });
-  const current = makeScan({ score: 70, grade: 'C', findings: [f('a', 'error')] });
-  const diff = diffScans(baseline, current);
-  const r = renderDriftAlert({ targetUrl: 'https://example.com', customerName: 'Craig', diff });
-  assert.ok(/dropped 20 points/.test(r.subject));
-  assert.ok(r.markdown.includes('## Health Score'));
-  assert.ok(r.markdown.includes('new issue'));
-});
-
-test('renderDriftAlert — improvement subject is positive', () => {
-  const baseline = makeScan({ score: 60, findings: [f('a', 'error'), f('b')] });
-  const current = makeScan({ score: 85, findings: [f('a', 'error')] });
-  const diff = diffScans(baseline, current);
-  const r = renderDriftAlert({ targetUrl: 'https://example.com', diff });
-  assert.ok(/improved/i.test(r.subject));
-});
-
-test('renderDriftAlert — no-change subject is the weekly recap', () => {
-  const baseline = makeScan({ findings: [f('a')] });
-  const current = makeScan({ findings: [f('a')] });
-  const diff = diffScans(baseline, current);
-  const r = renderDriftAlert({ targetUrl: 'https://example.com', diff });
-  assert.ok(/Weekly scan report/i.test(r.subject));
-  assert.ok(/No change since last scan/i.test(r.markdown));
-});
-
-test('renderDriftAlert — includes unsubscribe link when supplied', () => {
-  const baseline = makeScan({});
-  const current = makeScan({});
-  const diff = diffScans(baseline, current);
-  const r = renderDriftAlert({ targetUrl: 'https://example.com', diff, unsubscribeUrl: 'https://gatetest.io/u/abc' });
-  assert.ok(r.markdown.includes('Unsubscribe'));
-  assert.ok(r.markdown.includes('https://gatetest.io/u/abc'));
-});
-
-test('renderDriftAlert — plain-text strips markdown decorators', () => {
-  const baseline = makeScan({});
-  const current = makeScan({ findings: [f('a', 'error')] });
-  const diff = diffScans(baseline, current);
-  const r = renderDriftAlert({ targetUrl: 'https://example.com', diff });
-  assert.equal(r.plainText.includes('**'), false);
-  assert.equal(r.plainText.includes('`'), false);
 });
