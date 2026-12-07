@@ -29,6 +29,7 @@ const MIGRATOR_VIOLATION_IDS = Object.freeze({
   MIGRATOR_NOT_DISTINCT: 'db-rls:migrator-role-not-distinct',
   MIGRATOR_SUPERUSER: 'db-rls:migrator-role-superuser',
   MIGRATOR_OVERPRIVILEGED: 'db-rls:migrator-role-overprivileged',
+  MIGRATOR_REPLICATION: 'db-rls:migrator-role-replication',
   MIGRATOR_BYPASSRLS: 'db-rls:migrator-role-bypassrls',
   MIGRATOR_MISSING_SCHEMA_CREATE: 'db-rls:migrator-role-missing-schema-create',
   APP_MEMBER_OF_MIGRATOR: 'db-rls:app-role-member-of-migrator',
@@ -152,36 +153,23 @@ function checkSqlFiles(sqlFiles) {
   return verifyTransactionTenantScoping(inputs);
 }
 
-async function verifyMigratorRolePosture(sql, migratorRole, appRole, schemaName) {
+async function verifyMigratorRolePosture(sql, migratorRole, appRole, schemaName, opts = {}) {
+  const notChecked = (reason) => ({ status: 'not_checked', reason, violations: [], posture: null });
   const roleRows = await sql.query(
-    'SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = $1',
+    'SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = $1',
     [migratorRole],
   );
-  if (!roleRows[0]) {
-    return {
-      status: 'not_checked',
-      reason: `Migrator role "${migratorRole}" does not exist in pg_roles`,
-      violations: [],
-      posture: null,
-    };
-  }
+  if (!roleRows[0]) return notChecked(`Migrator role "${migratorRole}" does not exist in pg_roles`);
   const r = roleRows[0];
   const nsRows = await sql.query('SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = $1', [schemaName]);
-  if (!nsRows.length) {
-    return {
-      status: 'not_checked',
-      reason: `Schema "${schemaName}" does not exist in pg_namespace`,
-      violations: [],
-      posture: null,
-    };
-  }
+  if (!nsRows.length) return notChecked(`Schema "${schemaName}" does not exist in pg_namespace`);
   const [priv] = await sql.query(
     "SELECT has_schema_privilege($1, $2, 'CREATE') AS has_create, has_schema_privilege($1, $2, 'USAGE') AS has_usage",
     [migratorRole, schemaName],
   );
   const distinct = !appRole || appRole !== migratorRole;
   let appIsMember = false;
-  if (appRole && distinct) {
+  if (appRole && distinct && opts.appRoleExists !== false) {
     const [mem] = await sql.query("SELECT pg_has_role($1, $2, 'MEMBER') AS is_member", [appRole, migratorRole]);
     appIsMember = Boolean(mem && mem.is_member);
   }
@@ -190,6 +178,7 @@ async function verifyMigratorRolePosture(sql, migratorRole, appRole, schemaName)
     rolsuper: Boolean(r.rolsuper),
     rolcreatedb: Boolean(r.rolcreatedb),
     rolcreaterole: Boolean(r.rolcreaterole),
+    rolreplication: Boolean(r.rolreplication),
     rolbypassrls: Boolean(r.rolbypassrls),
     hasCreate: Boolean(priv && priv.has_create),
     hasUsage: Boolean(priv && priv.has_usage),
@@ -197,24 +186,13 @@ async function verifyMigratorRolePosture(sql, migratorRole, appRole, schemaName)
   };
   const violations = [];
   const add = (id, target, message) => violations.push({ id, severity: 'high', target, message });
-  if (!distinct) {
-    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_NOT_DISTINCT, migratorRole, `Migrator role "${migratorRole}" must be distinct from app role "${appRole}".`);
-  }
-  if (posture.rolsuper) {
-    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_SUPERUSER, migratorRole, `Migrator role "${migratorRole}" must have NOSUPERUSER.`);
-  }
-  if (posture.rolcreatedb || posture.rolcreaterole) {
-    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_OVERPRIVILEGED, migratorRole, `Migrator role "${migratorRole}" must have NOCREATEDB and NOCREATEROLE.`);
-  }
-  if (posture.rolbypassrls) {
-    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_BYPASSRLS, migratorRole, `Migrator role "${migratorRole}" must have NOBYPASSRLS.`);
-  }
-  if (!posture.hasCreate || !posture.hasUsage) {
-    add(MIGRATOR_VIOLATION_IDS.MIGRATOR_MISSING_SCHEMA_CREATE, `${migratorRole}@${schemaName}`, `Migrator role "${migratorRole}" requires USAGE and CREATE on schema "${schemaName}".`);
-  }
-  if (appIsMember) {
-    add(MIGRATOR_VIOLATION_IDS.APP_MEMBER_OF_MIGRATOR, `${appRole}->${migratorRole}`, `App role "${appRole}" must not be a member of migrator role "${migratorRole}".`);
-  }
+  if (!distinct) add(MIGRATOR_VIOLATION_IDS.MIGRATOR_NOT_DISTINCT, migratorRole, `Migrator role "${migratorRole}" must be distinct from app role "${appRole}".`);
+  if (posture.rolsuper) add(MIGRATOR_VIOLATION_IDS.MIGRATOR_SUPERUSER, migratorRole, `Migrator role "${migratorRole}" must have NOSUPERUSER.`);
+  if (posture.rolcreatedb || posture.rolcreaterole) add(MIGRATOR_VIOLATION_IDS.MIGRATOR_OVERPRIVILEGED, migratorRole, `Migrator role "${migratorRole}" must have NOCREATEDB and NOCREATEROLE.`);
+  if (posture.rolreplication) add(MIGRATOR_VIOLATION_IDS.MIGRATOR_REPLICATION, migratorRole, `Migrator role "${migratorRole}" must have NOREPLICATION.`);
+  if (posture.rolbypassrls) add(MIGRATOR_VIOLATION_IDS.MIGRATOR_BYPASSRLS, migratorRole, `Migrator role "${migratorRole}" must have NOBYPASSRLS.`);
+  if (!posture.hasCreate || !posture.hasUsage) add(MIGRATOR_VIOLATION_IDS.MIGRATOR_MISSING_SCHEMA_CREATE, `${migratorRole}@${schemaName}`, `Migrator role "${migratorRole}" requires USAGE and CREATE on schema "${schemaName}".`);
+  if (appIsMember) add(MIGRATOR_VIOLATION_IDS.APP_MEMBER_OF_MIGRATOR, `${appRole}->${migratorRole}`, `App role "${appRole}" must not be a member of migrator role "${migratorRole}".`);
   return { status: violations.length ? 'blocked' : 'passed', reason: null, violations, posture };
 }
 
@@ -248,7 +226,7 @@ async function verifyLiveDatabaseRls(opts = {}, env = process.env, deps = {}) {
       schemaName: posture.schemaName,
     });
     const migratorCheck = opts.migratorRole
-      ? await verifyMigratorRolePosture(sql, opts.migratorRole, verdict.roleName || posture.roleName, posture.schemaName)
+      ? await verifyMigratorRolePosture(sql, opts.migratorRole, verdict.roleName || posture.roleName, posture.schemaName, { appRoleExists: Boolean(posture.roleInfo) })
       : null;
     const sqlCheck = checkSqlFiles(opts.sqlFiles || []);
     const allViolations = [

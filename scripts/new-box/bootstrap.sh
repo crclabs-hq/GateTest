@@ -265,9 +265,11 @@ pgsu -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'" | grep -q 1 \
   || runuser -u postgres -- createdb -O "$DB_ROLE" "$DB_NAME"
 pgsu -c "REVOKE ALL ON DATABASE ${DB_NAME} FROM PUBLIC"
 pgsu -d "$DB_NAME" -c "REVOKE ALL ON SCHEMA public FROM PUBLIC"
-# GT-S.20: provision separate schema-owning migrator (gatetest_migrator) and
-# DML-only runtime role (gatetest_app, no CREATE on schema public).
-pgsu -d "$DB_NAME" -f - < "$REPO_ROOT/scripts/new-box/pg-app-roles.sql"
+# GT-S.20: opt-in least-privilege split roles (gatetest_migrator + gatetest_app).
+# Default off until coordinated pg_hba.conf + DATABASE_URL cutover so DB_ROLE stays functional.
+if [ "${GATETEST_PG_SPLIT_ROLES:-0}" = "1" ]; then
+  pgsu -d "$DB_NAME" -f - < "$REPO_ROOT/scripts/new-box/pg-app-roles.sql"
+fi
 touch "$ENV_FILE"; chown "$APP_USER:$APP_USER" "$ENV_FILE"; chmod 600 "$ENV_FILE"
 # BEGIN database-url (tests/new-box-database-url.test.js runs this block)
 # The host must be named: Node's URL parser throws ERR_INVALID_URL on an empty
