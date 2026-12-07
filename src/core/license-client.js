@@ -25,20 +25,20 @@ const TOKEN_PREFIX_DOT = `${TOKEN_PREFIX}.`;
 const MAX_TOKEN_BYTES = 16 * 1024;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-const OFFLINE_REASONS = Object.freeze({
-  missing_token: 'no offline entitlement token supplied',
-  missing_public_keys: 'offline entitlement public key not configured',
-  invalid_clock_time: 'offline entitlement clock time is invalid',
-  malformed_token: 'offline entitlement token is malformed',
-  invalid_payload_json: 'offline entitlement token payload is unreadable',
-  invalid_claims: 'offline entitlement token claims are invalid',
-  unknown_key_id: 'offline entitlement token key id is not trusted',
-  invalid_public_key: 'offline entitlement public key is invalid',
-  invalid_signature: 'offline entitlement token signature failed verification',
-  token_not_yet_valid: 'offline entitlement token is not yet valid',
-  grace_period_disallowed: 'offline entitlement token is expired (grace disallowed)',
-  token_expired: 'offline entitlement token is expired',
-});
+const OFFLINE_REASONS = new Map([
+  ['missing_token', 'no offline entitlement token supplied'],
+  ['missing_public_keys', 'offline entitlement public key not configured'],
+  ['invalid_clock_time', 'offline entitlement clock time is invalid'],
+  ['malformed_token', 'offline entitlement token is malformed'],
+  ['invalid_payload_json', 'offline entitlement token payload is unreadable'],
+  ['invalid_claims', 'offline entitlement token claims are invalid'],
+  ['unknown_key_id', 'offline entitlement token key id is not trusted'],
+  ['invalid_public_key', 'offline entitlement public key is invalid'],
+  ['invalid_signature', 'offline entitlement token signature failed verification'],
+  ['token_not_yet_valid', 'offline entitlement token is not yet valid'],
+  ['grace_period_disallowed', 'offline entitlement token is expired (grace disallowed)'],
+  ['token_expired', 'offline entitlement token is expired'],
+]);
 
 /** `gt…` plus the last four characters; a key too short to mask shows `gt…` alone. */
 function maskKey(key) {
@@ -150,7 +150,7 @@ function verifyOffline(token, options, env) {
     }
     return result;
   }
-  return notChecked(OFFLINE_REASONS[verdict.reason] || 'offline entitlement token could not be verified');
+  return notChecked(OFFLINE_REASONS.get(verdict.reason) || 'offline entitlement token could not be verified');
 }
 
 async function verifyOnline(k, options) {
