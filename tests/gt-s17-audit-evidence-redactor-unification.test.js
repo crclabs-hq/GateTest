@@ -13,7 +13,9 @@ const auditRedactor = require('../src/core/audit-evidence-redactor');
 const {
   pseudonym,
   redactText,
+  redactJsonValue,
   detectResidualText,
+  detectResidualJson,
   redactDirectory,
   signRedactionCertificate,
   verifyRedactionCertificate,
@@ -37,6 +39,8 @@ describe('GT-S.17 Control Pair 1: Doctrine 4 structural ratchet & zero circular 
 
     assert.match(auditSrc, /require\s*\(\s*['"]\.\/redact(?:\.js)?['"]\s*\)/, 'must import ./redact');
     assert.match(auditSrc, /\bREDACT_RULES\b/, 'must consume REDACT_RULES');
+    assert.match(auditSrc, /\bisAuthTokenShape\b/, 'must consume canonical isAuthTokenShape');
+    assert.equal(typeof canonical.isAuthTokenShape, 'function', 'canonical redact.js must export isAuthTokenShape');
     assert.doesNotMatch(canonicalSrc, /audit-evidence-redactor/, 'src/core/redact.js must not require audit-evidence-redactor');
     assert.doesNotMatch(canonicalSrc, /\brequire\s*\(/, 'src/core/redact.js must remain zero-dependency (no circular cycles)');
 
@@ -44,6 +48,7 @@ describe('GT-S.17 Control Pair 1: Doctrine 4 structural ratchet & zero circular 
       /const\s+PEM_BLOCK_RE\s*=\s*\//,
       /const\s+URL_USERINFO_RE\s*=\s*\//,
       /const\s+BEARER_TOKEN_RE\s*=\s*\//,
+      /const\s+hasBearerShape\s*=/,
       /-----BEGIN/,
       /PRIVATE\\s\+KEY/,
       /Bearer\[ \\t\]\+/,
@@ -205,5 +210,90 @@ describe('GT-S.17 Control Pair 3: real third-party fixture (express-package.json
     const second = redactText(first.text, { salt: SALT });
     assert.equal(second.text, first.text);
     assert.equal(second.redactionCount, 0);
+  });
+});
+
+describe('GT-S.17 Control Pair 4: Round-2 differential regression probes (short/case/padded/JSON/backtick/quiet)', () => {
+  it('redacts 8/12/16/19-char bare Bearer tokens, case variants, ==-padded base64 tokens, JSON headers, and crafted bypasses', () => {
+    const firingCases = [
+      { label: '8-char bare Bearer', input: 'Bearer abc12345', raw: 'abc12345' },
+      { label: '12-char bare Bearer', input: 'Bearer tok_12345678', raw: 'tok_12345678' },
+      { label: '16-char bare Bearer', input: 'Bearer tok_123456789012', raw: 'tok_123456789012' },
+      { label: '19-char bare Bearer', input: 'Bearer tok_123456789012345', raw: 'tok_123456789012345' },
+      { label: 'lowercase bearer 24', input: 'bearer tok_12345678901234567890', raw: 'tok_12345678901234567890' },
+      { label: 'uppercase BEARER 24', input: 'BEARER tok_12345678901234567890', raw: 'tok_12345678901234567890' },
+      { label: 'padded b64 Bearer 20', input: 'Bearer abcdefghijklmnopqr==', raw: 'abcdefghijklmnopqr==', noTrailingEq: true },
+      { label: 'padded b64 Bearer 26', input: 'Bearer YWJjZGVmZ2hpamtsbW5vcHFy==', raw: 'YWJjZGVmZ2hpamtsbW5vcHFy==', noTrailingEq: true },
+      { label: 'padded b64 Basic 24', input: 'Basic dXNlcjpwYXNzd29yZDEyMw==', raw: 'dXNlcjpwYXNzd29yZDEyMw==', noTrailingEq: true },
+      { label: 'JSON text Authorization', input: '{"Authorization":"Bearer tok_123456789012"}', raw: 'tok_123456789012' },
+      { label: 'MCP-SETUP JSON header', input: '"headers": { "Authorization": "Bearer gtmcp_..." }', raw: 'gtmcp_...' },
+      { label: 'crafted auth_header bypass', input: 'Authorization: Bearer [REDACTED:auth_header]extra_secret', raw: 'extra_secret' },
+      { label: 'crafted pseudonym bypass', input: 'Authorization: Bearer [REDACTED:BEARER_TOKEN:0123456789]extra_secret', raw: 'extra_secret' },
+    ];
+
+    for (const c of firingCases) {
+      assert.deepEqual(detectResidualText(c.input), ['BEARER_TOKEN'], `${c.label}: expected residual before redaction`);
+      const auditOut = redactText(c.input, { salt: SALT });
+      assert.equal(auditOut.counts.BEARER_TOKEN, 1, `${c.label}: expected 1 BEARER_TOKEN count`);
+      assert.equal(auditOut.text.includes(c.raw), false, `${c.label}: leaked raw token in audit output: ${auditOut.text}`);
+      if (c.noTrailingEq) assert.equal(auditOut.text.includes('=='), false, `${c.label}: leaked trailing == in audit output: ${auditOut.text}`);
+      assert.deepEqual(detectResidualText(auditOut.text), [], `${c.label}: residual remained after audit redaction`);
+      const auditSecond = redactText(auditOut.text, { salt: SALT });
+      assert.equal(auditSecond.text, auditOut.text, `${c.label}: audit redactor not idempotent`);
+      assert.equal(auditSecond.redactionCount, 0);
+
+      assert.equal(canonical.containsSecretShape(c.input), true, `${c.label}: canonical containsSecretShape false`);
+      const canonOut = canonical.redactText(c.input);
+      assert.equal(canonOut.includes(c.raw), false, `${c.label}: leaked raw token in canonical output: ${canonOut}`);
+      if (c.noTrailingEq) assert.equal(canonOut.includes('=='), false, `${c.label}: leaked trailing == in canonical output: ${canonOut}`);
+      assert.equal(canonical.containsSecretShape(canonOut), false, `${c.label}: canonical residual after redaction`);
+      assert.equal(canonical.redactText(canonOut), canonOut, `${c.label}: canonical redactor not idempotent`);
+    }
+
+    // JS object Authorization header via redactJsonValue & detectResidualJson
+    const jsonInput = { headers: { Authorization: 'Bearer tok_123456789012' } };
+    assert.deepEqual(detectResidualJson(jsonInput), ['BEARER_TOKEN']);
+    const jsonOut = redactJsonValue(jsonInput, { salt: SALT });
+    assert.equal(jsonOut.counts.BEARER_TOKEN, 1);
+    assert.equal(jsonOut.value.headers.Authorization, `Bearer ${pseudonym('BEARER_TOKEN', 'tok_123456789012', SALT)}`);
+    assert.deepEqual(detectResidualJson(jsonOut.value), []);
+  });
+
+  it('preserves Markdown closing backticks and keeps Basic/Bearer quiet controls and newline-split tokens untouched', () => {
+    const backtickCases = [
+      { input: 'Auth: `Authorization: Bearer gtmcp_1234567890abcdef` -> ok', raw: 'gtmcp_1234567890abcdef' },
+      { input: 'Headers: `Authorization: Bearer gt_your_api_key`', raw: 'gt_your_api_key' },
+    ];
+    for (const c of backtickCases) {
+      const auditOut = redactText(c.input, { salt: SALT });
+      assert.equal(auditOut.counts.BEARER_TOKEN, 1);
+      assert.equal(auditOut.text.includes(c.raw), false);
+      assert.equal(auditOut.text.includes(`${pseudonym('BEARER_TOKEN', c.raw, SALT)}\``), true, `closing backtick swallowed: ${auditOut.text}`);
+      assert.deepEqual(detectResidualText(auditOut.text), []);
+      assert.equal(redactText(auditOut.text, { salt: SALT }).redactionCount, 0);
+
+      const canonOut = canonical.redactText(c.input);
+      assert.equal(canonOut.includes(c.raw), false);
+      assert.match(canonOut, /`Authorization: Bearer \[REDACTED:[a-z_]+\]`/, `canonical swallowed closing backtick: ${canonOut}`);
+      assert.equal(canonical.containsSecretShape(canonOut), false);
+      assert.equal(canonical.redactText(canonOut), canonOut);
+    }
+
+    const quietCases = [
+      'Basic authentication_middleware',
+      'Bearer AuthenticationServer',
+      'Bearer of good news',
+      'Bearer\ntok_12345678901234567890',
+      'Authorization: Bearer\ntok_12345678901234567890',
+    ];
+    for (const line of quietCases) {
+      const auditRes = redactText(line, { salt: SALT });
+      assert.equal(auditRes.redactionCount, 0, `audit false positive on quiet control: ${line} -> ${auditRes.text}`);
+      assert.equal(auditRes.text, line);
+      assert.deepEqual(detectResidualText(line), [], `audit residual false positive on quiet control: ${line}`);
+
+      assert.equal(canonical.containsSecretShape(line), false, `canonical containsSecretShape false positive on: ${line}`);
+      assert.equal(canonical.redactText(line), line, `canonical false positive on quiet control: ${line}`);
+    }
   });
 });

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { REDACT_RULES } = require('./redact');
+const { REDACT_RULES, isAuthTokenShape } = require('./redact');
 const REDACTION_CERT_PREDICATE_TYPE = 'https://gatetest.io/schemas/audit-redaction-certificate/v1';
 const MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -24,7 +24,7 @@ const URL_QUERY_SECRET_RE = /([?&](?:access_token|api_key|apikey|password|secret
 const EMAIL_RE = /(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8})(?![A-Za-z0-9._%+-])/g;
 const PRIVATE_IP_RE = /(?<![0-9.])(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?![0-9.])/g;
 const HOST_PATH_RE = /(?:(?<![A-Za-z0-9_])\/(?:Users|home)\/[A-Za-z0-9._-]{1,64}\/|(?<![A-Za-z0-9_])[A-Za-z]:\\Users\\[A-Za-z0-9._-]{1,64}\\)/g;
-const RESIDUAL_PATTERNS = [[PEM_BLOCK_RE, 'PEM_BLOCK'], [URL_USERINFO_RE, 'URL_CREDENTIAL'], [URL_QUERY_SECRET_RE, 'URL_CREDENTIAL'], ...AUTH_HEADER_RES.map((re) => [re, 'BEARER_TOKEN']), [EMAIL_RE, 'EMAIL'], [PRIVATE_IP_RE, 'PRIVATE_IP'], [HOST_PATH_RE, 'HOST_PATH']];
+const RESIDUAL_PATTERNS = [[PEM_BLOCK_RE, 'PEM_BLOCK'], [URL_USERINFO_RE, 'URL_CREDENTIAL'], [URL_QUERY_SECRET_RE, 'URL_CREDENTIAL'], [EMAIL_RE, 'EMAIL'], [PRIVATE_IP_RE, 'PRIVATE_IP'], [HOST_PATH_RE, 'HOST_PATH']];
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
 const emptyCounts = () => ({ EMAIL: 0, BEARER_TOKEN: 0, URL_CREDENTIAL: 0, PRIVATE_IP: 0, HOST_PATH: 0, PEM_BLOCK: 0, JSON_SECRET: 0 });
@@ -44,7 +44,11 @@ function redactText(input, opts = {}) {
   out = out.replace(URL_QUERY_SECRET_RE, (_, pfx, val) => { bump('URL_CREDENTIAL'); return `${pfx}${pseudonym('URL_CREDENTIAL', val, salt)}`; });
   for (const re of AUTH_HEADER_RES) {
     re.lastIndex = 0;
-    out = out.replace(re, (full, pfx) => { bump('BEARER_TOKEN'); return `${pfx}${pseudonym('BEARER_TOKEN', full.slice(pfx.length), salt)}`; });
+    out = out.replace(re, (full, pfx, tok) => {
+      if (!isAuthTokenShape(pfx, tok)) return full;
+      bump('BEARER_TOKEN');
+      return `${pfx}${pseudonym('BEARER_TOKEN', tok, salt)}`;
+    });
     re.lastIndex = 0;
   }
   out = out.replace(EMAIL_RE, (m) => { bump('EMAIL'); return pseudonym('EMAIL', m, salt); });
@@ -72,6 +76,13 @@ function detectResidualText(text) {
   const hits = new Set();
   const str = String(text ?? '');
   for (const [re, cat] of RESIDUAL_PATTERNS) { re.lastIndex = 0; if (re.test(str)) hits.add(cat); re.lastIndex = 0; }
+  for (const re of AUTH_HEADER_RES) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(str)) !== null) { if (isAuthTokenShape(m[1], m[2])) { hits.add('BEARER_TOKEN'); break; } }
+    re.lastIndex = 0;
+    if (hits.has('BEARER_TOKEN')) break;
+  }
   return [...hits];
 }
 function detectResidualJson(node, hits = new Set()) {
