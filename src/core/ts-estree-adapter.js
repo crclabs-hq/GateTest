@@ -7,10 +7,14 @@
  */
 
 function tsLoc(sf, node) {
-  const start = node.getStart(sf);
-  const end = node.getEnd();
-  const lc = sf.getLineAndCharacterOfPosition(start);
-  return { loc: { start: { line: lc.line + 1, column: lc.character } }, start, end };
+  const prefix = sf.__gtPrefixLen || 0;
+  const rawStart = node.getStart(sf);
+  const rawEnd = node.getEnd();
+  const lc = sf.getLineAndCharacterOfPosition(rawStart);
+  const start = Math.max(0, rawStart - prefix);
+  const end = Math.max(start, rawEnd - prefix);
+  const column = lc.line === 0 ? Math.max(0, lc.character - prefix) : lc.character;
+  return { loc: { start: { line: lc.line + 1, column } }, start, end };
 }
 
 /**

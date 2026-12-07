@@ -7,7 +7,7 @@
 
 const path = require('path');
 const { neutralizeJsx } = require('./jsx-neutralize');
-const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
+const { TYPESCRIPT_MISSING_REASON, parseTypeScriptSource } = require('./typescript-parser');
 
 const ALL_SINKS = new Set([
   'sql-query', 'shell-exec', 'code-eval', 'path-traversal', 'xss', 'open-redirect',
@@ -67,11 +67,9 @@ function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
     const ts = tsOverride || loadTypeScript();
     if (!ts) return { status: 'parser_unavailable', ast: null, dialect: null, error: TYPESCRIPT_MISSING_REASON };
     const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
-    const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
-    if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) {
-      return { status: 'parse_error', ast: null, dialect: null, error: String(sf.parseDiagnostics[0].messageText || 'syntax error') };
-    }
-    return { status: 'ok', ast: sf, dialect: 'typescript' };
+    const parsed = parseTypeScriptSource(ts, filePath, code, kind);
+    if (!parsed.ok) return { status: 'parse_error', ast: null, dialect: null, error: parsed.error };
+    return { status: 'ok', ast: parsed.ast, dialect: 'typescript' };
   }
 
   return { status: 'unsupported_language', ast: null, dialect: null };

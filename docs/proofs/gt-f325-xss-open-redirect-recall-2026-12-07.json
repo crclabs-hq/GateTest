@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "milestone": "GT-F.325",
+  "generatedOn": "2026-12-07",
+  "engineVersion": "1.64.1",
+  "baseCommit": "f0257b192",
+  "summary": "AST/CFG XSS and open-redirect recall wired end-to-end in CrossFileTaintModule + class-method fragment TypeScript parsing: OWASP Juice Shop v19.2.1 XSS rises 0/9 -> 6/9 (precision 100%, 0 FP) and open-redirect rises 0/6 -> 6/6 (recall 100%), full Juice Shop detects 10 real app XSS/redirect findings, NodeGoat floor passes (41/41 blocking, 19/19 planted, 11/11 corpus-recall modules PASSED), and 13 real-world/holdout JS/TS repos emit 0 blocking XSS/redirect findings.",
+  "juiceShopCodefixes": {
+    "repo": "https://github.com/juice-shop/juice-shop",
+    "ref": "tag v19.2.1",
+    "sha": "8d112d69a4c927579bc5e9ce0b4f2b3894bb4382",
+    "license": "MIT",
+    "command": "node scripts/answer-key-precision.js --dataset juice-shop-codefixes",
+    "trusted": true,
+    "controls": {
+      "reach": true,
+      "positive": true,
+      "quiet": true
+    },
+    "totals": {
+      "items": 60,
+      "vulnerableItems": 44,
+      "tp": 23,
+      "fp": 1,
+      "fn": 7,
+      "tn": 10,
+      "precision": 0.9583,
+      "recall": 0.7667,
+      "clopperPearsonLower95": 0.8171,
+      "notCheckedItems": 19,
+      "notCheckedVulnerable": 14
+    },
+    "cwe79": {
+      "name": "Cross-site scripting",
+      "baseline": "0/9",
+      "rule": "taint:sink:dom-inject",
+      "items": 12,
+      "vulnerableItems": 9,
+      "tp": 6,
+      "fp": 0,
+      "fn": 3,
+      "tn": 3,
+      "precision": 1,
+      "recall": 0.6667,
+      "precisionLowerBound": 0.607,
+      "fnExamples": ["restfulXssChallenge_2.ts", "xssBonusChallenge_3.ts", "xssBonusChallenge_4.ts"]
+    },
+    "cwe601": {
+      "name": "Open redirect",
+      "baseline": "0/6",
+      "rule": "taint:sink:redirect",
+      "items": 8,
+      "vulnerableItems": 6,
+      "tp": 6,
+      "fp": 1,
+      "fn": 0,
+      "tn": 1,
+      "precision": 0.8571,
+      "recall": 1,
+      "precisionLowerBound": 0.4793,
+      "fpExamples": ["redirectCryptoCurrencyChallenge_3_correct.ts"],
+      "fpNote": "redirectCryptoCurrencyChallenge_3_correct.ts removes deprecated cryptocurrency addresses from redirectAllowlist but retains the substring url.includes(allowedUrl) bypass fixed separately in redirectChallenge_4_correct.ts."
+    },
+    "cwe89": {
+      "name": "SQL injection",
+      "items": 18,
+      "vulnerableItems": 13,
+      "tp": 11,
+      "fp": 0,
+      "fn": 2,
+      "tn": 5,
+      "precision": 1,
+      "recall": 0.8462
+    }
+  },
+  "juiceShopFullApp": {
+    "sha": "8d112d69a4c927579bc5e9ce0b4f2b3894bb4382",
+    "command": "node bin/gatetest.js --project <juice-shop-v19.2.1> --module crossFileTaint --json",
+    "blockingTotal": 0,
+    "warningsTotal": 26,
+    "unparsedFiles": 0,
+    "appFindings": [
+      {"file": "frontend/src/app/about/about.component.ts", "line": 119, "sink": "dom-inject"},
+      {"file": "frontend/src/app/administration/administration.component.ts", "line": 60, "sink": "dom-inject"},
+      {"file": "frontend/src/app/administration/administration.component.ts", "line": 78, "sink": "dom-inject"},
+      {"file": "frontend/src/app/data-export/data-export.component.ts", "line": 57, "sink": "dom-inject"},
+      {"file": "frontend/src/app/last-login-ip/last-login-ip.component.ts", "line": 39, "sink": "dom-inject"},
+      {"file": "frontend/src/app/score-board/score-board.component.ts", "line": 86, "sink": "dom-inject"},
+      {"file": "frontend/src/app/search-result/search-result.component.ts", "line": 132, "sink": "dom-inject"},
+      {"file": "frontend/src/app/search-result/search-result.component.ts", "line": 170, "sink": "dom-inject"},
+      {"file": "frontend/src/app/track-result/track-result.component.ts", "line": 48, "sink": "dom-inject"},
+      {"file": "lib/insecurity.ts", "line": 138, "sink": "redirect"}
+    ]
+  },
+  "nodeGoatFloor": {
+    "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+    "blocking": 41,
+    "floor": 41,
+    "ok": true,
+    "plantedFiring": 19,
+    "plantedTotal": 19,
+    "corpusRecallModules": {
+      "go": "8/8",
+      "python": "9/9",
+      "java": "7/7",
+      "rust": "8/8",
+      "crossFileTaint": "3/3",
+      "security": "7/7",
+      "authBypass": "4/4",
+      "redos": "1/1",
+      "ssrf": "1/1",
+      "logPii": "1/1",
+      "cookieSecurity": "2/2"
+    }
+  },
+  "negativeControls": {
+    "blockingXssOrRedirectFindings": 0,
+    "xssWarnings": 0,
+    "repos": [
+      {"id": "express", "sha": "023767fe9872e029271df1418f73401bff20ff40", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 1, "corpusCeiling": 0, "fullSuiteNote": "crossFileTaint 0 blocking; local machine lint:eslint@lib/view.js:202 unrelated to GT-F.325"},
+      {"id": "fastify", "sha": "15ebc8e2fe6932d3e91afa84709523804f8a2537", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0, "corpusBlocking": 0, "corpusCeiling": 0},
+      {"id": "got", "sha": "687eb7dcc100ea3e548ebba227173b886789e670", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0, "corpusBlocking": 0, "corpusCeiling": 0},
+      {"id": "zod", "sha": "7a00236683c79000dbab0d92f6faf0b7fba39f59", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0, "corpusBlocking": 0, "corpusCeiling": 0},
+      {"id": "hono", "sha": "eebdf7be39abf0a872671835ccce0c4f03ea497a", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0, "corpusBlocking": 6, "corpusCeiling": 6},
+      {"id": "trpc", "sha": "66d054454a3339dd8421da9dcf0648f92816f704", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0, "corpusBlocking": 6, "corpusCeiling": 6},
+      {"id": "nest", "sha": "39fbddae51281ca56bf2fed9123d98e61509066c", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0, "corpusBlocking": 0, "corpusCeiling": 0},
+      {"id": "apollo-server", "sha": "53ac3c13fcf36dd22fb0dbb757a270ae58e89227", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0, "corpusBlocking": 0, "corpusCeiling": 0},
+      {"id": "prisma", "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0, "corpusBlocking": 3, "corpusCeiling": 5},
+      {"id": "chalk_chalk", "sha": "72110019e147683f60e13fa0ff5c14a0c27cd9fe", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0},
+      {"id": "lodash_lodash", "sha": "2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0},
+      {"id": "yargs_yargs", "sha": "9588a764365c0fd9a6b5dd2f76f2e1be805c5426", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0},
+      {"id": "socketio_socket.io", "sha": "c04ce00d380af51cec92d136cd6fb6631d8d8c41", "crossFileTaintBlocking": 0, "xssWarnings": 0, "redirectWarnings": 0}
+    ]
+  },
+  "precisionGovernance": {
+    "ruleStandingModified": false,
+    "standing": "advisory (warning)",
+    "note": "Per Doctrine 16, taint:sink:dom-inject and taint:sink:redirect remain report-only warning until real-world judged verdicts reach WLB >= 0.95."
+  }
+}

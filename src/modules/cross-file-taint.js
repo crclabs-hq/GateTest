@@ -92,7 +92,7 @@
 
 const BaseModule = require('./base-module');
 const { findDelimiterInjection } = require('../core/delimiter-injection');
-const { analyzeJsTaint } = require('../core/cfg-taint');
+const { analyzeJsTaint, hasCfgWebSinkCandidate } = require('../core/cfg-taint');
 const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
@@ -1374,12 +1374,12 @@ class CrossFileTaintModule extends BaseModule {
     data.localTaintedVars = tainted;
     data.lines = lines;
     data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked, digestFns);
-    // Run AST CFG dataflow analysis only when the file references a request source
-    // (fast pre-filter avoids AST overhead on files with zero request inputs).
-    if (TAINT_SOURCE_RES.some((re) => re.test(text))) {
+    // Run AST CFG dataflow analysis on request sources or web-sink candidates.
+    const hasReqSrc = TAINT_SOURCE_RES.some((re) => re.test(text));
+    if (hasReqSrc || hasCfgWebSinkCandidate(text)) {
       const cfg = analyzeJsTaint(text, abs, { parseIndex });
       if (cfg.status === 'analyzed' && cfg.findings.length > 0) {
-        data.cfgFindings = cfg.findings;
+        data.cfgFindings = hasReqSrc ? cfg.findings : cfg.findings.filter((f) => f.sink === 'xss' || f.sink === 'open-redirect');
       }
     }
     return data;

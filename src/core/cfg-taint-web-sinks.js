@@ -26,6 +26,8 @@ const SUBSTR_ALLOW_FN_RE = /(?:redirect.*allow|allow.*redirect|isValidRedirect|i
 const SAFE_MIME_RE = /^(?:text\/plain|application\/json|text|json)(?:\s*;|$)/i;
 const HTML_MIME_RE = /^(?:text\/html|html|application\/xhtml\+xml)(?:\s*;|$)/i;
 const URL_HOST_PROPS = new Set(['hostname', 'host', 'origin']);
+const CFG_WEB_PREFILTER_RE = /\b(?:bypassSecurityTrust(?:Html|Script|ResourceUrl|Url|Style)|(?:route|activatedRoute)\.(?:snapshot|queryParams|params)|location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer)|(?:req|request)\.(?:url|originalUrl|path|cookies)|ctx\.(?:query|params)|(?:isRedirectAllowed|isSafeRedirect|isValidRedirect|checkRedirect|validateRedirect|redirectAllowlist))\b|\{\s*(?:query|params|body|headers|cookies)\b/;
+const hasCfgWebSinkCandidate = (text) => typeof text === 'string' && CFG_WEB_PREFILTER_RE.test(text);
 
 function walkAst(node, visitor, skipFns = false, isRoot = true) {
   if (!node || typeof node !== 'object' || (!isRoot && skipFns && FN_TYPES.has(node.type)) || visitor(node) === false) return;
@@ -352,4 +354,4 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
   return findings;
 }
 
-module.exports = { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks };
+module.exports = { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate };

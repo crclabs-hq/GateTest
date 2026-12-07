@@ -2,7 +2,13 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { analyzeJsTaint } = require('../src/core/cfg-taint');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { analyzeJsTaint, hasCfgWebSinkCandidate } = require('../src/core/cfg-taint');
+const { parseTypeScriptSource } = require('../src/core/typescript-parser');
+const { tsToEstree } = require('../src/core/ts-estree-adapter');
+const CrossFileTaint = require('../src/modules/cross-file-taint');
 
 let tsCompiler = null;
 try { tsCompiler = require('typescript'); } catch {
@@ -275,5 +281,139 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       'function s5(req, res) { const to = req.query.to; if (ALLOWED_HOSTS.has(new URL(to).hostname)) { res.writeHead(302, { Location: to }); } res.end(); }',
       'function s6(req, res, flag) { const to = req.query.to; const parsed = new URL(to); if (flag) log(1); else log(2); if (ALLOWED_HOSTS.has(parsed.host)) return res.redirect(to); return res.status(400).end(); }',
     ]) assert.deepStrictEqual(analyzeJsTaint(code, '/app/js-redir-safe.js').findings, [], code);
+  });
+
+  it('hasCfgWebSinkCandidate pre-filter: matches web-sink/Angular/redirect candidates and stays quiet on plain utility code', () => {
+    for (const src of [
+      'this.sanitizer.bypassSecurityTrustHtml(q)',
+      'this.route.snapshot.queryParams.q',
+      'const isRedirectAllowed = (u) => u.includes(a);',
+      'const h = ({ query }, res) => res.redirect(query.to);',
+      'el.innerHTML = location.hash.slice(1);',
+    ]) assert.strictEqual(hasCfgWebSinkCandidate(src), true, src);
+    for (const src of [
+      'export function add(a, b) { return a + b; }',
+      'const map = new Map([["a", 1]]); export default map;',
+    ]) assert.strictEqual(hasCfgWebSinkCandidate(src), false, src);
+  });
+
+  it('parseTypeScriptSource class-method fragments: exact line/column/byte offsets, firing & quiet controls, and invalid syntax rejection', () => {
+    if (!tsCompiler) return;
+    const methodFrag = [
+      'filterTable () {',
+      '  const q: string = this.route.snapshot.queryParams.q;',
+      '  if (q) {',
+      '    this.searchValue = this.sanitizer.bypassSecurityTrustHtml(q.trim());',
+      '  }',
+      '}',
+    ].join('\n');
+    const parsed = parseTypeScriptSource(tsCompiler, '/app/localXss.ts', methodFrag, tsCompiler.ScriptKind.TS);
+    assert.strictEqual(parsed.ok, true);
+    const estree = tsToEstree(parsed.ast, parsed.ast, tsCompiler);
+    const cls = estree.body[0];
+    const methodNode = cls.body[0];
+    assert.strictEqual(methodFrag.slice(methodNode.start, methodNode.start + 11), 'filterTable');
+    assert.strictEqual(methodNode.loc.start.line, 1);
+    assert.strictEqual(methodNode.loc.start.column, 0);
+
+    const vuln = analyzeJsTaint(methodFrag, '/app/localXss.ts', { ts: tsCompiler });
+    assert.strictEqual(vuln.status, 'analyzed');
+    assert.ok(vuln.findings.some((f) => f.sink === 'xss' && f.line === 4), JSON.stringify(vuln.findings));
+
+    const quietFrag = [
+      'filterTable () {',
+      '  const q: string = this.route.snapshot.queryParams.q;',
+      '  if (q) { this.searchValue = q.trim(); }',
+      '}',
+    ].join('\n');
+    assert.deepStrictEqual(analyzeJsTaint(quietFrag, '/app/localXss-safe.ts', { ts: tsCompiler }).findings, []);
+
+    for (const bad of [
+      'filterTable () { const x = ; }',
+      'private foo: number = 1;',
+      'a = 1; } class B {',
+    ]) {
+      const res = parseTypeScriptSource(tsCompiler, '/app/bad.ts', bad, tsCompiler.ScriptKind.TS);
+      assert.strictEqual(res.ok, false, `must stay parse_error: ${bad}`);
+    }
+  });
+
+  it('CrossFileTaintModule end-to-end: fires XSS & open-redirect without req.* pre-filter and stays quiet on safe neighbours', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f325-cft-'));
+    try {
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src/vuln-angular.js'), [
+        'class SearchComp {',
+        '  filterTable() {',
+        '    const q = this.route.snapshot.queryParams.q;',
+        '    this.v = this.sanitizer.bypassSecurityTrustHtml(q);',
+        '  }',
+        '}',
+      ].join('\n'));
+      fs.writeFileSync(path.join(root, 'src/safe-angular.js'), [
+        'class SafeComp {',
+        '  filterTable() {',
+        '    const q = this.route.snapshot.queryParams.q;',
+        '    this.v = this.sanitizer.bypassSecurityTrustHtml(DOMPurify.sanitize(q));',
+        '  }',
+        '}',
+      ].join('\n'));
+      fs.writeFileSync(path.join(root, 'src/vuln-redirect.js'), [
+        'const allow = new Set(["https://example.test/ok"]);',
+        'export const isRedirectAllowed = (url) => {',
+        '  let ok = false;',
+        '  for (const a of allow) { ok = ok || url.includes(a); }',
+        '  return ok;',
+        '};',
+      ].join('\n'));
+      fs.writeFileSync(path.join(root, 'src/safe-redirect.js'), [
+        'const allow = new Set(["https://example.test/ok"]);',
+        'export const isRedirectAllowed = (url) => {',
+        '  let ok = false;',
+        '  for (const a of allow) { ok = ok || url === a; }',
+        '  return ok;',
+        '};',
+      ].join('\n'));
+      fs.writeFileSync(path.join(root, 'src/vuln-destructured.js'),
+        'export const go = ({ query }, res) => { res.redirect(query.to); };\n');
+      fs.writeFileSync(path.join(root, 'src/safe-destructured.js'),
+        'export const go = ({ query }, res) => { const to = query.to; if (allowlist.has(to)) res.redirect(to); };\n');
+
+      const checks = [];
+      await new CrossFileTaint().run(
+        { addCheck(rule, passed, meta = {}) { checks.push({ rule, passed, ...meta }); } },
+        { projectRoot: root },
+      );
+      const failed = checks.filter((c) => !c.passed);
+      assert.ok(failed.some((c) => c.file === 'src/vuln-angular.js' && /dom-inject/.test(c.rule) && c.line === 4), JSON.stringify(failed));
+      assert.ok(failed.some((c) => c.file === 'src/vuln-redirect.js' && /redirect/.test(c.rule) && c.line === 4), JSON.stringify(failed));
+      assert.ok(failed.some((c) => c.file === 'src/vuln-destructured.js' && /redirect/.test(c.rule) && c.line === 1), JSON.stringify(failed));
+      for (const quietFile of ['src/safe-angular.js', 'src/safe-redirect.js', 'src/safe-destructured.js']) {
+        assert.deepStrictEqual(failed.filter((c) => c.file === quietFile), [], `${quietFile} must be quiet`);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('GT-F.325 proof artifact records real Juice Shop XSS & redirect > 0, NodeGoat floor, and 0 blocking negative-control FPs', () => {
+    const proofPath = path.join(__dirname, '..', 'docs', 'proofs', 'gt-f325-xss-open-redirect-recall-2026-12-07.json');
+    const proof = JSON.parse(fs.readFileSync(proofPath, 'utf8'));
+    assert.strictEqual(proof.milestone, 'GT-F.325');
+    assert.match(proof.juiceShopCodefixes.sha, /^[0-9a-f]{40}$/);
+    assert.strictEqual(proof.juiceShopCodefixes.trusted, true);
+    assert.ok(proof.juiceShopCodefixes.cwe79.tp > 0 && proof.juiceShopCodefixes.cwe79.fp === 0);
+    assert.ok(proof.juiceShopCodefixes.cwe601.tp > 0);
+    assert.ok(proof.juiceShopFullApp.appFindings.some((f) => f.sink === 'dom-inject'));
+    assert.ok(proof.juiceShopFullApp.appFindings.some((f) => f.sink === 'redirect'));
+    assert.strictEqual(proof.nodeGoatFloor.ok, true);
+    assert.ok(proof.nodeGoatFloor.blocking >= proof.nodeGoatFloor.floor);
+    assert.strictEqual(proof.nodeGoatFloor.plantedFiring, proof.nodeGoatFloor.plantedTotal);
+    assert.strictEqual(proof.negativeControls.blockingXssOrRedirectFindings, 0);
+    assert.strictEqual(proof.precisionGovernance.ruleStandingModified, false);
+    for (const r of proof.negativeControls.repos) {
+      assert.match(r.sha, /^[0-9a-f]{40}$/, r.id);
+      assert.strictEqual(r.crossFileTaintBlocking, 0, r.id);
+    }
   });
 });

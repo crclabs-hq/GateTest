@@ -21,7 +21,7 @@ const {
 const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
 const { splitMinified } = require('./minified-source');
 const { analyzeJsStructuralProvers } = require('./cfg-taint-structural');
-const { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks } = require('./cfg-taint-web-sinks');
+const { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate } = require('./cfg-taint-web-sinks');
 const {
   ALL_SINKS, REQUEST_SOURCE_RE, NUMERIC_SANITIZERS, SQL_IDENT_SANITIZERS, XSS_SANITIZERS, REDIRECT_SANITIZERS,
   makeTaint, cloneTaintWithSanitizers, extendTaint, mergeTaints, nodeLine, memberPath,
@@ -489,4 +489,4 @@ function analyzeJsTaint(code, filePath, options = {}) {
   };
 }
 
-module.exports = { analyzeJsTaint, parseJsAst, ALL_SINKS };
+module.exports = { analyzeJsTaint, parseJsAst, ALL_SINKS, hasCfgWebSinkCandidate };
