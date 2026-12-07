@@ -226,6 +226,14 @@ describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 1
           '} }',
         ].join('\n'),
       },
+      {
+        name: 'catch parameter shadows outer block const',
+        code: 'class App { void f(java.sql.Statement stmt) throws Exception {\n  { String e = "users"; }\n  try { risky(); } catch (Exception e) {\n    stmt.executeQuery("SELECT * FROM " + e);\n  }\n} }',
+      },
+      {
+        name: 'speculative list.remove inside arrow switch branch',
+        code: 'class App { void f(java.sql.Statement stmt, int choice, String userInput) throws Exception {\n  ArrayList<String> list = new ArrayList<>();\n  list.add(userInput);\n  list.add("safe");\n  String col = switch (choice) { case 0 -> (list.remove(0) != null ? "a" : "b"); default -> "id"; };\n  stmt.executeQuery("SELECT * FROM " + list.get(0));\n} }',
+      },
     ];
     for (const tc of bypassCases) {
       const hits = await scanJava(tc.code);
@@ -443,6 +451,14 @@ describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 1
           '\t}',
           '}',
         ].join('\n'),
+      },
+      {
+        name: 'nested if defer Unlock before loop work',
+        code: 'package p\nfunc bad(servers []Server) {\n\tfor _, s := range servers {\n\t\tif s.needsLock {\n\t\t\ts.mu.Lock()\n\t\t\tdefer s.mu.Unlock()\n\t\t}\n\t\twork(s)\n\t}\n}',
+      },
+      {
+        name: 'sibling if flag = true does not dominate defer',
+        code: 'package p\nfunc bad(items []string, cond1, cond2 bool) {\n\tvar flag bool\n\tfor _, p := range items {\n\t\tif !flag {\n\t\t\tif cond1 {\n\t\t\t\tflag = true\n\t\t\t}\n\t\t\tif cond2 {\n\t\t\t\tf := open(p)\n\t\t\t\tdefer f.Close()\n\t\t\t}\n\t\t}\n\t}\n}',
       },
     ];
     for (const tc of goBypassCases) {

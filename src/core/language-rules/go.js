@@ -138,8 +138,13 @@ function isOneTimeLazyInitGuard(maskedLines, ifIdx, deferIdx, funcIdx, outermost
   const assignRe = nilMatch
     ? new RegExp(`^\\s*(?:[A-Za-z_]\\w*\\s*,\\s*)*${v}(?:\\s*,\\s*[A-Za-z_]\\w*)*\\s*=(?!=)\\s*(?!nil\\b)`)
     : new RegExp(`^\\s*${v}\\s*=\\s*true\\b`);
-  for (let k = ifIdx + 1; k < deferIdx; k += 1) {
-    if (indentOf(maskedLines[k]) === deferIndent && assignRe.test(maskedLines[k])) return true;
+  let minIndent = deferIndent;
+  for (let k = deferIdx - 1; k > ifIdx; k -= 1) {
+    const line = maskedLines[k];
+    if (!line.trim()) continue;
+    const ind = indentOf(line);
+    if (ind <= minIndent && assignRe.test(line)) return true;
+    minIndent = Math.min(minIndent, ind);
   }
   return false;
 }
@@ -166,12 +171,12 @@ function deferredResourceCollected(maskedLines, deferLine, loopStart, loopEnd) {
  * True when a loop only registers `Unlock()` / `RUnlock()` / `Shutdown()` calls
  * (no substantive work after the `defer` inside the loop body).
  */
-function isBatchCleanupRegistration(maskedLines, deferIdx, deferIndent, loopEnd) {
+function isBatchCleanupRegistration(maskedLines, deferIdx, forIndent, loopEnd) {
   if (!/^\s*defer\s+[\w.]+\.(?:R?Unlock|Shutdown)\s*\(\s*\)/.test(maskedLines[deferIdx])) return false;
   for (let k = deferIdx + 1; k < loopEnd; k += 1) {
     const trimmed = maskedLines[k].trim();
     if (!trimmed || trimmed === '}') continue;
-    if (indentOf(maskedLines[k]) >= deferIndent) return false;
+    if (indentOf(maskedLines[k]) > forIndent) return false;
   }
   return true;
 }
@@ -208,9 +213,10 @@ function deferInLoop(ctx) {
   if (forIdx < 0) return false;
   if (ifHeaders.some((ifIdx) => isOneTimeLazyInitGuard(ctx.maskedLines, ifIdx, ctx.index, funcIdx, outermostForIdx))) return false;
   if (blockUnconditionallyExits(ctx.maskedLines, ctx.index, deferIndent, !sawSwitchOrSelect && !hasOuterLoop)) return false;
-  const loopEnd = blockEndLine(ctx.maskedLines, forIdx, indentOf(ctx.maskedLines[forIdx]));
+  const forIndent = indentOf(ctx.maskedLines[forIdx]);
+  const loopEnd = blockEndLine(ctx.maskedLines, forIdx, forIndent);
   if (deferredResourceCollected(ctx.maskedLines, ctx.masked, forIdx, loopEnd)) return false;
-  if (isBatchCleanupRegistration(ctx.maskedLines, ctx.index, deferIndent, loopEnd)) return false;
+  if (isBatchCleanupRegistration(ctx.maskedLines, ctx.index, forIndent, loopEnd)) return false;
   return true;
 }
 

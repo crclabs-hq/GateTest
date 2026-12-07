@@ -96,15 +96,17 @@ function parseCompound(c, kw, lo) {
   if (isOp(c.peek(), '(')) c.parens();
   const hdrToks = c.toks.slice(hdrStart, c.i);
   const body = [];
-  if (!c.done()) body.push(parseStatement(c));
+  const bodyHdrToks = [];
+  if (!c.done()) { bodyHdrToks.push([]); body.push(parseStatement(c)); }
   while (kw === 'try' && (isId(c.peek(), 'catch') || isId(c.peek(), 'finally'))) {
     c.i += 1;
-    if (isOp(c.peek(), '(')) c.parens();
+    bodyHdrToks.push(isOp(c.peek(), '(') ? c.parens() : []);
     body.push(parseStatement(c));
   }
   if (kw === 'do' && isId(c.peek(), 'while')) { c.i += 1; c.parens(); c.until(';'); }
   const toks = c.toks.slice(start, c.i);
-  return { kind: kw, lo, hi: (c.toks[c.i - 1] || { line: lo }).line, toks, hdrToks, body, hdrHi: lo };
+  const hdrHi = hdrToks.length ? hdrToks[hdrToks.length - 1].line : lo - 1;
+  return { kind: kw, lo, hi: (c.toks[c.i - 1] || { line: lo }).line, toks, hdrToks, body, bodyHdrToks, hdrHi };
 }
 
 function parseSwitchBody(c) {
@@ -228,21 +230,27 @@ function evalArrowSwitchExpr(toks, S) {
   c.i += 1;
   const values = [];
   let hasDefault = false;
-  while (!c.done() && !isOp(c.peek(), '}')) {
-    const kw = c.peek();
-    if (!isId(kw, 'case') && !isId(kw, 'default')) return null;
-    if (isId(kw, 'default')) hasDefault = true;
-    c.i += 1;
-    const lbl = c.until('->');
-    if (!isId(kw, 'default') && lbl.length === 0) return null;
-    if (hasSideEffectOp(lbl)) applyOpaque({ toks: lbl }, S);
-    if (isOp(c.peek(), '{')) return null;
-    const exprToks = c.until(';');
-    if (exprToks.length === 0 || hasSideEffectOp(exprToks)) return null;
-    const ast = parseTokens(exprToks, 'java');
-    const v = ast ? F.scalar(F.evalNode(ast, S)) : null;
-    if (!v || v.k !== 'c') return null;
-    values.push(...v.v);
+  const wasPure = S.pure;
+  S.pure = true;
+  try {
+    while (!c.done() && !isOp(c.peek(), '}')) {
+      const kw = c.peek();
+      if (!isId(kw, 'case') && !isId(kw, 'default')) return null;
+      if (isId(kw, 'default')) hasDefault = true;
+      c.i += 1;
+      const lbl = c.until('->');
+      if (!isId(kw, 'default') && lbl.length === 0) return null;
+      if (hasSideEffectOp(lbl)) applyOpaque({ toks: lbl }, S);
+      if (isOp(c.peek(), '{')) return null;
+      const exprToks = c.until(';');
+      if (exprToks.length === 0 || hasSideEffectOp(exprToks)) return null;
+      const ast = parseTokens(exprToks, 'java');
+      const v = ast ? F.scalar(F.evalNode(ast, S)) : null;
+      if (!v || v.k !== 'c') return null;
+      values.push(...v.v);
+    }
+  } finally {
+    S.pure = wasPure;
   }
   if (!isOp(c.peek(), '}') || c.i !== toks.length - 1 || !hasDefault || values.length === 0) return null;
   return F.cset(values);
@@ -361,11 +369,14 @@ function enter(n, S, target) {
     if (g) return runBlock(g.stmts, sub, target);
   }
   const sub = F.cloneState(S);
-  const innerIdx = (n.body || []).findIndex((b) => contains(b, target));
-  const inner = innerIdx >= 0 ? n.body[innerIdx] : null;
+  const body = n.body || [];
+  let innerIdx = -1;
+  for (let i = body.length - 1; i >= 0; i -= 1) if (contains(body[i], target)) { innerIdx = i; break; }
+  const inner = innerIdx >= 0 ? body[innerIdx] : null;
   if (n.kind === 'try' || n.kind === 'synchronized') {
     applyOpaque({ toks: n.hdrToks || [] }, sub);
-    for (let i = 0; i < innerIdx; i += 1) applyOpaque(n.body[i], sub);
+    for (let i = 0; i < innerIdx; i += 1) applyOpaque(body[i], sub);
+    for (let i = 0; i <= innerIdx; i += 1) applyOpaque({ toks: (n.bodyHdrToks && n.bodyHdrToks[i]) || [] }, sub);
   } else {
     applyOpaque(n, sub);
   }
