@@ -101,4 +101,18 @@ describe('cfg-taint: a long data line does not silence real taint', () => {
     assert.strictEqual(r.status, 'not_checked_minified');
     assert.deepStrictEqual(r.findings, []);
   });
+  it('CONTROL PAIR: lex-aware literal shrinking preserves templates, HTML attrs, apostrophes, href suffix, relative redirect, escapes, and \\ continuations', () => {
+    const clean = analyzeJsTaint(`const jobs = [{ p: \`intro\n${'word '.repeat(250)}\` }];\n`, '/app/brief.js');
+    assert.strictEqual(clean.status, 'analyzed');
+    assert.deepStrictEqual(clean.notChecked, []);
+    assert.strictEqual(fires(`const x = \`\n${'word '.repeat(250)}\${eval(req.query.c)}\`;\n`).findings[0].line, 2);
+    assert.ok(analyzeJsTaint(`app.get('/h',(req,res)=>{res.send(\`<div title="${'a'.repeat(1100)}\${req.query.q}">hi</div>\`);});`, '/app/h.js').findings.some((f) => f.sink === 'xss'));
+    assert.ok(analyzeJsTaint(`app.get('/m',(req,res)=>{res.send(\`${'a'.repeat(500)}<div>${'b'.repeat(600)}\${req.query.q}\`);});`, '/app/m.js').findings.some((f) => f.sink === 'xss'));
+    fires(`const msg = \`Don't ${'word '.repeat(250)} \${eval(req.query.c)} isn't\`;\n`);
+    assert.deepStrictEqual(analyzeJsTaint(`function show(li,id){li.insertAdjacentHTML("beforeend",\`\n${'word '.repeat(250)}<a href="\${id}">link</a>\`);}`, '/app/v.js').findings.map((f) => [f.sink, f.source]), [['xss', 'unvalidated-href-url']]);
+    assert.deepStrictEqual(analyzeJsTaint(`app.get('/r',(req,res)=>{res.redirect(\`/${'a'.repeat(1100)}/\${req.query.u}\`);});`, '/app/r.js').findings, []);
+    assert.strictEqual(fires(`const s = "${'a'.repeat(1100)}\\\nmore";\n${route}\n`).findings[0].line, 3);
+    assert.strictEqual(fires(`const e = "${'a'.repeat(21)}\\u0041${'b'.repeat(1060)}\\"${'c'.repeat(23)}"; const t = \`${'a'.repeat(22)}$$${'b'.repeat(1060)}{${'c'.repeat(23)}\`;\n${route}\n`).findings[0].line, 2);
+    assert.strictEqual(analyzeJsTaint(`const ok = 1;\nconst bad = \`unterminated\n${'word '.repeat(250)}\n`, '/app/broken.js').status, 'parse_error');
+  });
 });
