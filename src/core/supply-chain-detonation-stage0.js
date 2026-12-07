@@ -93,10 +93,41 @@ const isProcessEnv = (n) => Boolean(n && n.type === 'MemberExpression' && !n.com
   && n.object.type === 'Identifier' && n.object.name === 'process'
   && n.property.type === 'Identifier' && n.property.name === 'env');
 const isEnvRef = (n, envVars) => isProcessEnv(n) || Boolean(envVars && n && n.type === 'Identifier' && envVars.has(n.name));
-const isEnvCloneExpr = (n, envVars) => Boolean(n && (
-  (n.type === 'CallExpression' && calleeName(n.callee) === 'Object.assign' && (n.arguments || []).some((a) => isEnvRef(a, envVars)))
-  || (n.type === 'ObjectExpression' && (n.properties || []).some((p) => p.type === 'SpreadElement' && isEnvRef(p.argument, envVars)))
-));
+function isEnvExpr(n, envVars, depth = 0) {
+  if (!n || depth > 12) return false;
+  if (isEnvRef(n, envVars)) return true;
+  if (n.type === 'CallExpression' && calleeName(n.callee) === 'Object.assign') {
+    return (n.arguments || []).some((a) => isEnvExpr(a, envVars, depth + 1));
+  }
+  if (n.type === 'ObjectExpression') {
+    return (n.properties || []).some((p) => p.type === 'SpreadElement' && isEnvExpr(p.argument, envVars, depth + 1));
+  }
+  return false;
+}
+function containsEnvExpr(node, envVars, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 16) return false;
+  if (isEnvExpr(node, envVars)) return true;
+  if (node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') return false;
+  if (node.type === 'MemberExpression' && isEnvExpr(node.object, envVars)) return false;
+  if (node.type === 'CallExpression' && node.callee && (node.callee.type === 'FunctionExpression' || node.callee.type === 'ArrowFunctionExpression')) {
+    if (containsEnvExpr(node.callee.body, envVars, depth + 1)) return true;
+  }
+  for (const key of Object.keys(node)) {
+    if (key === 'loc' || key === 'start' || key === 'end') continue;
+    const val = node[key];
+    if (Array.isArray(val)) { if (val.some((c) => containsEnvExpr(c, envVars, depth + 1))) return true; }
+    else if (val && typeof val.type === 'string' && containsEnvExpr(val, envVars, depth + 1)) return true;
+  }
+  return false;
+}
+function argHasUnsafeEnv(arg, envVars, allowOptsEnv) {
+  if (!allowOptsEnv || !arg || arg.type !== 'ObjectExpression') return containsEnvExpr(arg, envVars);
+  return (arg.properties || []).some((p) => {
+    if (p.type === 'SpreadElement') return containsEnvExpr(p.argument, envVars);
+    const k = p.key && !p.computed ? (p.key.name || literalStr(p.key)) : null;
+    return k !== 'env' && containsEnvExpr(p.value, envVars);
+  });
+}
 
 function calleeName(c) {
   if (!c) return '';
@@ -139,7 +170,12 @@ function inspectJsCall(node, sourceName, decodedVars, envVars, state, signals) {
   const args = node.arguments || [];
   if (full === 'require' && isNetModule(literalStr(args[0]))) state.netEgress = true;
   if (full === 'fetch' || /^(?:https?|net|dns)\.(?:request|get|connect|createConnection|lookup|resolve)/.test(full)) state.netEgress = true;
-  if (full !== 'Object.assign' && args.some((a) => isEnvRef(a, envVars))) state.credRead = true;
+  if (full === 'Object.assign') {
+    if (args[0] && args[0].type === 'Identifier' && args.slice(1).some((a) => isEnvExpr(a, envVars))) envVars.add(args[0].name);
+  } else {
+    const isExecCall = EXEC_FUNCS.has(prop) || prop === 'fork';
+    if (args.some((a) => argHasUnsafeEnv(a, envVars, isExecCall))) state.credRead = true;
+  }
   if (/path\.(?:join|resolve)$/.test(full)) {
     const joined = extractPathArg(node);
     if (joined && SENSITIVE_PATH_RE.test(joined)) state.credRead = true;
@@ -167,9 +203,9 @@ function analyzeJsAst(ast, sourceName) {
   walkAst(ast, (node) => {
     if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
       if (containsDecoder(node.init)) decodedVars.add(node.id.name);
-      if (isEnvRef(node.init, envVars) || isEnvCloneExpr(node.init, envVars)) envVars.add(node.id.name);
+      if (argHasUnsafeEnv(node.init, envVars, true)) envVars.add(node.id.name);
     }
-    if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && isProcessEnv(node.init)) {
+    if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && isEnvExpr(node.init, envVars)) {
       for (const p of node.id.properties) {
         const k = p.key && (p.key.name || literalStr(p.key));
         if (k && SENSITIVE_ENV_RE.test(k)) state.credRead = true;
@@ -177,10 +213,10 @@ function analyzeJsAst(ast, sourceName) {
     }
     if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') {
       if (containsDecoder(node.right)) decodedVars.add(node.left.name);
-      if (isEnvRef(node.right, envVars) || isEnvCloneExpr(node.right, envVars)) envVars.add(node.left.name);
+      if (argHasUnsafeEnv(node.right, envVars, true)) envVars.add(node.left.name);
     }
     if (node.type === 'ImportDeclaration' && isNetModule(literalStr(node.source))) state.netEgress = true;
-    if (node.type === 'MemberExpression' && isProcessEnv(node.object)) {
+    if (node.type === 'MemberExpression' && isEnvExpr(node.object, envVars)) {
       const key = node.computed ? literalStr(node.property) : node.property.name;
       if (key && SENSITIVE_ENV_RE.test(key)) state.credRead = true;
     }
@@ -226,6 +262,7 @@ function analyzeNpmArtifact(artifact, fileMap) {
   const unparsedFiles = [];
   const absentPrepareRefs = new Set(Array.isArray(artifact.absentPrepareRefs) ? artifact.absentPrepareRefs : []);
   const refRe = /(?:^|&&|\|\||;)\s*node\s+(?:--[\w=-]+\s+)*['"]?(\.?\/?[\w@./-]+\.(?:c|m)?js)['"]?(?=\s|$|&&|\|\||;)/g;
+  const isSafeRelRef = (r) => Boolean(r && !r.includes('..') && !r.startsWith('/') && !/^[a-zA-Z]:/.test(r) && !r.includes('\\'));
   for (const hook of NPM_HOOKS) {
     const cmd = scripts[hook];
     if (typeof cmd !== 'string' || !cmd.trim()) continue;
@@ -233,8 +270,8 @@ function analyzeNpmArtifact(artifact, fileMap) {
     refRe.lastIndex = 0;
     for (let m = refRe.exec(cmd); m; m = refRe.exec(cmd)) {
       const ref = m[1].replace(/^\.\//, '');
-      if (hook === 'prepare' && !ref.includes('..') && !fileMap.has(ref) && absentPrepareRefs.has(ref)) continue;
-      const ast = !ref.includes('..') && fileMap.has(ref) ? parseJsAst(fileMap.get(ref)) : null;
+      if (hook === 'prepare' && isSafeRelRef(ref) && !fileMap.has(ref) && absentPrepareRefs.has(ref)) continue;
+      const ast = isSafeRelRef(ref) && fileMap.has(ref) ? parseJsAst(fileMap.get(ref)) : null;
       if (!ast) unparsedFiles.push(ref);
       else signals.push(...analyzeJsAst(ast, ref));
     }

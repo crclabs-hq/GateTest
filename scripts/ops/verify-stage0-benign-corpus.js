@@ -95,9 +95,7 @@ function parseArgs(argv) {
       const val = a.slice('--scan-dir='.length);
       if (!val) return { ...opts, error: '--scan-dir requires a path argument' };
       opts.scanDirs.push(val);
-    } else {
-      return { ...opts, error: `unknown argument: ${a}` };
-    }
+    } else return { ...opts, error: `unknown argument: ${a}` };
   }
   return opts;
 }
@@ -106,71 +104,36 @@ function runVerification({ scanDirs = [] } = {}) {
   const benignResults = BENIGN_CORPUS.map((a) => ({ ecosystem: a.ecosystem, name: a.name, version: a.version, result: analyzePackageArtifactStage0(a) }));
   const benignFalsePositives = benignResults.filter((r) => r.result.verdict === 'malicious');
   const benignNotChecked = benignResults.filter((r) => r.result.verdict === 'not_checked');
-
   const controlResults = MALICIOUS_CONTROLS.map((c) => {
     const res = analyzePackageArtifactStage0(c.artifact);
     const matched = res.verdict === 'malicious' && res.signals.some((s) => s.id === c.expectedSignal);
     return { ecosystem: c.artifact.ecosystem, name: c.artifact.name, expectedSignal: c.expectedSignal, nearestBenign: c.nearestBenign, verdict: res.verdict, score: res.score, signals: res.signals.map((s) => s.id), matched };
   });
   const missedControls = controlResults.filter((c) => !c.matched);
-
   const scannedDirs = [];
-  let scanBlocked = false;
-  let scanNotChecked = false;
+  let scanBlocked = false; let scanNotChecked = false;
   for (const rawDir of scanDirs) {
     const resolved = path.resolve(rawDir);
     let dirErr = null;
     try { if (!fs.statSync(resolved).isDirectory()) dirErr = 'path is not a directory'; }
     catch (err) { dirErr = err && err.message ? err.message : 'directory missing or unreadable'; }
-    if (dirErr) {
-      scanNotChecked = true;
-      scannedDirs.push({ dir: resolved, status: 'NOT CHECKED', reason: dirErr });
-      continue;
-    }
+    if (dirErr) { scanNotChecked = true; scannedDirs.push({ dir: resolved, status: 'NOT CHECKED', reason: dirErr }); continue; }
     const scan = scanInstallScripts(resolved);
-    if (scan.notChecked) {
-      scanNotChecked = true;
-      scannedDirs.push({ dir: resolved, status: 'NOT CHECKED', reason: scan.notChecked });
-      continue;
-    }
+    if (scan.notChecked) { scanNotChecked = true; scannedDirs.push({ dir: resolved, status: 'NOT CHECKED', reason: scan.notChecked }); continue; }
     const hasFindings = scan.findings.length > 0 || scan.stage0.malicious > 0;
     const hasUnparsed = scan.unparsed.length > 0 || scan.stage0.notChecked > 0;
     if (hasFindings) scanBlocked = true;
     if (hasUnparsed) scanNotChecked = true;
-    scannedDirs.push({
-      dir: resolved,
-      status: hasFindings ? 'BLOCKED' : (hasUnparsed ? 'NOT CHECKED' : 'PASSED'),
-      checked: scan.checked,
-      stage0: scan.stage0,
-      findingsCount: scan.findings.length,
-      unparsedCount: scan.unparsed.length,
-      findings: scan.findings,
-      unparsed: scan.unparsed,
-    });
+    scannedDirs.push({ dir: resolved, status: hasFindings ? 'BLOCKED' : (hasUnparsed ? 'NOT CHECKED' : 'PASSED'), checked: scan.checked, stage0: scan.stage0, findingsCount: scan.findings.length, unparsedCount: scan.unparsed.length, findings: scan.findings, unparsed: scan.unparsed });
   }
-
   const blocked = benignFalsePositives.length > 0 || missedControls.length > 0 || scanBlocked;
   const notChecked = benignNotChecked.length > 0 || scanNotChecked;
   const status = blocked ? 'BLOCKED' : (notChecked ? 'NOT CHECKED' : 'PASSED');
   const exitCode = status === 'PASSED' ? 0 : (status === 'BLOCKED' ? 1 : 2);
   return {
-    scorerVersion: STAGE0_SCORER_VERSION,
-    status,
-    exitCode,
-    benignCorpus: {
-      total: benignResults.length,
-      npm: benignResults.filter((r) => r.ecosystem === 'npm').length,
-      pypi: benignResults.filter((r) => r.ecosystem === 'pypi').length,
-      clean: benignResults.filter((r) => r.result.verdict === 'clean').length,
-      falsePositives: benignFalsePositives.map((r) => ({ name: r.name, signals: r.result.signals })),
-      notChecked: benignNotChecked.map((r) => ({ name: r.name, reason: r.result.reason })),
-    },
-    maliciousControls: {
-      total: controlResults.length,
-      detected: controlResults.filter((c) => c.matched).length,
-      missed: missedControls,
-      results: controlResults,
-    },
+    scorerVersion: STAGE0_SCORER_VERSION, status, exitCode,
+    benignCorpus: { total: benignResults.length, npm: benignResults.filter((r) => r.ecosystem === 'npm').length, pypi: benignResults.filter((r) => r.ecosystem === 'pypi').length, clean: benignResults.filter((r) => r.result.verdict === 'clean').length, falsePositives: benignFalsePositives.map((r) => ({ name: r.name, signals: r.result.signals })), notChecked: benignNotChecked.map((r) => ({ name: r.name, reason: r.result.reason })) },
+    maliciousControls: { total: controlResults.length, detected: controlResults.filter((c) => c.matched).length, missed: missedControls, results: controlResults },
     scannedDirs,
   };
 }
@@ -184,11 +147,9 @@ function main(argv = process.argv.slice(2)) {
     return 2;
   }
   const report = runVerification({ scanDirs: opts.scanDirs });
-  if (opts.json) {
-    console.log(JSON.stringify(report, null, 2));
-  } else {
-    const b = report.benignCorpus;
-    const m = report.maliciousControls;
+  if (opts.json) console.log(JSON.stringify(report, null, 2));
+  else {
+    const b = report.benignCorpus; const m = report.maliciousControls;
     console.log(`Stage 0 Benign Corpus & Control-Pair Proof: ${report.status} (${report.scorerVersion})`);
     console.log(`  Benign corpus: ${b.clean}/${b.total} clean (${b.npm} npm, ${b.pypi} pypi), ${b.falsePositives.length} false positives, ${b.notChecked.length} not_checked`);
     console.log(`  Malicious controls: ${m.detected}/${m.total} detected across all 4 signal classes (npm + pypi)`);

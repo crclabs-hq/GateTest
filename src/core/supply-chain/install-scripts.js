@@ -73,14 +73,33 @@ function referencedFile(pkgDir, cmd) {
   } catch { return null; }
 }
 
+function pathPresent(p) {
+  try { fs.lstatSync(p); return true; }
+  catch (err) { return Boolean(err && err.code !== 'ENOENT'); }
+}
+
 function readContainedRef(pkgDir, ref) {
   const cleanRef = ref.replace(/^\.\//, '');
-  if (!cleanRef || cleanRef.includes('..')) {
+  const absPkg = path.resolve(pkgDir);
+  const candidate = path.resolve(absPkg, cleanRef);
+  if (!cleanRef || cleanRef.includes('..') || cleanRef.includes('\\') || path.isAbsolute(cleanRef) || /^[a-zA-Z]:/.test(cleanRef) || !candidate.startsWith(absPkg + path.sep)) {
     return { escaped: true, ref: cleanRef, reason: 'install script path traverses outside package root' };
   }
-  const candidate = path.resolve(pkgDir, cleanRef);
   try { fs.lstatSync(candidate); } catch (err) {
-    if (err && err.code === 'ENOENT') return { missing: true, ref: cleanRef };
+    if (err && err.code === 'ENOENT') {
+      try {
+        const base = fs.realpathSync(pkgDir);
+        let cur = path.dirname(candidate);
+        while (!pathPresent(cur)) { const parent = path.dirname(cur); if (parent === cur) break; cur = parent; }
+        const realAnc = fs.realpathSync(cur);
+        if (realAnc !== base && !realAnc.startsWith(base + path.sep)) {
+          return { escaped: true, ref: cleanRef, reason: 'install script parent symlink resolves outside package root' };
+        }
+        return { missing: true, ref: cleanRef };
+      } catch (ancErr) {
+        return { unreadable: true, ref: cleanRef, reason: ancErr && ancErr.message ? ancErr.message : 'unreadable' };
+      }
+    }
     return { unreadable: true, ref: cleanRef, reason: err && err.message ? err.message : 'unreadable' };
   }
   try {
