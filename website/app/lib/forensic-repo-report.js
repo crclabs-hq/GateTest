@@ -78,11 +78,11 @@ function buildDefaultSpendAdapters({ sql, isCustomerKey = false, route = 'forens
       });
       return { settled: true };
     },
-    releaseFn: async ({ reservationId, reason } = {}) => {
+    releaseFn: async ({ reservationId } = {}) => {
       const held = active.get(reservationId);
       if (!held) return { released: true };
       active.delete(reservationId);
-      await releaseServerSpend(held, { sql, reason: reason || 'call-failed' });
+      await releaseServerSpend(held, { sql, reason: 'second-opinion-aborted' });
       return { released: true };
     },
     recordUsageFn: async (usage) => {
