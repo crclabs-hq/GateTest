@@ -191,5 +191,100 @@ describe('GT-F.41 Three-state honesty — malformed/unverifiable rows never fake
     const badCorpus = stage0.ingestOutcomeCorpus(null);
     assert.equal(badCorpus.notChecked, 1);
     assert.deepEqual(badCorpus.kept, []);
+    assert.equal(Object.getPrototypeOf(badCorpus.byRule), null);
+  });
+});
+
+describe('GT-F.41 Hostile-audit hardening control pairs', () => {
+  it('F1: fails closed on invalid/inconsistent candidate counts & rewards, and derives unverifiedCount conservatively', () => {
+    const valid = { ruleId: 'sec:valid', tp: 73, fp: 0, unsure: 0, n: 73, distinctRepos: 50, reward: 73, notChecked: 0, unverifiedFixes: 0, unverifiedCount: 0 };
+    assert.equal(stage0.evaluateStage0Gate(valid).decision, 'PROMOTE');
+
+    const forged = [
+      { ...valid, tp: NaN }, { ...valid, fp: -1 }, { ...valid, tp: 73.5, n: 73.5 }, { ...valid, tp: '73' },
+      { ...valid, unverifiedCount: NaN }, { ...valid, unverifiedCount: null }, { ...valid, notChecked: -2 },
+      { ...valid, n: 74 }, { ...valid, distinctRepos: 74 }, { ...valid, reward: Infinity }, { ...valid, reward: 999 },
+    ];
+    for (const bad of forged) {
+      const g = stage0.evaluateStage0Gate(bad);
+      assert.equal(g.decision, 'REJECT');
+      assert.throws(() => stage0.distillCandidateRule(bad, { decision: 'PROMOTE' }), /fail-closed recheck/);
+    }
+    const hidNc = stage0.evaluateStage0Gate({ ...valid, unverifiedCount: 0, notChecked: 2 });
+    assert.equal(hidNc.decision, 'HOLD');
+    assert.equal(hidNc.metrics.unverifiedCount, 2);
+    const hidUf = stage0.evaluateStage0Gate({ ...valid, unverifiedCount: 0, unverifiedFixes: 1 });
+    assert.equal(hidUf.decision, 'HOLD');
+    assert.equal(hidUf.metrics.unverifiedCount, 1);
+  });
+
+  it('F2: compares exact unrounded lowerBound and fpRate against thresholds (round4 only in metrics)', () => {
+    const lbFail = stage0.evaluateStage0Gate({ ruleId: 'sec:lb', tp: 169, fp: 3, n: 172, distinctRepos: 50 });
+    assert.equal(lbFail.metrics.lowerBound, 0.95);
+    assert.equal(lbFail.decision, 'REJECT');
+    assert.throws(() => stage0.distillCandidateRule({ ruleId: 'sec:lb', tp: 169, fp: 3, n: 172, distinctRepos: 50 }, { decision: 'PROMOTE' }), /fail-closed recheck/);
+    assert.equal(stage0.evaluateStage0Gate({ ruleId: 'sec:lb', tp: 170, fp: 3, n: 173, distinctRepos: 50 }).decision, 'PROMOTE');
+
+    const fpFail = stage0.evaluateStage0Gate({ ruleId: 'sec:fp', tp: 296, fp: 3, n: 299, distinctRepos: 50 }, { maxFpRate: 0.01 });
+    assert.equal(fpFail.metrics.fpRate, 0.01);
+    assert.equal(fpFail.decision, 'REJECT');
+    assert.ok(fpFail.reasons.some((r) => r.includes('fpRate')));
+    assert.equal(stage0.evaluateStage0Gate({ ruleId: 'sec:fp', tp: 297, fp: 3, n: 300, distinctRepos: 50 }, { maxFpRate: 0.01 }).decision, 'PROMOTE');
+  });
+
+  it('F3: per-repo TP cap never drops fixVerified: false and never credits unverified fixes as verified repos', () => {
+    const withUnverified = makeCleanCorpus('sec:cap-honest');
+    withUnverified.push({ ruleId: 'sec:cap-honest', repoSlug: 'org/repo-000', fingerprint: 'fp-unv-late', verdict: 'real', fixVerified: false, judgedOn: '2026-12-02' });
+    const rUnv = stage0.runStage0Pipeline(withUnverified);
+    assert.equal(rUnv.scores.byRule['sec:cap-honest'].unverifiedFixes, 1);
+    assert.equal(rUnv.gates['sec:cap-honest'].decision, 'HOLD');
+
+    const withExtraVerified = makeCleanCorpus('sec:cap-honest');
+    withExtraVerified.push({ ruleId: 'sec:cap-honest', repoSlug: 'org/repo-000', fingerprint: 'fp-ver-3rd', verdict: 'real', fixVerified: true, judgedOn: '2026-12-02' });
+    const rVer = stage0.runStage0Pipeline(withExtraVerified);
+    assert.equal(rVer.corpus.cappedTpCount, 1);
+    assert.equal(rVer.gates['sec:cap-honest'].decision, 'PROMOTE');
+
+    const onlyUnv = stage0.ingestOutcomeCorpus([{ ruleId: 'sec:u', repoSlug: 'org/only-unv', fingerprint: 'u1', verdict: 'real', fixVerified: false, judgedOn: '2026-12-01' }]);
+    assert.equal(onlyUnv.byRule['sec:u'].distinctRepos, 0);
+    assert.equal(stage0.scoreOutcomeRewards(onlyUnv).byRule['sec:u'].distinctRepos, 0);
+  });
+
+  it('F4: blocks prototype-unsafe ruleIds and returns null-prototype maps', () => {
+    const rows = makeCleanCorpus('sec:safe');
+    for (const badId of ['__proto__', 'constructor', 'prototype']) {
+      rows.push({ ruleId: badId, repoSlug: 'org/x', fingerprint: `fp-${badId}`, verdict: 'real', fixVerified: true, judgedOn: '2026-12-01' });
+      assert.equal(stage0.evaluateStage0Gate({ ruleId: badId, tp: 73, fp: 0, n: 73, distinctRepos: 50 }).decision, 'REJECT');
+      assert.throws(() => stage0.distillCandidateRule({ ruleId: badId, tp: 73, fp: 0, n: 73, distinctRepos: 50 }, { decision: 'PROMOTE' }), TypeError);
+    }
+    const res = stage0.runStage0Pipeline(rows);
+    for (const m of [res.corpus.byRule, res.scores.byRule, res.gates, res.distilled]) assert.equal(Object.getPrototypeOf(m), null);
+    assert.deepEqual(Object.keys(res.corpus.byRule), ['sec:safe']);
+    assert.equal(res.corpus.unattributedNotChecked, 3);
+    assert.equal(res.gates['sec:safe'].decision, 'HOLD');
+  });
+
+  it('F5: deterministic patternShape dedup, holdoutRepos type check, NUL rejection, trimmed ruleId, unknown verdict scoring', () => {
+    const dupA = { ruleId: 'sec:d', repoSlug: 'org/r', fingerprint: 'k', verdict: 'real', patternShape: 'ast:z', judgedOn: '2026-12-01' };
+    const dupB = { ruleId: 'sec:d', repoSlug: 'org/r', fingerprint: 'k', verdict: 'real', patternShape: 'ast:a', judgedOn: '2026-12-01' };
+    assert.equal(stage0.ingestOutcomeCorpus([dupA, dupB]).kept[0].patternShape, 'ast:a');
+    assert.equal(stage0.ingestOutcomeCorpus([dupB, dupA]).kept[0].patternShape, 'ast:a');
+
+    assert.throws(() => stage0.ingestOutcomeCorpus([], { holdoutRepos: 'org/secret' }), TypeError);
+    assert.equal(stage0.ingestOutcomeCorpus([dupA], { holdoutRepos: new Set(['org/r']) }).holdoutRejected, 1);
+
+    const nul = stage0.ingestOutcomeCorpus([{ ...dupA, fingerprint: 'a\u0000b' }]);
+    assert.equal(nul.notChecked, 1);
+    assert.equal(nul.kept.length, 0);
+
+    const trimmedCand = { ruleId: '  sec:trim  ', tp: 73, fp: 0, n: 73, distinctRepos: 50 };
+    const tg = stage0.evaluateStage0Gate(trimmedCand);
+    assert.equal(tg.metrics.ruleId, 'sec:trim');
+    assert.equal(stage0.distillCandidateRule(trimmedCand, tg).metrics.ruleId, 'sec:trim');
+
+    const scored = stage0.scoreOutcomeRewards({ notChecked: 0, byRule: { 'sec:x': { notChecked: 0, records: [{ verdict: 'mystery', repoSlug: 'org/a' }] } } });
+    assert.equal(scored.notChecked, 1);
+    assert.equal(scored.byRule['sec:x'].notChecked, 1);
+    assert.equal(scored.byRule['sec:x'].unverifiedCount, 1);
   });
 });
