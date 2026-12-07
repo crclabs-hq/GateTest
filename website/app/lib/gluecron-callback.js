@@ -10,44 +10,23 @@
  * still happens; this callback fires on the side, and its failure MUST NOT
  * break the sync response.
  *
- * Env vars (two spellings each — see resolveCallbackTarget for why):
- *   MERJAX_CALLBACK_URL       — e.g. https://merjax.com/api/hooks/gatetest (alias GLUECRON_CALLBACK_URL)
- *     or MERJAX_URL           (alias GLUECRON_URL) — the host's origin; /api/hooks/gatetest is appended
- *   MERJAX_CALLBACK_SECRET    (alias GLUECRON_CALLBACK_SECRET) — bearer token Gluecron expects
- *     or GATETEST_CALLBACK_SECRET
- *   GATETEST_HMAC_SECRET      — alternative to the bearer: X-GateTest-Signature
- *                               sha256=<hmac(rawBody)> (GATETEST_HOOK.md)
+ * Env vars (see resolveCallbackTarget for compatibility aliases):
+ *   MERJAX_CALLBACK_URL / MERJAX_URL
+ *   MERJAX_CALLBACK_SECRET / GATETEST_CALLBACK_SECRET
+ *   GATETEST_HMAC_SECRET — alternative to bearer: X-GateTest-Signature sha256=<hmac(rawBody)>
  *
- * ONE implementation. Until 2026-09-02 a sibling gluecron-callback.ts also
- * existed, and `import ... from "@/app/lib/gluecron-callback"` resolved to
- * IT — so the worker and /api/scan/run shipped the .ts, whose status was
- * `scanResult.error ? failed : status === "complete" ? passed : failed`. A
- * completed scan with ten blocking findings posted "passed". Every test,
- * and the 2026-09-02 verdict fix, exercised this .js, which the bundle did
- * not contain. The .ts also read GLUECRON_URL / GATETEST_CALLBACK_SECRET
- * while /api/scan/run gated the call on GLUECRON_CALLBACK_URL /
- * GLUECRON_CALLBACK_SECRET, so whichever pair an operator set, one half
- * stayed silent. tests/lib-basename-collision.test.js now fails the suite
- * if two lib files share a basename.
- *
- * Payload shape matches Gluecron's receiver verbatim:
- *   {
- *     repository: "owner/name",
- *     sha: "<40-hex>",
- *     ref: "refs/heads/main",
- *     status: "passed" | "failed" | "error",
- *     summary: "<string>",
- *     details: { ...the scan result object... },
- *     durationMs: <number>
- *   }
+ * ONE implementation (guarded by tests/lib-basename-collision.test.js).
+ * Supports ADR-029 amber partial verdicts and ADR-026 engine-fix callback metadata.
  */
 
 const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf, unreadChangedFilesOf } = require("./gate-verdict");
 const { classifyCallbackRetryable } = require("./callback-retryable");
 const { merjaxEnv } = require("./git-host-config");
-const { customerReason } = require("./not-checked-copy");
+const { customerReason } = require("./not-checked-copy"); const { customerDetails, formatHostedVerdict } = require("./customer-scan-payload");
+const { engineFixArgsOf, applyEngineFixCallbackMetadata } = require("./engine-fix-rescan-worker");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 const { jsonbSafeStringify } = require("../../../src/core/finding-text");
+const { resendUndeliveredVerdict: resendWithChannels } = require("./callback-resend");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -216,19 +195,15 @@ async function storeFindingIds(payload, { eventId, scanResult, prNumber, storeIm
  * @param {number|null} [opts.pullRequestNumber] the PR this scan judged; sent as `pullRequestNumber` (null for a push)
  * @returns {{repository:string, sha:string, ref:string, status:"passed"|"failed"|"error"|"pending", summary:string, readPartial?:object, pullRequestNumber:number|null, retryable:boolean, details:object, durationMs:number}}
  */
-function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, eventId, pullRequestNumber }) {
+function buildGluecronPayload(opts) { // retired-ok: existing export name
+  const { repository, sha, ref, scanResult, readRetrying, eventId, pullRequestNumber, isPaidScan } = opts;
   const result = scanResult || {};
   const totalIssues = typeof result.totalIssues === "number" ? result.totalIssues : 0;
   const durationMs = typeof result.duration === "number" ? result.duration : 0;
   const moduleCount = Array.isArray(result.modules) ? result.modules.length : 0;
 
-  // The verdict is the same one the GitHub callback posts — see
-  // gate-verdict.js. Gluecron's receiver has no advisory concept (its
-  // gate_runs row IS the gate), so it always gets the enforcing verdict:
-  // blocking findings in this change fail; warnings and low-confidence
-  // errors are reported in `details`, never fail. Before 2026-09-02 this
-  // failed on `totalIssues > 0`, so a single warning failed the push.
-  const verdict = computeGateVerdict(result, "strict", { readRetrying });
+  // Enforcing verdict shared with GitHub (gate-verdict.js).
+  const verdict = computeGateVerdict(result, "strict", { readRetrying, isPaidScan });
   const issuesWord = `${totalIssues} issue${totalIssues === 1 ? "" : "s"} across ${moduleCount} module${moduleCount === 1 ? "" : "s"}`;
   /** @type {"passed"|"failed"|"error"|"pending"} */
   let status;
@@ -272,9 +247,11 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
   } else {
     status = "passed";
-    summary = verdict.coverage
+    summary = verdict.coverage && !verdict.coverage.trimmed
       ? `${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues in the files read`
-      : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
+      : (verdict.amber && verdict.hostedVerdict
+        ? `${verdict.hostedVerdict.label} — ${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues`
+        : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`);
   }
   // A scan that read only part of the repository says so on every branch that
   // carries a verdict (Doctrine 1): a clean pass on 3% of a repo is not a pass.
@@ -303,35 +280,26 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   const coverage = coverageOf(scanResult);
   const unreadChanged = unreadChangedFilesOf(scanResult);
   const retryable = classifyCallbackRetryable(scanResult, verdict, status);
-  return {
+  const hostedMeta = verdict.amber && verdict.hostedVerdict
+    ? { hostedVerdict: verdict.hostedVerdict, hostedVerdictSummary: formatHostedVerdict(verdict.hostedVerdict) }
+    : {};
+  return applyEngineFixCallbackMetadata({
     repository,
     sha,
     ref: ref || "refs/heads/main",
     status,
     summary,
-    // Merjax's own event id, echoed unchanged; absent for a scan no Merjax event started.
     ...(echoedEventId ? { eventId: echoedEventId } : {}),
-    // The changed files this scan could not read, named (additive; present only when `changedAllRead` is false
-    // with a known count): `paths` is capped, `truncated` when `count` is larger. Same host, same repo's own paths.
     ...(unreadChanged ? { changedUnread: { count: unreadChanged.count, paths: unreadChanged.paths.map((x) => ({ path: x.path, reason: x.reason, action: x.action })), truncated: unreadChanged.truncated } } : {}),
-    // Structured read-partial facts, present only for a read-partial scan: the
-    // host matches on this, not on the summary text.
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
-    // ADR-020: a diff-scoped scan says so here, in its own field. It is never `readPartial`
-    // (the host turns any readPartial into a could-not-judge verdict, which blocks the merge).
     ...(coverage ? { coverage } : {}),
-    // The findings that block THIS change, named (additive): the totals in `summary` and
-    // `details` are whole-repo, this is the list the author has to fix. Capped, the cap stated.
-    // Present only when there is at least one (a clean or out-of-change-only result keeps the
-    // payload's key set unchanged, pinned by tests/callback-event-id.test.js).
     ...(blocking.total > 0 ? { blockingInChange: blocking } : {}),
-    // ADR-025: how many of those carry a findingId (the ones we stored); a finding past the cap gets none.
     ...(minted > 0 ? { findingIdsMinted: minted } : {}),
     pullRequestNumber: validPullRequestNumber(pullRequestNumber),
     retryable, // verdict-coverage.v3 (GT-F.250): additive boolean; all v2 fields unchanged
-    details: { ...result, verdictScope: "change", wholeRepo: wholeRepoOf(result) },
+    details: { ...customerDetails(result), ...hostedMeta, verdictScope: "change", wholeRepo: wholeRepoOf(result) },
     durationMs,
-  };
+  }, opts);
 }
 
 /**
@@ -539,69 +507,27 @@ async function postGluecronPayload(payload, opts = {}) {
 }
 
 /**
- * Re-send the stored verdict of a completed scan whose callback was recorded
- * as undelivered. Called for a duplicate push event. Never throws; reports
- * { resent:false } when there is nothing to do (delivered, unknown, capped).
- * @param {{ eventId:string, repository?:string, sha?:string, sql:Function, queueStore:object, env?:object, fetchImpl?:Function, sleepImpl?:Function }} a
+ * Re-send the stored verdict (or dead-letter error verdict) whose callback channels
+ * were recorded as undelivered (KI 126b/c). Retries only undelivered channels, capped
+ * at MAX_RESENDS. Never throws.
  */
-async function resendUndeliveredVerdict({ eventId, repository, sha, sql, queueStore, env, fetchImpl, sleepImpl }) {
-  try {
-    if (!queueStore || typeof queueStore.getScanByEventId !== "function" || typeof queueStore.recordCallbackDelivery !== "function") {
-      return { resent: false, reason: "not-checked" };
-    }
-    const row = await queueStore.getScanByEventId(eventId, sql);
-    // The event id alone is not proof of identity: the incoming event must name the same repository and sha.
-    if (!row || row.repository !== repository || row.sha !== sha) return { resent: false, reason: "identity-mismatch" };
-    const chosen = await answeringRow(row, queueStore, sql);
-    if (chosen.reason) return { resent: false, reason: chosen.reason };
-    return await resendRow(chosen.row, { sql, queueStore, env, fetchImpl, sleepImpl });
-  } catch (err) { // error-ok: the duplicate response must not depend on the re-send
-    console.error("[gluecron-callback] re-send failed:", err && err.message ? err.message : err);
-    return { resent: false, reason: "resend-error" };
-  }
-}
-
-const callbackOf = (row) => (row && row.metadata && typeof row.metadata === "object" ? row.metadata.callback : null);
-
-/**
- * The row whose callback answers this one. A coalesced row that got no callback of its own points
- * at it (`callback.via`, KI 163); its verdict, eventId, state and counter are that row's. The
- * pointer is followed only within the same repository and sha (the incoming event was already
- * checked against its own row), and only one hop.
- */
-async function answeringRow(row, queueStore, sql) {
-  const cb = callbackOf(row);
-  if (!cb || cb.via === undefined || cb.via === null) return { row };
-  if (typeof queueStore.getScanById !== "function") return { reason: "not-checked" };
-  const chosen = await queueStore.getScanById(cb.via, sql);
-  // Twins were matched with lower(repository) (markDone coalesce), so the hop compares the same way.
-  const sameRepo = chosen && String(chosen.repository || "").toLowerCase() === String(row.repository || "").toLowerCase();
-  if (!sameRepo || chosen.sha !== row.sha) return { reason: "identity-mismatch" };
-  return { row: chosen };
-}
-
-async function resendRow(row, { sql, queueStore, env, fetchImpl, sleepImpl }) {
-  const cb = callbackOf(row);
-  if (!row || row.status !== "done" || !row.result_json || !cb || cb.state !== "undelivered") {
-    return { resent: false, reason: "nothing-to-resend" };
-  }
-  if (!isRetryableDelivery(cb.status)) return { resent: false, reason: "refused-permanently", status: Number(cb.status) };
-  const resends = Number(cb.resends) || 0;
-  if (resends >= MAX_RESENDS) return { resent: false, reason: "resend-cap" };
-  const out = await sendGluecronCallback({
-    repository: row.repository, sha: row.sha, ref: row.ref || undefined,
-    scanResult: row.result_json, pullRequestNumber: row.pull_request_number, ...eventIdArgOf(row), env: env || process.env, fetchImpl, sleepImpl,
+function resendUndeliveredVerdict(args) {
+  return resendWithChannels(args, {
+    sendHook: sendGluecronCallback, // retired-ok: existing export name
+    retryTransient,
+    isRetryableDelivery,
+    eventIdArgOf,
+    validPullRequestNumber,
+    maxResends: MAX_RESENDS,
+    timeoutMs: FETCH_TIMEOUT_MS,
   });
-  await queueStore.recordCallbackDelivery(row.id, {
-    state: out.sent ? "delivered" : "undelivered", status: out.status || 0, resends: resends + 1,
-  }, sql);
-  return { resent: out.sent, reason: out.sent ? "delivered" : out.reason, status: out.status };
 }
 
 module.exports = {
   validEventId,
   validPullRequestNumber,
   eventIdArgOf,
+  engineFixArgsOf,
   buildGluecronPayload,
   classifyCallbackRetryable,
   coverageOf,

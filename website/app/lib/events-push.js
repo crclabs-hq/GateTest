@@ -277,6 +277,9 @@ async function processPushEvent({
   queueStore,
   fetchImpl,
   baseUrl,
+  sleepImpl,
+  postStatusImpl,
+  upsertPrCommentImpl,
   lookupPullRequest = findPullRequestForHead,
 }) {
   const secret = merjaxEnv('EMITTER_SECRET', env);
@@ -398,13 +401,16 @@ async function processPushEvent({
   }
 
   if (enq.duplicate) {
-    // A completed scan whose verdict never reached the host is re-sent once
-    // here (capped), so a transient refusal cannot block a merge for good.
-    const resend = await resendUndeliveredVerdict({ eventId: payload.eventId, repository: payload.repository, sha: payload.sha, sql, queueStore, env, fetchImpl });
+    // A completed or dead-lettered scan whose verdict channels never reached the host
+    // is re-sent once here (capped), so a transient refusal cannot block a merge for good.
+    const resend = await resendUndeliveredVerdict({
+      eventId: payload.eventId, repository: payload.repository, sha: payload.sha,
+      sql, queueStore, env, fetchImpl, sleepImpl, postStatusImpl, upsertPrCommentImpl,
+    });
     const body = { duplicate: true, eventId: payload.eventId };
     // The stored verdict or state, for the same repository only (events-push-duplicate.js).
     Object.assign(body, await duplicateAnswer({ eventId: payload.eventId, repository: payload.repository, sql, queueStore }));
-    if (resend.resent || resend.reason === 'resend-cap' || resend.status) body.callback = resend.resent ? 'delivered' : 'undelivered';
+    if (resend.resent || resend.attempted || resend.reason === 'resend-cap' || resend.status) body.callback = resend.resent ? 'delivered' : 'undelivered';
     return { status: 200, body };
   }
   // Say what was dropped, so the sender can see its supersedes took effect (or did not).

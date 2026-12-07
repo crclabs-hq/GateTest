@@ -126,12 +126,12 @@ describe('remote MCP — protocol', () => {
     assert.match(res.result.instructions, /scan_url/);
   });
 
-  it('tools/list returns all 8 remote tools', async () => {
+  it('tools/list returns all 9 remote tools', async () => {
     const core = createMcpCore({ fetchImpl: fakeFetch([]) });
     const res = await core.handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    assert.equal(res.result.tools.length, 8);
+    assert.equal(res.result.tools.length, 9);
     const names = res.result.tools.map((t) => t.name);
-    for (const n of ['check_health', 'list_modules', 'get_badge', 'scan_url', 'scan_repo', 'get_report', 'explain_finding', 'fix_issue']) {
+    for (const n of ['check_health', 'list_modules', 'get_badge', 'scan_url', 'scan_repo', 'get_report', 'explain_finding', 'fix_issue', 'report_defect']) {
       assert.ok(names.includes(n), `missing tool ${n}`);
     }
   });
@@ -370,5 +370,42 @@ describe('remote MCP — flywheel telemetry', () => {
       params: { name: 'list_modules', arguments: {} },
     });
     assert.ok(!res.result.isError, 'tool call must succeed despite telemetry failure');
+  });
+});
+
+describe('remote MCP — report_defect (GT-F.142)', () => {
+  const sample = {
+    module: 'security', rule: 'sql-injection-taint',
+    reproduction: 'db.prepare("SELECT * FROM t WHERE id = ?").get(id)',
+    expected: 'Parameterized query passes.', actual: 'Blocked on line 1.',
+  };
+
+  it('requires subscription key, files deduplicated defect with key+bridge, and returns not_checked without git-host token', async () => {
+    const fetchImpl = fakeFetch([['/api/mcp/validate', { body: { valid: true } }]]);
+    const created = [];
+    const defectBridge = {
+      async listIssues() { return []; },
+      async createIssue(owner, repo, payload) { created.push({ owner, repo, payload }); return { number: 404, html_url: 'https://merjax.com/ccantynz/gatetest/issues/404' }; },
+      async addIssueComment() { return {}; },
+    };
+    const core = createMcpCore({ fetchImpl, defectBridge, defectToken: 'test-cred-token' });
+    const denied = await core.handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'report_defect', arguments: sample } });
+    assert.equal(denied.result.isError, true);
+
+    const filed = await core.handleRpc(
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'report_defect', arguments: sample } },
+      { headers: { authorization: `Bearer ${VALID_KEY}` } },
+    );
+    assert.equal(filed.result.isError, undefined);
+    const body = JSON.parse(filed.result.content[0].text);
+    assert.deepEqual([body.ok, body.action, body.issueNumber], [true, 'created', 404]);
+    assert.equal(created.length, 1);
+
+    const noCred = createMcpCore({ fetchImpl, defectBridge, defectToken: '', env: {} });
+    const nc = await noCred.handleRpc(
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'report_defect', arguments: sample } },
+      { headers: { authorization: `Bearer ${VALID_KEY}` } },
+    );
+    assert.equal(JSON.parse(nc.result.content[0].text).status, 'not_checked');
   });
 });

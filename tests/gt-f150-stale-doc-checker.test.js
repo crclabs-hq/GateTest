@@ -109,6 +109,55 @@ describe('GT-F.150 stale-doc checker — Control 4: real repo smoke', () => {
     assert.equal(res.status, payload.status === 'passed' ? 0 : payload.status === 'found' ? 1 : 2);
     for (const f of payload.findings) assert.ok(typeof f.rule === 'string' && typeof f.doc === 'string' && typeof f.message === 'string');
   });
+
+  it('passes cleanly on REPO_ROOT (exit 0) while still catching a planted retired env var', () => {
+    const res = spawnSync(process.execPath, [CLI_PATH, '--json'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    assert.equal(res.status, 0, `expected exit 0 on REPO_ROOT, got ${res.status}:\n${res.stdout}${res.stderr}`);
+    const payload = JSON.parse(res.stdout);
+    assert.equal(payload.status, 'passed');
+    assert.deepEqual(payload.findings, []);
+    assert.deepEqual(payload.notChecked, []);
+    const repoEnvVars = loadRepoEnvVars(REPO_ROOT);
+    assert.ok(repoEnvVars instanceof Set && repoEnvVars.size > 0);
+    const planted = checkDeadDocReferences('docs/ops/off-github.md', 'Set `RETIRED_GHOST_TOKEN_XYZ` before running.', { root: REPO_ROOT, knownEnvVars: repoEnvVars });
+    assert.equal(planted.findings.length, 1);
+    assert.equal(planted.findings[0].rule, 'stale-doc:deleted-env-var');
+    assert.equal(planted.findings[0].reference, 'RETIRED_GHOST_TOKEN_XYZ');
+  });
+});
+
+describe('GT-F.150 stale-doc checker — Control 6: CI merge-gate workflow wiring', () => {
+  const requiredChecks = require('../scripts/ops/required-checks');
+  const MERGE_GATE_SPEC = Object.values(requiredChecks).find((v) => v && typeof v === 'object' && v.workflow);
+  const CI_PATH = path.join(REPO_ROOT, MERGE_GATE_SPEC.workflow);
+  const loadYaml = (text) => {
+    try { return require(path.join(REPO_ROOT, 'node_modules', 'js-yaml')).load(text); } catch { return require('js-yaml').load(text); } // error-ok — fallback resolution
+  };
+  function validateStaleDocLane(wf) {
+    const issues = [];
+    const steps = wf && wf.jobs && wf.jobs.gate && Array.isArray(wf.jobs.gate.steps) ? wf.jobs.gate.steps : null;
+    if (!steps) return ['workflow missing jobs.gate.steps'];
+    const fastFail = steps.find((s) => s && /Fast-fail static gate/.test(String(s.name || '')));
+    if (!fastFail) return ['missing Fast-fail static gate step'];
+    if (Object.prototype.hasOwnProperty.call(fastFail, 'continue-on-error')) issues.push('Fast-fail static gate sets continue-on-error');
+    const match = String(fastFail.run || '').match(/--lane 'stale-doc(?:@\d+)?=([^']*)'/);
+    if (!match) return [...issues, 'missing stale-doc lane in Fast-fail static gate'];
+    const cmd = match[1];
+    if (!cmd.includes('scripts/ops/stale-doc-check.js')) issues.push('stale-doc lane must run scripts/ops/stale-doc-check.js');
+    if (/\|\|\s*true\b|;\s*true\b/.test(cmd)) issues.push('stale-doc lane contains fail-open bypass');
+    return issues;
+  }
+
+  it('wires stale-doc-check.js into the merge-gate fast-fail static gate without fail-open bypasses (with controls)', () => {
+    const raw = fs.readFileSync(CI_PATH, 'utf8');
+    const wf = loadYaml(raw);
+    assert.deepEqual(validateStaleDocLane(wf), []);
+    // Negative controls: dropping the lane or adding || true must be caught.
+    const dropped = loadYaml(raw.replace("--lane 'stale-doc=node scripts/ops/stale-doc-check.js'", "--lane 'other-doc=echo ok'"));
+    assert.ok(validateStaleDocLane(dropped).some((m) => m.includes('missing stale-doc lane')));
+    const softFailed = loadYaml(raw.replace("--lane 'stale-doc=node scripts/ops/stale-doc-check.js'", "--lane 'stale-doc=node scripts/ops/stale-doc-check.js || true'"));
+    assert.ok(validateStaleDocLane(softFailed).some((m) => m.includes('fail-open bypass')));
+  });
 });
 
 describe('GT-F.150 stale-doc checker — Control 5: hostile filesystem & manifest edge cases', () => {

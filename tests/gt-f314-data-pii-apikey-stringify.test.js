@@ -35,7 +35,7 @@ const FIRE = [
   'JSON.stringify({ apiKeyHash: apiKey })',
   'JSON.stringify({ hasApiKey: config.apiKey })',
   'JSON.stringify({ apiKeyConfigured: apiKey })',
-  'JSON.stringify({ apiKey: "sk-live-1234567890abcdef" })',
+  'JSON.stringify({ apiKey: "sk-live-1234567890abcdef" })', // merjax:allow-secret
   'JSON.stringify({ apiKey: apiKey ?? null })',
   'JSON.stringify({ apiKey: getKey() })',
   'JSON.stringify({ apiKey: mask(k) + config.apiKey })',

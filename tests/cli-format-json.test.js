@@ -44,7 +44,9 @@ function onlyJson(stdout) {
   return JSON.parse(stdout);
 }
 
-const AWS_KEY = ['AKIA', 'Q7X2P9M4K8R3T6V1'].join(''); // not the documented example (that one is info now) // split so this file is not itself a finding
+const { crc32, base62x6 } = require('../src/core/live-credential-format');
+const _ghBody = 'q7X2p9M4k8R3t6V1n5B0c9W2z4H7jL';
+const AWS_KEY = `ghp_${_ghBody}${base62x6(crc32(_ghBody))}`; // live-shaped checksummed token built at runtime so this file holds no literal key
 
 /** Two files with a secret each, so `--file` has something to leave out. */
 function makeFixture() {

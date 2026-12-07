@@ -10,7 +10,9 @@ import type { ModuleRunner, ModuleContext, ModuleOutput, RepoFile } from "./type
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { priceFor } = require("../budget-tracker");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { CHEAP_MODEL } = require("../engine-models") as { CHEAP_MODEL: string };
+const { FALLBACK_MODEL, callWithRefusalFallback, CHEAP_MODEL } = require("../engine-models") as {
+  FALLBACK_MODEL: string; callWithRefusalFallback: (opts: Record<string, unknown>) => Promise<FallbackAttempt>; CHEAP_MODEL: string;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("../anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
 
@@ -30,12 +32,17 @@ const { buildAiReviewPrompt, screenGeneratedArtifact } = require("../fix-path-sc
 // ctx field; every other run is unpaid, so it is gated and booked. At the ceiling only
 // the AI step is skipped; the deterministic modules of the same scan still run
 // (Forbidden #25).
+type FallbackAttempt = {
+  ok: boolean; response: ParsedApiResult | null; model: string; retried: boolean;
+  refused: boolean; fallbackRefused: boolean; fallbackBlocked: boolean; fallbackBlockedReason: string | null;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { checkServerSpend, recordServerSpend, describeNotChecked, isPaidRun } = require("../server-spend-guard") as {
+const { checkServerSpend, recordServerSpend, describeNotChecked, isPaidRun, executeWithFallbackRetry } = require("../server-spend-guard") as {
   checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; reason: string }>;
   recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ recorded: boolean; reason?: string }>;
   describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
   isPaidRun: () => boolean;
+  executeWithFallbackRetry?: (opts: Record<string, unknown>) => Promise<FallbackAttempt>;
 };
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this call
@@ -80,10 +87,14 @@ interface ApiResult {
   body: string;
 }
 
-function callClaude(apiKey: string, prompt: string): Promise<ApiResult> {
+interface ParsedApiResult extends ApiResult {
+  data: Record<string, unknown> | null;
+}
+
+function callClaude(apiKey: string, prompt: string, model: string = MODEL): Promise<ApiResult> {
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify({
-      model: MODEL,
+      model,
       max_tokens: MAX_TOKENS,
       system:
         "You are an expert code reviewer for production software. Find REAL bugs: logic errors, race conditions, missing null checks, incorrect async handling, security holes, data corruption risks, unbounded operations. Ignore style.",
@@ -121,11 +132,11 @@ function callClaude(apiKey: string, prompt: string): Promise<ApiResult> {
   });
 }
 
-async function callWithRetry(apiKey: string, prompt: string): Promise<ApiResult> {
+async function callWithRetry(apiKey: string, prompt: string, model: string = MODEL): Promise<ApiResult> {
   const delays = [1000, 2000];
   let last: ApiResult | null = null;
   for (let attempt = 0; attempt <= 2; attempt++) {
-    last = await callClaude(apiKey, prompt);
+    last = await callClaude(apiKey, prompt, model);
     if (last.status === 200) return last;
     const retryable = last.status === 429 || (last.status >= 500 && last.status < 600);
     if (!retryable || attempt === 2) return last;
@@ -174,12 +185,38 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
 
   const prompt = buildAiReviewPrompt(files);
 
-  let result: ApiResult;
+  let attempt: FallbackAttempt;
+  const runWithFallback = typeof executeWithFallbackRetry === "function"
+    ? executeWithFallbackRetry
+    : (opts: Record<string, unknown>) => callWithRefusalFallback({ ...opts, checkBudget: () => (paid ? { allowed: true } : checkServerSpend({})) });
   try {
-    result = await callWithRetry(apiKey, prompt);
+    attempt = await runWithFallback({
+      primaryModel: MODEL,
+      fallbackModel: FALLBACK_MODEL,
+      route: "scan-modules/ai",
+      tier: typeof (ctx as unknown as Record<string, unknown>).tier === "string"
+        ? String((ctx as unknown as Record<string, unknown>).tier) : "full",
+      prompt,
+      maxOutputTokens: MAX_TOKENS,
+      invoke: async (chosenModel: string) => {
+        const raw = await callWithRetry(apiKey, prompt, chosenModel);
+        let parsed: Record<string, unknown> | null = null;
+        try { parsed = JSON.parse(raw.body) as Record<string, unknown>; } catch { parsed = null; /* error-ok — handled below */ }
+        return { ...raw, data: parsed };
+      },
+    });
   } catch (err) {
     console.error("[scan-modules/ai] network error:", err instanceof Error ? err.message : String(err));
     return { checks: 1, issues: 1, details: ["AI review network error"] };
+  }
+
+  const result = attempt.response;
+  if (!result) return { checks: 1, issues: 1, details: ["AI review response parse failed"] };
+  if (attempt.fallbackBlocked) {
+    return { checks: 0, issues: 0, details: [], skipped: `AI review fallback ${describeNotChecked({ reason: attempt.fallbackBlockedReason || undefined }).message}` };
+  }
+  if (attempt.fallbackRefused) {
+    return { checks: 0, issues: 0, details: [], skipped: "AI review not checked: primary and fallback models refused" };
   }
 
   if (result.status !== 200) {
@@ -190,17 +227,18 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
   let costUsd = 0;
   let tokensIn = 0;
   let tokensOut = 0;
+  const usedModel = attempt.model || MODEL;
   try {
-    const parsed = JSON.parse(result.body);
-    const usage = parsed?.usage;
+    const parsed = result.data ?? (JSON.parse(result.body) as Record<string, unknown>);
+    const usage = parsed?.usage as { input_tokens?: number; output_tokens?: number } | undefined;
     if (usage && typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number") {
-      const rate = priceFor(MODEL);
+      const rate = priceFor(usedModel);
       tokensIn = usage.input_tokens;
       tokensOut = usage.output_tokens;
       costUsd = (tokensIn / 1_000_000) * rate.input + (tokensOut / 1_000_000) * rate.output;
-      if (!paid) await recordServerSpend({ route: "scan-modules/ai", model: MODEL, inputTokens: tokensIn, outputTokens: tokensOut });
+      if (!paid && !attempt.retried) await recordServerSpend({ route: "scan-modules/ai", model: usedModel, inputTokens: tokensIn, outputTokens: tokensOut });
     }
-    const content = parsed?.content;
+    const content = parsed?.content as Array<{ text?: string }> | undefined;
     if (!Array.isArray(content) || content.length === 0 || typeof content[0]?.text !== "string") {
       return { checks: 1, issues: 1, details: ["AI review response parse failed"], costUsd, tokensIn, tokensOut };
     }

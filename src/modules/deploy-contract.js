@@ -18,6 +18,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const shell = require('../core/shell-commands');
 const registry = require('../core/route-registry');
+const { collectClientApiCalls, clientPathMatchesRoutes } = require('../core/client-route-calls');
 
 const { requestCalls, requestCallsOfFile, urlTarget, splitUrl } = shell;
 const HEALTH_WORDS  = /health|ping|ready|alive|status|liveness|readiness/i;
@@ -49,6 +50,7 @@ class DeployContractModule extends BaseModule {
 
     if (healthUrls.length === 0) {
       result.addCheck('deploy-health-urls', true, { severity: 'info', fix: 'No curl/wget health-check calls found in deploy scripts or CI workflows' });
+      this._checkClientApiRoutes(result, root);
       return;
     }
 
@@ -57,7 +59,10 @@ class DeployContractModule extends BaseModule {
     if (skipped > 0) {
       result.addCheck('deploy-health-url-unresolvable', true, { severity: 'info', fix: `${skipped} health URL(s) hold a variable or shell glob in the path and cannot be resolved statically; not compared with the routes` });
     }
-    if (resolved.length === 0) return;
+    if (resolved.length === 0) {
+      this._checkClientApiRoutes(result, root);
+      return;
+    }
 
     const disc = registry.discoverRoutes(this, root);
     this._routeFiles = disc.routeFiles;
@@ -70,6 +75,25 @@ class DeployContractModule extends BaseModule {
     const routes = registry.expandRoutes(disc.routes, disc.mounts);
     this._compare(result, root, resolved, routes, disc, verdict);
     this._checkBasePaths(result, root, resolved, disc);
+    this._checkClientApiRoutes(result, root, disc, routes, verdict);
+  }
+
+  _checkClientApiRoutes(result, root, preDisc = null, preRoutes = null, preVerdict = null) {
+    const clientCalls = collectClientApiCalls(this, root);
+    if (clientCalls.length === 0) return;
+    const disc = preDisc || registry.discoverRoutes(this, root);
+    if ((preVerdict || registry.assessRegistry(disc)).state !== 'complete') return;
+    const routes = preRoutes || registry.expandRoutes(disc.routes, disc.mounts);
+    if (!routes.some((r) => r === '/api' || r.startsWith('/api/'))) return;
+    for (const call of clientCalls) {
+      if (clientPathMatchesRoutes(call.path, routes, (u, r) => this._pathMatches(u, r))) continue;
+      const rel = repoRelative(root, call.file);
+      this._absence(result, this._cfg, `deploy-contract:client-missing-route:${rel}:${call.line}`, {
+        severity: 'warning', file: rel, line: call.line,
+        message: `${rel}:${call.line} — client calls "${call.path}" but no matching route handler exists in the repository`,
+        suggestion: 'Fix the client request path or implement the missing route handler.',
+      }, 'no-route-handler');
+    }
   }
 
   _compare(result, root, urls, routes, disc, verdict) {

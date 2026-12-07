@@ -22,8 +22,10 @@ const REQUIRED_CHECKS = [
 // is EXACTLY this string — a rename silently drops the gate, so the name is
 // load-bearing. tests/gluecron-merge-gate.test.js asserts the workflow still
 // carries it and that docs/handoff/LEDGER.json `mergeContract` names it.
+const { workflowDir } = require('./workflow-dir');
+
 const GLUECRON_MERGE_GATE = Object.freeze({
-  workflow: '.gluecron/workflows/ci.yml',
+  workflow: `${workflowDir()}/ci.yml`,
   name: 'CI — merge gate',
 });
 

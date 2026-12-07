@@ -658,6 +658,28 @@ const { loadStoredScan, planPaidFix, withWorklistNotes, buildPaidInput } = requi
     | { ok: false; status: number; headers?: Record<string, string>; body: object };
   withWorklistNotes: (res: Response, plan: { refused: object[]; legacy: boolean }) => Promise<Response>;
 };
+const { bindStoredScanFix } = require("@/app/lib/fix-stored-binding") as {
+  bindStoredScanFix: (opts: { sql: unknown; input: unknown; repoUrl: string; tier: string }) => Promise<
+    | { ok: true; plan: { refused: object[]; legacy: boolean }; input: object; targetKey: string }
+    | { ok: false; status: number; headers?: Record<string, string>; body: object }
+  >;
+};
+const { resolveHostedRecipeOwnerId, tryScreenedHostedRecipeLookup } = require("@/app/lib/hosted-recipe-lookup") as {
+  resolveHostedRecipeOwnerId: (ctx: { stripeCustomerId?: string | null; mcpSubscriptionId?: string | null; email?: string | null; checkoutSessionId?: string | null; isAdmin?: boolean; host?: string; owner?: string }) => string | null;
+  tryScreenedHostedRecipeLookup: (opts: {
+    sql: unknown; ownerId: string | null; filePath: string; originalContent: string;
+    issues: Array<{ module: string; issue: string }>; moduleHint: string;
+    screenOutput: (original: string, generated: string, file: string) => { ok: boolean; reason?: string };
+    screenSecurity: (original: string, generated: string, file: string) => Promise<{ ok: boolean; state: string; reason: string | null; classes: string[] }>;
+  }) => Promise<{ hit: boolean; fixedContent?: string; recipeId?: string; aiCallsSaved: number; status: string; reason?: string }>;
+};
+const { recordOwnerScopedFixRecipes } = require("@/app/lib/fix-recipe-recorder") as {
+  recordOwnerScopedFixRecipes: (opts: {
+    sql: unknown; fixes: Array<{ file: string; original: string; fixed: string; issues: string[] }>;
+    issuesByFile: Map<string, Array<{ text: string; line?: number; module?: string }>>;
+    ownerId: string | null; repo: string;
+  }) => Promise<{ recorded: number; status: "recorded" | "not_checked"; checked: boolean }>;
+};
 /** The database for the stored-scan read; null (read as not checked) when there is none. */
 function storedScanSql(): unknown { try { return process.env.DATABASE_URL ? getDb() : null; } catch { return null; } } // error-ok: no database is "not checked"
 export const maxDuration = 300;
@@ -1123,39 +1145,17 @@ export async function POST(req: NextRequest) {
     originalFileContents?: OriginalFileInput[];
     originalFindingsByModule?: Record<string, string[]>;
     tier?: string;
-    // Stripe checkout session id — required for non-admin requests, verified
-    // against Stripe before any AI work runs. See verifyFixPayment() above.
+    // Stripe checkout session id (paid checkout path) or stored scan id (hosted-MCP / admin paths).
     sessionId?: string;
-    // Customer-supplied GitHub PAT — used for ONE request only, never
-    // stored, never logged. When supplied AND validated, overrides the
-    // server-side resolveRepoAuth fallback so customers without our
-    // GitHub App installed can still get the fix PR opened on their repo.
-    //
-    // Expected shape: `ghp_*` (classic), `github_pat_*` (fine-grained),
-    // or any GH-issued token. Must have `repo` scope (or `contents:write`
-    // + `pull_requests:write` for fine-grained).
-    //
-    // Security:
-    //   - Validated against /repos/<owner>/<repo> via probe BEFORE we
-    //     waste any Anthropic tokens on the fix loop.
-    //   - Used only to push the branch + open the PR; not echoed anywhere.
-    //   - JavaScript can't truly zero memory but the variable goes out
-    //     of scope as soon as the request returns.
+    scanId?: string;
+    // Customer-supplied GitHub PAT (ghp_* / github_pat_*): probed against /repos/<owner>/<repo>
+    // before any AI work, used for this single request only, never stored or logged.
     customerPat?: string;
-    // Optional explicit model choice (Craig 2026-07-10 — user-selectable
-    // model). Validated against the engine-models allow-list; overrides the
-    // per-tier default on the request tracker.
+    // Optional explicit model choice (validated against engine-models allow-list).
     model?: string;
-    // Customer-supplied Anthropic key (BYOK — Craig 2026-07-10). Same
-    // security contract as customerPat: used for THIS request only, never
-    // stored, never logged, never echoed in any response, PR body, or budget
-    // summary. Shape-checked (sk-ant-*) before use. When present, all fix
-    // calls ride the customer's own key and the per-tier USD cap is lifted
-    // (their budget); the tier token cap stays as runaway protection.
+    // Customer-supplied BYOK key (sk-ant-*): used for this request only, never stored or logged.
     anthropicApiKey?: string;
-    // Retired 2026-11-22: GateTest uses one AI provider, so there is no second
-    // model to cross-check against. The field is still read so an old client's
-    // request gets an explicit "not available" note, never a silent success.
+    // Retired 2026-11-22: GateTest uses one AI provider; field kept so callers get an explicit note.
     consensus?: boolean;
   };
   try {
@@ -1167,8 +1167,8 @@ export async function POST(req: NextRequest) {
   const { repoUrl } = input;
   let rawIssues: IssueInput[] | undefined = Array.isArray(input.issues) ? input.issues : undefined;
 
-  // A paid-session caller names no issue text: the worklist comes from its stored scan (below).
-  if (!repoUrl || (!input.sessionId && (!rawIssues || rawIssues.length === 0))) {
+  // Stored-scan callers (paid session, hosted MCP, admin) bind by sessionId/scanId; no raw issue text needed.
+  if (!repoUrl || (!input.sessionId && !input.scanId && (!rawIssues || rawIssues.length === 0) && (!Array.isArray(input.findingIds) || input.findingIds.length === 0))) {
     return NextResponse.json({ error: "Missing repoUrl or issues", code: "invalid_request" }, { status: 400 });
   }
 
@@ -1237,6 +1237,18 @@ export async function POST(req: NextRequest) {
     rawIssues = input.issues;
     ledgerEmail = paymentCheck.customerEmail;
     ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
+  }
+  if (mcpEntitlement.state === "active" || isAdmin) {
+    const boundFix = await bindStoredScanFix({
+      sql: storedScanSql(),
+      input,
+      repoUrl,
+      tier: mcpEntitlement.state === "active" ? "full" : (input.tier || "full"),
+    });
+    if (!boundFix.ok) return NextResponse.json(boundFix.body, { status: boundFix.status, headers: boundFix.headers });
+    worklistPlan = boundFix.plan;
+    input = boundFix.input as typeof input;
+    rawIssues = input.issues;
   }
 
   if (!rawIssues || rawIssues.length === 0) {
@@ -1604,14 +1616,13 @@ export async function POST(req: NextRequest) {
     input.originalFindingsByModule = hydration.findingsByModule;
   }
 
-  // Group issues by file. Day-2: retain `line` per issue so the per-file
-  // worker can choose surgical-fix vs whole-file mode.
-  type StructuredIssue = { text: string; line?: number };
+  // Group issues by file, retaining line + module for surgical-fix and owner-scoped recipe lookup/recording.
+  type StructuredIssue = { text: string; line?: number; module?: string };
   const issuesByFile = new Map<string, StructuredIssue[]>();
   for (const issue of issues) {
     if (!issue.file) continue;
     const existing = issuesByFile.get(issue.file) || [];
-    existing.push({ text: issue.issue, line: issue.line });
+    existing.push({ text: issue.issue, line: issue.line, module: issue.module });
     issuesByFile.set(issue.file, existing);
   }
 
@@ -1622,17 +1633,19 @@ export async function POST(req: NextRequest) {
   type Fix = { file: string; original: string; fixed: string; issues: string[]; cve?: boolean };
   const fixes: Fix[] = [];
   const errors: string[] = [];
+  const recipeSql = storedScanSql();
+  const recipeOwnerId = resolveHostedRecipeOwnerId({
+    stripeCustomerId: ledgerStripeCustomerId, mcpSubscriptionId,
+    checkoutSessionId: paidBinding ? input.sessionId : null, isAdmin, host, owner,
+  });
+  const recipeFixedFiles = new Set<string>();
+  const recipeStats = { hits: 0, aiCallsSaved: 0, rejected: 0, lookupNotChecked: 0 };
 
-  // CVE-to-Fix accumulator — populated by the per-file CVE fast-path below.
-  // Applied patches skip Claude entirely: they are regex version-bumps that
-  // need no AI reasoning.
+  // CVE-to-Fix deterministic version-bump accumulator (skips AI when applied).
   type CvePatch = { packageName: string; currentVersion: string | null; patchedVersion: string; cveId: string; filePath: string };
   const collectedCvePatches: CvePatch[] = [];
 
-  // Phase 1: per-file attempt history. Each entry captures every attempt
-  // the iterative loop made — used in the PR body, surfaced in the API
-  // response, and logged so a human reviewer can see at a glance how many
-  // attempts each fix took and what each attempt's outcome was.
+  // Per-file attempt history (surfaced in PR body and API response).
   type AttemptLog = {
     attemptNumber: number;
     startedAt: number;
@@ -1644,32 +1657,17 @@ export async function POST(req: NextRequest) {
   };
   const attemptHistoryByFile: Record<string, { attempts: AttemptLog[]; summary: string; success: boolean }> = {};
 
-  // Contextual Grounding — build ONCE before the per-file loop from whatever
-  // file contents the caller already passed in (no extra network call). An
-  // empty header means no convention files were found; askClaude treats that
-  // as a no-op so the prompt is unchanged. Cached here; both the whole-file
-  // and surgical Claude paths use the same header.
+  // Contextual grounding built once from in-memory files (no extra network calls).
   const groundingExtract = extractConventions({
     files: (input.originalFileContents || []).map((f) => f.path),
     fileContents: input.originalFileContents || [],
   });
-  // Stack auto-detection — reads package.json / requirements.txt / Cargo.toml /
-  // composer.json / pom.xml / build.gradle / vercel.json / Dockerfile / etc.
-  // from the in-memory file map, infers (language, framework, db, deploy, ci),
-  // and renders a "STACK: TypeScript (Next.js, React) + Prisma on Vercel"
-  // prompt header. Claude sees the customer's actual stack upfront, so fix
-  // recommendations land on-target instead of asking the customer to adapt
-  // a generic snippet.
+  // Stack auto-detection from in-memory project manifests.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { detectStack, formatStackHeader } = require("@lib/stack-detector") as {
     detectStack: (opts: { projectRoot: string; fileContents?: Record<string, string> }) => {
-      summary: string;
-      languages: Array<{ language: string }>;
-      frameworks: Array<{ label: string }>;
-      databases: Array<{ label: string }>;
-      deploy: string[];
-      ci: string[];
-      testTools: Array<{ label: string }>;
+      summary: string; languages: Array<{ language: string }>; frameworks: Array<{ label: string }>;
+      databases: Array<{ label: string }>; deploy: string[]; ci: string[]; testTools: Array<{ label: string }>;
     };
     formatStackHeader: (stack: { summary?: string; testTools?: Array<{ label: string }>; ci?: string[] }) => string;
   };
@@ -1680,22 +1678,11 @@ export async function POST(req: NextRequest) {
   const stack = detectStack({ projectRoot: "/", fileContents: stackFileContents });
   const stackHeader = formatStackHeader(stack);
 
-  // Prior-art recall — surfaces the customer's own .gatetest/memory/fix-patterns.json
-  // (when committed) so Claude sees "you fixed this kind of issue 4 times before,
-  // here's how" before generating the new fix. Per-customer compounding moat;
-  // central cross-customer brain is the Boss-Rule Tier 2 unlock.
+  // Prior-art recall from customer's committed .gatetest/memory/fix-patterns.json.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { buildPriorArtHeader, summarisePriorArt } = require("@lib/fix-pattern-recall") as {
-    buildPriorArtHeader: (opts: {
-      fileContents: Array<{ path: string; content: string }>;
-      findings: string[];
-      maxPatterns?: number;
-      maxExamplesPerPattern?: number;
-    }) => string;
-    summarisePriorArt: (opts: {
-      fileContents: Array<{ path: string; content: string }>;
-      findings: string[];
-    }) => { available: boolean; reason?: string; totalPatternsInStore?: number; matchedThisScan?: number; matchedKeys?: string[] };
+    buildPriorArtHeader: (opts: { fileContents: Array<{ path: string; content: string }>; findings: string[]; maxPatterns?: number; maxExamplesPerPattern?: number }) => string;
+    summarisePriorArt: (opts: { fileContents: Array<{ path: string; content: string }>; findings: string[] }) => { available: boolean; reason?: string; totalPatternsInStore?: number; matchedThisScan?: number; matchedKeys?: string[] };
   };
   const priorArtHeader = buildPriorArtHeader({
     fileContents: input.originalFileContents || [],
@@ -1706,29 +1693,18 @@ export async function POST(req: NextRequest) {
     findings: (input.issues || []).map((i) => `${i.module}: ${i.issue}`),
   });
 
-  // Order in the conventionsHeader passed to Claude:
-  //   1. STACK — what tools the customer uses
-  //   2. PROJECT CONVENTIONS — how they configure those tools (README/AGENTS/ARCHITECTURE)
-  //   3. PRIOR FIXES — how they've fixed similar issues before
+  // Conventions header order: STACK -> PROJECT CONVENTIONS -> PRIOR FIXES.
   const conventionsHeader = stackHeader + formatGroundingHeader(groundingExtract.found) + priorArtHeader;
   const groundingSummary  = summariseGrounding(groundingExtract);
 
-  // Time budget — start the clock so per-file workers can bail early if the
-  // remaining budget won't fit another Claude round-trip + retries.
+  // Wall-clock and AI-spend budgets plus transient-failure queue for per-file workers.
   const startedAt = Date.now();
   const budgetExceeded = () => Date.now() - startedAt > TIME_BUDGET_MS;
   let skippedForBudget = 0;
-  // Files skipped because the tier's Anthropic USD/token cap was crossed
-  // mid-run (distinct from the wall-clock budget above). One friendly
-  // summary line is pushed after the loop — never a scary error per file.
   let skippedForAiBudget = 0;
   let aiBudgetHalted = false;
-  // Files that failed specifically due to Anthropic network/TLS errors — the UI
-  // surfaces these as a "Retry Failed" list since they're usually transient and
-  // re-running the same payload works without re-running the whole scan.
   const failedFiles: Array<{ file: string; issues: string[]; reason: string }> = [];
 
-  // Process files in parallel (capped concurrency) — major UX win over sequential
   const fileEntries = Array.from(issuesByFile.entries());
   await mapWithAdaptiveConcurrency(fileEntries, FIX_CONCURRENCY, async ([filePath, fileIssues], state) => {
     if (budgetExceeded() || state.haltRun) {
@@ -1736,20 +1712,9 @@ export async function POST(req: NextRequest) {
       else skippedForBudget += 1;
       return;
     }
-    // String-only view of the issues for legacy callers (CREATE_FILE,
-    // whole-file path, error reporting, fix.issues field).
     const fileIssueTexts = fileIssues.map((i) => i.text);
 
-    // -----------------------------------------------------------------------
-    // CVE fast-path — version-bump patches that don't need Claude.
-    // For each issue in this file that contains a CVE/GHSA ID we try to:
-    //   1. extractCveContext — parse package name, versions, ecosystem
-    //   2. generateVersionBumpPatch — regex-replace the version in file content
-    //   3. If ALL CVE issues for this file applied cleanly, skip Claude
-    //      entirely and record the file as fixed with cve:true.
-    //   4. Issues that didn't apply (package not found, no patchedVersion)
-    //      fall through to the normal Claude path with CVE context added.
-    // -----------------------------------------------------------------------
+    // CVE fast-path: deterministic version-bump patches without AI; unapplied issues fall through.
     const cveIssues = fileIssueTexts.filter((t) => CVE_ID_PATTERN.test(t));
     if (cveIssues.length > 0) {
       try {
@@ -1875,10 +1840,37 @@ export async function POST(req: NextRequest) {
         return;
       }
 
-      // Day-2 — Surgical-fix path. Triggered when EVERY issue for this file
-      // has a parseable line number. Sends Claude only the issue's slice of
-      // the file; bytes outside the slice are byte-identical because they
-      // were never sent. Mutation becomes architecturally impossible.
+      // GT-F.300: owner-scoped deterministic recipe lookup ($0 AI cost) screened before accepting.
+      if (!recipeOwnerId) {
+        recipeStats.lookupNotChecked += 1;
+      } else {
+        const recipeRes = await tryScreenedHostedRecipeLookup({
+          sql: recipeSql, ownerId: recipeOwnerId, filePath, originalContent,
+          issues: fileIssues.map((i) => ({ module: i.module || "unknown", issue: i.text })),
+          moduleHint: fileIssues[0]?.module || "unknown",
+          screenOutput: screenFixOutput, screenSecurity: securityScreen.screenSecurityRegressions,
+        });
+        if (recipeRes.hit && recipeRes.fixedContent) {
+          fixes.push({ file: filePath, original: originalContent, fixed: recipeRes.fixedContent, issues: fileIssueTexts });
+          recipeFixedFiles.add(filePath);
+          recipeStats.hits += 1;
+          recipeStats.aiCallsSaved += recipeRes.aiCallsSaved || 1;
+          attemptHistoryByFile[filePath] = {
+            attempts: [{ attemptNumber: 1, startedAt: Date.now(), durationMs: 0, outcome: "success", validationReason: "hosted-recipe (no AI call)", qualityIssues: [], claudeError: null }],
+            summary: `recipe: ${recipeRes.recipeId || "matched"} — applied without an AI call`,
+            success: true,
+          };
+          state.consecutiveNetworkErrors = 0;
+          return;
+        }
+        if (recipeRes.status === "NOT CHECKED") recipeStats.lookupNotChecked += 1;
+        else if (recipeRes.status === "BLOCKED") {
+          recipeStats.rejected += 1;
+          console.warn(`[scan/fix] hosted recipe rejected for ${filePath}: ${recipeRes.reason || "blocked"}`);
+        }
+      }
+
+      // Surgical-fix path when every issue has a line number (bytes outside slice stay byte-identical).
       const allHaveLines = fileIssues.every((i) => typeof i.line === "number" && i.line! > 0);
       if (allHaveLines) {
         const surgicalAttempts: AttemptLog[] = [];
@@ -2144,16 +2136,15 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Flywheel capture — one telemetry record per attempted file. CVE
-  // version-bumps ran without Claude (deterministic 'rule' layer);
-  // everything else that reached the loop is the 'claude' layer. Records
-  // ruleKey/module-free aggregates only (privacy contract in fix-telemetry).
+  // Flywheel telemetry — records which layer handled each attempted file.
   for (const [filePath, history] of Object.entries(attemptHistoryByFile)) {
+    const isRecipe = history.summary.startsWith("recipe:");
     const deterministic = history.summary.includes("without an AI call");
     recordFixAttempt({
-      layer: deterministic ? "rule" : "claude",
+      layer: isRecipe ? "recipe" : deterministic ? "rule" : "claude",
       success: history.success,
       durationMs: history.attempts.reduce((acc, a) => acc + (a.durationMs || 0), 0),
+      costUsd: isRecipe || deterministic ? 0 : undefined,
       reason: history.success ? undefined : (history.attempts[history.attempts.length - 1]?.outcome || "unknown"),
       fileExt: (filePath.match(/\.[a-z0-9]+$/i) || [""])[0] || undefined,
     });
@@ -2316,14 +2307,9 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Phase 1.3 — test generation per fix. For every successful,
-  // gate-passed fix, ask the AI to write a regression test for the
-  // fixed code. Tests are added to `fixes` as new-file entries so the
-  // existing PR commit logic ships them in the same PR. They are NOT
-  // run here (HOSTED_TESTS_NOT_RUN) and the PR body says so. Per-fix
-  // failures NEVER block the underlying fix.
+  // Phase 1.3 — test generation per AI-generated fix (deterministic recipe hits stay $0 AI cost).
   const testGen = await generateTestsForFixes({
-    fixes,
+    fixes: fixes.filter((f) => !recipeFixedFiles.has(f.file)),
     askClaudeForTest,
   }).catch((err) => {
     // Failing the WHOLE batch shouldn't kill the PR. Log and proceed
@@ -2687,6 +2673,10 @@ export async function POST(req: NextRequest) {
         budget: _budgetTracker.snapshot(),
       },
     });
+    // GT-F.301: record verified, gate-passed fixes as owner-scoped recipes (fail-open, never blocks PR).
+    const recipeRecord = await recordOwnerScopedFixRecipes({
+      sql: recipeSql, fixes, issuesByFile, ownerId: recipeOwnerId, repo: `${owner}/${repo}`,
+    }).catch(() => ({ recorded: 0, status: "not_checked" as const, checked: false })); // error-ok: non-blocking flywheel capture
 
     // ONE fix-report comment on the PR (move 7). Until 2026-10-15 each of
     // the four sections below was its own fresh POST that nothing updated;
@@ -2901,6 +2891,7 @@ export async function POST(req: NextRequest) {
         summary: cveSummary,
         patches: collectedCvePatches,
       },
+      recipes: { ...recipeStats, recorded: recipeRecord.recorded, recorderStatus: recipeRecord.status },
       attemptHistory: attemptHistoryByFile,
     });
   } catch (err) {

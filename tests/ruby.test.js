@@ -291,3 +291,35 @@ describe('RubyModule — a private command wrapper that only ever receives liter
     assert.deepStrictEqual(await interp(src), [4]);
   });
 });
+
+describe('RubyModule — Wave 33 real-world FP fixes and control pairs', () => {
+  const { found } = require('./rules-lang-helpers');
+
+  // control-pair: ruby:eval
+  it('ruby:eval ignores block-form *_eval do/&block, :eval symbol, def/alias eval, and same-file def eval while blocking dynamic eval', () => {
+    const quiet = [
+      'class_eval do\n  include Helper\nend\n',
+      'instance_eval(&block)\n',
+      'enable_coverage :eval if coverage_for_eval_supported?\n',
+      'def eval(expr); expr; end\n',
+      'alias class_eval module_eval\n',
+      'class Ast\n  def eval(node, st)\n    eval(node[1], st)\n  end\nend\n',
+    ];
+    for (const src of quiet) assert.deepStrictEqual(found('ruby', src, 'eval'), [], src);
+    assert.strictEqual(found('ruby', 'eval(params[:code])\n', 'eval').filter((c) => c.severity === 'error').length, 1);
+    assert.strictEqual(found('ruby', 'class A\n  def eval(x); x; end\n  instance_eval(user_str)\nend\n', 'eval').filter((c) => c.severity === 'error').length, 1);
+  });
+
+  it('ruby:system-interp downgrades File::NULL/.chomp, $PROCESS_ID/Process.ppid, map(&:shellescape).join, and literal multi-arg execve while blocking tainted calls', () => {
+    const downgraded = [
+      'merge_head = `git rev-parse MERGE_HEAD 2> #{File::NULL}`.chomp\n',
+      'mem = `ps -o rss= -p #{$PROCESS_ID}`.strip.to_i\n',
+      "shell = `ps -p #{Process.ppid} -o 'args='`\n",
+      'system "#{bundle_bin.shellescape} update #{gems.flatten.map(&:shellescape).join(\' \')}"\n',
+      'system "#{sbin}/php-fpm", "-t"\n',
+    ];
+    for (const src of downgraded) assert.deepStrictEqual(found('ruby', src, 'system-interp').map((c) => c.severity), ['warning'], src);
+    assert.deepStrictEqual(found('ruby', 'system "rm -rf #{params[:dir]}"\n', 'system-interp').map((c) => c.severity), ['error']);
+    assert.deepStrictEqual(found('ruby', 'system "#{params[:bin]}", "-t"\n', 'system-interp').map((c) => c.severity), ['error']);
+  });
+});

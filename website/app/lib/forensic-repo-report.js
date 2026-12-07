@@ -2,20 +2,35 @@
 
 /**
  * Forensic ($399) repo deliverable: per-finding AI diagnosis + the CTO
- * executive summary, committed to the fix PR next to the CISO report.
+ * executive summary, committed to the fix PR next to the CISO report, plus
+ * spend-guarded, secret-screened, metered second-opinion verification (GT-F.104).
  *
- * Audit 2026-10-02: checkout sells Forensic as "real AI diagnosis on every
- * finding … and a CTO-readable executive summary report", but both only ran
- * in /api/scan/server-fix, which requires an ADMIN session — no paying
- * customer could reach them. The paid repo path (/api/scan/fix, payment
- * verified by Stripe) now builds them with the same libraries.
- *
- * Fail-soft by contract: the fixes already shipped, so a Claude failure here
+ * Fail-soft by contract: the fixes already shipped, so an AI failure here
  * returns { ok:false, reason } for the PR advisory, never throws.
  */
 
 const { diagnoseFindings, renderDiagnosesReport } = require('./nuclear-diagnoser');
 const { composeExecutiveSummary, renderExecutiveSummary } = require('./executive-summary');
+const {
+  DEFAULT_MAX_ESTIMATED_CENTS,
+  DEFAULT_TIMEOUT_MS,
+  evaluateSecondOpinionEligibility,
+  runGuardedSecondOpinion,
+} = require('../../../src/core/forensic-second-opinion-guard');
+const { checkServerSpend, recordServerSpend, isPaidRun } = require('./server-spend-guard');
+
+const SECOND_OPINION_COPY = Object.freeze({
+  completed: 'verified',
+  budget_exhausted: 'not checked: daily AI budget reached',
+  budget_unreadable: 'not checked: daily AI budget could not be read',
+  per_call_ceiling_exceeded: 'blocked: per-call cost ceiling exceeded',
+  provider_not_allowed: 'blocked: second-opinion provider is not allowed',
+  raw_secret_in_prompt: 'blocked: raw credential detected in finding context',
+  model_timeout: 'not checked: second-opinion review timed out',
+  model_error: 'not checked: second-opinion review did not complete',
+  settlement_failed: 'not checked: usage settlement failed',
+  metering_failed: 'not checked: usage metering failed',
+});
 
 /** @param {string} [scanDate] YYYY-MM-DD; today when omitted */
 function forensicReportPath(scanDate) {
@@ -23,15 +38,140 @@ function forensicReportPath(scanDate) {
   return `gatetest-reports/forensic-diagnosis-${d}.md`;
 }
 
+function buildDefaultSpendAdapters({ sql, isCustomerKey = false, route = 'forensic:second-opinion' } = {}) {
+  let seq = 0;
+  return {
+    reserveFn: async ({ estimatedCents }) => {
+      if (isCustomerKey || isPaidRun()) {
+        seq += 1;
+        return { allowed: true, reservationId: `so-bypass-${seq}` };
+      }
+      const check = await checkServerSpend({ sql });
+      if (!check.allowed) {
+        return {
+          allowed: false,
+          status: check.reason === 'daily-budget-reached' ? 'BLOCKED' : 'NOT CHECKED',
+          reason: check.reason === 'daily-budget-reached' ? 'budget_exhausted' : 'budget_unreadable',
+        };
+      }
+      if (check.ceilingMicros !== null) {
+        const remainingCents = (check.ceilingMicros - check.spentMicros) / 10000;
+        if (remainingCents < estimatedCents) {
+          return { allowed: false, status: 'BLOCKED', reason: 'budget_exhausted' };
+        }
+      }
+      seq += 1;
+      return { allowed: true, reservationId: `so-${Date.now()}-${seq}` };
+    },
+    settleFn: async () => ({ settled: true }),
+    releaseFn: async () => ({ released: true }),
+    recordUsageFn: async (usage) => recordServerSpend({
+      sql,
+      route,
+      model: usage.model,
+      inputTokens: usage.tokensIn,
+      outputTokens: usage.tokensOut,
+      isCustomerKey: Boolean(isCustomerKey),
+    }),
+  };
+}
+
+/**
+ * Run a single spend-guarded, secret-screened, metered second-opinion call (GT-F.104).
+ */
+async function requestGuardedSecondOpinion(opts = {}) {
+  const adapters = buildDefaultSpendAdapters({
+    sql: opts.sql,
+    isCustomerKey: Boolean(opts.isCustomerKey),
+    route: opts.route || 'forensic:second-opinion',
+  });
+  return runGuardedSecondOpinion({
+    finding: opts.finding,
+    prompt: opts.prompt,
+    provider: opts.provider,
+    model: opts.model,
+    estimatedCents: opts.estimatedCents ?? DEFAULT_MAX_ESTIMATED_CENTS,
+    maxEstimatedCents: opts.maxEstimatedCents ?? DEFAULT_MAX_ESTIMATED_CENTS,
+    allowedProviders: opts.allowedProviders,
+    budgetSnapshot: opts.budgetSnapshot,
+    timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    reserveFn: opts.reserveFn || adapters.reserveFn,
+    settleFn: opts.settleFn || adapters.settleFn,
+    releaseFn: opts.releaseFn || adapters.releaseFn,
+    recordUsageFn: opts.recordUsageFn || adapters.recordUsageFn,
+    callModelFn: opts.callModelFn,
+  });
+}
+
+function renderSecondOpinionSection(secondOpinionSummary) {
+  if (!secondOpinionSummary || secondOpinionSummary.outcomes.length === 0) return '';
+  const lines = [
+    '## Second-Opinion Verification',
+    '',
+    `Status: ${secondOpinionSummary.status} (${secondOpinionSummary.completed} completed, ${secondOpinionSummary.blocked} blocked, ${secondOpinionSummary.notChecked} not checked).`,
+    '',
+  ];
+  for (const item of secondOpinionSummary.outcomes) {
+    const label = SECOND_OPINION_COPY[item.reason] || 'not checked: second-opinion review did not complete';
+    lines.push(`- ${item.findingId}: ${item.status} — ${label}`);
+  }
+  return `\n\n${lines.join('\n')}`;
+}
+
+async function runSecondOpinionPass(list, cfg) {
+  const limit = Number.isInteger(cfg.maxFindings) && cfg.maxFindings > 0 ? cfg.maxFindings : 3;
+  const targets = list.slice(0, limit);
+  const outcomes = [];
+  let completed = 0;
+  let blocked = 0;
+  let notChecked = 0;
+  for (let i = 0; i < targets.length; i += 1) {
+    const finding = targets[i];
+    const findingId = (finding && typeof finding.id === 'string' && finding.id.trim()) || `finding-${i + 1}`;
+    const prompt = typeof cfg.buildPrompt === 'function'
+      ? cfg.buildPrompt(finding)
+      : `Verify forensic finding in ${cfg.hostname || 'repo'}: ${finding && finding.detail ? finding.detail : ''}`;
+    if (cfg.budgetSnapshot !== undefined) {
+      const eligibility = evaluateSecondOpinionEligibility({
+        finding,
+        budgetSnapshot: cfg.budgetSnapshot,
+        maxEstimatedCents: cfg.maxEstimatedCents ?? DEFAULT_MAX_ESTIMATED_CENTS,
+        allowedProviders: cfg.allowedProviders,
+        provider: cfg.provider,
+        estimatedCents: cfg.estimatedCents,
+      });
+      if (!eligibility.allowed) {
+        if (eligibility.status === 'BLOCKED') blocked += 1;
+        else notChecked += 1;
+        const code = Object.keys(SECOND_OPINION_COPY).find((k) => k === eligibility.reason) || 'budget_unreadable';
+        outcomes.push({ findingId, ok: false, status: eligibility.status, reason: code, modelCalled: false });
+        continue;
+      }
+    }
+    const res = await requestGuardedSecondOpinion({
+      ...cfg,
+      finding: { ...finding, id: findingId },
+      prompt,
+    });
+    if (res.status === 'PASSED') completed += 1;
+    else if (res.status === 'BLOCKED') blocked += 1;
+    else notChecked += 1;
+    outcomes.push({ findingId, ...res });
+  }
+  const status = notChecked > 0 ? 'NOT CHECKED' : (blocked > 0 && completed === 0 ? 'BLOCKED' : 'PASSED');
+  return { status, attempted: targets.length, completed, blocked, notChecked, outcomes };
+}
+
 /**
  * @param {object} opts
- * @param {Array<{detail:string,module?:string,severity?:string}>} opts.findings
+ * @param {Array<{detail:string,module?:string,severity?:string,id?:string}>} opts.findings
  * @param {Array<{title:string,severity:string,impact:string}>} [opts.chains]
  * @param {string} opts.hostname   owner/repo
  * @param {(prompt:string)=>Promise<string>} opts.askClaude
- * @returns {Promise<{ok: true, diagnosed: number, skipped: number, executiveSummary: boolean, markdown: string, summary?: string} | {ok: false, reason: string}>}
+ * @param {object} [opts.secondOpinion]  optional guarded second-opinion config (GT-F.104)
+ * @returns {Promise<{ok: true, diagnosed: number, skipped: number, executiveSummary: boolean, markdown: string, summary?: string, secondOpinion?: unknown} | {ok: false, reason: string}>}
  */
-async function buildForensicRepoReport({ findings, chains = [], hostname, askClaude }) {
+async function buildForensicRepoReport({ findings, chains = [], hostname, askClaude, secondOpinion }) {
   const list = Array.isArray(findings) ? findings : [];
   if (list.length === 0) {
     return {
@@ -57,15 +197,24 @@ async function buildForensicRepoReport({ findings, chains = [], hostname, askCla
     exec = { ok: false, sections: null, reason: 'the executive summary did not complete' };
   }
   const diagnosed = diag.diagnoses.filter((d) => d.ok).length;
+  const secondOpinionResult = secondOpinion && secondOpinion.enabled
+    ? await runSecondOpinionPass(list, { ...secondOpinion, hostname })
+    : undefined;
   return {
     ok: true,
     diagnosed,
     skipped: diag.diagnoses.length - diagnosed,
     executiveSummary: Boolean(exec && exec.ok),
     summary: diag.summary,
-    // Executive first (the CTO read), then the technical detail.
-    markdown: `${renderExecutiveSummary(exec, { hostname })}\n\n${renderDiagnosesReport(diag.diagnoses, diag.summary)}\n`,
+    ...(secondOpinionResult ? { secondOpinion: secondOpinionResult } : {}),
+    // Executive first (the CTO read), then the technical detail, then guarded second-opinion status.
+    markdown: `${renderExecutiveSummary(exec, { hostname })}\n\n${renderDiagnosesReport(diag.diagnoses, diag.summary)}${renderSecondOpinionSection(secondOpinionResult)}\n`,
   };
 }
 
-module.exports = { buildForensicRepoReport, forensicReportPath };
+module.exports = {
+  buildForensicRepoReport,
+  forensicReportPath,
+  requestGuardedSecondOpinion,
+  evaluateSecondOpinionEligibility,
+};

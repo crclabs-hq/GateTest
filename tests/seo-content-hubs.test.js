@@ -86,8 +86,12 @@ test("use-cases: catalogue, all-urls, and sitemap stay in lockstep", () => {
 test("use-case detail page: TechArticle + FAQPage + BreadcrumbList + 404", () => {
   const page = read("use-cases", "[slug]", "page.tsx");
   assert.match(page, /articleSchema/);
-  assert.match(page, /faqSchema/);
-  assert.match(page, /breadcrumbSchema/);
+  // FAQPage and BreadcrumbList come from the shared marketing template the page renders through.
+  const template = read("components", "marketing", "MarketingPage.tsx");
+  assert.match(page, /faq=\{uc\.faqs\}/);
+  assert.match(page, /breadcrumbs=/);
+  assert.match(template, /faqSchema\(faq\)/);
+  assert.match(template, /breadcrumbSchema\(breadcrumbs\)/);
   assert.match(page, /notFound\(\)/);
   assert.match(page, /generateStaticParams/);
 });

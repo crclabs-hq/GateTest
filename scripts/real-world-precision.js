@@ -65,6 +65,7 @@ const { spawnSync } = require('child_process');
 const { runFreshScan } = require('./lib/fresh-scan-report');
 const { startHeartbeat } = require('./lib/scan-heartbeat');
 const { resolveCliPlan, formatAffectedPlan, planPayload, buildAffectedJson } = require('./lib/precision-affected');
+const { resolvePrecisionVerdictMode, loadRuleStandingLedger, buildPrecisionOutput, buildShardPayload } = require('./lib/precision-output');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
@@ -78,10 +79,10 @@ const verdictsLib = require('./corpus-verdicts');
 
 
 const VALUE_FLAGS = { '--repo': 'repo', '--write-json': 'writeJson', '--shard': 'shard', '--reports-dir': 'reportsDir', '--changed-files': 'changedFiles', '--base-ref': 'baseRef' };
-const BOOL_FLAGS = { '--update': 'update', '--ratchet': 'ratchet', '--triage': 'triage', '--require-verdicts': 'requireVerdicts', '--keep': 'keep', '--affected': 'affected', '--dry-run': 'dryRun', '--list-selected': 'listSelected', '--json': 'json' };
+const BOOL_FLAGS = { '--update': 'update', '--ratchet': 'ratchet', '--triage': 'triage', '--require-verdicts': 'requireVerdicts', '--no-require-verdicts': 'noRequireVerdicts', '--keep': 'keep', '--affected': 'affected', '--dry-run': 'dryRun', '--list-selected': 'listSelected', '--json': 'json' };
 
 function parseArgs(argv) {
-  const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false, shard: null, reportsDir: null, triage: false, requireVerdicts: false, affected: false, changedFiles: null, baseRef: null, dryRun: false, listSelected: false, json: false };
+  const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false, shard: null, reportsDir: null, triage: false, requireVerdicts: false, noRequireVerdicts: false, affected: false, changedFiles: null, baseRef: null, dryRun: false, listSelected: false, json: false };
   for (let i = 0; i < argv.length; i += 1) {
     if (VALUE_FLAGS[argv[i]]) { opts[VALUE_FLAGS[argv[i]]] = argv[i + 1]; i += 1; }
     else if (BOOL_FLAGS[argv[i]]) opts[BOOL_FLAGS[argv[i]]] = true;
@@ -591,6 +592,10 @@ function main() {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
 
   // Refusals come BEFORE the first clone.
+  if (opts.requireVerdicts && opts.noRequireVerdicts) {
+    console.error(verdictsLib.resolveRequireVerdictsMode(['--require-verdicts', '--no-require-verdicts'], null).reason);
+    process.exit(2);
+  }
   let shard = null;
   if (opts.shard !== null) {
     if (opts.ratchet) { console.error('--ratchet needs the whole corpus: a ceiling lowered from one shard is a ceiling nobody measured the rest against. Run the ratchet on the merged tree without --shard.'); process.exit(2); }
@@ -639,34 +644,18 @@ function main() {
     const problems = verdictsLib.validateVerdicts(verdictsDoc, manifest);
     if (problems.length) throw new Error(`malformed:\n  - ${problems.join('\n  - ')}`);
   } catch (err) {
-    // No readable verdict list is a gate that silently went back to counting.
     console.error(`Cannot load reliability-corpus/verdicts.json - ${err.message}`);
     process.exit(2);
   }
+  const verdictGate = resolvePrecisionVerdictMode(manifest, verdictsDoc, opts);
+  console.log(`Verdict coverage: ${verdictGate.coverage.judgedCount}/${verdictGate.coverage.totalCount} (${verdictGate.mode.status}; --require-verdicts ${verdictGate.mode.enabled ? 'ON' : 'OFF'} via ${verdictGate.mode.source})`);
   const measured = [];
   const allFindings = [];
 
-  // --shard with --write-json: evidence for scripts/ops/precision-verdict.js,
-  // rewritten after EVERY repo, so a shard the 30-minute step cap kills
-  // mid-corpus still leaves the repos it did measure on disk — the verdict
-  // then names only the ones it never reached as NOT CHECKED, instead of
-  // the whole shard. `complete` is false until the last repo is in.
+  // --shard with --write-json: rewritten after EVERY repo so a killed step still leaves measured repos on disk.
   const writeShard = () => {
     if (!opts.writeJson || !shard) return;
-    const out = {
-      generatedAt: new Date().toISOString(),
-      source: 'scripts/real-world-precision.js',
-      note: 'One shard of the real-world corpus, written for scripts/ops/precision-verdict.js. A repo absent from `repos` was NOT measured by this shard; `failures` says why. Not the public precision table.',
-      engineVersion: require(path.join(ROOT, 'package.json')).version,
-      engineCommit: engineCommit(),
-      shard: { index: shard.index, of: shard.of },
-      expected: repos.map((r) => r.name),
-      repos: measured,
-      failures,
-      complete: measured.length + failures.filter((f) => /could not be measured/.test(f)).length === repos.length,
-    };
-    fs.mkdirSync(path.dirname(opts.writeJson), { recursive: true });
-    fs.writeFileSync(opts.writeJson, `${JSON.stringify(out, null, 2)}\n`);
+    writeJsonFile(opts.writeJson, buildShardPayload({ ...engineMeta(), shard, repos, measured, failures }));
   };
 
   try {
@@ -743,7 +732,7 @@ function main() {
       if (v.planted) for (const id of v.planted.present) console.log(`    planted ok   ${id}`);
       if (v.planted) for (const x of v.planted.missing) console.log(`    planted MISSING ${x.id} (${x.file}:${x.line}, ${x.kind})`);
       if (v.failure) failures.push(v.failure);
-      const vd = verdictsLib.judgeForGate({ repo, found: verdictFindings(findings), doc: verdictsDoc, requireVerdicts: opts.requireVerdicts });
+      const vd = verdictsLib.judgeForGate({ repo, found: verdictFindings(findings), doc: verdictsDoc, requireVerdicts: verdictGate.mode.enabled });
       console.log(`    ${vd.failures.length ? 'FAIL' : 'info'}   ${vd.line}`);
       failures.push(...vd.failures);
       triage.push(...verdictsLib.triageEntries(repo.name, vd.judged ? vd.judged.unlisted : verdictFindings(findings)));
@@ -798,19 +787,18 @@ function main() {
       console.log(`\nNOT writing ${opts.writeJson}: ${repos.length - measured.length} repo(s) could not be measured.`);
     } else {
       const { engineVersion, engineCommit: commit } = engineMeta();
-      const allReadable = allFindings.every((r) => Array.isArray(r.findings));
-      const out = {
-        generatedAt: new Date().toISOString(),
-        source: 'scripts/real-world-precision.js',
-        note: 'Measured on every run against pinned commits of repositories we do not control. Ceilings only ratchet down. Do not hand-edit — run the script.',
-        engineVersion, engineCommit: commit, repos: measured,
-        rules: aggregateRulesByCorpus(allFindings, manifest, controlPairCounts(path.join(ROOT, 'tests'))),
-        rulesNote: 'Per-rule findings across the corpus, with the count on repositories held to a zero ceiling (our cleanest controls) and how many tests under tests/ are tagged as that rule\'s control pair. Same run as the table above; regenerated by the nightly dogfood scan, not on every merge.',
-        calibration: allReadable ? calibrate({ repos: allFindings, threshold: BLOCK_THRESHOLD }) : null,
-        calibrationNote: allReadable ? `Every error-severity finding of this run, by confidence, against the shipped block threshold ${BLOCK_THRESHOLD}. Written by the same run as the table above.` : 'Not measured: a JSON report could not be read on this run.',
-      };
-      writeJsonFile(opts.writeJson, out);
-      console.log(`\nWrote ${path.relative(ROOT, opts.writeJson)} (${measured.length} repos, engine ${out.engineVersion}@${commit})`);
+      const { out, honestyAudit } = buildPrecisionOutput({
+        measured, allFindings, manifest, engineVersion, engineCommit: commit,
+        standingLedger: loadRuleStandingLedger(ROOT), testsDir: path.join(ROOT, 'tests'),
+        aggregateRulesByCorpus, controlPairCounts, calibrate, blockThreshold: BLOCK_THRESHOLD,
+      });
+      if (honestyAudit.status === 'BLOCKED') {
+        for (const v of honestyAudit.violations) failures.push(`public-precision-honesty [${v.code}]: ${v.message}`);
+        console.log(`\nNOT writing ${opts.writeJson}: public precision honesty audit BLOCKED (${honestyAudit.violations.length} violation(s)).`);
+      } else {
+        writeJsonFile(opts.writeJson, out);
+        console.log(`\nWrote ${path.relative(ROOT, opts.writeJson)} (${measured.length} repos, engine ${out.engineVersion}@${commit}, standing ${honestyAudit.status})`);
+      }
     }
   }
 
@@ -844,7 +832,8 @@ if (require.main === module) main();
 // `clone` is shared with scripts/head-to-head.js so the comparison table is
 // measured on the same bytes as the gate — one clone routine, imported.
 module.exports = {
-  scan, clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
+  scan, clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST, parseArgs,
   NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard, keepReport,
   verdictFindings, foldsOf, plantedPresence, loadPlanted, readFindings,
+  resolvePrecisionVerdictMode, buildPrecisionOutput,
 };

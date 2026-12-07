@@ -49,10 +49,11 @@
  *            it never dumps zero rows
  *   info:    NOT CHECKED lines when the role cannot be resolved (never clean)
  *
- * New versus applied (src/core/migration-history.js): the destructive rules (drop-column, drop-table,
- * add-notnull-no-default, set-notnull, truncate) block on a migration added or changed in a diff. A whole-repo
- * scan cannot know which migration is new and an applied one cannot be changed, so it reports ONE grouped
- * info note (`sql:historical-destructive`) saying so, never N blockers. Quiet in both modes: a table dropped
+ * New versus applied (src/core/migration-history.js): migration safety rules (destructive DDL, lock-acquiring
+ * `SET NOT NULL`, non-concurrent indexes, renames, type changes, validating constraints) fire at full severity on
+ * migrations added or changed in a diff (`changedFiles` / `addedFiles` / `--diff` / `--since`). On a whole-repo git
+ * scan with a proven base, already-applied history produces zero errors/warnings and collapses into ONE grouped
+ * info note (`sql:historical-destructive`), never N blockers. Quiet in both modes: a table dropped
  * and recreated as a view in the same file, `SET NOT NULL` after an UPDATE of that column, `ADD COLUMN ...
  * NOT NULL` on a table the same migration creates, a DROP INDEX recreated in the same file.
  *
@@ -68,7 +69,7 @@
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-const { findMigrationDirs, isUnderMigrationDir } = require('../core/migration-dirs');
+const { findMigrationDirs, isUnderMigrationDir, listMigrationFiles } = require('../core/migration-dirs');
 const { CONFIG_EXT_RE } = require('../core/pg-privileges');
 const { pgFindings, codeSqlOf } = require('../core/pg-checks');
 const PG_ABSENCE_RULES = new Set(['pg-open-connect', 'pg-rls-dump-role', 'pg-untrusted-extension']);
@@ -76,6 +77,28 @@ const { isShellScript } = require('../core/shell-files');
 const { HistoryNote, analyzeFile, notCheckedFile } = require('../core/migration-history');
 const { migrationNewness } = require('../core/migration-git-proof');
 const { parseSqlDdlAst } = require('../core/ast-sql-ddl');
+// Rollback / down migration files (golang-migrate, Diesel, sqlx, Flyway Undo U*__, manual rollback scripts)
+// and inline down sections (goose, sql-migrate, dbmate, tern) are only executed on explicit rollback, not deploy.
+const ROLLBACK_FILE_RE = /(?:^|\/)(?:down|rollback|revert|undo)\.sql$|(?:^|\/)rollback[._-][^/]*\.sql$|[._-](?:down|rollback)\.sql$|(?:^|\/)(?:down|rollback|rollbacks)\//i;
+const FLYWAY_UNDO_RE = /(?:^|\/)U\d[\w.]*__[^/]*\.sql$/;
+const DOWN_SECTION_START_RE = /^[ \t]*--[ \t]*(?:\+(?:goose|migrate)[ \t]+down\b|migrate:down\b|@down\b|down[ \t]+migration\b|sql-migrate[ \t]+down\b|\d+[ \t]+down\b)/im;
+const UP_SECTION_START_RE = /^[ \t]*--[ \t]*(?:\+(?:goose|migrate)[ \t]+up\b|migrate:up\b|@up\b|up[ \t]+migration\b|sql-migrate[ \t]+up\b|\d+[ \t]+up\b)/im;
+
+function isRollbackMigrationPath(rel) {
+  const norm = String(rel || '').replace(/\\/g, '/');
+  return ROLLBACK_FILE_RE.test(norm) || FLYWAY_UNDO_RE.test(norm);
+}
+
+/** Blank lines inside inline rollback sections (`-- +goose Down`, `-- migrate:down`, etc.) while preserving 1-based line numbers. */
+function stripDownSections(content) {
+  if (!DOWN_SECTION_START_RE.test(content)) return content;
+  let inDown = false;
+  return content.split(/\r?\n/).map((line) => {
+    if (DOWN_SECTION_START_RE.test(line)) { inDown = true; return ''; }
+    if (UP_SECTION_START_RE.test(line)) { inDown = false; return line; }
+    return inDown ? '' : line;
+  }).join('\n');
+}
 // The rules that destroy data or reject rows: blocking on a NEW migration, advisory on applied history.
 const HISTORY_RULES = new Set(['drop-column', 'drop-table', 'add-notnull-no-default', 'set-notnull', 'truncate']);
 const RULE_DETAILS = {
@@ -106,23 +129,63 @@ const RULE_DETAILS = {
   },
 };
 
+function explicitDiffScope(config, projectRoot) {
+  if (!config || typeof config !== 'object') return null;
+  const lists = [config.addedFiles, config.changedFiles].filter((v) => Array.isArray(v) || v instanceof Set);
+  if (lists.length === 0) return null;
+  const toRel = (f) => (/^(?:[A-Za-z]:)?[\\/]/.test(f)
+    ? repoRelative(projectRoot, f)
+    : String(f).replace(/\\/g, '/').replace(/^\.\//, ''));
+  const scope = new Set();
+  for (const list of lists) {
+    for (const f of list) if (f) scope.add(toRel(f));
+  }
+  return scope;
+}
+
 class SqlMigrationsModule extends BaseModule {
   constructor() {
     super('sqlMigrations', 'SQL Migration Safety — drop column/table, non-concurrent indexes, NOT NULL without default, blocking constraints, rolling-deploy renames');
+  }
+
+  _resolveNewness(config, projectRoot) {
+    const explicit = explicitDiffScope(config, projectRoot);
+    if (explicit) {
+      return { kind: 'diff', isNew: (r) => explicit.has(r), scope: explicit, reason: 'explicit diff file list', proven: true };
+    }
+    let effectiveConfig = config;
+    if (config && config.since && !(config._runnerOptions && config._runnerOptions.incrementalSince)) {
+      effectiveConfig = { ...config, _runnerOptions: { ...(config._runnerOptions || {}), incrementalSince: config.since } };
+    }
+    const newness = migrationNewness(this, effectiveConfig, projectRoot);
+    if (
+      newness.kind !== 'diff' &&
+      config &&
+      config._runnerOptions &&
+      config._runnerOptions.diffOnly === true &&
+      Array.isArray(config._runnerOptions.changedFiles)
+    ) {
+      const roScope = explicitDiffScope({ changedFiles: config._runnerOptions.changedFiles }, projectRoot);
+      if (roScope) return { kind: 'diff', isNew: (r) => roScope.has(r), scope: roScope, reason: 'runner diff file list', proven: true };
+    }
+    return newness;
   }
 
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     // Which migrations are new and which are applied history (src/core/migration-history.js).
-    this._newness = migrationNewness(this, config, projectRoot);
+    this._newness = this._resolveNewness(config, projectRoot);
     this._history = new HistoryNote(this._newness);
-    const files = this._findMigrations(projectRoot);
+    const { files, historicalSkipped } = this._findMigrations(projectRoot);
 
     if (files.length === 0) {
       result.addCheck('sql:no-files', true, {
         severity: 'info',
-        message: 'No SQL migration files found — skipping the migration rules',
+        historicalSkipped,
+        message: historicalSkipped > 0
+          ? `No changed SQL migration files in diff scope (${historicalSkipped} historical migration(s) skipped)`
+          : 'No SQL migration files found — skipping the migration rules',
       });
       // SQL that lives in application code (a provisioner that runs CREATE
       // DATABASE through client.query) is still read: no migration tree is
@@ -137,21 +200,27 @@ class SqlMigrationsModule extends BaseModule {
     });
 
     let totalIssues = 0;
+    let historicalInGit = 0;
     for (const file of files) {
+      const rel = repoRelative(projectRoot, file);
+      if (!this._newness.isNew(rel)) historicalInGit += 1;
       try {
         totalIssues += this._scanFile(file, projectRoot, result);
       } catch (err) {
         // One file the analysis cannot finish (a budget, a throw) is NOT CHECKED, never a crash or a silent pass.
-        notCheckedFile(result, `sql:not-checked:${repoRelative(projectRoot, file)}`, repoRelative(projectRoot, file), err);
+        notCheckedFile(result, `sql:not-checked:${rel}`, rel, err);
       }
     }
 
     totalIssues += this._history.report(result, 'sql:historical-destructive');
     totalIssues += this._pgPrivileges(files, projectRoot, result);
 
+    const skippedHistory = historicalSkipped + historicalInGit;
+    const skipSuffix = skippedHistory > 0 ? `, ${skippedHistory} historical migration(s) skipped` : '';
     result.addCheck('sql:summary', true, {
       severity: 'info',
-      message: `SQL migration scan: ${files.length} file(s), ${totalIssues} issue(s)`,
+      historicalSkipped: skippedHistory,
+      message: `SQL migration scan: ${files.length} file(s), ${totalIssues} issue(s)${skipSuffix}`,
     });
   }
 
@@ -190,11 +259,23 @@ class SqlMigrationsModule extends BaseModule {
     // The directory set comes from the shared convention; the file set from
     // the shared walk, so `--diff` still narrows it.
     const dirs = findMigrationDirs(projectRoot);
-    if (dirs.length === 0) return [];
+    if (dirs.length === 0) return { files: [], historicalSkipped: 0 };
     const scope = this._newness && this._newness.scope; // a diff run reads only what the diff touched
-    return this._collectFiles(projectRoot, ['.sql'])
+    const forward = this._collectFiles(projectRoot, ['.sql'])
       .filter((full) => isUnderMigrationDir(full, dirs))
-      .filter((full) => !scope || scope.has(repoRelative(projectRoot, full)));
+      .filter((full) => !isRollbackMigrationPath(repoRelative(projectRoot, full)));
+    if (!scope) return { files: forward, historicalSkipped: 0 };
+    const files = forward.filter((full) => scope.has(repoRelative(projectRoot, full)));
+    let historicalSkipped = 0;
+    for (const d of dirs) {
+      for (const full of listMigrationFiles(d.abs)) {
+        if (!/\.sql$/i.test(full)) continue;
+        const rel = repoRelative(projectRoot, full);
+        if (isRollbackMigrationPath(rel) || scope.has(rel)) continue;
+        historicalSkipped += 1;
+      }
+    }
+    return { files, historicalSkipped };
   }
 
   _scanFile(file, projectRoot, result) {
@@ -207,53 +288,44 @@ class SqlMigrationsModule extends BaseModule {
 
     let issues = 0;
     const rel = repoRelative(projectRoot, file);
-    const ddlAst = parseSqlDdlAst(content);
-    const { an, fallback } = analyzeFile(content);
+    const forwardContent = stripDownSections(content);
+    const ddlAst = parseSqlDdlAst(forwardContent);
+    const { an, fallback } = analyzeFile(forwardContent);
     // The token reader gave up on this file: it is reported NOT CHECKED, and the line-anchored fallback (main's own
     // detection) still blocks what it finds, so a crafted file cannot buy a quiet pass.
     if (fallback) notCheckedFile(result, `sql:not-checked:${rel}`, rel, fallback);
-    issues += this._destructiveRules(result, rel, content, an, ddlAst.rebuiltTables);
+    issues += this._destructiveRules(result, rel, forwardContent, an, ddlAst.rebuiltTables, an.tempTables || new Map());
 
     for (const node of ddlAst.nodes) {
       if (node.type === 'CreateIndex') {
         if (node.concurrently && node.inTransaction) {
-          issues += this._flag(result, `sql:concurrent-in-tx:${rel}:${node.line}`, {
+          issues += this._recordFinding(result, `sql:concurrent-in-tx:${rel}:${node.line}`, rel, node.line, {
             severity: 'error',
-            file: rel,
-            line: node.line,
             message: `\`CREATE INDEX CONCURRENTLY\` inside a transaction (opened at line ${node.transactionStartLine}) — Postgres will refuse to run this`,
             suggestion: 'Run CONCURRENTLY statements outside any BEGIN/COMMIT. In Rails use `disable_ddl_transaction!`.',
           });
         } else if (!node.concurrently) {
-          issues += this._flag(result, `sql:index-not-concurrent:${rel}:${node.line}`, {
+          issues += this._recordFinding(result, `sql:index-not-concurrent:${rel}:${node.line}`, rel, node.line, {
             severity: 'warning',
-            file: rel,
-            line: node.line,
             message: '`CREATE INDEX` without CONCURRENTLY — blocks writes to the table while the index builds',
             suggestion: 'Use `CREATE INDEX CONCURRENTLY` (Postgres). OK to omit only when the table was created in the same migration.',
           });
         }
       } else if (node.type === 'AlterRename') {
-        issues += this._flag(result, `sql:rename:${rel}:${node.line}`, {
+        issues += this._recordFinding(result, `sql:rename:${rel}:${node.line}`, rel, node.line, {
           severity: 'warning',
-          file: rel,
-          line: node.line,
           message: '`RENAME` during a rolling deploy — old app pods still referencing the old name will error',
           suggestion: 'Add the new column/table, dual-write, cut over reads, drop the old — spread across multiple deploys.',
         });
       } else if (node.type === 'AlterColumnType') {
-        issues += this._flag(result, `sql:alter-type:${rel}:${node.line}`, {
+        issues += this._recordFinding(result, `sql:alter-type:${rel}:${node.line}`, rel, node.line, {
           severity: 'warning',
-          file: rel,
-          line: node.line,
           message: '`ALTER COLUMN ... TYPE` — on most type changes Postgres rewrites the whole table under an ACCESS EXCLUSIVE lock',
           suggestion: 'Add a new column with the target type, backfill in batches, swap reads/writes, drop the old column.',
         });
       } else if (node.type === 'AddConstraint' && node.validatesExistingRows) {
-        issues += this._flag(result, `sql:add-constraint-validates:${rel}:${node.line}`, {
+        issues += this._recordFinding(result, `sql:add-constraint-validates:${rel}:${node.line}`, rel, node.line, {
           severity: 'warning',
-          file: rel,
-          line: node.line,
           message: '`ADD CONSTRAINT` without `NOT VALID` — blocks the table while validating every existing row',
           suggestion: 'Add with `NOT VALID`, then `ALTER TABLE ... VALIDATE CONSTRAINT` in a separate migration.',
         });
@@ -267,7 +339,7 @@ class SqlMigrationsModule extends BaseModule {
   // comment or string is not a statement, one in a DO block or function body is. A finding on a new
   // migration (a diff, git says new, a hosted run) keeps its severity; on applied history it joins the one
   // grouped advisory note.
-  _destructiveRules(result, rel, content, an, rebuiltTables) {
+  _destructiveRules(result, rel, content, an, rebuiltTables, tempTables = new Map()) {
     const lineText = an.dropIndexes.length ? content.split(/\r?\n/) : [];
     const seen = new Set();
     let issues = 0;
@@ -276,15 +348,13 @@ class SqlMigrationsModule extends BaseModule {
       if (seen.has(key)) continue;
       seen.add(key);
       if (ev.excused) continue; // a top-level statement of this file earns the exemption (migration-history.js)
-      if (ev.rule === 'drop-table') issues += this._dropTable(result, rel, ev, rebuiltTables);
+      if (ev.rule === 'drop-table') issues += this._dropTable(result, rel, ev, rebuiltTables, tempTables);
       else issues += this._destructive(result, ev.rule, rel, ev.line, RULE_DETAILS[ev.rule]);
     }
     for (const di of an.dropIndexes) {
       if (di.excused || /\bCONCURRENTLY\b/i.test(lineText[di.line - 1] || '')) continue;
-      issues += this._flag(result, `sql:drop-index-not-concurrent:${rel}:${di.line}`, {
+      issues += this._recordFinding(result, `sql:drop-index-not-concurrent:${rel}:${di.line}`, rel, di.line, {
         severity: 'warning',
-        file: rel,
-        line: di.line,
         message: '`DROP INDEX` without CONCURRENTLY — takes an ACCESS EXCLUSIVE lock',
         suggestion: 'Use `DROP INDEX CONCURRENTLY` (Postgres) so queries keep running during the drop.',
       });
@@ -292,26 +362,31 @@ class SqlMigrationsModule extends BaseModule {
     return issues;
   }
 
-  _dropTable(result, rel, ev, rebuiltTables) {
+  _dropTable(result, rel, ev, rebuiltTables, tempTables = new Map()) {
     const droppedTable = ev.name.last.toLowerCase();
     if (rebuiltTables.has(droppedTable)) {
       // SQLite's documented table-rebuild idiom (lang_altertable.html §7): CREATE __new_X, copy the data
       // in, DROP TABLE X, RENAME __new_X TO X. The data survived via the copy, so this DROP is not a loss.
-      return this._flag(result, `sql:drop-table-rebuild:${rel}:${ev.line}`, {
+      return this._recordFinding(result, `sql:drop-table-rebuild:${rel}:${ev.line}`, rel, ev.line, {
         severity: 'info',
-        file: rel,
-        line: ev.line,
         message: `\`DROP TABLE ${droppedTable}\` — part of the SQLite table-rebuild idiom (CREATE __new_${droppedTable}, copy, DROP, RENAME back); not data loss since the rows were copied first`,
         suggestion: 'No action needed — this is the documented ALTER TABLE workaround, not a destructive drop.',
       });
     }
-    if (/^(?:tmp_|temp_|_temp|staging_|_staging)/i.test(droppedTable)) {
+    const dropSchema = ev.name.parts && ev.name.parts.length > 1 ? ev.name.parts[0].toLowerCase() : '';
+    const tempSchemaOk = !dropSchema || dropSchema === 'pg_temp' || dropSchema === 'temp';
+    if (tempSchemaOk && tempTables.has(droppedTable) && (tempTables.get(droppedTable) < ev.line || ev.ifExists)) {
+      return this._recordFinding(result, `sql:drop-table-ephemeral:${rel}:${ev.line}`, rel, ev.line, {
+        severity: 'info',
+        message: `\`DROP TABLE ${droppedTable}\` — drops a TEMPORARY table defined in this same migration; no persistent data loss`,
+        suggestion: 'No action needed — session-scoped temp tables defined in the same migration are safe to clean up or reset.',
+      });
+    }
+    if (/^(?:tmp_|temp_|_temp|staging_|_staging)|(?:_tmp|_temp|_staging)$/i.test(droppedTable)) {
       // An ephemeral/staging-named table is lower risk than a real table, but still a real DROP outside
       // any rebuild idiom, so it stays visible at a reduced severity rather than excused outright.
-      return this._flag(result, `sql:drop-table-ephemeral:${rel}:${ev.line}`, {
+      return this._recordFinding(result, `sql:drop-table-ephemeral:${rel}:${ev.line}`, rel, ev.line, {
         severity: 'warning',
-        file: rel,
-        line: ev.line,
         message: `\`DROP TABLE ${droppedTable}\` — name matches an ephemeral/staging convention, lower risk than dropping a real table, but confirm it is not the last copy of its data`,
         suggestion: 'If this table only ever holds transient data for this migration, no action needed. If it can hold real data, rename the convention or add a rebuild-idiom copy step.',
       });
@@ -321,12 +396,22 @@ class SqlMigrationsModule extends BaseModule {
 
   // A destructive finding: reported on a new migration, one grouped advisory note on applied history.
   _destructive(result, rule, rel, line, details) {
-    if (HISTORY_RULES.has(rule) && !this._newness.isNew(rel)) {
-      this._history.add(rule, rel);
+    return this._recordFinding(result, `sql:${rule}:${rel}:${line}`, rel, line, details);
+  }
+
+  // Unified migration-finding gate: full severity on new/changed migrations; zero errors/warnings on proven applied history.
+  _recordFinding(result, name, rel, line, details) {
+    const rule = name.split(':')[1];
+    if (!this._newness.isNew(rel)) {
+      if (HISTORY_RULES.has(rule) || details.severity === 'error' || details.severity === 'warning') {
+        this._history.add(rule, rel);
+      }
       return 0;
     }
-    if (this._newness.kind === 'unproven') this._history.enforced();
-    return this._flag(result, `sql:${rule}:${rel}:${line}`, { ...details, file: rel, line });
+    if (this._newness.kind === 'unproven' && (HISTORY_RULES.has(rule) || details.severity === 'error')) {
+      this._history.enforced();
+    }
+    return this._flag(result, name, { ...details, file: rel, line });
   }
 
   _flag(result, name, details) {

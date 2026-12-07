@@ -155,9 +155,11 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     }
     const next = Array.isArray(summary.licenseNotChecked) && summary.licenseNotChecked.length
       ? 'Next: set GATETEST_API_KEY (a GateTest key) and rerun to get a verdict.'
-      : (summary.interrupted
-        ? 'Next: rerun the same command and let it finish to get a verdict.'
-        : 'Next: rerun the same command without --budget (or with a higher one) to get a verdict.');
+      : (summary.standingLedgerNotChecked
+        ? 'Next: restore rule-standing.json (or fix/unset GATETEST_STANDING_LEDGER) and rerun to get a verdict.'
+        : (summary.interrupted
+          ? 'Next: rerun the same command and let it finish to get a verdict.'
+          : 'Next: rerun the same command without --budget (or with a higher one) to get a verdict.'));
     lines.push(`  ${c.dim}${next}${c.off}`, '');
     return lines;
   }

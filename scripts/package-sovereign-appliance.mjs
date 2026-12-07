@@ -29,7 +29,14 @@ export { APPLIANCE_PREDICATE_TYPE };
 const STATIC_FILES = Object.freeze(['package.json', 'bin/gatetest-sovereign.js', 'benchmarks/sovereign-suite-benchmark.mjs']);
 const RULE_STANDING_LEDGER = 'website/app/data/rule-standing.json';
 const CLI_FILE_RE = /^gatetest-.+\.js$/;
-const EXCLUDED_NON_AIRGAP_CLIS = new Set(['bin/gatetest-baseline.js', 'bin/gatetest-overview.js', 'bin/gatetest-promote.js', 'bin/gatetest-replay.js', 'bin/gatetest-sweep.js']);
+const EXCLUDED_NON_AIRGAP_CLIS = new Set([
+  'bin/gatetest-baseline.js',
+  'bin/gatetest-label-ingest.js',
+  'bin/gatetest-overview.js',
+  'bin/gatetest-promote.js',
+  'bin/gatetest-replay.js',
+  'bin/gatetest-sweep.js',
+]);
 const UNBUNDLED_DEP_RE = /(?:require\(\s*['"]\.\.\/(?:lib\/|src\/(?!core\/))|path\.(?:join|resolve)\([^)]*['"](?:lib|scripts)['"])/;
 const OPTIONAL_STATIC_FILES = Object.freeze([
   'docs/ops/sovereign-portal.md',

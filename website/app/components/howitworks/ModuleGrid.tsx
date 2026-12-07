@@ -6,6 +6,7 @@
 
 import { publicModuleName } from "../../lib/module-label";
 import { MODULE_CATEGORIES, totalModuleCount } from "./modules-data";
+import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 
 export default function ModuleGrid() {
   const total = totalModuleCount();
@@ -13,7 +14,7 @@ export default function ModuleGrid() {
     <div className="space-y-14">
       <p className="text-sm text-muted mt-2">
         {total} modules total. Every Full scan runs the developer suite. URL scans run the
-        live-site subset. Quick scan runs the highest-signal four.
+        live-site subset. The $29 Quick Scan runs {QUICK_TIER_MODULES} of them.
       </p>
 
       {MODULE_CATEGORIES.map((category) => (

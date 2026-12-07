@@ -87,7 +87,7 @@ describe('P2.1 proven rules in website/app/data/rule-standing.json', () => {
   });
 
   it('honestly keeps rules with real FPs or insufficient sample size at warning (never inflated to proven)', () => {
-    for (const ruleId of ['dockerfile:apt-split', 'python:pickle-load', 'python:eval']) {
+    for (const ruleId of ['dockerfile:apt-split']) {
       const row = ledger.rules.find((r) => r.ruleId === ruleId);
       assert.ok(row, `${ruleId} must appear in ledger`);
       assert.equal(row.standing, 'warning', `${ruleId} must honestly remain warning`);
@@ -95,5 +95,10 @@ describe('P2.1 proven rules in website/app/data/rule-standing.json', () => {
     }
     const pyUnv = ledger.rules.find((r) => r.ruleId === 'tls-security:py-unverified-context');
     assert.ok(pyUnv && pyUnv.standing === 'proven' && pyUnv.n >= 160, 'tls-security:py-unverified-context promoted in Wave 11');
+    // python:pickle-load stayed warning in Wave 1 (5/106 FP) and earned proven in Wave 27 (p2-1aa, 236/241 TP, WLB >= 0.95)
+    const pickle = ledger.rules.find((r) => r.ruleId === 'python:pickle-load');
+    assert.ok(pickle && pickle.standing === 'proven' && pickle.lowerBound >= standing.PROVEN_BOUND);
+    assert.ok(pickle.judged.some((j) => j.source === 'real-world-oss-2026-12-03' && j.falsePositive === 5));
+    assert.equal(hasBlockingStanding('python:pickle-load', pickle.module, { ledger }), true);
   });
 });

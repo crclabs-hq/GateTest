@@ -39,6 +39,27 @@ export interface WebFinding {
   fix?: string;           // plain-English fix suggestion
 }
 
+export interface PageContentStatus {
+  status: "checked" | "not_checked";
+  mode: "static_sufficient" | "headless_worker" | "not_checked";
+  renderedInWorker: boolean;
+  shellKind: string | null;
+  code?: "worker_required" | "worker_unavailable" | null;
+}
+
+export interface RenderShellVerdict {
+  status: string;
+  mode?: string;
+  html?: string;
+  renderedInWorker?: boolean;
+  refused?: boolean;
+  shellDetection?: { shellKind?: string | null };
+}
+
+export interface ScanWebsiteOptions {
+  renderShell?: (targetUrl: string, staticHtml: string) => Promise<RenderShellVerdict>;
+}
+
 export interface WebScanResult {
   url: string;
   finalUrl: string;       // after redirects
@@ -52,6 +73,7 @@ export interface WebScanResult {
     passed: number;
     score: number;        // 0-100
   };
+  pageContent?: PageContentStatus;
   platform?: {
     name: string;         // e.g. "WordPress", "Vercel"
     canAutoFix: boolean;
@@ -118,7 +140,7 @@ function scoreFindings(findings: WebFinding[]): number {
   return Math.max(0, Math.min(100, Math.round(base - penalty)));
 }
 
-export async function scanWebsite(rawUrl: string): Promise<WebScanResult> {
+export async function scanWebsite(rawUrl: string, options?: ScanWebsiteOptions): Promise<WebScanResult> {
   // Normalise URL
   let url = rawUrl.trim();
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
@@ -251,8 +273,42 @@ export async function scanWebsite(rawUrl: string): Promise<WebScanResult> {
     }
   }
 
+  // ── Client-rendered shell & worker-only render gate (GT-F.140) ───────────
+  let pageContent: PageContentStatus | undefined;
+  let inspectHtml = Boolean(html);
+  if (options?.renderShell) {
+    const verdict = await options.renderShell(finalUrl, html);
+    if (verdict.status === "rendered") {
+      html = typeof verdict.html === "string" ? verdict.html : html;
+      inspectHtml = Boolean(html);
+      pageContent = {
+        status: "checked",
+        mode: verdict.mode === "headless_worker" ? "headless_worker" : "static_sufficient",
+        renderedInWorker: Boolean(verdict.renderedInWorker),
+        shellKind: verdict.shellDetection?.shellKind ?? null,
+      };
+    } else {
+      inspectHtml = false;
+      pageContent = {
+        status: "not_checked",
+        mode: "not_checked",
+        renderedInWorker: false,
+        shellKind: verdict.shellDetection?.shellKind ?? null,
+        code: verdict.refused ? "worker_required" : "worker_unavailable",
+      };
+      findings.push({
+        severity: "info",
+        category: "Page Content",
+        title: "Client-rendered page content not checked",
+        detail: verdict.refused
+          ? "This page serves a client-rendered JavaScript or iframe shell. Headless rendering runs only inside the isolated scan worker, so page-content checks are reported as NOT CHECKED here."
+          : "This page serves a client-rendered JavaScript or iframe shell, and the headless render worker was unavailable. Page-content checks are reported as NOT CHECKED.",
+      });
+    }
+  }
+
   // ── HTML checks ──────────────────────────────────────────────────────────
-  if (html) {
+  if (inspectHtml) {
     // Title — #653: a bare `<title[^>]*>` regex still requires the tag body
     // and closing tag to sit on one match with no newline-adjacent quirks,
     // and never excluded a <title> nested inside <svg>...</svg> (SVG
@@ -398,6 +454,7 @@ export async function scanWebsite(rawUrl: string): Promise<WebScanResult> {
     statusCode,
     findings,
     summary,
+    ...(pageContent ? { pageContent } : {}),
     platform,
   };
 }

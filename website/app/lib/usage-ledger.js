@@ -57,9 +57,10 @@
 'use strict';
 
 const crypto = require('crypto');
-const { assertSchema } = require('./migrate/require-schema');
+const { assertSchema, requireSchema } = require('./migrate/require-schema');
 const { publicError } = require('./api-error');
 const scanCost = require('./scan-cost-meter');
+const computeMeter = require('./usage-compute-meter');
 
 const ACCOUNT_KEY_SALT = 'gatetest:usage_ledger:v1';
 
@@ -254,26 +255,18 @@ function normalizeUsageEvent(event) {
   } else if (typeof event.occurredAt === 'string' && !Number.isNaN(Date.parse(event.occurredAt))) {
     occurredAt = new Date(event.occurredAt).toISOString();
   }
+  const trimmedKey = accountKey.slice(0, 160);
+  const compute = computeMeter.resolveComputeMetrics(event, trimmedKey);
   return {
-    occurred_at: occurredAt,
-    account_key: accountKey.slice(0, 160),
-    surface,
-    repo: redactRepo(event.repo),
-    suite: textOrNull(event.suite, 40),
-    modules_run: nonNegInt(event.modulesRun),
-    findings_total: nonNegInt(event.findingsTotal),
-    findings_blocking: nonNegInt(event.findingsBlocking),
-    ai_calls: nonNegInt(event.aiCalls),
-    tokens_in: nonNegInt(event.tokensIn),
-    tokens_out: nonNegInt(event.tokensOut),
+    occurred_at: occurredAt, account_key: trimmedKey, surface, repo: redactRepo(event.repo),
+    suite: textOrNull(event.suite, 40), modules_run: nonNegInt(event.modulesRun),
+    findings_total: nonNegInt(event.findingsTotal), findings_blocking: nonNegInt(event.findingsBlocking),
+    ai_calls: nonNegInt(event.aiCalls), tokens_in: nonNegInt(event.tokensIn), tokens_out: nonNegInt(event.tokensOut),
     usd_estimated: Number(nonNegNumber(event.usdEstimated).toFixed(6)),
     key_owner: KEY_OWNERS.includes(keyOwner) ? keyOwner : 'gatetest',
-    model_tier: textOrNull(event.modelTier, 40),
-    scan_id: textOrNull(event.scanId, 80),
-    tier: textOrNull(event.tier, 40),
-    // Client-minted id of the scan this row books (local surfaces only);
-    // null for every server-side writer, which cannot be re-sent.
-    source_event_id: textOrNull(event.sourceEventId, 64),
+    model_tier: textOrNull(event.modelTier, 40), scan_id: textOrNull(event.scanId, 80),
+    tier: textOrNull(event.tier, 40), source_event_id: textOrNull(event.sourceEventId, 64),
+    ...compute,
   };
 }
 
@@ -302,8 +295,22 @@ async function ensureSchema() {
 async function recordUsage(sql, event) {
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
   const row = normalizeUsageEvent(event);
-  await ensureSchema(sql);
-  const rows = await sql`INSERT INTO usage_events
+  const hasCompute = row.duration_ms !== null || row.assigned_size !== null || row.compute_units !== null;
+  if (hasCompute) await assertSchema(computeMeter.COMPUTE_METERING_SCHEMA_VERSION);
+  else await ensureSchema(sql);
+  const rows = hasCompute
+    ? await sql`INSERT INTO usage_events
+      (occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
+       ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, source_event_id,
+       duration_ms, assigned_size, compute_units)
+    VALUES
+      (COALESCE(${row.occurred_at}::timestamptz, NOW()), ${row.account_key}, ${row.surface}, ${row.repo}, ${row.suite},
+       ${row.modules_run}, ${row.findings_total}, ${row.findings_blocking},
+       ${row.ai_calls}, ${row.tokens_in}, ${row.tokens_out}, ${row.usd_estimated},
+       ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier}, ${row.source_event_id},
+       ${row.duration_ms}, ${row.assigned_size}, ${row.compute_units})
+    ON CONFLICT DO NOTHING RETURNING id`
+    : await sql`INSERT INTO usage_events
       (occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
        ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, source_event_id)
     VALUES
@@ -311,11 +318,8 @@ async function recordUsage(sql, event) {
        ${row.modules_run}, ${row.findings_total}, ${row.findings_blocking},
        ${row.ai_calls}, ${row.tokens_in}, ${row.tokens_out}, ${row.usd_estimated},
        ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier}, ${row.source_event_id})
-    ON CONFLICT DO NOTHING
-    RETURNING id`;
+    ON CONFLICT DO NOTHING RETURNING id`;
   const id = rows && rows[0] ? rows[0].id : null;
-  // Only an event with a source id can conflict; for any other the insert has
-  // no way to come back empty, so an empty result is not claimed as a duplicate.
   return { id, duplicate: id === null && row.source_event_id !== null };
 }
 
@@ -480,20 +484,10 @@ function parseUsageWindow(params, now = new Date()) {
 
 function emptyTotals() {
   return {
-    events: 0,
-    scans: 0,
-    fixes: 0,
-    modulesRun: 0,
-    findingsTotal: 0,
-    findingsBlocking: 0,
-    aiCalls: 0,
-    tokensIn: 0,
-    tokensOut: 0,
-    tokensTotal: 0,
-    usdEstimated: 0,
-    usdGatetestPaid: 0,
-    usdByok: 0,
-    byokEvents: 0,
+    events: 0, scans: 0, fixes: 0, modulesRun: 0, findingsTotal: 0, findingsBlocking: 0,
+    aiCalls: 0, tokensIn: 0, tokensOut: 0, tokensTotal: 0,
+    usdEstimated: 0, usdGatetestPaid: 0, usdByok: 0, byokEvents: 0,
+    computeMeasuredEvents: 0, computeUnits: null, computeDurationMs: null, computeStatus: 'unmeasured',
   };
 }
 
@@ -526,12 +520,14 @@ function aggregateUsageRows(rows, window) {
   const bySurface = {};
   const byDay = new Map();
   const acc = { total: 0, paid: 0, byok: 0 };
+  const computeAcc = computeMeter.initComputeTotals();
   const surfaceMicros = new Map();
   const dayMicros = new Map();
 
   const list = Array.isArray(rows) ? rows : [];
   for (const r of list) {
     if (!r) continue;
+    computeMeter.accumulateComputeRow(computeAcc, r);
     const events = r.events != null ? nonNegInt(r.events) : 1;
     const surface = typeof r.surface === 'string' ? r.surface : 'unknown';
     const byok = r.key_owner === 'byok';
@@ -591,6 +587,7 @@ function aggregateUsageRows(rows, window) {
   totals.usdEstimated = fromMicros(acc.total);
   totals.usdGatetestPaid = fromMicros(acc.paid);
   totals.usdByok = fromMicros(acc.byok);
+  Object.assign(totals, computeMeter.finalizeComputeTotals(computeAcc, totals.events));
   for (const [name, s] of Object.entries(bySurface)) {
     const sm = surfaceMicros.get(name) || { total: 0, byok: 0 };
     s.usdEstimated = fromMicros(sm.total);
@@ -640,51 +637,47 @@ async function summarizeUsage(sql, accountKey, opts = {}) {
   const window = resolveWindow(opts);
   const suitePrefix = typeof opts.suitePrefix === 'string' && opts.suitePrefix !== '' ? opts.suitePrefix : null;
   await ensureSchema(sql);
-  const rows = suitePrefix === null
-    ? await sql`SELECT
-      to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-      surface,
-      key_owner,
-      COUNT(*)::int AS events,
-      COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
-      COALESCE(SUM(findings_total), 0)::bigint AS findings_total,
-      COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
-      COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls,
-      COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
-      COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
-      COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
-    FROM usage_events
-    WHERE account_key = ANY(${keys})
-      AND occurred_at >= ${window.from.toISOString()}
-      AND occurred_at <= ${window.to.toISOString()}
-    GROUP BY 1, 2, 3
-    ORDER BY 1 ASC`
-    : await sql`SELECT
-      to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-      surface,
-      key_owner,
-      COUNT(*)::int AS events,
-      COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
-      COALESCE(SUM(findings_total), 0)::bigint AS findings_total,
-      COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
-      COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls,
-      COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
-      COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
-      COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
-    FROM usage_events
-    WHERE account_key = ANY(${keys})
-      AND occurred_at >= ${window.from.toISOString()}
-      AND occurred_at <= ${window.to.toISOString()}
-      AND suite LIKE ${likePrefixPattern(suitePrefix)}
-    GROUP BY 1, 2, 3
-    ORDER BY 1 ASC`;
+  const withCompute = (await requireSchema(computeMeter.COMPUTE_METERING_SCHEMA_VERSION)).ok;
+  const fromIso = window.from.toISOString();
+  const toIso = window.to.toISOString();
+  let rows;
+  if (withCompute) {
+    rows = suitePrefix === null
+      ? await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+        surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
+        COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
+        COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+        COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated,
+        COUNT(compute_units)::int AS compute_measured_events, SUM(duration_ms)::bigint AS duration_ms, SUM(compute_units)::double precision AS compute_units
+      FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso}
+      GROUP BY 1, 2, 3 ORDER BY 1 ASC`
+      : await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+        surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
+        COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
+        COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+        COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated,
+        COUNT(compute_units)::int AS compute_measured_events, SUM(duration_ms)::bigint AS duration_ms, SUM(compute_units)::double precision AS compute_units
+      FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso}
+        AND suite LIKE ${likePrefixPattern(suitePrefix)} GROUP BY 1, 2, 3 ORDER BY 1 ASC`;
+  } else {
+    rows = suitePrefix === null
+      ? await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+        surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
+        COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
+        COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+        COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
+      FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso}
+      GROUP BY 1, 2, 3 ORDER BY 1 ASC`
+      : await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+        surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
+        COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
+        COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+        COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
+      FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso}
+        AND suite LIKE ${likePrefixPattern(suitePrefix)} GROUP BY 1, 2, 3 ORDER BY 1 ASC`;
+  }
   const agg = aggregateUsageRows(rows || [], window);
-  return {
-    window: { from: window.from.toISOString(), to: window.to.toISOString() },
-    totals: agg.totals,
-    bySurface: agg.bySurface,
-    series: agg.series,
-  };
+  return { window: { from: fromIso, to: toIso }, totals: agg.totals, bySurface: agg.bySurface, series: agg.series };
 }
 
 /**
@@ -707,20 +700,15 @@ function publicRow(r) {
   return {
     id: r.id != null ? Number(r.id) : null,
     occurredAt: r.occurred_at instanceof Date ? r.occurred_at.toISOString() : r.occurred_at || null,
-    surface: r.surface,
-    repo: r.repo || null,
-    suite: r.suite || null,
-    tier: r.tier || null,
-    scanId: r.scan_id || null,
-    modulesRun: nonNegInt(r.modules_run),
-    findingsTotal: nonNegInt(r.findings_total),
-    findingsBlocking: nonNegInt(r.findings_blocking),
-    aiCalls: nonNegInt(r.ai_calls),
-    tokensIn: nonNegInt(r.tokens_in),
-    tokensOut: nonNegInt(r.tokens_out),
-    usdEstimated: round6(r.usd_estimated),
-    keyOwner: r.key_owner === 'byok' ? 'byok' : 'gatetest',
+    surface: r.surface, repo: r.repo || null, suite: r.suite || null, tier: r.tier || null,
+    scanId: r.scan_id || null, modulesRun: nonNegInt(r.modules_run),
+    findingsTotal: nonNegInt(r.findings_total), findingsBlocking: nonNegInt(r.findings_blocking),
+    aiCalls: nonNegInt(r.ai_calls), tokensIn: nonNegInt(r.tokens_in), tokensOut: nonNegInt(r.tokens_out),
+    usdEstimated: round6(r.usd_estimated), keyOwner: r.key_owner === 'byok' ? 'byok' : 'gatetest',
     modelTier: r.model_tier || null,
+    durationMs: r.duration_ms != null ? Math.round(Number(r.duration_ms)) : null,
+    assignedSize: r.assigned_size || null,
+    computeUnits: r.compute_units != null ? Number(r.compute_units) : null,
   };
 }
 
@@ -745,28 +733,38 @@ async function listUsage(sql, accountKey, opts = {}) {
   const cursor = Number.isFinite(cursorNum) && cursorNum > 0 ? Math.floor(cursorNum) : null;
   const fetchN = limit + 1;
   await ensureSchema(sql);
+  const withCompute = (await requireSchema(computeMeter.COMPUTE_METERING_SCHEMA_VERSION)).ok;
   const hasWindow = opts.from instanceof Date || opts.to instanceof Date;
   const window = hasWindow ? resolveWindow(opts) : null;
   const fromIso = window ? window.from.toISOString() : null;
   const toIso = window ? window.to.toISOString() : null;
-  const rows = cursor === null
-    ? await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
-          findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier
-        FROM usage_events
-        WHERE account_key = ANY(${keys})
+  let rows;
+  if (withCompute) {
+    rows = cursor === null
+      ? await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
+          findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier,
+          duration_ms, assigned_size, compute_units FROM usage_events
+        WHERE account_key = ANY(${keys}) AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
+          AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`
+      : await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
+          findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier,
+          duration_ms, assigned_size, compute_units FROM usage_events
+        WHERE account_key = ANY(${keys}) AND id < ${cursor}
           AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
-          AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz)
-        ORDER BY id DESC
-        LIMIT ${fetchN}`
-    : await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
+          AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`;
+  } else {
+    rows = cursor === null
+      ? await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
           findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier
-        FROM usage_events
-        WHERE account_key = ANY(${keys})
-          AND id < ${cursor}
+        FROM usage_events WHERE account_key = ANY(${keys})
           AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
-          AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz)
-        ORDER BY id DESC
-        LIMIT ${fetchN}`;
+          AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`
+      : await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
+          findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier
+        FROM usage_events WHERE account_key = ANY(${keys}) AND id < ${cursor}
+          AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
+          AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`;
+  }
   const list = Array.isArray(rows) ? rows : [];
   const page = list.slice(0, limit);
   const nextCursor = list.length > limit && page.length > 0 ? Number(page[page.length - 1].id) : null;
@@ -942,12 +940,7 @@ async function handleUsageRequest({ auth, searchParams, getSql, now = new Date()
 }
 
 module.exports = {
-  SURFACES,
-  KEY_OWNERS,
-  DEFAULT_WINDOW_DAYS,
-  MAX_WINDOW_DAYS,
-  DEFAULT_LIST_LIMIT,
-  MAX_LIST_LIMIT,
+  SURFACES, KEY_OWNERS, DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
   accountKeyForEmail,
   resolveAccountKey,
   accountKeysForApiKey,
@@ -976,7 +969,10 @@ module.exports = {
   ceilingLevel,
   buildCeiling,
   lookupCeilings,
-  buildUsageReport,
-  handleUsageRequest,
+  buildUsageReport, handleUsageRequest,
+  COMPUTE_METERING_SCHEMA_VERSION: computeMeter.COMPUTE_METERING_SCHEMA_VERSION,
+  COMPUTE_SIZE_TIERS: computeMeter.COMPUTE_SIZE_TIERS,
+  assignScanComputeTier: computeMeter.assignScanComputeTier,
+  resolveComputeMetrics: computeMeter.resolveComputeMetrics,
   ...scanCost.bindLedger({ surfaces: SURFACES, redactRepo }),
 };
