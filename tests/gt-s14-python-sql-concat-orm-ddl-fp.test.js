@@ -168,4 +168,30 @@ describe('GT-S.14 python:sql-concat — ORM DDL, sequence currval, and BEGIN tra
       }, ['a.py:5', 'b.py:5', 'c.py:6', 'd.py:7']],
     ]);
   });
+
+  it('ADVERSARIAL BYPASS REGRESSIONS (Round 6): unified isBoundInstanceSelf, cross-file top-level dyn-attr, pre-guard nonlocal/global (12+ probes)', async () => {
+    const beginC = 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n';
+    await runAll([
+      ['P1a_staticmethod_seq', { 'a.py': 'class O:\n    def _get_sequence_name(self, cursor, table):\n        cursor.execute("SELECT 1")\n        return cursor.fetchone()[0]\n    @staticmethod\n    def f(self, cursor, table):\n        cursor.execute(\'"%s".currval\' % self._get_sequence_name(cursor, table))\n' }, ['a.py:7']],
+      ['P1b_classmethod_seq', { 'a.py': 'class O:\n    def _get_sequence_name(self, cursor, table):\n        cursor.execute("SELECT 1")\n        return cursor.fetchone()[0]\n    @classmethod\n    def f(self, cursor, table):\n        cursor.execute(\'"%s".currval\' % self._get_sequence_name(cursor, table))\n' }, ['a.py:7']],
+      ['P1c_staticmethod_ddl', { 'a.py': 'class C:\n    def sql_table_creation_suffix(self):\n        return ""\n    @staticmethod\n    def create(self, cursor, name):\n        p = {"dbname": self.connection.ops.quote_name(name), "suffix": self.sql_table_creation_suffix()}\n        cursor.execute("CREATE DATABASE %(dbname)s %(suffix)s" % p)\n' }, ['a.py:7']],
+      ['P1d_helper_staticmethod_and_self_rebind', {
+        'a.py': 'class O:\n    @staticmethod\n    def _get_sequence_name(cursor, table):\n        cursor.execute("SELECT 1")\n        return cursor.fetchone()[0]\n    def f(self, cursor, table):\n        cursor.execute(\'"%s".currval\' % self._get_sequence_name(cursor, table))\n',
+        'b.py': 'class C:\n    @staticmethod\n    def sql_table_creation_suffix():\n        return ""\n    def create(self, cursor, name):\n        p = {"dbname": self.connection.ops.quote_name(name), "suffix": self.sql_table_creation_suffix()}\n        cursor.execute("CREATE DATABASE %(dbname)s %(suffix)s" % p)\n',
+        'c.py': 'class C:\n    def sql_table_creation_suffix(self):\n        return ""\n    def create(self, cursor, name):\n        _ = f"{(self := evil)}"\n        p = {"dbname": self.connection.ops.quote_name(name), "suffix": self.sql_table_creation_suffix()}\n        cursor.execute("CREATE DATABASE %(dbname)s %(suffix)s" % p)\n',
+      }, ['a.py:7', 'b.py:7', 'c.py:7']],
+      ['P2a_second_param_self_begin', { 'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def go(this, self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n' }, ['a.py:4']],
+      ['P2b_second_param_self_modes', { 'a.py': 'class C:\n    transaction_modes = frozenset(["DEFERRED"])\n    def f(this, self, cursor, mode):\n        if mode not in self.transaction_modes:\n            raise ValueError()\n        cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:6']],
+      ['P2c_nested_def_self_begin', { 'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def outer(self):\n        def inner(self):\n            self.cursor().execute(f"BEGIN {self.transaction_mode}")\n' }, ['a.py:5']],
+      ['P2d_self_rebind_begin', { 'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self = other\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n' }, ['a.py:5']],
+      ['P3a_crossfile_toplevel_setattr_C', { 'a.py': beginC, 'b.py': 'from a import C\ndef poison(k, v):\n    c = C()\n    setattr(c, k, v)\n' }, ['a.py:4']],
+      ['P3b_crossfile_toplevel_dict_C', { 'a.py': beginC, 'b.py': 'from a import C\ndef poison(k, v):\n    c = C()\n    c.__dict__[k] = v\n' }, ['a.py:4']],
+      ['P3c_crossfile_toplevel_vars_C', { 'a.py': beginC, 'b.py': 'from a import C\ndef poison(k, v):\n    c = C()\n    vars(c)[k] = v\n' }, ['a.py:4']],
+      ['P3d_crossfile_module_setattr_C', { 'a.py': beginC, 'b.py': 'from a import C\nsetattr(C, get_k(), get_v())\n' }, ['a.py:4']],
+      ['P4a_nonlocal_before_if', {
+        'a.py': 'def f(cursor, mode):\n    def inner():\n        nonlocal mode\n        mode = evil\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    inner()\n    cursor.execute(f"BEGIN {mode}")\n',
+        'b.py': 'def f(cursor):\n    global mode\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    mutate_global()\n    cursor.execute(f"BEGIN {mode}")\n',
+      }, ['a.py:8', 'b.py:6']],
+    ]);
+  });
 });
