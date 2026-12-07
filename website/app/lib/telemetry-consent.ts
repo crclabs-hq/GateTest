@@ -28,6 +28,26 @@ export interface SentryReplayOptions {
   replaysOnErrorSampleRate: number; sendDefaultPii: boolean; maskAllText: true; blockAllMedia: true; reason: string;
 }
 export interface ConsentMutationOptions { storage?: StorageLike | null; nowMs?: number; ttlMs?: number; }
+export interface ReplayIntegrationHandle {
+  start(): void; startBuffering?: () => void; getRecordingMode?: () => string | undefined;
+  stop(options?: { flush?: boolean }): Promise<void> | void;
+}
+export interface SentryReplayClientLike {
+  getDsn?: () => unknown;
+  getOptions?: () => { enabled?: boolean; replaysSessionSampleRate?: number; replaysOnErrorSampleRate?: number };
+}
+export interface SentryReplayRuntime<TReplay extends ReplayIntegrationHandle = ReplayIntegrationHandle> {
+  getClient(): SentryReplayClientLike | undefined; getReplay(): TReplay | undefined;
+  addIntegration(integration: TReplay): void; replayIntegration(options: { maskAllText: true; blockAllMedia: true }): TReplay;
+  isEnabled?: () => boolean;
+}
+export interface ReplayConsentSyncConfig<TReplay extends ReplayIntegrationHandle = ReplayIntegrationHandle> {
+  dsn?: string | null; policy?: TelemetryConsentPolicyOptions; sentry: SentryReplayRuntime<TReplay>;
+  storage?: StorageLike | null; initialReplayIntegration?: TReplay | null; random?: () => number;
+}
+
+const inMemoryDeniedByStorage = new WeakMap<StorageLike, TelemetryConsentRecord>();
+const isPlainRecord = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === "object" && !Array.isArray(v));
 
 const parseTimestampMs = (v: unknown): number | null =>
   typeof v === "number" ? (Number.isFinite(v) ? v : null)
@@ -91,28 +111,30 @@ function resolveStorage(explicit?: StorageLike | null): StorageLike | null {
   if (typeof window === "undefined") return null;
   try { return window.localStorage; } catch { return null; }
 }
+const tryRemoveStoredConsent = (store: StorageLike): boolean => {
+  try { store.removeItem(TELEMETRY_CONSENT_STORAGE_KEY); return true; } catch { return false; }
+};
 
 export function getConsent(storage?: StorageLike | null): Record<string, unknown> | null {
   const store = resolveStorage(storage);
   if (!store) return null;
+  const deniedOverride = inMemoryDeniedByStorage.get(store);
+  if (deniedOverride) return { ...deniedOverride };
   try {
     const raw = store.getItem(TELEMETRY_CONSENT_STORAGE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    return isPlainRecord(parsed) ? parsed : null;
   } catch { return null; }
 }
-
-export function hasConsent(scope: ConsentScope = "replay", storage?: StorageLike | null, options?: TelemetryConsentPolicyOptions): boolean {
+export const hasConsent = (scope: ConsentScope = "replay", storage?: StorageLike | null, options?: TelemetryConsentPolicyOptions): boolean => {
   const d = evaluateTelemetryConsent(getConsent(storage), options);
   return d.status === "GRANTED" && (scope === "pii" ? d.sendDefaultPii : d.replayEnabled);
-}
-
+};
 export function hasRecordedConsentChoice(storage?: StorageLike | null, nowMs?: number): boolean {
   const rec = getConsent(storage);
   if (!rec || rec.consentVersion !== TELEMETRY_CONSENT_VERSION) return false;
-  const now = parseTimestampMs(nowMs) ?? Date.now();
-  const expMs = parseTimestampMs(rec.expiresAt);
+  const now = parseTimestampMs(nowMs) ?? Date.now(), expMs = parseTimestampMs(rec.expiresAt);
   if (expMs === null || expMs <= now) return false;
   if (rec.status === "granted") return evaluateTelemetryConsent(rec, { nowMs: now, requireExpiry: true }).status === "GRANTED";
   return rec.status === "denied" || rec.withdrawn === true;
@@ -122,36 +144,70 @@ function writeConsent(mode: "grant" | "decline" | "revoke", options?: ConsentMut
   const now = parseTimestampMs(options?.nowMs) ?? Date.now();
   const ttl = typeof options?.ttlMs === "number" && Number.isFinite(options.ttlMs) && options.ttlMs > 0 ? options.ttlMs : TELEMETRY_CONSENT_TTL_MS;
   const record: TelemetryConsentRecord = {
-    status: mode === "grant" ? "granted" : "denied",
-    sessionReplay: mode === "grant",
-    sendDefaultPii: false,
-    consentVersion: TELEMETRY_CONSENT_VERSION,
-    grantedAt: mode === "grant" ? now : null,
-    expiresAt: now + ttl,
+    status: mode === "grant" ? "granted" : "denied", sessionReplay: mode === "grant", sendDefaultPii: false,
+    consentVersion: TELEMETRY_CONSENT_VERSION, grantedAt: mode === "grant" ? now : null, expiresAt: now + ttl,
     ...(mode === "revoke" ? { withdrawn: true, withdrawnAt: now } : {}),
   };
   const store = resolveStorage(options?.storage);
-  let persisted = store === null;
+  let persisted = false;
   if (store) {
-    try { store.setItem(TELEMETRY_CONSENT_STORAGE_KEY, JSON.stringify(record)); persisted = true; } catch { persisted = false; }
+    try { store.setItem(TELEMETRY_CONSENT_STORAGE_KEY, JSON.stringify(record)); persisted = true; inMemoryDeniedByStorage.delete(store); }
+    catch { persisted = false; if (mode !== "grant") { inMemoryDeniedByStorage.set(store, record); tryRemoveStoredConsent(store); } }
+  }
+  if (mode === "grant" && !persisted) {
+    return { status: "denied", sessionReplay: false, sendDefaultPii: false, consentVersion: TELEMETRY_CONSENT_VERSION, grantedAt: null, expiresAt: now + ttl };
   }
   if ((persisted || record.status !== "granted") && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     window.dispatchEvent(new CustomEvent(TELEMETRY_CONSENT_EVENT, { detail: record }));
   }
   return record;
 }
-
 export const grantTelemetryConsent = (options?: ConsentMutationOptions): TelemetryConsentRecord => writeConsent("grant", options);
 export const declineTelemetryConsent = (options?: ConsentMutationOptions): TelemetryConsentRecord => writeConsent("decline", options);
 export const revokeTelemetryConsent = (options?: ConsentMutationOptions): TelemetryConsentRecord => writeConsent("revoke", options);
 
+function resolveCustomConsentEventRecord(event: Event, stored: Record<string, unknown> | null): Record<string, unknown> | null {
+  const detail = "detail" in event ? (event as CustomEvent<unknown>).detail : undefined;
+  if (detail === undefined) return stored;
+  if (!isPlainRecord(detail)) return null;
+  if (detail.status !== "granted" || detail.withdrawn === true || detail.revoked === true || detail.withdrawnAt != null || detail.sessionReplay !== true) return detail;
+  if (evaluateTelemetryConsent(detail, { requireExpiry: true }).status !== "GRANTED") return null;
+  return evaluateTelemetryConsent(stored, { requireExpiry: true }).status === "GRANTED" ? stored : null;
+}
 export function subscribeTelemetryConsent(listener: (record: Record<string, unknown> | null) => void): () => void {
   if (typeof window === "undefined") return () => undefined;
-  const onCustom = () => listener(getConsent());
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === TELEMETRY_CONSENT_STORAGE_KEY) listener(getConsent());
-  };
+  const onCustom = (event: Event) => listener(resolveCustomConsentEventRecord(event, getConsent()));
+  const onStorage = (event: StorageEvent) => { if (event.key === null || event.key === TELEMETRY_CONSENT_STORAGE_KEY) listener(getConsent()); };
   window.addEventListener(TELEMETRY_CONSENT_EVENT, onCustom);
   window.addEventListener("storage", onStorage);
   return () => { window.removeEventListener(TELEMETRY_CONSENT_EVENT, onCustom); window.removeEventListener("storage", onStorage); };
+}
+
+export function createReplayConsentSync<TReplay extends ReplayIntegrationHandle = ReplayIntegrationHandle>(config: ReplayConsentSyncConfig<TReplay>): (record: unknown) => void {
+  const configuredDsn = typeof config.dsn === "string" ? config.dsn.trim() : "";
+  const policy = config.policy ?? { requireExpiry: true, replaysSessionSampleRate: 0.1, replaysOnErrorSampleRate: 1.0 };
+  const random = typeof config.random === "function" ? config.random : Math.random;
+  let replayIntegrationInstance: TReplay | null = config.initialReplayIntegration ?? null;
+  return function syncSentryReplayConsent(record: unknown): void {
+    const eventOpts = buildSentryReplayOptions(record, policy), storedOpts = buildSentryReplayOptions(getConsent(config.storage), policy);
+    const replayAllowed = eventOpts.replayEnabled && storedOpts.replayEnabled && hasConsent("replay", config.storage, policy);
+    const client = config.sentry.getClient(), clientOptions = client?.getOptions?.();
+    const existing = config.sentry.getReplay() ?? replayIntegrationInstance;
+    if (!replayAllowed) {
+      if (clientOptions) { clientOptions.replaysSessionSampleRate = 0; clientOptions.replaysOnErrorSampleRate = 0; }
+      if (existing) void existing.stop({ flush: false });
+      return;
+    }
+    const clientEnabled = Boolean(configuredDsn && client && client.getDsn?.() && clientOptions?.enabled !== false && (typeof config.sentry.isEnabled !== "function" || config.sentry.isEnabled()));
+    if (!clientEnabled) return;
+    if (clientOptions) { clientOptions.replaysSessionSampleRate = eventOpts.replaysSessionSampleRate; clientOptions.replaysOnErrorSampleRate = eventOpts.replaysOnErrorSampleRate; }
+    if (existing) {
+      if (existing.getRecordingMode?.()) return;
+      if (eventOpts.replaysSessionSampleRate > 0 && random() < eventOpts.replaysSessionSampleRate) existing.start();
+      else if (eventOpts.replaysOnErrorSampleRate > 0 && typeof existing.startBuffering === "function") existing.startBuffering();
+      return;
+    }
+    replayIntegrationInstance = config.sentry.replayIntegration({ maskAllText: eventOpts.maskAllText, blockAllMedia: eventOpts.blockAllMedia });
+    config.sentry.addIntegration(replayIntegrationInstance);
+  };
 }

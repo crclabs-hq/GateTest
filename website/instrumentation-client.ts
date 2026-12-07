@@ -17,13 +17,13 @@ import * as Sentry from "@sentry/nextjs";
 // Client-side captures can leak DOM-extracted data (form fields, URL
 // query strings, localStorage), so the same redaction rules apply.
 import { scrubEvent, scrubBreadcrumb } from "./app/lib/sentry-scrubber";
-import { buildSentryReplayOptions, getConsent, hasConsent, subscribeTelemetryConsent } from "./app/lib/telemetry-consent";
+import { createReplayConsentSync, getConsent, subscribeTelemetryConsent } from "./app/lib/telemetry-consent";
 
+const SENTRY_DSN = process.env.NEXT_PUBLIC_SENTRY_DSN?.trim() || "";
 const REPLAY_POLICY = { requireExpiry: true, replaysSessionSampleRate: 0.1, replaysOnErrorSampleRate: 1.0 } as const;
-const initialReplay = buildSentryReplayOptions(getConsent(), REPLAY_POLICY);
 
 Sentry.init({
-  dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  dsn: SENTRY_DSN || undefined,
 
   // off-by-default: 2026-11-24 ePrivacy/PECR fail-closed PII posture (docs/ops/FEATURE-SWITCHES.md)
   sendDefaultPii: false,
@@ -31,12 +31,9 @@ Sentry.init({
   // 100% in dev, 10% in prod: Sentry's recommended baseline.
   tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.1,
 
-  replaysSessionSampleRate: initialReplay.replaysSessionSampleRate,
-  replaysOnErrorSampleRate: initialReplay.replaysOnErrorSampleRate,
-  integrations:
-    initialReplay.replayEnabled && hasConsent("replay")
-      ? [Sentry.replayIntegration({ maskAllText: initialReplay.maskAllText, blockAllMedia: initialReplay.blockAllMedia })]
-      : [],
+  replaysSessionSampleRate: 0,
+  replaysOnErrorSampleRate: 0,
+  integrations: [],
 
   enableLogs: true,
 
@@ -67,28 +64,13 @@ Sentry.init({
   },
 });
 
-function syncSentryReplayConsent(record: unknown): void {
-  const opts = buildSentryReplayOptions(record, REPLAY_POLICY);
-  const clientOptions = Sentry.getClient()?.getOptions() as
-    | { replaysSessionSampleRate?: number; replaysOnErrorSampleRate?: number }
-    | undefined;
-  const existing = Sentry.getReplay();
-  if (opts.replayEnabled && hasConsent("replay")) {
-    if (clientOptions) {
-      clientOptions.replaysSessionSampleRate = opts.replaysSessionSampleRate;
-      clientOptions.replaysOnErrorSampleRate = opts.replaysOnErrorSampleRate;
-    }
-    if (existing) existing.start();
-    else Sentry.addIntegration(Sentry.replayIntegration({ maskAllText: opts.maskAllText, blockAllMedia: opts.blockAllMedia }));
-    return;
-  }
-  if (clientOptions) {
-    clientOptions.replaysSessionSampleRate = 0;
-    clientOptions.replaysOnErrorSampleRate = 0;
-  }
-  if (existing) void existing.stop({ flush: false });
-}
+const syncSentryReplayConsent = createReplayConsentSync({
+  dsn: SENTRY_DSN,
+  policy: REPLAY_POLICY,
+  sentry: Sentry,
+});
 
+syncSentryReplayConsent(getConsent());
 subscribeTelemetryConsent(syncSentryReplayConsent);
 
 // Hook into App Router navigation transitions so client-side route
