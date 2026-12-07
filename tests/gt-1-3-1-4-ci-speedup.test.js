@@ -229,6 +229,21 @@ function ciDiskDietProblems(ymlText) {
         problems.push('Install all workspaces must not unconditionally delete .gatetest/npm-cache on cache miss');
       }
     }
+    const vscodeRmMatch = /rm\s+-rf\s+[^\n]*vscode-extension\/node_modules/.exec(installRun);
+    if (!vscodeRmMatch) {
+      problems.push('Install all workspaces must reclaim vscode-extension/node_modules after install');
+    } else if (installCmdIdx >= 0 && vscodeRmMatch.index < installCmdIdx) {
+      problems.push('Install all workspaces must reclaim vscode-extension/node_modules after scripts/install-workspaces.sh');
+    }
+  }
+
+  for (const shard of ['fast-suite-1', 'fast-suite-2']) {
+    const cmd = lanes.get(shard);
+    if (!cmd) { problems.push(`missing ${shard} lane`); continue; }
+    const runIdx = cmd.indexOf('node scripts/run-tests.js');
+    const guardMatch = /df\s+-Pm\s+\.[\s\S]*?-lt\s+2048[\s\S]*?export\s+NODE_DISABLE_COMPILE_CACHE=1/.exec(cmd);
+    if (!guardMatch) problems.push(`${shard} must guard NODE_DISABLE_COMPILE_CACHE=1 when df -Pm . < 2048`);
+    else if (runIdx >= 0 && guardMatch.index > runIdx) problems.push(`${shard} tight-disk guard must run before node scripts/run-tests.js`);
   }
 
   const buildStep = steps.find((s) => s && s.name === 'Website builds clean');
@@ -283,9 +298,10 @@ describe('[GT-1.3] CI runner disk diet (merge-gate workflow)', () => {
     assert.notEqual(withoutId, ciRaw, 'id: npm-cache anchor must exist');
     assert.ok(ciDiskDietProblems(withoutId).some((p) => /id: npm-cache/.test(p)));
 
-    const unguardedRm = ciRaw
-      .replace(/^\s*if\s+\[\s*"\$\{\{\s*steps\.npm-cache\.outputs\.cache-hit\s*\}\}"\s*=\s*"true"\s*\]\s*;\s*then\r?\n/m, '')
-      .replace(/^\s*fi\r?\n(?=\s*\n\s*# FAST-FAIL STATIC GATE)/m, '');
+    const unguardedRm = ciRaw.replace(
+      /if\s+\[\s*"\$\{\{\s*steps\.npm-cache\.outputs\.cache-hit\s*\}\}"\s*=\s*"true"\s*\]\s*;\s*then\r?\n([\s\S]*?)^\s*fi\r?\n/m,
+      '$1',
+    );
     assert.notEqual(unguardedRm, ciRaw, 'cache-hit guard anchor must exist');
     assert.ok(ciDiskDietProblems(unguardedRm).some((p) => /cache-hit == "true" guard/.test(p)));
 
@@ -381,6 +397,97 @@ describe('[GT-1.3] CI runner disk diet (merge-gate workflow)', () => {
         assert.equal(r.status, expectedCode, `${label}: expected exit ${expectedCode}, got ${r.status}: ${r.stderr}`);
         assert.equal(fs.existsSync(path.join(dir, 'website', '.pw')), false, `${label}: website/.pw must be removed on EXIT`);
       }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('control: catches missing/early vscode-extension/node_modules reclaim and missing tight-disk compile-cache guards', () => {
+    const withoutVscodeRm = ciRaw.replace(/^\s*rm\s+-rf\s+"\$PWD\/vscode-extension\/node_modules"\r?\n/m, '');
+    assert.notEqual(withoutVscodeRm, ciRaw, 'vscode-extension/node_modules reclaim anchor must exist');
+    assert.ok(ciDiskDietProblems(withoutVscodeRm).some((p) => /reclaim vscode-extension\/node_modules/.test(p)));
+
+    const earlyVscodeRm = withoutVscodeRm.replace(
+      '          bash scripts/install-workspaces.sh\n',
+      '          rm -rf "$PWD/vscode-extension/node_modules"\n          bash scripts/install-workspaces.sh\n',
+    );
+    assert.ok(ciDiskDietProblems(earlyVscodeRm).some((p) => /after scripts\/install-workspaces\.sh/.test(p)));
+
+    const withoutShard1Guard = ciRaw.replace('export NODE_DISABLE_COMPILE_CACHE=1', '# disabled');
+    assert.ok(ciDiskDietProblems(withoutShard1Guard).some((p) => /fast-suite-1.*NODE_DISABLE_COMPILE_CACHE/.test(p)));
+    const withoutShard2Guard = ciRaw.replace(/(export NODE_DISABLE_COMPILE_CACHE=1[\s\S]*?)export NODE_DISABLE_COMPILE_CACHE=1/, '$1# disabled');
+    assert.ok(ciDiskDietProblems(withoutShard2Guard).some((p) => /fast-suite-2.*NODE_DISABLE_COMPILE_CACHE/.test(p)));
+  });
+
+  it('fast-suite tight-disk guard from ci.yml exports NODE_DISABLE_COMPILE_CACHE=1 strictly when df -Pm . < 2048', () => {
+    const wf = loadYaml(ciRaw);
+    const steps = Object.values(wf.jobs).flatMap((j) => j.steps || []);
+    const laneMatch = steps.map((s) => String(s.run || '').match(/--lane 'fast-suite-1(?:@\d+)?=([^']*)'/)).find(Boolean);
+    assert.ok(laneMatch, 'fast-suite-1 lane must parse cleanly');
+    const guardMatch = laneMatch[1].match(/AVAIL_MB=[\s\S]*?\bfi\b/);
+    assert.ok(guardMatch, 'tight-disk guard snippet must exist in fast-suite-1');
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-tight-disk-'));
+    try {
+      const binDir = path.join(dir, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const fakeDf = path.join(binDir, 'df');
+      for (const [availMb, expectVal] of [[589, '1'], [4096, 'unset']]) {
+        fs.writeFileSync(fakeDf, `#!/usr/bin/env bash\necho "Filesystem 1M-blocks Used Available Capacity Mounted on"\necho "/dev/sda1 150000 149000 ${availMb} 100% /work"\n`, { mode: 0o755 });
+        const env = { ...process.env, PATH: `${binDir}:${process.env.PATH || ''}` };
+        delete env.NODE_DISABLE_COMPILE_CACHE;
+        const r = spawnSync('bash', ['-c', `set -euo pipefail\n${guardMatch[0]}\necho "VAL=\${NODE_DISABLE_COMPILE_CACHE:-unset}"\n`], { cwd: dir, env, encoding: 'utf8', timeout: 15000 });
+        assert.equal(r.status, 0, `avail=${availMb} failed: ${r.stderr}`);
+        assert.match(r.stdout, new RegExp(`^VAL=${expectVal}$`, 'm'));
+        if (expectVal === '1') assert.match(r.stdout, /disk-diet: tight disk \(589 MB free < 2048 MB\), disabling NODE_COMPILE_CACHE/);
+        else assert.doesNotMatch(r.stdout, /disabling NODE_COMPILE_CACHE/);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('scripts/run-tests.js honors NODE_DISABLE_COMPILE_CACHE=1 and fails fast (exit 2) on startup or mid-run TMPDIR failure', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rt-phase2b-'));
+    try {
+      const checkCc = path.join(dir, 'cc.test.js');
+      fs.writeFileSync(checkCc, "const { test } = require('node:test'); const assert = require('node:assert/strict');\ntest('cc', () => { assert.equal(process.env.EXPECT_CC === '1' ? Boolean(process.env.NODE_COMPILE_CACHE) : process.env.NODE_COMPILE_CACHE, process.env.EXPECT_CC === '1' ? true : undefined); });\n");
+      const innerTmp = path.join(dir, 'tmp');
+      fs.mkdirSync(innerTmp);
+      const baseEnv = { ...process.env, TMPDIR: innerTmp, TMP: innerTmp, TEMP: innerTmp };
+      delete baseEnv.NODE_COMPILE_CACHE;
+      delete baseEnv.NODE_DISABLE_COMPILE_CACHE;
+
+      const disabled = spawnSync(process.execPath, [RUN_TESTS, '--timeout', '5000', checkCc], { cwd: dir, env: { ...baseEnv, NODE_DISABLE_COMPILE_CACHE: '1', EXPECT_CC: '0' }, encoding: 'utf8', timeout: 20000 });
+      assert.equal(disabled.status, 0, disabled.stdout + disabled.stderr);
+      assert.deepEqual(fs.readdirSync(innerTmp), []);
+
+      const enabled = spawnSync(process.execPath, [RUN_TESTS, '--timeout', '5000', checkCc], { cwd: dir, env: { ...baseEnv, EXPECT_CC: '1' }, encoding: 'utf8', timeout: 20000 });
+      assert.equal(enabled.status, 0, enabled.stdout + enabled.stderr);
+      assert.deepEqual(fs.readdirSync(innerTmp), []);
+
+      // Startup unwritable TMPDIR (file path) fails fast with exit 2.
+      const fileAsTmp = path.join(dir, 'not-a-dir');
+      fs.writeFileSync(fileAsTmp, 'x');
+      const t0 = Date.now();
+      const badStart = spawnSync(process.execPath, [RUN_TESTS, '--timeout', '5000', checkCc], { cwd: dir, env: { ...baseEnv, TMPDIR: fileAsTmp, TMP: fileAsTmp, TEMP: fileAsTmp }, encoding: 'utf8', timeout: 10000 });
+      assert.equal(badStart.status, 2, badStart.stdout + badStart.stderr);
+      assert.match(badStart.stderr, /^run-tests:/m);
+      assert.ok(Date.now() - t0 < 5000, 'startup TMPDIR failure must exit fast');
+
+      // Mid-run makeTmp failure inside pool() kills live 20s sibling child and exits 2 fast instead of hanging.
+      const slow = path.join(dir, '1-slow.test.js');
+      const trigger = path.join(dir, '2-trigger.test.js');
+      const third = path.join(dir, '3-third.test.js');
+      fs.writeFileSync(slow, "const { test } = require('node:test'); test('slow', () => new Promise((r) => setTimeout(r, 20000)));\n");
+      fs.writeFileSync(trigger, "const { test } = require('node:test'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); test('rm-root', async () => { await new Promise((r) => setTimeout(r, 100)); fs.rmSync(path.dirname(os.tmpdir()), { recursive: true, force: true }); });\n");
+      fs.writeFileSync(third, "const { test } = require('node:test'); test('third', () => {});\n");
+      const t1 = Date.now();
+      const midRun = spawnSync(process.execPath, [RUN_TESTS, '--concurrency', '2', '--timeout', '30000', '--file-timeout', '30000', slow, trigger, third], { cwd: dir, env: baseEnv, encoding: 'utf8', timeout: 10000 });
+      const elapsed = Date.now() - t1;
+      assert.equal(midRun.status, 2, midRun.stdout + midRun.stderr);
+      assert.match(midRun.stderr, /^run-tests:/m);
+      assert.ok(elapsed < 8000, `mid-run makeTmp failure must kill live children and exit fast (took ${elapsed} ms)`);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

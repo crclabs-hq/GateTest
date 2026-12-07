@@ -220,6 +220,11 @@ jobs:
             rm -rf "$PWD/.gatetest/npm-cache"
             echo "disk-diet: reclaimed .gatetest/npm-cache; $(df -h . | tail -1)"
           fi
+          # Reclaim ~250-350 MB of vscode-extension/node_modules after npm ci
+          # has verified vscode-extension/package-lock.json: zero steps in
+          # CI — merge gate read vscode-extension/node_modules (GT-1.3 phase 2B).
+          rm -rf "$PWD/vscode-extension/node_modules"
+          echo "disk-diet: reclaimed vscode-extension/node_modules; $(df -h . | tail -1)"
 
       # FAST-FAIL STATIC GATE (~20-35 s across 4 concurrent lanes). Runs right
       # after install and BEFORE the test/PG/browser lanes so a TypeScript,
@@ -312,6 +317,11 @@ jobs:
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           echo "required: GATETEST_REQUIRE_BABEL=1 (non-browser shard; Chromium isolated to browser-tests lane)"
+          AVAIL_MB="$(df -Pm . | awk "NR==2 {print \$4}")"
+          if [ "${AVAIL_MB:-0}" -lt 2048 ]; then
+            export NODE_DISABLE_COMPILE_CACHE=1
+            echo "disk-diet: tight disk (${AVAIL_MB} MB free < 2048 MB), disabling NODE_COMPILE_CACHE"
+          fi
           node scripts/run-tests.js --shard 1/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
@@ -327,6 +337,11 @@ jobs:
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           echo "required: GATETEST_REQUIRE_BABEL=1 (non-browser shard; Chromium isolated to browser-tests lane)"
+          AVAIL_MB="$(df -Pm . | awk "NR==2 {print \$4}")"
+          if [ "${AVAIL_MB:-0}" -lt 2048 ]; then
+            export NODE_DISABLE_COMPILE_CACHE=1
+            echo "disk-diet: tight disk (${AVAIL_MB} MB free < 2048 MB), disabling NODE_COMPILE_CACHE"
+          fi
           node scripts/run-tests.js --shard 2/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
