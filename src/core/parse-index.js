@@ -175,7 +175,7 @@ class ParseIndex {
       const acorn = this._acorn || loadAcorn();
       if (!acorn) {
         this._stats.unsupported += 1;
-        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable', error: TYPESCRIPT_MISSING_REASON };
+        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable', error: 'JavaScript files not analysed: acorn parser unavailable' };
       } else {
         try {
           const ast = parseEstree(text, absPath, acorn);

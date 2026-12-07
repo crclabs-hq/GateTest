@@ -21,7 +21,7 @@ const {
 const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
 const { splitMinified } = require('./minified-source');
 const { analyzeJsStructuralProvers } = require('./cfg-taint-structural');
-const { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate, applyCfgTaintResult, emitCfgNotChecked } = require('./cfg-taint-web-sinks');
+const { urlSourceEntry, extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate, applyCfgTaintResult, emitCfgNotChecked } = require('./cfg-taint-web-sinks');
 const {
   ALL_SINKS, REQUEST_SOURCE_RE, NUMERIC_SANITIZERS, SQL_IDENT_SANITIZERS, XSS_SANITIZERS, REDIRECT_SANITIZERS,
   makeTaint, cloneTaintWithSanitizers, extendTaint, mergeTaints, nodeLine, memberPath,
@@ -285,9 +285,9 @@ function analyzeStatementInner(stmt, env, ctx, sinkRecorder, returnCollector) {
         updateBindingMeta(env, decl.id?.type === 'Identifier' ? decl.id.name : null, decl.init, (e, p) => evalExpr(e, p, ctx, null), names);
         for (const n of names) {
           env.set(n, initTaint ? extendTaint(initTaint, n) : null);
-          if (decl.init?.type === 'NewExpression' && memberPath(decl.init.callee) === 'URL' && decl.init.arguments?.[0]?.type === 'Identifier') {
-            (env.urlSourceOf || (env.urlSourceOf = new Map())).set(n, decl.init.arguments[0].name);
-          }
+          const ue = urlSourceEntry(decl.init);
+          if (ue) (env.urlSourceOf || (env.urlSourceOf = new Map())).set(n, ue);
+          else env.urlSourceOf?.delete(n);
         }
       }
       return env;

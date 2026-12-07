@@ -27,6 +27,9 @@ const SUBSTR_ALLOW_FN_RE = /(?:redirect.*allow|allow.*redirect|isValidRedirect|i
 const SAFE_MIME_RE = /^(?:text\/plain|application\/json|text|json)(?:\s*;|$)/i;
 const HTML_MIME_RE = /^(?:text\/html|html|application\/xhtml\+xml)(?:\s*;|$)/i;
 const URL_HOST_PROPS = new Set(['hostname', 'host', 'origin']);
+const LOC_ROOTS = new Set(['window', 'self', 'document']);
+const CONFIG_ROOTS = new Set(['config', 'appConfig', 'settings']);
+const isTrustedHostLiteral = (n) => n?.type === 'Literal' && typeof n.value === 'string' && n.value.trim().length > 0 && n.value.trim().toLowerCase() !== 'null';
 const EQ_OPS = new Set(['===', '==']);
 const NEQ_OPS = new Set(['!==', '!=']);
 const CFG_WEB_PREFILTER_RE = /\b(?:bypassSecurityTrust(?:Html|Script|ResourceUrl|Url|Style)|(?:route|activatedRoute)\.(?:snapshot|queryParams|params)|location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer)|(?:req|request)\.(?:url|originalUrl|path|cookies)|ctx\.(?:query|params)|(?:isRedirectAllowed|isSafeRedirect|isAllowedRedirect|allowRedirect|isValidRedirect|checkRedirect|validateRedirect|redirectAllowlist))\b|\{[^}\n;]{0,120}\b(?:query|params|body|headers|cookies)\b/;
@@ -50,30 +53,57 @@ const isDoubleSlashTest = (n, id) => Boolean(n?.type === 'CallExpression' && n.c
   && ((n.callee.property?.name === 'startsWith' && n.callee.object?.name === id && (n.arguments?.[0]?.value === '//' || n.arguments?.[0]?.value === '/\\'))
     || (n.callee.property?.name === 'test' && n.callee.object?.regex && /^\^\\\/\\\//.test(n.callee.object.regex.pattern) && n.arguments?.[0]?.name === id)));
 
-function extractUrlHostIdents(arg, urlSourceOf) {
-  if (!arg || arg.type !== 'MemberExpression' || arg.computed || !URL_HOST_PROPS.has(arg.property?.name)) return null;
-  const obj = arg.object;
-  if (obj?.type === 'NewExpression' && memberPath(obj.callee) === 'URL' && obj.arguments?.[0]?.type === 'Identifier') return [obj.arguments[0].name];
-  if (obj?.type === 'Identifier') {
-    const src = urlSourceOf?.get(obj.name);
-    return src ? [obj.name, src] : [obj.name];
+function memberParts(node) {
+  const parts = [];
+  for (let cur = node; cur;) {
+    if (cur.type === 'MemberExpression') {
+      if (cur.computed || cur.property?.type !== 'Identifier') return null;
+      parts.push(cur.property.name);
+      cur = cur.object;
+    } else if (cur.type === 'Identifier') { parts.push(cur.name); return parts.reverse(); }
+    else return null;
   }
   return null;
 }
 
-function isTrustedHostCompareTarget(other, urlIds, urlSourceOf, env) {
+function urlSourceEntry(init) {
+  if (init?.type !== 'NewExpression' || memberPath(init.callee) !== 'URL' || init.arguments?.[0]?.type !== 'Identifier') return null;
+  const b = init.arguments[1]?.type === 'Identifier' && init.arguments[1].name !== 'undefined' ? init.arguments[1].name : '';
+  return b ? `${init.arguments[0].name}|${b}` : init.arguments[0].name;
+}
+
+function extractUrlHostTarget(arg, urlSourceOf) {
+  if (!arg || arg.type !== 'MemberExpression' || arg.computed || !URL_HOST_PROPS.has(arg.property?.name)) return null;
+  const obj = arg.object;
+  if (obj?.type === 'NewExpression' && memberPath(obj.callee) === 'URL' && obj.arguments?.[0]?.type === 'Identifier') {
+    const b = obj.arguments[1]?.type === 'Identifier' && obj.arguments[1].name !== 'undefined' ? obj.arguments[1].name : null;
+    return { ids: [obj.arguments[0].name], base: b };
+  }
+  if (obj?.type === 'Identifier') {
+    const entry = urlSourceOf?.get(obj.name);
+    if (!entry) return { ids: [obj.name], base: null };
+    const sep = entry.indexOf('|');
+    return sep >= 0 ? { ids: [obj.name, entry.slice(0, sep)], base: entry.slice(sep + 1) } : { ids: [obj.name, entry], base: null };
+  }
+  return null;
+}
+
+function isTrustedHostCompareTarget(other, urlIds, baseName, env) {
   if (!other) return false;
-  if (other.type === 'Literal') return typeof other.value === 'string' && other.value.length > 0;
-  if (other.type === 'Identifier') return !urlIds.includes(other.name) && !(env && env.get(other.name));
+  if (isTrustedHostLiteral(other)) return true;
+  if (other.type === 'Identifier') {
+    if (other.name === 'undefined' || urlIds.includes(other.name) || (env && env.get(other.name))) return false;
+    return /^[A-Z][A-Z0-9_]{1,}$/.test(other.name) || (baseName !== null && other.name === baseName);
+  }
   if (other.type === 'MemberExpression') {
-    const mp = memberPath(other) || '';
-    if (!mp || REQUEST_SOURCE_RE.test(mp) || EXTRA_REQ_RE.test(mp)) return false;
-    if (/^(?:(?:window|self|document)\.)?location\.(?:origin|hostname|host)$/.test(mp)) return true;
-    if (CLIENT_SRC_RE.test(mp)) return false;
-    const otherUrlIds = extractUrlHostIdents(other, urlSourceOf);
-    if (otherUrlIds && otherUrlIds.some((id) => urlIds.includes(id))) return false;
-    const root = rootIdentifier(other);
-    return !(root && (urlIds.includes(root) || (env && env.get(root))));
+    const parts = memberParts(other);
+    if (!parts || parts.length < 2) return false;
+    const root = parts[0];
+    if (urlIds.includes(root) || (env && env.get(root))) return false;
+    if (parts.length === 2 && root === 'location' && URL_HOST_PROPS.has(parts[1])) return true;
+    if (parts.length === 3 && LOC_ROOTS.has(root) && parts[1] === 'location' && URL_HOST_PROPS.has(parts[2])) return true;
+    if (parts.length >= 3 && root === 'process' && parts[1] === 'env') return true;
+    return CONFIG_ROOTS.has(root);
   }
   return false;
 }
@@ -81,9 +111,9 @@ function isTrustedHostCompareTarget(other, urlIds, urlSourceOf, env) {
 function extractUrlHostEqGuard(expr, ops, urlSourceOf, env) {
   if (!expr || expr.type !== 'BinaryExpression' || !ops.has(expr.operator)) return null;
   for (const [candidate, other] of [[expr.left, expr.right], [expr.right, expr.left]]) {
-    const urlIds = extractUrlHostIdents(candidate, urlSourceOf);
-    if (urlIds && isTrustedHostCompareTarget(other, urlIds, urlSourceOf, env)) {
-      return { name: urlIds[0], names: urlIds, sinks: new Set(['open-redirect']) };
+    const target = extractUrlHostTarget(candidate, urlSourceOf);
+    if (target && isTrustedHostCompareTarget(other, target.ids, target.base, env)) {
+      return { name: target.ids[0], names: target.ids, sinks: new Set(['open-redirect']) };
     }
   }
   return null;
@@ -108,8 +138,8 @@ function extractPositiveGuardSanitization(test, urlSourceOf = null, env = null) 
         || (short === 'includes' && !DENY_RECV_RE.test(recv) && (/^[A-Z][A-Z0-9_]+$/.test(recv) || ALLOW_RECV_RE.test(recv)));
       if (args[0]?.type === 'Identifier' && (short === 'test' || isAllowCheck)) return { name: args[0].name, sinks: new Set(ALL_SINKS) };
       if (isAllowCheck) {
-        const urlIds = extractUrlHostIdents(args[0], urlSourceOf);
-        if (urlIds) return { name: urlIds[0], names: urlIds, sinks: new Set(['open-redirect']) };
+        const target = extractUrlHostTarget(args[0], urlSourceOf);
+        if (target) return { name: target.ids[0], names: target.ids, sinks: new Set(['open-redirect']) };
       }
     }
     if (REDIR_VALIDATOR_RE.test(short) && firstId) return { name: firstId.name, sinks: new Set(['open-redirect']) };
@@ -334,7 +364,7 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
           const t = d.init ? evalExpr(d.init, env) : null;
           for (const n of extractBindingNames(d.id)) {
             env.set(n, t);
-            if (d.init?.type === 'NewExpression' && memberPath(d.init.callee) === 'URL' && d.init.arguments?.[0]?.type === 'Identifier') urlSourceOf.set(n, d.init.arguments[0].name);
+            const ue = urlSourceEntry(d.init); if (ue) urlSourceOf.set(n, ue); else urlSourceOf.delete(n);
             if (d.init && isSafeXssExpr(d.init, constVars, sanXssVars, true)) constVars.add(n);
             if (d.init && isSafeXssExpr(d.init, constVars, sanXssVars, false)) sanXssVars.add(n);
             if (isHtmlLit(d.init)) htmlVars.add(n);
@@ -428,4 +458,4 @@ function emitCfgNotChecked(result, fileData, changedInRun) {
   }
 }
 
-module.exports = { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate, applyCfgTaintResult, emitCfgNotChecked };
+module.exports = { urlSourceEntry, extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate, applyCfgTaintResult, emitCfgNotChecked };
