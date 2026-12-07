@@ -31,6 +31,70 @@ const {
 const DEFAULT_SNAPSHOT_LIMIT = 200;
 const SLOT_STALE_SECONDS = 90;
 const MAX_ATTEMPTS = 5;
+const TENANT_DAILY_QUOTA_ENV = 'GATETEST_TENANT_DAILY_SCAN_QUOTA';
+
+/**
+ * Resolve the per-tenant daily scan quota for `enqueueScan` (GT-S.22).
+ * Explicit `dailyQuota` takes precedence; otherwise reads `GATETEST_TENANT_DAILY_SCAN_QUOTA`.
+ * Unset/blank leaves quota unconfigured; malformed values fail closed (`dailyLimit: NaN`).
+ *
+ * @param {{dailyQuota?:number|null, env?:Record<string,string|undefined>}} [opts]
+ */
+function resolveTenantDailyQuota({ dailyQuota = null, env = process.env } = {}) {
+  if (dailyQuota !== null && dailyQuota !== undefined) {
+    return { enforced: true, dailyLimit: dailyQuota, source: 'explicit' };
+  }
+  const raw = env && env[TENANT_DAILY_QUOTA_ENV];
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { enforced: false, dailyLimit: null, source: 'unset' };
+  }
+  const text = String(raw).trim();
+  if (/^\d+$/.test(text)) {
+    const n = Number(text);
+    if (Number.isSafeInteger(n)) return { enforced: true, dailyLimit: n, source: 'env' };
+  }
+  console.warn(`[scan-queue-fairness] ${TENANT_DAILY_QUOTA_ENV}=${JSON.stringify(text.slice(0, 40))} is invalid — failing closed`);
+  return { enforced: true, dailyLimit: Number.NaN, source: 'env_invalid' };
+}
+
+/**
+ * Translate a refused `enqueueScan` quota verdict into an honest HTTP/worker
+ * response (`429` for `quota_exceeded`, `503` for `not_checked`). Returns `null`
+ * when admission succeeded or no quota verdict is present.
+ *
+ * @param {object|null|undefined} enq
+ */
+function quotaRefusalResponse(enq) {
+  if (!enq || !enq.quota || enq.quota.allowed === true) return null;
+  if (enq.quota.status === 'quota_exceeded') {
+    return {
+      status: 429,
+      state: 'not_checked',
+      code: 'TENANT_DAILY_QUOTA_EXCEEDED',
+      retryAfter: '3600',
+      body: {
+        queued: false,
+        state: 'not_checked',
+        code: 'TENANT_DAILY_QUOTA_EXCEEDED',
+        error: 'Tenant daily scan quota exceeded',
+        quota: enq.quota,
+      },
+    };
+  }
+  return {
+    status: 503,
+    state: 'not_checked',
+    code: 'TENANT_QUOTA_NOT_CHECKED',
+    retryAfter: '60',
+    body: {
+      queued: false,
+      state: 'not_checked',
+      code: 'TENANT_QUOTA_NOT_CHECKED',
+      error: 'Tenant daily scan quota could not be checked',
+      quota: enq.quota,
+    },
+  };
+}
 
 function resolveCanonicalTenant(repository, owner) {
   const raw = typeof owner === 'string' && owner.trim() ? owner.trim() : extractOwner(repository);
@@ -299,6 +363,9 @@ module.exports = {
   DEFAULT_GLOBAL_CONCURRENCY,
   DEFAULT_PER_TENANT_CAP,
   DEFAULT_SHARD_COUNT,
+  TENANT_DAILY_QUOTA_ENV,
+  resolveTenantDailyQuota,
+  quotaRefusalResponse,
   checkTenantQueueQuota,
   selectFairQueueCandidate,
   assignTenantShard,

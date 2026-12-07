@@ -75,19 +75,46 @@ function projectModuleResultAtThreshold(entry, opts = {}) {
   return projected;
 }
 
+function parseSkippedModules(cliArgs) {
+  const args = Array.isArray(cliArgs) ? cliArgs : [];
+  const skipped = [];
+  const addList = (raw) => {
+    for (const part of String(raw || '').split(',')) {
+      const name = part.trim();
+      if (name && !skipped.includes(name)) skipped.push(name);
+    }
+  };
+  for (let i = 0; i < args.length; i += 1) {
+    const a = String(args[i] || '');
+    if (a === '--skip-module' && i + 1 < args.length) { addList(args[i + 1]); i += 1; }
+    else if (a.startsWith('--skip-module=')) addList(a.slice('--skip-module='.length));
+  }
+  return skipped;
+}
+
 /** Evaluate both the full-scan gate and derived `quick` gate from a report. */
 function evaluateUnifiedReport(report, opts = {}) {
   const fullExitCode = Number.isInteger(opts.fullExitCode) ? opts.fullExitCode : 0;
   const targetSuite = opts.targetSuite || 'quick';
   const quickThreshold = typeof opts.quickThreshold === 'number' ? opts.quickThreshold : BLOCK_THRESHOLD;
-  const suites = opts.suites || DEFAULT_CONFIG.suites;
+  const baseSuites = opts.suites || DEFAULT_CONFIG.suites;
+  const skipSet = new Set(Array.isArray(opts.skippedModules) ? opts.skippedModules.map((m) => String(m || '').trim()).filter(Boolean) : []);
+  const rawTargetList = baseSuites && Array.isArray(baseSuites[targetSuite]) ? baseSuites[targetSuite] : [];
+  const skippedQuickModules = skipSet.size > 0 ? rawTargetList.filter((m) => skipSet.has(m)) : [];
+  const suites = skipSet.size > 0 && baseSuites && typeof baseSuites === 'object'
+    ? {
+        ...baseSuites,
+        [targetSuite]: rawTargetList.filter((m) => !skipSet.has(m)),
+        ...(Array.isArray(baseSuites.full) ? { full: baseSuites.full.filter((m) => !skipSet.has(m)) } : {}),
+      }
+    : baseSuites;
   const fullGateStatus = (report && report.gatetest && report.gatetest.gateStatus) || (fullExitCode === 0 ? VERDICT.PASSED : VERDICT.BLOCKED);
 
   if (targetSuite === 'quick') {
     const subset = verifyQuickIsSubsetOfFull(suites);
     if (!subset.isSubset) {
       return {
-        exitCode: fullExitCode !== 0 ? fullExitCode : 3, fullExitCode, fullGateStatus, quickThreshold, blockingFindings: [],
+        exitCode: fullExitCode !== 0 ? fullExitCode : 3, fullExitCode, fullGateStatus, quickThreshold, skippedQuickModules, blockingFindings: [],
         quickVerdict: { status: VERDICT.NOT_CHECKED, targetSuite, includedModules: [], missingModules: subset.missingFromFull || [], notCheckedModules: [], blockingModules: [], blockingCount: 0, warningCount: 0, derivedFrom: 'full' },
         error: subset.error || `suites.quick is not a subset of suites.full (missing: ${(subset.missingFromFull || []).join(', ')})`,
       };
@@ -95,7 +122,7 @@ function evaluateUnifiedReport(report, opts = {}) {
   }
   if (!report || typeof report !== 'object' || !Array.isArray(report.results)) {
     return {
-      exitCode: fullExitCode !== 0 ? fullExitCode : 3, fullExitCode, fullGateStatus, quickThreshold, blockingFindings: [],
+      exitCode: fullExitCode !== 0 ? fullExitCode : 3, fullExitCode, fullGateStatus, quickThreshold, skippedQuickModules, blockingFindings: [],
       quickVerdict: deriveSuiteVerdictFromFull(null, { targetSuite, suites }),
       error: 'full scan report is missing or has no results array',
     };
@@ -121,7 +148,7 @@ function evaluateUnifiedReport(report, opts = {}) {
     }
   }
   const exitCode = fullExitCode !== 0 ? fullExitCode : quickVerdict.status === VERDICT.BLOCKED ? 1 : quickVerdict.status !== VERDICT.PASSED ? 3 : 0;
-  return { exitCode, fullExitCode, fullGateStatus, quickThreshold, quickVerdict, blockingFindings, error: null };
+  return { exitCode, fullExitCode, fullGateStatus, quickThreshold, skippedQuickModules, quickVerdict, blockingFindings, error: null };
 }
 
 function formatSummary(ev) {
@@ -133,6 +160,7 @@ function formatSummary(ev) {
     `  full-scan verdict : ${ev.fullGateStatus} (CLI exit ${ev.fullExitCode})`,
     `  quick self-scan   : ${q.status} (derived from full @ confidence >= ${ev.quickThreshold.toFixed(2)}, ${q.includedModules.length} modules, ${q.blockingCount} blocking, ${q.warningCount} warnings)`,
   ];
+  if (Array.isArray(ev.skippedQuickModules) && ev.skippedQuickModules.length) lines.push(`  skipped (pre-gate): ${ev.skippedQuickModules.join(', ')}`);
   if (ev.error) lines.push(`  error             : ${ev.error}`);
   if (q.blockingModules.length) lines.push(`  blocking modules  : ${q.blockingModules.join(', ')}`);
   if (q.notCheckedModules.length) lines.push(`  not-checked mods  : ${q.notCheckedModules.join(', ')}`);
@@ -155,6 +183,7 @@ function validateExtraArgs(cliArgs) {
 
 function runUnifiedSelfScan(cliArgs, opts = {}) {
   const extraArgs = validateExtraArgs(cliArgs);
+  const skippedModules = parseSkippedModules(extraArgs);
   const ownedDir = !opts.reportDir;
   const reportDir = opts.reportDir || fs.mkdtempSync(path.join(os.tmpdir(), 'gt-unified-scan-'));
   const out = typeof opts.out === 'function' ? opts.out : (s) => process.stdout.write(s);
@@ -172,7 +201,7 @@ function runUnifiedSelfScan(cliArgs, opts = {}) {
       try { report = JSON.parse(fs.readFileSync(latestPath, 'utf8')); }
       catch (parseErr) { errOut(`unified-self-scan: failed to parse ${latestPath}: ${parseErr.message}\n`); }
     } else errOut(`unified-self-scan: report not written at ${latestPath}\n`);
-    const ev = evaluateUnifiedReport(report, { fullExitCode });
+    const ev = evaluateUnifiedReport(report, { fullExitCode, skippedModules });
     out(formatSummary(ev));
     return ev;
   } finally {
@@ -185,4 +214,4 @@ if (require.main === module) {
   catch (err) { process.stderr.write(`unified-self-scan: ${err.message}\n`); process.exit(2); }
 }
 
-module.exports = { collectCrashedModules, deferredSecuritySecretChecks, projectModuleResultAtThreshold, evaluateUnifiedReport, formatSummary, validateExtraArgs, runUnifiedSelfScan };
+module.exports = { collectCrashedModules, deferredSecuritySecretChecks, projectModuleResultAtThreshold, parseSkippedModules, evaluateUnifiedReport, formatSummary, validateExtraArgs, runUnifiedSelfScan };

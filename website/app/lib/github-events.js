@@ -42,9 +42,8 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { verifyGitHubSignature } = require('./github-signature');
 const { checkWebhook } = require('./dead-repo-guard');
+const { quotaRefusalResponse } = require('./scan-queue-fairness');
 const { resolveWebhookInstallation } = require('./installation-store');
-// The ONE definition of "is this repository public" (GT-D.7): the signed
-// payload's `repository.private`, a real boolean or "not checked".
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { visibilityOf, VISIBILITY } = require('../../../lib/public-pr-comment');
 const { defaultBranchName, BASE_SOURCES } = require('./diff-scope');
@@ -532,16 +531,17 @@ async function processGitHubEvent({
       baseSha: payload.baseSha || null,
       host: 'github',
       supersedes: true,
-      // Only a visibility the host actually stated is recorded. Absent means
-      // "not checked", which the worker treats as NOT public (fail closed).
+      // Only a visibility the host actually stated is recorded (absent = fail closed).
       ...(enqueueMetadata(payload) ? { metadata: enqueueMetadata(payload) } : {}),
-      sql,
+      env, sql,
     });
   } catch (err) {
     const msg = err && err.message ? err.message : 'enqueue failed';
     console.error('[github-webhook] enqueueScan failed:', msg);
     return { status: 500, body: { error: msg } };
   }
+  const quotaRefused = quotaRefusalResponse(enq);
+  if (quotaRefused) return { status: quotaRefused.status, body: { ...quotaRefused.body, eventId: payload.eventId }, headers: { 'Retry-After': quotaRefused.retryAfter } };
 
   // Enqueue-time `pending` commit status (2026-08-18 audit advancement #11): between the push and the scan
   // the commit showed NOTHING, indistinguishable from a dead integration. Fire-and-forget: a status failure

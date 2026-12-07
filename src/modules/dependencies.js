@@ -1,25 +1,7 @@
 /**
- * Dependencies Module — polyglot dependency hygiene scanner.
- *
- * Looks at every language's manifest (package.json, requirements.txt, Pipfile,
- * pyproject.toml, go.mod, Cargo.toml, Gemfile, composer.json, pom.xml,
- * build.gradle) and flags:
- *   - wildcard / "latest" pins (supply-chain risk)
- *   - git/tarball URLs where a registry version would do
- *   - known-deprecated or known-abandoned packages
- *   - missing lockfile alongside a manifest
- *   - duplicate dependencies declared in both prod + dev blocks
- *   - obviously stale major version pins for frameworks we know
- *   - typosquats of popular npm / PyPI names (offline, dated list)
- *   - lockfile drift (package.json vs package-lock.json / yarn.lock / pnpm-lock.yaml)
- *   - malware-shaped install scripts in packages already in node_modules
- *     (OSV `MAL-` advisories are matched by src/modules/cve-feed.js, which is registered)
- *
- * Zero dependencies, zero network calls (nothing is installed or executed). This is pattern + heuristic only —
- * the paid-for network CVE lookups are the `security` module's job.
- *
- * TODO(gluecron): dependency graph data will eventually ship via HostBridge
- * metadata so bridges can expose native dependency APIs.
+ * Dependencies Module — polyglot dependency hygiene & supply-chain scanner
+ * (manifests, lockfile drift, typosquats, install scripts, extension entry points, agent hooks).
+ * Zero network calls (nothing is installed or executed); advisories live in cve-feed.js.
  */
 
 const fs = require('fs');
@@ -30,6 +12,7 @@ const BaseModule = require('./base-module');
 const { parseBunLock } = require('../core/lockfiles/bun-lock');
 const { checkTyposquat } = require('../core/supply-chain/typosquat');
 const { scanInstallScripts, createDetonationCache } = require('../core/supply-chain/install-scripts');
+const { scanExtensionsAndAgentHooks } = require('../core/supply-chain-extensions-hooks');
 const { npmLockDrift, yarnLockDrift, pnpmLockDrift } = require('../core/supply-chain/lockfile-drift');
 const { presentButUnread } = require('../core/tree-coverage');
 const { parsePolicy, judge, lockfilePackages, manifestPackages, LOCKFILES } = require('../core/supply-chain/policy');
@@ -76,13 +59,14 @@ class DependenciesModule extends BaseModule {
     const projectRoot = config.projectRoot;
     const manifests = this._discoverManifests(projectRoot);
     this._checkPolicy(manifests, projectRoot, config, result);
+    const extHooks = this._checkExtensionsAndAgentHooks(projectRoot, result);
 
     if (manifests.length === 0) {
-      result.addCheck('dependencies:no-manifests', true, {
-        severity: 'info',
-        notApplicable: true,
-        message: 'No dependency manifests found — skipping',
-      });
+      if (extHooks.checkedTargets === 0 && extHooks.findings.length === 0 && extHooks.unparsedFiles.length === 0) {
+        result.addCheck('dependencies:no-manifests', true, {
+          severity: 'info', notApplicable: true, message: 'No dependency manifests found — skipping',
+        });
+      }
       return;
     }
 
@@ -733,6 +717,22 @@ class DependenciesModule extends BaseModule {
     }
     const s0 = scan.stage0 ? `, stage0 ${scan.stage0.analyzed} analyzed` : '';
     result.addCheck('dependencies:install-script:checked', true, { severity: 'info', stage0: scan.stage0 || null, message: `install-script check: ${scan.checked} installed package(s) inspected, ${scan.findings.length} flagged${s0}` });
+  }
+  _checkExtensionsAndAgentHooks(projectRoot, result) {
+    const scan = scanExtensionsAndAgentHooks(projectRoot);
+    for (const f of scan.findings) {
+      const prefix = f.surface === 'extension' ? 'dependencies:extension-persistence' : 'dependencies:agent-hook-persistence';
+      result.addCheck(`${prefix}:${f.code}:${f.file}`, false, {
+        severity: 'warning', file: f.file, ...(f.line ? { line: f.line } : {}),
+        message: `${f.hook} (${f.file}): ${f.message}`,
+        suggestion: 'Audit this extension entry point or hook command before running or distributing; remove unexpected persistence/C2 payloads.',
+      });
+    }
+    if (scan.unparsedFiles.length > 0) {
+      const sample = scan.unparsedFiles.slice(0, 3).map((u) => `${u.file} (${u.reason})`).join('; ');
+      result.addCheck('dependencies:extension-hooks:not-checked', true, { severity: 'info', notChecked: true, message: `extension/hook persistence check: ${scan.unparsedFiles.length} file(s) not checked (${sample})` });
+    }
+    return scan;
   }
 
   _checkLockfile(manifest, projectRoot, result) {
