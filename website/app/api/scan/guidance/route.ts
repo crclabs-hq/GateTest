@@ -10,6 +10,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _guidanceLimiter = dbLimiter({ namespace: "scan-guidance", preset: "scanFix", failMode: "closed" });
 import { httpsJsonRequest } from "../../../lib/github-app";
@@ -57,6 +58,8 @@ const { cleanGuidanceIssues, MAX_AI_ISSUES } = require("@/app/lib/guidance-input
 };
 
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
+// 1 MiB wire cap: accommodates raw failed-module issue lists before cleanGuidanceIssues truncation.
+const MAX_BODY_BYTES = 1024 * 1024;
 
 interface IssueInput {
   module: string;
@@ -363,10 +366,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Authentication required", code: "scan_auth_invalid" }, { status: 401 });
   }
 
-  let body: { issues?: unknown };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request", code: "invalid_request" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    const tooLarge = read.status === 413;
+    return NextResponse.json(
+      { error: tooLarge ? "Request body too large" : "Invalid request", code: tooLarge ? "payload_too_large" : "invalid_request" },
+      { status: read.status },
+    );
   }
+  const body = read.body as { issues?: unknown };
 
   const issues = cleanGuidanceIssues(body && typeof body === "object" ? body.issues : undefined);
   if (issues.length === 0) return NextResponse.json({ guidance: [] });

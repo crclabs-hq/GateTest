@@ -54,12 +54,15 @@ const { withPaidRun } = require('@/app/lib/server-spend-guard') as {
 };
 import type { ModuleContext, RepoFile } from '@/app/lib/scan-modules';
 import { publicError } from "@/app/lib/api-error";
+import { readJsonBody } from '@/app/lib/json-body';
 
 const ALLOWED_GENERATORS = ['v0', 'lovable', 'bolt', 'replit', 'cursor', 'copilot', 'other'];
 const ALLOWED_SUITES = ['quick', 'security', 'full'];
 const MAX_FILES = 50;
 const MAX_FILE_BYTES = 200 * 1024; // 200 KB per file
 const MAX_TOTAL_BYTES = 2 * 1024 * 1024; // 2 MB total
+// 4 MiB wire cap: accommodates MAX_TOTAL_BYTES (2 MiB raw UTF-8) plus JSON escaping & metadata.
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
 // badgeUrl(), not siteUrl(): these badges get embedded into generated projects
 // we never see again, so they follow the badge origin's separate lifecycle.
 const BADGE_BASE = badgeUrl();
@@ -153,12 +156,14 @@ function extractFindings(modules: unknown[]): FindingOut[] {
 export async function POST(req: NextRequest) {
   const t0 = Date.now();
 
-  let body: Record<string, unknown>;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ ok: false, error: 'Invalid JSON body' }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { ok: false, error: read.status === 413 ? 'Request body too large' : 'Invalid JSON body' },
+      { status: read.status },
+    );
   }
+  const body = read.body;
 
   // Auth
   const apiKey = extractApiKey(req, body);
