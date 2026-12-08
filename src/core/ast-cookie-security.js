@@ -16,6 +16,7 @@
  */
 
 const path = require('path');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
@@ -27,20 +28,10 @@ const COOKIE_SETTER_RE = /^(?:setCookie|cookie|set)$/;
 const UNKNOWN = Symbol('unknown');
 
 let _acorn;
-let _stripTs;
 
 function loadAcorn() {
   if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
   return _acorn;
-}
-function loadStripTs() {
-  if (_stripTs === undefined) {
-    try {
-      const m = require('module');
-      _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null;
-    } catch { _stripTs = null; }
-  }
-  return _stripTs;
 }
 
 function parseAcorn(code, ext) {
@@ -56,15 +47,18 @@ function parseProgram(code, filePath, options = {}) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
   if (options.parseIndex && typeof options.parseIndex.parse === 'function') {
     const entry = options.parseIndex.parse(filePath, code);
-    if (entry.ok && entry.dialect === 'estree' && entry.ast) return { ok: true, program: entry.ast };
+    if (entry.ok && entry.dialect === 'estree' && entry.ast) return { ok: true, program: entry.ast, sourceMap: null };
   }
-  if (JS_EXTS.has(ext) || !ext) return parseAcorn(code, ext);
+  if (JS_EXTS.has(ext) || !ext) {
+    const parsed = parseAcorn(code, ext);
+    return parsed.ok ? { ...parsed, sourceMap: null } : parsed;
+  }
   if (TS_EXTS.has(ext)) {
     if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
-      const stripTs = loadStripTs();
-      if (stripTs) {
-        try { return parseAcorn(stripTs(code, { mode: 'strip' }), ext); } catch { return { ok: false, reason: 'parse_error' }; }
-      }
+      const stripped = stripTypeScriptWithSourceMap(code);
+      if (!stripped.ok) return { ok: false, reason: stripped.reason };
+      const parsed = parseAcorn(stripped.code, ext);
+      return parsed.ok ? { ...parsed, sourceMap: stripped.sourceMap } : parsed;
     }
     return { ok: false, reason: 'parser_unavailable' };
   }
@@ -168,8 +162,10 @@ function analyzeJsCookieSecurity(code, filePath, options = {}) {
   let sessionProxyTrue = false;
   const seen = new Set();
 
+  const originalLine = (node) => resolveOriginalLocation(parsed.sourceMap, node && node.loc ? node.loc.start : null).line;
+
   function emit(id, node, extra = {}) {
-    const line = node && node.loc && node.loc.start ? node.loc.start.line : 1;
+    const line = originalLine(node);
     const key = `${id}:${line}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -234,8 +230,7 @@ function analyzeJsCookieSecurity(code, filePath, options = {}) {
           sessionProxyTrue = true;
         }
         if (!objectHasSecureKey(obj)) {
-          const line = node.loc && node.loc.start ? node.loc.start.line : 1;
-          sessionAbsentLines.push(line);
+          sessionAbsentLines.push(originalLine(node));
         }
       }
     }
