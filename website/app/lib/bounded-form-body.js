@@ -1,29 +1,15 @@
 'use strict';
 
-/**
- * Bounded FormData request body reader (GT-F.148).
- *
- * Enforces a hard byte cap before parsing `multipart/form-data` or
- * `application/x-www-form-urlencoded` bodies:
- *   - Rejects oversized declared `Content-Length` immediately (413) without reading.
- *   - Cancels chunked streams and streams with a lying small `Content-Length`
- *     as soon as accumulated bytes exceed `maxBytes` (413).
- *   - Parses the capped bytes via the Fetch API `Response#formData()` so
- *     multipart boundary extraction and URL-encoded parsing stay spec-compliant.
- *   - Falls back to `req.formData()` only for test doubles with no `body` stream.
- */
-
+// Bounded FormData reader (GT-F.148): rejects oversized Content-Length or streamed bytes with HTTP 413.
 const MAX_FORM_BODY_BYTES = 16 * 1024;
+const getHeader = (req, name) => (req && req.headers && typeof req.headers.get === 'function' ? req.headers.get(name) : null);
 
-/** @param {any} req */
 function declaredLength(req) {
-  const h = req && req.headers && typeof req.headers.get === 'function' ? req.headers.get('content-length') : null;
-  if (h === null || h === undefined || h === '') return null;
-  const n = Number(h);
+  const h = getHeader(req, 'content-length');
+  const n = h === null || h === undefined || h === '' ? NaN : Number(h);
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
-/** @param {ReadableStream} stream @param {number} maxBytes */
 async function readCappedBytes(stream, maxBytes) {
   const reader = stream.getReader();
   const chunks = [];
@@ -45,32 +31,25 @@ async function readCappedBytes(stream, maxBytes) {
   return all;
 }
 
-/**
- * @param {any} req
- * @param {{ maxBytes?: number }} [opts]
- * @returns {Promise<{ ok: true, formData: FormData } | { ok: false, status: 400 | 413, error: string }>}
- */
+/** @param {any} req @param {{ maxBytes?: number }} [opts] @returns {Promise<{ ok: true, formData: FormData } | { ok: false, status: 400 | 413, error: string }>} */
 async function readBoundedFormData(req, { maxBytes = MAX_FORM_BODY_BYTES } = {}) {
   const cap = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : MAX_FORM_BODY_BYTES;
   const tooLarge = { ok: false, status: 413, error: 'Request body too large' };
+  const invalid = { ok: false, status: 400, error: 'Invalid form body' };
   const declared = declaredLength(req);
   if (declared !== null && declared > cap) return tooLarge;
-
   try {
     if (req && req.body && typeof req.body.getReader === 'function') {
       const bytes = await readCappedBytes(req.body, cap);
       if (bytes === null) return tooLarge;
-      const ct = req.headers && typeof req.headers.get === 'function' ? req.headers.get('content-type') : null;
-      const formData = await new Response(bytes, { headers: ct ? { 'content-type': ct } : {} }).formData();
-      return { ok: true, formData };
+      const ct = getHeader(req, 'content-type');
+      return { ok: true, formData: await new Response(bytes, { headers: ct ? { 'content-type': ct } : {} }).formData() };
     }
-    if (req && typeof req.formData === 'function') {
-      return { ok: true, formData: await req.formData() };
-    }
+    if (req && typeof req.formData === 'function') return { ok: true, formData: await req.formData() };
   } catch {
-    return { ok: false, status: 400, error: 'Invalid form body' }; // error-ok: malformed form payload is the caller's 400
+    return invalid; // error-ok: malformed form payload is the caller's 400
   }
-  return { ok: false, status: 400, error: 'Invalid form body' };
+  return invalid;
 }
 
 module.exports = { readBoundedFormData, MAX_FORM_BODY_BYTES };
