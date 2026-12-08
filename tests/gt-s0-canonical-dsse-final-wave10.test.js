@@ -157,7 +157,7 @@ describe('[GT-S.0] Wave L10 final 9 DSSE attestation modules onto canonical src/
       const genericRelDir = path.join(tmp, 'gen-rel');
       fs.mkdirSync(genericBoardDir); fs.mkdirSync(genericRelDir);
       fs.writeFileSync(path.join(genericBoardDir, 'generic.dsse.json'), JSON.stringify(genericEnv));
-      const gbOk = board.buildBoardReportBundle(genericBoardDir, { org: 'GenericOrg', verifyPublicKeyPem: kp1.publicKeyPem });
+      const gbOk = board.buildBoardReportBundle(genericBoardDir, { org: 'GenericOrg', verifyPublicKeyPem: Buffer.from(kp1.publicKeyPem, 'utf8') });
       assert.equal(gbOk.summary.verdict, 'PASSED');
       assert.equal(gbOk.summary.counts.verifiedEnvelopes, 1);
       fs.writeFileSync(path.join(genericBoardDir, 'generic.dsse.json'), JSON.stringify({ ...genericEnv, signatures: [{ keyid: '', sig: Buffer.alloc(64, 9).toString('base64') }] }));
@@ -165,11 +165,12 @@ describe('[GT-S.0] Wave L10 final 9 DSSE attestation modules onto canonical src/
 
       const relPolicy = { requireSarif: false, requireSbom: false, requireTestProof: false, requireAttestation: true, minVerifiedAttestations: 1 };
       fs.writeFileSync(path.join(genericRelDir, 'generic.dsse.json'), JSON.stringify(genericEnv));
-      const grOk = relGate.evaluateReleaseReadiness(genericRelDir, { trustedPublicKeysPem: [kp1.publicKeyPem], policy: relPolicy, nowIso: TS });
+      const grOk = relGate.evaluateReleaseReadiness(genericRelDir, { trustedPublicKeysPem: [Buffer.from(kp1.publicKeyPem, 'utf8')], policy: relPolicy, nowIso: TS });
       assert.equal(grOk.verdict, 'PASSED');
       assert.equal(grOk.gates.find((g) => g.id === 'gate:dsse-attestation-verified').details.verified, 1);
       fs.writeFileSync(path.join(genericRelDir, 'generic.dsse.json'), JSON.stringify({ ...genericEnv, signatures: [{ keyid: ` ${kp2.keyId} `, sig: jsonSig }] }));
       assert.equal(relGate.evaluateReleaseReadiness(genericRelDir, { trustedPublicKeysPem: [kp1.publicKeyPem], policy: relPolicy, nowIso: TS }).verdict, 'BLOCKED');
+      assert.equal(relGate.verifyReleaseCertificate({ ...relCustom, signatures: [Object.assign([], relCustom.signatures[0])] }, kp1.publicKeyPem).ok, false);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });

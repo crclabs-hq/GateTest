@@ -38,7 +38,7 @@ function verifyCertWithPem(env, pem) {
   const opts = { predicateType: RELEASE_GATE_PREDICATE_TYPE };
   const res = verifyDsseStatement(env, pem, opts);
   if (res.ok || res.reason !== 'DSSE Ed25519 signature verification failed') return res;
-  const nonHex = env.signatures.filter((s) => s && typeof s === 'object' && !(typeof s.keyid === 'string' && HEX64_RE.test(s.keyid.trim())));
+  const nonHex = env.signatures.filter((s) => s && typeof s === 'object' && !Array.isArray(s) && !(typeof s.keyid === 'string' && HEX64_RE.test(s.keyid.trim())));
   return nonHex.length ? verifyDsseStatement({ ...env, signatures: nonHex }, pem, { ...opts, requireKeyIdMatch: false }) : res;
 }
 function verifyGenericDsseWithKeyrings(env, keyrings) {
@@ -46,7 +46,7 @@ function verifyGenericDsseWithKeyrings(env, keyrings) {
   for (const kr of keyrings) {
     const expectedKeyId = kr.keysById.keys().next().value;
     const sigs = env.signatures
-      .filter((s) => s && typeof s === 'object' && (!(typeof s.keyid === 'string' && HEX64_RE.test(s.keyid.trim())) || safeHexEqual(s.keyid.trim(), expectedKeyId)))
+      .filter((s) => s && typeof s === 'object' && !Array.isArray(s) && (!(typeof s.keyid === 'string' && HEX64_RE.test(s.keyid.trim())) || safeHexEqual(s.keyid.trim(), expectedKeyId)))
       .map((s) => ({ ...s, keyid: expectedKeyId }));
     if (!sigs.length) continue;
     const res = verifyDsseEnvelope({ payloadType: env.payloadType, payload: env.payload, signatures: sigs }, kr, { quorum: 1 });
@@ -244,7 +244,8 @@ function evaluateReleaseReadiness(releaseDir, options = {}) {
   const { artifacts, refused } = walkReleaseArtifacts(dir.realPath);
   if (!artifacts.length) return mk('NOT CHECKED', 'NOT CHECKED', 2, refused.length ? `No valid release artifacts audited (${refused.length} refused)` : 'Zero recognized release artifacts found', [], [], refused, null);
   const digest = sha256Hex(canonicalJson(artifacts.map((a) => [a.relPath, a.sha256])));
-  const trustedPems = Array.isArray(options.trustedPublicKeysPem) ? options.trustedPublicKeysPem.filter((x) => typeof x === 'string' && x.trim()) : (typeof options.trustedPublicKeysPem === 'string' && options.trustedPublicKeysPem.trim() ? [options.trustedPublicKeysPem] : []);
+  const isPem = (x) => (typeof x === 'string' ? x.trim().length > 0 : Buffer.isBuffer(x) && x.length > 0);
+  const trustedPems = Array.isArray(options.trustedPublicKeysPem) ? options.trustedPublicKeysPem.filter(isPem) : (isPem(options.trustedPublicKeysPem) ? [options.trustedPublicKeysPem] : []);
   const gates = [evalSarifGate(artifacts.filter((a) => a.kind === 'sarif'), policy), evalSbomGate(artifacts.filter((a) => a.kind === 'sbom'), policy), evalDsseGate(artifacts.filter((a) => a.kind === 'dsse'), policy, trustedPems), evalTestProofGate(artifacts.filter((a) => a.kind === 'test-proof'), policy), evalFreshnessGate(artifacts, policy, nowMs)];
   const requiredIds = new Set([policy.requireSarif && 'gate:sarif-blocking-findings', policy.requireSbom && 'gate:sbom-present-and-clean', policy.requireAttestation && 'gate:dsse-attestation-verified', policy.requireTestProof && 'gate:test-proof-passing'].filter(Boolean));
   const blocked = gates.filter((g) => g.status === 'BLOCKED');

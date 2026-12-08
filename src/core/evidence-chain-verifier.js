@@ -79,11 +79,13 @@ function resolveContainedPath(rootReal, rawRelPath) {
 
 function parseSingleKeyEntry(entry, index, revokedSet) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { ok: false, reason: `Trusted key[${index}] must be an object` };
-  if (typeof entry.publicKeyPem !== 'string' || !entry.publicKeyPem.trim()) return { ok: false, reason: `Trusted key[${index}] missing publicKeyPem` };
+  const rawPem = Buffer.isBuffer(entry.publicKeyPem) ? entry.publicKeyPem.toString('utf8') : entry.publicKeyPem;
+  const isKeyObj = Boolean(rawPem && typeof rawPem === 'object' && rawPem.type === 'public');
+  if (!isKeyObj && (typeof rawPem !== 'string' || !rawPem.trim())) return { ok: false, reason: `Trusted key[${index}] missing publicKeyPem` };
   let publicKeyObj;
   let derivedKeyId;
   try {
-    publicKeyObj = crypto.createPublicKey(entry.publicKeyPem);
+    publicKeyObj = isKeyObj ? rawPem : crypto.createPublicKey(rawPem);
     if (publicKeyObj.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Key[${index}] type "${publicKeyObj.asymmetricKeyType}" is not ed25519` };
     derivedKeyId = keyIdForPublicKey(publicKeyObj);
   } catch (err) {

@@ -168,7 +168,7 @@ function buildBoardReportBundle(inputDir, options = {}) {
         let payloadBuf = decodeStrictBase64(parsed.payload);
         if (verifyKeyring) {
           const sigs = parsed.signatures
-            .filter((s) => s && typeof s === 'object' && (!(typeof s.keyid === 'string' && s.keyid.trim()) || safeHexEqual(s.keyid.trim(), verifyKeyId)))
+            .filter((s) => s && typeof s === 'object' && !Array.isArray(s) && (!(typeof s.keyid === 'string' && s.keyid.trim()) || safeHexEqual(s.keyid.trim(), verifyKeyId)))
             .map((s) => ({ ...s, keyid: verifyKeyId }));
           const v = sigs.length ? verifyDsseEnvelope({ payloadType: parsed.payloadType, payload: parsed.payload, signatures: sigs }, verifyKeyring, { quorum: 1 }) : null;
           if (v && v.verifiedSigners.length > 0) { signatureStatus = 'VERIFIED'; keyId = verifyKeyId; verifiedEnvelopes += 1; }
