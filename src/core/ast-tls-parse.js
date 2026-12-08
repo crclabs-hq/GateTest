@@ -115,6 +115,16 @@ function parseWithAcorn(code, ext) {
 
 function parseProgram(code, filePath, options = {}) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (!(options.ts === null && TS_EXTS.has(ext)) && options.parseIndex && typeof options.parseIndex.parse === 'function') {
+    const entry = options.parseIndex.parse(filePath, code);
+    if (entry && entry.ok && entry.ast) {
+      if (entry.dialect === 'estree') return { ok: true, program: entry.ast, sourceMap: null };
+      if (entry.dialect === 'typescript') {
+        const ts = options.ts || options.parseIndex._ts || loadTypeScript();
+        if (ts) return { ok: true, program: normalizeTs(entry.ast, entry.ast, ts), sourceMap: null };
+      }
+    }
+  }
   if (JS_EXTS.has(ext) || !ext) {
     const parsed = parseWithAcorn(code, ext);
     return parsed.ok ? { ...parsed, sourceMap: null } : parsed;
