@@ -43,6 +43,7 @@ const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
+const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 
 // Matched against the error/warning TEXT. Deliberately narrow (specific
@@ -152,16 +153,22 @@ class ConsoleErrorsModule extends BaseModule {
     }
   }
 
-  async _crawl(browser, baseUrl, moduleCfg) {
+  async _crawl(browser, baseUrl, moduleCfg = {}) {
     const maxPages = moduleCfg.maxPages || DEFAULT_MAX_PAGES;
     const waitMs = typeof moduleCfg.waitMs === 'number' ? moduleCfg.waitMs : DEFAULT_WAIT_MS;
-    const timeout = moduleCfg.timeout || 20000;
+    const rawTimeout = moduleCfg.timeout ?? moduleCfg.timeoutMs;
+    const timeout = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? rawTimeout
+      : 20000;
+    const evalTimeoutMs = Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS);
+    const retries = Number.isFinite(moduleCfg.retries) && moduleCfg.retries >= 1 ? Math.floor(moduleCfg.retries) : 2;
+    const backoffMs = Number.isFinite(moduleCfg.backoffMs) && moduleCfg.backoffMs >= 0 ? moduleCfg.backoffMs : 250;
+    const waitUntil = typeof moduleCfg.waitUntil === 'string' && moduleCfg.waitUntil ? moduleCfg.waitUntil : 'domcontentloaded';
 
     const context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
       userAgent: botUserAgent('ConsoleErrors'),
     });
-    const page = await context.newPage();
 
     // fingerprint -> { text, severity ('error'|'warning'), pages: Set<url>, sample: url }
     const findings = new Map();
@@ -169,36 +176,14 @@ class ConsoleErrorsModule extends BaseModule {
     let pagesVisited = 0;
     let start = null; // how the start page ended: { refused } | { status } | { error }
 
-    const onConsole = (msg, pageUrl) => {
-      const type = msg.type();
-      if (type !== 'error' && type !== 'warning') return;
-      const text = msg.text();
-      if (isNoisy(text)) {
-        noisySuppressed++;
-        return;
-      }
+    const recordFinding = (target, text, severity, pageUrl) => {
       const fp = fingerprint(text);
-      const severity = type === 'error' ? 'error' : 'warning';
-      const existing = findings.get(fp);
+      const existing = target.get(fp);
       if (existing) {
+        if (severity === 'error') existing.severity = 'error';
         existing.pages.add(pageUrl);
       } else {
-        findings.set(fp, { text, severity, pages: new Set([pageUrl]) });
-      }
-    };
-
-    const onPageError = (err, pageUrl) => {
-      const text = err && err.message ? err.message : String(err);
-      if (isNoisy(text)) {
-        noisySuppressed++;
-        return;
-      }
-      const fp = fingerprint(text);
-      const existing = findings.get(fp);
-      if (existing) {
-        existing.pages.add(pageUrl);
-      } else {
-        findings.set(fp, { text, severity: 'error', pages: new Set([pageUrl]) });
+        target.set(fp, { text, severity, pages: new Set([pageUrl]) });
       }
     };
 
@@ -206,55 +191,120 @@ class ConsoleErrorsModule extends BaseModule {
     const queue = [baseUrl];
 
     try {
+      const page = await context.newPage();
+      if (moduleCfg.stubThirdParty !== false) {
+        await installThirdPartyStubs(page, { targetUrl: baseUrl });
+      }
+
       while (queue.length > 0 && visited.size < maxPages) {
         const url = queue.shift();
         if (!url || visited.has(url)) continue;
         visited.add(url);
 
-        const consoleHandler = (msg) => onConsole(msg, url);
-        const pageErrorHandler = (err) => onPageError(err, url);
+        const pageFindings = new Map();
+        let pageNoisy = 0;
+
+        const consoleHandler = (msg) => {
+          const type = msg.type();
+          if (type !== 'error' && type !== 'warning') return;
+          const text = msg.text();
+          if (isNoisy(text)) {
+            pageNoisy++;
+            return;
+          }
+          recordFinding(pageFindings, text, type === 'error' ? 'error' : 'warning', url);
+        };
+        const pageErrorHandler = (err) => {
+          const text = err && err.message ? err.message : String(err);
+          if (isNoisy(text)) {
+            pageNoisy++;
+            return;
+          }
+          recordFinding(pageFindings, text, 'error', url);
+        };
         page.on('console', consoleHandler);
         page.on('pageerror', pageErrorHandler);
 
-        let response;
-        let navError = null;
         try {
-          response = await page.goto(url, { timeout, waitUntil: 'networkidle' });
-        } catch {
+          let response = null;
+          let navError = null;
           try {
-            response = await page.goto(url, { timeout, waitUntil: 'load' });
+            response = await stableGoto(page, url, {
+              timeout,
+              budgetMs: timeout,
+              retries,
+              backoffMs,
+              waitUntil,
+              onRetry: () => {
+                pageFindings.clear();
+                pageNoisy = 0;
+              },
+            });
           } catch (err) {
             response = null;
             navError = err && err.message ? err.message : String(err);
           }
-        }
 
-        const blocked = response ? accessBlock({
-          status: response.status(),
-          headers: typeof response.headers === 'function' ? response.headers() : {},
-          title: await pageTitle(page),
-        }) : null;
-        if (url === baseUrl && (!response || blocked || response.status() >= 400)) {
-          start = blocked ? { refused: blocked } : (response ? { status: response.status() } : { error: navError });
-        }
+          const title = response
+            ? await withPageTimeout(() => pageTitle(page), evalTimeoutMs, 'console-errors.page-title')
+              .catch(() => '') // error-ok: title is only a hint for challenge-page detection
+            : '';
+          const blocked = response ? accessBlock({
+            status: response.status(),
+            headers: typeof response.headers === 'function' ? response.headers() : {},
+            title,
+          }) : null;
+          if (url === baseUrl && (!response || blocked || response.status() >= 400)) {
+            start = blocked ? { refused: blocked } : (response ? { status: response.status() } : { error: navError });
+          }
 
-        if (response && !blocked && response.status() < 400) {
-          pagesVisited++;
-          await page.waitForTimeout(waitMs);
+          if (response && !blocked && response.status() < 400) {
+            pagesVisited++;
+            if (waitMs > 0) {
+              await withPageTimeout(
+                () => page.waitForTimeout(waitMs),
+                Math.max(evalTimeoutMs, waitMs + 2000),
+                'console-errors.wait',
+              ).catch(() => { /* error-ok — post-load settle wait is best-effort; navigation already succeeded */ });
+            }
 
-          const links = await page.$$eval('a[href]', (anchors, base) =>
-            anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
-          ).catch(() => []);
-          for (const link of links) {
-            if (!visited.has(link) && !queue.includes(link)) queue.push(link);
+            const links = await withPageTimeout(
+              () => page.$$eval('a[href]', (anchors, base) =>
+                anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
+              ),
+              evalTimeoutMs,
+              'console-errors.links',
+            ).catch(() => []); // error-ok: link discovery is best-effort; console findings on this page are already captured
+            for (const link of links) {
+              if (!visited.has(link) && !queue.includes(link)) queue.push(link);
+            }
+          }
+
+          if (response && !blocked) {
+            noisySuppressed += pageNoisy;
+            for (const [fp, entry] of pageFindings.entries()) {
+              const existing = findings.get(fp);
+              if (existing) {
+                if (entry.severity === 'error') existing.severity = 'error';
+                for (const p of entry.pages) existing.pages.add(p);
+              } else {
+                findings.set(fp, entry);
+              }
+            }
+          }
+        } finally {
+          if (typeof page.removeListener === 'function') {
+            page.removeListener('console', consoleHandler);
+            page.removeListener('pageerror', pageErrorHandler);
           }
         }
-
-        page.removeListener('console', consoleHandler);
-        page.removeListener('pageerror', pageErrorHandler);
       }
     } finally {
-      await context.close().catch(() => {}); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
+      try {
+        if (context && typeof context.close === 'function') await context.close();
+      } catch {
+        /* error-ok — teardown of a context we are discarding; findings are already collected */
+      }
     }
 
     return { findings, pagesVisited, noisySuppressed, start };

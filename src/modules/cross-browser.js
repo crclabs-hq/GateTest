@@ -62,6 +62,8 @@ const { compareScreenshots } = require('../core/visual-diff-engine');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
+const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
+const { accessBlock, pageTitle } = require('./live-access');
 
 const ENGINES = ['chromium', 'firefox', 'webkit'];
 const REFERENCE_ENGINE = 'chromium';
@@ -113,8 +115,16 @@ class CrossBrowserModule extends BaseModule {
     this._report(result, engineResults, baseUrl, moduleCfg);
   }
 
-  async _captureEngine(playwright, engine, url, moduleCfg, hosted) {
-    const timeout = moduleCfg.timeout || 20000;
+  async _captureEngine(playwright, engine, url, moduleCfg = {}, hosted) {
+    const rawTimeout = moduleCfg.timeout ?? moduleCfg.timeoutMs;
+    const timeout = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? rawTimeout
+      : 20000;
+    const evalTimeoutMs = Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS);
+    const retries = Number.isFinite(moduleCfg.retries) && moduleCfg.retries >= 1 ? Math.floor(moduleCfg.retries) : 2;
+    const backoffMs = Number.isFinite(moduleCfg.backoffMs) && moduleCfg.backoffMs >= 0 ? moduleCfg.backoffMs : 250;
+    const waitUntil = typeof moduleCfg.waitUntil === 'string' && moduleCfg.waitUntil ? moduleCfg.waitUntil : 'domcontentloaded';
+
     let browser;
     try {
       browser = guardBrowser(await launchBrowser(playwright[engine], { headless: true, timeout: 15000 }), hosted);
@@ -130,12 +140,16 @@ class CrossBrowserModule extends BaseModule {
       version = browser.version();
     } catch { /* error-ok — version() is best-effort evidence, never blocks the probe */ }
 
+    let context = null;
     try {
-      const context = await browser.newContext({
+      context = await browser.newContext({
         viewport: DEFAULT_VIEWPORT,
         userAgent: botUserAgent(`CrossBrowser/${engine}`),
       });
       const page = await context.newPage();
+      if (moduleCfg.stubThirdParty !== false) {
+        await installThirdPartyStubs(page, { targetUrl: url });
+      }
 
       const pageErrors = [];
       const consoleErrors = [];
@@ -145,27 +159,58 @@ class CrossBrowserModule extends BaseModule {
       });
 
       let status = null;
+      let refused = null;
       let navigationFailure = null;
       try {
-        const resp = await page.goto(url, { timeout, waitUntil: 'networkidle' });
+        const resp = await stableGoto(page, url, {
+          timeout,
+          budgetMs: timeout,
+          retries,
+          backoffMs,
+          waitUntil,
+          onRetry: () => {
+            pageErrors.length = 0;
+            consoleErrors.length = 0;
+          },
+        });
         status = resp ? resp.status() : null;
+        const headers = resp && typeof resp.headers === 'function' ? resp.headers() : {};
+        const title = resp
+          ? await withPageTimeout(() => pageTitle(page), evalTimeoutMs, `cross-browser.${engine}.page-title`)
+            .catch(() => '') // error-ok: title is only a hint for challenge-page detection
+          : '';
+        refused = resp ? accessBlock({ status, headers, title }) : null;
       } catch (err) {
         navigationFailure = err && err.message ? err.message : String(err);
       }
 
       let screenshotBuffer = null;
-      if (!navigationFailure) {
+      let screenshotTimedOut = false;
+      if (!navigationFailure && !refused) {
         try {
-          screenshotBuffer = await page.screenshot({ fullPage: false });
-        } catch {
+          screenshotBuffer = await withPageTimeout(
+            () => page.screenshot({ fullPage: false }),
+            evalTimeoutMs,
+            `cross-browser.${engine}.screenshot`,
+          );
+        } catch (err) {
           screenshotBuffer = null;
+          if (err && err.code === 'PAGE_CALL_TIMEOUT') screenshotTimedOut = true;
         }
       }
 
-      await context.close().catch(() => {}); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
-      return { launched: true, version, navigationFailure, status, pageErrors, consoleErrors, screenshotBuffer };
+      return { launched: true, version, navigationFailure, status, refused, pageErrors, consoleErrors, screenshotBuffer, screenshotTimedOut };
     } finally {
-      await browser.close().catch(() => {}); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
+      try {
+        if (context && typeof context.close === 'function') await context.close();
+      } catch {
+        /* error-ok — teardown of a context we are discarding; findings are already recorded */
+      }
+      try {
+        if (browser && typeof browser.close === 'function') await browser.close();
+      } catch {
+        /* error-ok — teardown of a browser we are discarding; findings are already recorded */
+      }
     }
   }
 
@@ -194,12 +239,20 @@ class CrossBrowserModule extends BaseModule {
       this._notChecked(result, `Reference engine (${REFERENCE_ENGINE}) could not be launched — comparison requires it.`, reference.skipReason);
       return;
     }
+    if (reference.refused) {
+      this._notChecked(result, `${baseUrl}: ${reference.refused} — cross-browser comparison was not performed`);
+      return;
+    }
+    if (reference.navigationFailure) {
+      this._notChecked(result, `Reference engine (${REFERENCE_ENGINE}) could not load ${baseUrl} — cross-browser comparison was not performed.`, reference.navigationFailure);
+      return;
+    }
 
     // Navigation-failure diffs: an engine that fails where Chromium succeeded.
     // Only ever drawn from `launched` — an engine whose binary never started
     // can't reach here (that's the not-checked/skipped path above), so this
     // is always a real navigation failure on an engine that actually ran.
-    const brokenEngines = launched.filter((e) => e !== REFERENCE_ENGINE && !reference.navigationFailure && engineResults[e].navigationFailure);
+    const brokenEngines = launched.filter((e) => e !== REFERENCE_ENGINE && !engineResults[e].refused && !reference.navigationFailure && engineResults[e].navigationFailure);
     if (brokenEngines.length > 0) {
       // Issue #658 item 3: attach the runtime error text and engine version
       // to the finding itself (`message`, what the customer-facing report
@@ -221,7 +274,7 @@ class CrossBrowserModule extends BaseModule {
     for (const engine of launched) {
       if (engine === REFERENCE_ENGINE) continue;
       const er = engineResults[engine];
-      if (er.navigationFailure) continue;
+      if (er.navigationFailure || er.refused) continue;
       const referenceMessages = new Set([...(reference.pageErrors || []), ...(reference.consoleErrors || [])]);
       const unique = [...(er.pageErrors || []), ...(er.consoleErrors || [])].filter((msg) => !referenceMessages.has(msg));
       if (unique.length > 0) {
@@ -246,7 +299,7 @@ class CrossBrowserModule extends BaseModule {
     for (const engine of launched) {
       if (engine === REFERENCE_ENGINE) continue;
       const er = engineResults[engine];
-      if (!er.screenshotBuffer || !reference.screenshotBuffer) continue;
+      if (er.refused || !er.screenshotBuffer || !reference.screenshotBuffer) continue;
       let diff;
       try {
         diff = compareScreenshots(reference.screenshotBuffer, er.screenshotBuffer);
