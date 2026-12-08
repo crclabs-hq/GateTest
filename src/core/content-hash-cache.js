@@ -4,7 +4,7 @@
  * Deterministic SHA-256 Content-Hash Incremental Cache (`content-hash-cache.js`).
  *
  * Keyed by `sha256(engineVersion + "\0" + proverKey + "\0" + fileContent)`.
- * Uses atomic `O_RDONLY | O_NOFOLLOW` + `fstatSync` reads (zero TOCTOU) and
+ * Uses canonical `safe-fs` `readRegularFileNoFollow` reads (zero TOCTOU) and
  * atomic temp-file + `renameSync` persistence, with bounded LRU eviction
  * (`MAX_ENTRIES = 50000`) and fail-safe schema validation (corrupted or
  * incompatible cache files degrade cleanly to a cold cache, never crashing).
@@ -13,11 +13,11 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const CACHE_SCHEMA_VERSION = 1;
 const MAX_ENTRIES = 50000;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 
 /**
  * Compute deterministic SHA-256 cache key for a single file + prover tuple.
@@ -38,41 +38,6 @@ function hashFileContent(engineVersion, proverKey, fileContent) {
     hash.update(String(fileContent ?? ''), 'utf8');
   }
   return hash.digest('hex');
-}
-
-/**
- * Atomically read a regular file without following symlinks (zero TOCTOU).
- * @param {string} filePath
- * @param {number} maxBytes
- * @returns {{ ok: true, content: string } | { ok: false, code: string, reason: string }}
- */
-function readRegularFileAtomic(filePath, maxBytes) {
-  let fd;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-  } catch (err) {
-    const code = err && err.code ? err.code : 'ERR_OPEN';
-    return { ok: false, code, reason: `open failed (${code}): ${err.message}` };
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) {
-      return { ok: false, code: 'ENOTFILE', reason: 'cache path is not a regular file' };
-    }
-    if (stat.size > maxBytes) {
-      return { ok: false, code: 'EFBIG', reason: `cache file exceeds ${maxBytes} byte cap` };
-    }
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    const code = err && err.code ? err.code : 'ERR_READ';
-    return { ok: false, code, reason: `read failed (${code}): ${err.message}` };
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch (closeErr) {
-      void closeErr;
-    }
-  }
 }
 
 /**
@@ -165,12 +130,14 @@ class ContentHashCache {
    * @param {string} cachePath
    * @returns {{ loaded: boolean, reason: string|null, count: number }}
    */
-  load(cachePath) {
+  load(cachePath, opts = {}) {
     this._entries.clear();
-    if (!cachePath || typeof cachePath !== 'string') {
+    if (!cachePath || typeof cachePath !== 'string' || !cachePath.trim() || cachePath.includes('\0')) {
       return { loaded: false, reason: 'invalid cache path', count: 0 };
     }
-    const readRes = readRegularFileAtomic(path.resolve(cachePath), MAX_CACHE_BYTES);
+    const maxBytes = typeof opts.maxBytes === 'number' ? opts.maxBytes : MAX_CACHE_BYTES;
+    const rootPrefix = Object.prototype.hasOwnProperty.call(opts, 'rootPrefix') ? opts.rootPrefix : null;
+    const readRes = readRegularFileNoFollow(path.resolve(cachePath), maxBytes, rootPrefix);
     if (!readRes.ok) {
       return { loaded: false, reason: readRes.reason, count: 0 };
     }

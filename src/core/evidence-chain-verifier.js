@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const EVIDENCE_CHAIN_SCHEMA = 'gatetest.evidence-chain-verification.v1';
 const REPORT_PREDICATE_TYPE = 'https://gatetest.io/attestation/evidence-chain-verification/v1';
@@ -51,26 +52,16 @@ function isWithinRoot(rootReal, candidate) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-/** Atomic, TOCTOU-free, symlink-refusing regular file reader (O_NOFOLLOW + fstatSync). */
-function readRegularFileAtomic(targetPath, maxBytes = DEFAULT_MAX_FILE_BYTES) {
-  let fd;
-  try {
-    fd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return fail('symlink-disallowed', `Symlink refused at "${targetPath}"`);
-    if (err && err.code === 'ENOENT') return fail('file-not-found', `File not found: "${targetPath}"`);
-    return fail('file-unreadable', `Cannot open "${targetPath}": ${err.code || err.message}`);
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return fail('not-regular-file', `Not a regular file: "${targetPath}"`);
-    if (stat.size > maxBytes) return fail('file-too-large', `File size ${stat.size} exceeds limit ${maxBytes} bytes`);
-    return { ok: true, buffer: fs.readFileSync(fd), bytes: stat.size };
-  } catch (err) {
-    return fail('file-unreadable', `Cannot read "${targetPath}": ${err.code || err.message}`);
-  } finally {
-    try { fs.closeSync(fd); } catch { /* error-ok: descriptor closed during teardown */ }
-  }
+/** Atomic, TOCTOU-free, symlink-refusing regular file reader (delegates to safe-fs). */
+function readRegularFileAtomic(targetPath, maxBytes = DEFAULT_MAX_FILE_BYTES, rootPrefix = null) {
+  const res = readRegularFileNoFollow(targetPath, maxBytes, rootPrefix);
+  if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes };
+  if (res.reason === 'symlink-refused') return fail('symlink-disallowed', `Symlink refused at "${targetPath}"`);
+  if (res.reason === 'path-escape-refused') return fail('path-traversal', `Path escapes root: "${targetPath}"`);
+  if (res.reason === 'not-found') return fail('file-not-found', `File not found: "${targetPath}"`);
+  if (res.reason === 'not-regular-file') return fail('not-regular-file', `Not a regular file: "${targetPath}"`);
+  if (res.reason === 'file-too-large') return fail('file-too-large', `File size ${res.size} exceeds limit ${maxBytes} bytes`);
+  return fail('file-unreadable', `Cannot read "${targetPath}": ${res.code || res.reason}`);
 }
 
 /** Validate relative path and enforce canonical root containment without symlink escapes. */
@@ -213,7 +204,7 @@ function verifyStatementSubjects(statement, opts) {
       continue;
     }
     const contained = resolveContainedPath(rootReal, subj.name);
-    const readRes = contained.ok ? readRegularFileAtomic(contained.absPath, maxFileBytes) : contained;
+    const readRes = contained.ok ? readRegularFileAtomic(contained.absPath, maxFileBytes, rootReal) : contained;
     if (!readRes.ok) {
       if (readRes.code === 'file-not-found' && !requireAll) {
         verifiedSubjects.push({ name: subj.name, relPath: contained.relPath || null, sha256: expectedHash.toLowerCase(), verifiedOnDisk: false, missingAllowed: true });
@@ -316,7 +307,7 @@ function walkEvidenceDir(rootReal, maxDepth, maxEnvelopes) {
 }
 
 function loadOptionalManifestEnvelopes(rootReal, maxFileBytes) {
-  const readRes = readRegularFileAtomic(path.join(rootReal, 'manifest.json'), maxFileBytes);
+  const readRes = readRegularFileAtomic(path.join(rootReal, 'manifest.json'), maxFileBytes, rootReal);
   if (!readRes.ok) {
     return readRes.code === 'file-not-found' ? { paths: [], issues: [] } : { paths: [], issues: [{ code: readRes.code, message: `manifest.json: ${readRes.reason}` }] };
   }
