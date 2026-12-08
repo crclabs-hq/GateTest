@@ -4,10 +4,9 @@
  *
  * - BYOK only. The key comes from ANTHROPIC_API_KEY in the environment; absent,
  *   every judgement is NOT CHECKED and nothing is sent. No server key exists here.
- * - Endpoint and headers come from src/core/anthropic-config.js (the one
- *   transport config, so ANTHROPIC_BASE_URL and a gateway are honoured). The
- *   ADR-030 gateway and redactor do not exist yet; when they land this file's
- *   `anthropicJudge` is the one call site to move behind them.
+ * - Endpoint, redaction, and untrusted boundaries come from src/core/ai-gateway.js
+ *   (ADR-030 / GT-S.17), so ANTHROPIC_BASE_URL, outbound secret scrubbing, and
+ *   SSRF-guarded fetches are honoured automatically.
  * - Caps fail closed: a call that would pass --max-calls or --max-usd is not made
  *   and its judgement is NOT CHECKED. The estimate over-counts on purpose.
  * - Cached by finding identity plus code hash plus role, model and prompt version.
@@ -15,7 +14,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { apiUrl, headers } = require('../../../src/core/anthropic-config');
+const { callModel, untrusted, scrubError } = require('../../../src/core/ai-gateway');
+const { redactText } = require('../../../src/core/redact');
 const { usdFor, estimateTokens } = require('../../../src/core/budget-tracker');
 const { SYSTEM, PROMPT_VERSION, userMessage, parseJudgement } = require('./prompts');
 
@@ -57,18 +57,34 @@ function estimateUsd(model, system, user) {
   return usdFor(model, estimateTokens(system) + estimateTokens(user), MAX_OUTPUT_TOKENS);
 }
 
-/** The real transport: one Messages call, no tools, temperature 0. */
-function anthropicJudge({ apiKey, fetchImpl = fetch }) {
+/** The real transport: one Messages call via canonical ai-gateway, no tools, temperature 0. */
+function anthropicJudge({ apiKey, fetchImpl, timeoutMs } = {}) {
+  const safeFetch = typeof fetchImpl === 'function' ? fetchImpl : undefined;
   return async ({ model, system, user }) => {
-    const res = await fetchImpl(apiUrl(), {
-      method: 'POST',
-      headers: headers(apiKey),
-      body: JSON.stringify({ model, max_tokens: MAX_OUTPUT_TOKENS, temperature: 0, system, messages: [{ role: 'user', content: user }] }),
+    const res = await callModel({
+      model,
+      apiKey,
+      keySource: 'cli',
+      system,
+      messages: [{ role: 'user', content: Array.isArray(user) ? user : untrusted('judge_packet', user) }],
+      maxTokens: MAX_OUTPUT_TOKENS,
+      temperature: 0,
+      ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
+      fetchImpl: safeFetch,
     });
-    if (!res.ok) throw new Error(`model call failed: HTTP ${res.status}`);
-    const body = await res.json();
-    const text = (body.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
-    return { text, usage: { input: (body.usage || {}).input_tokens, output: (body.usage || {}).output_tokens } };
+    if (!res.ok) {
+      if (res.code === 'TIMEOUT') throw new Error('model call timed out');
+      if (res.code === 'PROVIDER_ERROR') throw new Error(`model call failed: HTTP ${res.httpStatus} (${scrubError(res.reason, apiKey)})`);
+      throw new Error(scrubError(res.reason || res.code || 'model call failed', apiKey));
+    }
+    if (res.data && res.data.error) {
+      const rawMsg = typeof res.data.error === 'string'
+        ? res.data.error
+        : (res.data.error.message || res.data.error.type || 'model error');
+      throw new Error(`model call failed: ${scrubError(rawMsg, apiKey)}`);
+    }
+    const usage = (res.data && res.data.usage) || {};
+    return { text: res.text || '', usage: { input: usage.input_tokens, output: usage.output_tokens } };
   };
 }
 
@@ -99,7 +115,7 @@ async function judgeOne({ packet, role, model, judge, caps, cacheDir = null }) {
     const est = estimateUsd(model, system, user);
     const refused = caps.refusal(est);
     if (refused) return { ...notChecked(refused), cached: false };
-    try { entry = await judge({ role, model, system, user, packet }); } catch (err) { return { ...notChecked(`call-failed: ${String(err.message).slice(0, 120)}`), cached: false }; }
+    try { entry = await judge({ role, model, system, user, packet }); } catch (err) { return { ...notChecked(`call-failed: ${redactText(String(err && err.message || err)).slice(0, 120)}`), cached: false }; }
     caps.record(model, entry.usage, est);
     cachePut(cacheDir, key, entry);
     cached = false;

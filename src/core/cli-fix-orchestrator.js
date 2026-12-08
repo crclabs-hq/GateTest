@@ -18,14 +18,13 @@ const fs     = require('fs');
 const path   = require('path');
 const os     = require('os');
 const vm     = require('vm');
-const https  = require('https');
 const { execFileSync } = require('child_process');
 const { verifyGeneratedTest } = require('./bidirectional-test-gate');
 const { recordFixEvent, executePlaybackSimulation, distillRecipes } = require('./flywheel-playback-engine');
 const { resolveRecipePath, countRecipes, describePlayback } = require('./recipe-store-path');
 
 const { CHEAP_MODEL } = require('./engine-models');
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('./anthropic-config');
+const { callModel, untrusted, scrubError } = require('./ai-gateway');
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('./convergence-guard');
 const { diffLineOps } = require('./line-diff');
 const { judgeFixes, tailOutput, scrubLocalPaths } = require('./fix-proof');
@@ -59,44 +58,21 @@ const FIX_CALL_SHAPE = Object.freeze({
   maxAttempts: MAX_ATTEMPTS,
 });
 
-// ── Claude call ───────────────────────────────────────────────────────────────
+// ── Gateway model call ────────────────────────────────────────────────────────
 
-function _callClaude(apiKey, system, user, model = CHEAP_MODEL) {
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify({
-      model,
-      max_tokens: MAX_OUTPUT_TOKENS,
-      system,
-      messages: [{ role: 'user', content: user }],
-    });
-    const req = https.request({
-      hostname: anthropicEndpoint().hostname,
-
-      port: anthropicEndpoint().port,
-      path: anthropicApiPath('/v1/messages'),
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': anthropicVersion(),
-        'Content-Length': Buffer.byteLength(body),
-      },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-          if (parsed.error) return reject(new Error(parsed.error.message));
-          resolve(parsed?.content?.[0]?.text || '');
-        } catch (e) { reject(e); }
-      });
-    });
-    req.setTimeout(TIMEOUT_MS, () => { req.destroy(); reject(new Error('AI provider timeout')); });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
+async function _callClaude(apiKey, system, user, model = CHEAP_MODEL, opts = {}) {
+  const res = await callModel({
+    model, apiKey, keySource: 'cli', system, maxTokens: MAX_OUTPUT_TOKENS,
+    messages: [{ role: 'user', content: Array.isArray(user) ? user : untrusted('fix_prompt', user) }],
+    timeoutMs: Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : TIMEOUT_MS,
+    fetchImpl: typeof opts.fetchImpl === 'function' ? opts.fetchImpl : undefined,
   });
+  if (!res.ok) throw new Error(res.code === 'TIMEOUT' ? 'AI provider timeout' : scrubError(res.reason || res.code || 'AI model call failed', apiKey));
+  if (res.data && res.data.error) {
+    const rawMsg = typeof res.data.error === 'string' ? res.data.error : (res.data.error.message || res.data.error.type || 'AI model error');
+    throw new Error(scrubError(rawMsg, apiKey));
+  }
+  return res.text || '';
 }
 
 // ── Prompt engineering ────────────────────────────────────────────────────────
@@ -310,9 +286,13 @@ async function runFixOrchestration(opts) {
       });
 
       let responseText;
-      const callClaude = opts._callClaude || _callClaude;
-      try   { responseText = await callClaude(apiKey, builtPrompt.systemPrompt, builtPrompt.userPrompt, model); }
-      catch (e) { return { fixed: false, reason: `ai-provider-error: ${e.message}` }; }
+      const rawFetch = opts._fetchImpl || opts.fetchImpl;
+      const callOpts = { fetchImpl: typeof rawFetch === 'function' ? rawFetch : undefined, timeoutMs: opts._timeoutMs };
+      try {
+        responseText = typeof opts._callClaude === 'function'
+          ? await opts._callClaude(apiKey, builtPrompt.systemPrompt, builtPrompt.userPrompt, model)
+          : await _callClaude(apiKey, builtPrompt.systemPrompt, builtPrompt.userPrompt, model, callOpts);
+      } catch (e) { return { fixed: false, reason: `ai-provider-error: ${scrubError(e && e.message, apiKey)}` }; }
 
       let hypotheses = _parseHypotheses(responseText);
       if (hypotheses.length === 0) {
@@ -618,6 +598,9 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
       distillPath: recipeStore.distill.allowed ? recipeStore.path : null,
       ...failingTestOpts,
       ...(opts._callClaude ? { _callClaude: opts._callClaude } : {}),
+      ...(typeof opts._fetchImpl === 'function' ? { _fetchImpl: opts._fetchImpl } : {}),
+      ...(typeof opts.fetchImpl === 'function' ? { fetchImpl: opts.fetchImpl } : {}),
+      ...(opts._timeoutMs !== undefined ? { _timeoutMs: opts._timeoutMs } : {}),
       ...(opts._screenFixDiff ? { _screenFixDiff: opts._screenFixDiff } : {}),
       ...(opts.screenFixDiff ? { screenFixDiff: opts.screenFixDiff } : {}),
     });
