@@ -7,9 +7,12 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  DEFAULT_DAYS, DEFAULT_LIMIT, MAX_RULE_COUNT, EXIT, toOpaqueOrgKey, normalizeNoiseRow, parseArgs, exportRuleNoiseSnapshot, runCli,
+  DEFAULT_DAYS, DEFAULT_LIMIT, MAX_RULE_COUNT, EXIT, ORG_COLUMNS, SCAN_FINDINGS_QUERIES, SCAN_FINDINGS_NULL_ORG_QUERY,
+  toOpaqueOrgKey, normalizeNoiseRow, parseArgs, exportRuleNoiseSnapshot, runCli,
 } = require('../scripts/ops/export-rule-noise-snapshot');
 const { buildDemotions } = require('../scripts/generate-rule-demotions');
+const DataIntegrityModule = require('../src/modules/data-integrity');
+const { PUBLIC_FIGURE_SOURCES } = require('../website/app/lib/scan-telemetry-sanitize');
 
 const makeTmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gt-noise-export-unit-'));
 const COLS = [{ column_name: 'id' }, { column_name: 'ts' }, { column_name: 'rules' }, { column_name: 'org_hash' }];
@@ -134,5 +137,66 @@ describe('fail-closed three-state honesty, empty export, and deterministic sorti
       assert.deepEqual(written.map((r) => r.org), [`org_${'0'.repeat(32)}`, `org_${'1'.repeat(32)}`, `org_${'2'.repeat(32)}`]);
       assert.deepEqual(written[1].rules.map((r) => r.id), ['seo:h1-missing', 'seo:title-empty']);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('static SQL query map and dataIntegrity SQLi control pair', () => {
+  const EXPECTED_TAIL = "AS org, rules FROM scan_findings WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int";
+
+  it('emits exact static parameterized SQL for every ORG_COLUMNS entry and fail-closed NULL fallback', async () => {
+    assert.equal(Object.isFrozen(SCAN_FINDINGS_QUERIES), true);
+    assert.deepEqual(Object.keys(SCAN_FINDINGS_QUERIES), [...ORG_COLUMNS]);
+    assert.equal(SCAN_FINDINGS_NULL_ORG_QUERY, `SELECT id, ts, NULL::text ${EXPECTED_TAIL}`);
+
+    const cases = [
+      ...ORG_COLUMNS.map((col) => ({ col, expectedExpr: col, cols: [{ column_name: 'id' }, { column_name: 'ts' }, { column_name: 'rules' }, { column_name: col }] })),
+      { col: null, expectedExpr: 'NULL::text', cols: [{ column_name: 'id' }, { column_name: 'ts' }, { column_name: 'rules' }] },
+      { col: null, expectedExpr: 'NULL::text', cols: [{ column_name: 'id' }, { column_name: 'ts' }, { column_name: 'rules' }, { column_name: 'toString' }] },
+    ];
+    for (const tc of cases) {
+      const captured = [];
+      const sql = {
+        query: async (text, params) => {
+          if (text.includes('information_schema')) return tc.cols;
+          captured.push({ text, params });
+          return [];
+        },
+      };
+      const res = await exportRuleNoiseSnapshot({ days: 14, limit: 250, dryRun: true }, { sql });
+      assert.equal(res.status, 'empty');
+      assert.equal(res.orgColumn, tc.col);
+      assert.equal(captured.length, 1);
+      assert.equal(captured[0].text, `SELECT id, ts, ${tc.expectedExpr} ${EXPECTED_TAIL}`);
+      assert.deepEqual(captured[0].params, [14, [...PUBLIC_FIGURE_SOURCES], 250]);
+    }
+  });
+
+  it('control pair: real export-rule-noise-snapshot.js has 0 data:sql-injection findings; dynamic interpolation fires', async () => {
+    const scanSingle = async (relDest, source) => {
+      const dir = makeTmpDir();
+      try {
+        const dest = path.join(dir, relDest);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, source, 'utf8');
+        fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"sqli-ctrl","version":"1.0.0"}\n', 'utf8');
+        const checks = [];
+        await new DataIntegrityModule().run({ addCheck: (name, passed, details = {}) => checks.push({ name, passed, ...details }) }, { projectRoot: dir });
+        return checks.filter((c) => !c.passed);
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    };
+
+    const realSource = fs.readFileSync(path.resolve(__dirname, '../scripts/ops/export-rule-noise-snapshot.js'), 'utf8');
+    const cleanFails = await scanSingle('scripts/ops/export-rule-noise-snapshot.js', realSource);
+    const cleanSqli = cleanFails.filter((c) => c.name.startsWith('data:sql-injection'));
+    const cleanBlocking = cleanFails.filter((c) => c.severity === 'error');
+    assert.deepEqual(cleanSqli, [], `expected 0 data:sql-injection findings, got: ${JSON.stringify(cleanSqli)}`);
+    assert.deepEqual(cleanBlocking, [], `expected 0 blocking/error findings, got: ${JSON.stringify(cleanBlocking)}`);
+
+    const unsafeSource = "async function bad(sql, userCol) {\n  return sql.query(`SELECT id, ts, ${userCol} AS org, rules FROM scan_findings`, []);\n}\nmodule.exports = { bad };\n";
+    const unsafeFails = await scanSingle('scripts/ops/unsafe-query.js', unsafeSource);
+    const unsafeSqli = unsafeFails.filter((c) => c.name.startsWith('data:sql-injection'));
+    assert.equal(unsafeSqli.length, 1, `expected negative control to fire data:sql-injection, got: ${JSON.stringify(unsafeFails)}`);
+    assert.equal(unsafeSqli[0].severity, 'error');
+    assert.equal(unsafeSqli[0].line, 2);
   });
 });
