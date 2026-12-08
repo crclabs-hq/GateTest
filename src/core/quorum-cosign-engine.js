@@ -2,11 +2,11 @@
 
 /** Offline Zero-Egress M-of-N Enterprise Quorum Co-Signing & Pinned Trust-Root Verification Engine (Ed25519 DSSE v1 / in-toto v1). */
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const QUORUM_VERIFICATION_SCHEMA = 'https://gatetest.io/schemas/quorum-cosign-verification/v1';
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -14,8 +14,6 @@ const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const failRes = (code, reason) => ({ ok: false, code, reason });
-const closeQuiet = (fd) => { try { fs.closeSync(fd); } catch (err) { void err; } };
-const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
 const decodeStrictBase64 = (v) => { if (typeof v !== 'string' || !v.length || v.length % 4 !== 0 || !STRICT_B64_RE.test(v)) return null; const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; };
 const normalizeRole = (role) => {
@@ -24,30 +22,17 @@ const normalizeRole = (role) => {
   return role.trim();
 };
 
-function readRegularFileAtomic(filePath, opts = {}) {
-  const maxBytes = typeof opts === 'number' ? opts : (opts.maxBytes || MAX_FILE_BYTES);
-  const rootDir = typeof opts === 'object' && opts ? opts.rootDir : null;
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return failRes('invalid-path', 'Empty or invalid file path');
-  const abs = path.resolve(filePath);
-  try {
-    const parentReal = fs.realpathSync(path.dirname(abs));
-    if (rootDir && !isWithinRoot(fs.realpathSync(path.resolve(rootDir)), parentReal)) return failRes('symlink-refused', `Path escapes allowed root: ${filePath}`);
-    if (fs.realpathSync(abs) !== path.join(parentReal, path.basename(abs))) return failRes('symlink-refused', `Symlink path mismatch refused: ${filePath}`);
-  } catch (err) { return failRes(err && err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable', err && err.code === 'ENOENT' ? `File not found: ${filePath}` : `Cannot resolve realpath for ${filePath}: ${err.code || err.message}`); }
-  // Open once with O_NOFOLLOW (a final-component symlink fails ELOOP), then judge the same descriptor with fstat: no check-then-use window.
-  let fd;
-  try { fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return failRes('symlink-refused', `Symlink refused: ${filePath}`);
-    if (err && err.code === 'ENOENT') return failRes('file-not-found', `File not found: ${filePath}`);
-    return failRes('file-unreadable', `Cannot open ${filePath}: ${err.code || err.message}`);
-  }
-  try {
-    const fst = fs.fstatSync(fd);
-    if (!fst.isFile()) return failRes('not-regular-file', `Not a regular file: ${filePath}`);
-    if (fst.size > maxBytes) return failRes('file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`);
-    return { ok: true, buffer: fs.readFileSync(fd), bytes: fst.size, path: abs };
-  } catch (err) { return failRes('file-unreadable', `Cannot read ${filePath}: ${err.code || err.message}`); }
-  finally { closeQuiet(fd); }
+function readRegularFileAtomic(filePath, opts = {}, ...rootArg) {
+  const isObj = opts !== null && typeof opts === 'object';
+  const maxBytes = typeof opts === 'number' ? opts : (isObj && opts.maxBytes !== undefined ? opts.maxBytes : MAX_FILE_BYTES);
+  const rootKey = isObj ? ['rootDir', 'realRoot', 'rootPrefix'].find((k) => Object.prototype.hasOwnProperty.call(opts, k)) : null;
+  const rawRoot = rootKey ? opts[rootKey] : (rootArg.length > 0 ? rootArg[0] : undefined);
+  const hasRoot = (Boolean(rootKey) || rootArg.length > 0) && rawRoot !== undefined;
+  const res = readRegularFileNoFollow(filePath, maxBytes, hasRoot ? (rawRoot === null ? '' : rawRoot) : null);
+  if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes, path: path.resolve(filePath) };
+  const errMap = { 'invalid-path': ['invalid-path', 'Empty or invalid file path'], 'symlink-refused': ['symlink-refused', `Symlink refused: ${filePath}`], 'path-escape-refused': ['symlink-refused', `Path escapes allowed root: ${filePath}`], 'not-found': ['file-not-found', `File not found: ${filePath}`], 'not-regular-file': ['not-regular-file', `Not a regular file: ${filePath}`], 'file-too-large': ['file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`] };
+  const [code, reason] = errMap[res.reason] || ['file-unreadable', `Cannot read ${filePath}: ${res.code || res.reason}`];
+  return failRes(code, reason);
 }
 
 function readJsonFileAtomic(filePath, opts = {}) {

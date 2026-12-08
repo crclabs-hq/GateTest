@@ -7,6 +7,7 @@ const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const PKG_VERSION = require('../../package.json').version;
 
 const SLSA_PROVENANCE_V1 = 'https://slsa.dev/provenance/v1';
@@ -43,15 +44,13 @@ function openRegularNoFollow(absPath, label) {
   } catch (err) { closeQuiet(fd); return failRes('file-unreadable', `Cannot stat ${label}: ${err.code || err.message}`); }
 }
 
-function readRegularFileAtomic(filePath, maxBytes = MAX_PROVENANCE_BYTES) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return failRes('invalid-path', 'Empty or invalid file path');
-  const opened = openRegularNoFollow(path.resolve(filePath), filePath);
-  if (!opened.ok) return opened;
-  try {
-    if (opened.size > maxBytes) return failRes('file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`);
-    return { ok: true, buffer: fs.readFileSync(opened.fd), bytes: opened.size };
-  } catch (err) { return failRes('file-unreadable', `Cannot read ${filePath}: ${err.code || err.message}`); }
-  finally { closeQuiet(opened.fd); }
+function readRegularFileAtomic(filePath, maxBytes = MAX_PROVENANCE_BYTES, ...rootArg) {
+  const hasRoot = rootArg.length > 0 && rootArg[0] !== undefined;
+  const res = readRegularFileNoFollow(filePath, maxBytes, hasRoot ? (rootArg[0] === null ? '' : rootArg[0]) : null);
+  if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes };
+  const errMap = { 'invalid-path': ['invalid-path', 'Empty or invalid file path'], 'symlink-refused': ['symlink-refused', `Symlink refused: ${filePath}`], 'path-escape-refused': ['path-traversal', `Path escapes root: ${filePath}`], 'not-found': ['file-not-found', `File not found: ${filePath}`], 'not-regular-file': ['not-regular-file', `Not a regular file: ${filePath}`], 'file-too-large': ['file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`] };
+  const [code, reason] = errMap[res.reason] || ['file-unreadable', `Cannot read ${filePath}: ${res.code || res.reason}`];
+  return failRes(code, reason);
 }
 
 const writeFileAtomic = (outPath, text, opts = {}) => canonicalWriteFileAtomic(

@@ -8,6 +8,7 @@ const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } 
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const PKG_VERSION = require('../../package.json').version;
 
 const SCHEMA_VERSION = 'gatetest.sovereign-board-bundle/v1';
@@ -17,8 +18,6 @@ const MAX_REPORT_BYTES = 8 * 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const closeQuiet = (fd) => { try { fs.closeSync(fd); } catch { /* error-ok: fd cleanup */ } };
-const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b)
   && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
 const decodeStrictBase64 = (v) => (typeof v === 'string' && v.length > 0 && v.length % 4 === 0 && STRICT_B64_RE.test(v)
@@ -31,28 +30,13 @@ const escapeMd = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/&/g, '
 const codeSpan = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/`/g, '').replace(/</g, '\u2039').replace(/>/g, '\u203a');
 const escapeHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
-function readRegularFileAtomic(filePath, maxBytes = MAX_REPORT_BYTES, rootReal = null) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'invalid-path', reason: 'Empty or invalid path' };
-  const abs = path.resolve(filePath);
-  if (rootReal) {
-    let parentReal;
-    try { parentReal = fs.realpathSync(path.dirname(abs)); } catch (err) {
-      return { ok: false, code: err && err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable', reason: `Parent unavailable: ${filePath}` };
-    }
-    if (!isWithinRoot(rootReal, parentReal) || !isWithinRoot(rootReal, abs)) return { ok: false, code: 'path-traversal', reason: `Path escapes root: ${filePath}` };
-  }
-  let fd;
-  try { fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'symlink-refused', reason: `Symlink refused: ${filePath}` };
-    return { ok: false, code: err && err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable', reason: `Cannot open ${filePath}: ${err.code || err.message}` };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'not-regular-file', reason: `Not a regular file: ${filePath}` };
-    if (st.size > maxBytes) return { ok: false, code: 'file-too-large', reason: `File exceeds ${maxBytes} bytes: ${filePath}` };
-    return { ok: true, buffer: fs.readFileSync(fd), bytes: st.size };
-  } catch (err) { return { ok: false, code: 'file-unreadable', reason: `Cannot read ${filePath}: ${err.code || err.message}` }; }
-  finally { closeQuiet(fd); }
+function readRegularFileAtomic(filePath, maxBytes = MAX_REPORT_BYTES, ...rootArg) {
+  const hasRoot = rootArg.length > 0 && rootArg[0] !== undefined;
+  const res = readRegularFileNoFollow(filePath, maxBytes, hasRoot ? (rootArg[0] === null ? '' : rootArg[0]) : null);
+  if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes };
+  const errMap = { 'invalid-path': ['invalid-path', 'Empty or invalid path'], 'path-escape-refused': ['path-traversal', `Path escapes root: ${filePath}`], 'symlink-refused': ['symlink-refused', `Symlink refused: ${filePath}`], 'not-found': ['file-not-found', `Cannot open ${filePath}: ENOENT`], 'not-regular-file': ['not-regular-file', `Not a regular file: ${filePath}`], 'file-too-large': ['file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`] };
+  const [code, reason] = errMap[res.reason] || ['file-unreadable', `Cannot read ${filePath}: ${res.code || res.reason}`];
+  return { ok: false, code, reason };
 }
 
 const writeFileAtomic = (outPath, text, opts = {}) => canonicalWriteFileAtomic(

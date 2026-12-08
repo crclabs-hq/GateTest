@@ -11,6 +11,7 @@ const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } 
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const COMPLIANCE_MATRIX_SCHEMA = 'gatetest.compliance-evidence-matrix.v1';
 const COMPLIANCE_MATRIX_PREDICATE_TYPE = 'https://gatetest.io/schemas/compliance-evidence-matrix/v1';
@@ -60,19 +61,13 @@ function parseEd25519PubKey(pem) {
     return { ok: true, keyObj, keyId: keyIdForPublicKey(keyObj) };
   } catch (err) { return { ok: false, reason: `Invalid public key PEM: ${err.message}` }; }
 }
-function readRegularFileAtomic(targetPath, maxBytes = MAX_FILE_BYTES) {
-  let fd;
-  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const code = err && (err.code === 'ELOOP' || err.code === 'EMLINK') ? 'symlink-disallowed' : (err && err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable');
-    return { ok: false, code, reason: `${code}: ${targetPath}` };
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, code: 'not-regular-file', reason: `Not a regular file: ${targetPath}` };
-    if (stat.size > maxBytes) return { ok: false, code: 'file-too-large', reason: `File exceeds ${maxBytes} bytes: ${targetPath}` };
-    return { ok: true, buffer: fs.readFileSync(fd), bytes: stat.size };
-  } catch (err) { return { ok: false, code: 'file-unreadable', reason: `Cannot read "${targetPath}": ${err.code || err.message}` }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: descriptor cleanup */ } }
+function readRegularFileAtomic(targetPath, maxBytes = MAX_FILE_BYTES, ...rootArg) {
+  const hasRoot = rootArg.length > 0 && rootArg[0] !== undefined;
+  const res = readRegularFileNoFollow(targetPath, maxBytes, hasRoot ? (rootArg[0] === null ? '' : rootArg[0]) : null);
+  if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes };
+  const errMap = { 'symlink-refused': ['symlink-disallowed', `symlink-disallowed: ${targetPath}`], 'path-escape-refused': ['path-escape-refused', `Path escapes root: ${targetPath}`], 'not-found': ['file-not-found', `file-not-found: ${targetPath}`], 'not-regular-file': ['not-regular-file', `Not a regular file: ${targetPath}`], 'file-too-large': ['file-too-large', `File exceeds ${maxBytes} bytes: ${targetPath}`] };
+  const [code, reason] = errMap[res.reason] || ['file-unreadable', `Cannot read "${targetPath}": ${res.code || res.reason}`];
+  return { ok: false, code, reason };
 }
 const writeFileAtomic = (outPath, content, mode = 0o600) => canonicalWriteFileAtomic(
   outPath,
