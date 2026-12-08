@@ -11,7 +11,7 @@ const MIGRATIONS = path.join(ROOT, 'website', 'migrations', 'schema');
 const { startLocalPg } = require('../helpers/pg-local');
 const [{ runMigrations }, { fromUrl }, { closePools }] = ['migrate/runner', 'migrate/adapter', 'db-driver']
   .map((f) => require(path.join(ROOT, 'website', 'app', 'lib', f)));
-const { exportRuleNoiseSnapshot, EXIT } = require(path.join(ROOT, 'scripts', 'ops', 'export-rule-noise-snapshot'));
+const { exportRuleNoiseSnapshot, toOpaqueOrgKey, EXIT } = require(path.join(ROOT, 'scripts', 'ops', 'export-rule-noise-snapshot'));
 const { applyDemotion, evaluateTelemetryDemotion } = require(path.join(ROOT, 'src', 'core', 'rule-demotion'));
 
 const pg = startLocalPg();
@@ -45,8 +45,9 @@ describe('export-rule-noise-snapshot end-to-end on real PostgreSQL 16', { skip }
   it('exports real PG rows, hashes PII orgs, and feeds generate-rule-demotions with protected-family & org-floor guards', async () => {
     const orgs = ['alice@acme.example', 'bob@beta.example', `em:${'a'.repeat(64)}`, `org_${'b'.repeat(32)}`, 'carol@gamma.example', 'dave@delta.example'];
     const bothRules = JSON.stringify([{ id: 'seo:title-empty', fired: 7, silenced: 3 }, { id: 'security:env-secret', fired: 7, silenced: 3 }]);
-    for (const org of orgs) {
-      await pg.sql`INSERT INTO scan_findings (ts, source, rules, org_hash) VALUES (NOW() - INTERVAL '1 day', 'cli', ${bothRules}::jsonb, ${org})`;
+    for (let i = 0; i < orgs.length; i += 1) {
+      const mins = (orgs.length - i) * 10;
+      await pg.sql`INSERT INTO scan_findings (ts, source, rules, org_hash) VALUES (NOW() - (${mins} * INTERVAL '1 minute'), 'cli', ${bothRules}::jsonb, ${orgs[i]})`;
     }
     // 4-org control rule: 8 scans (>= MIN_SCANS) & 64 findings (>= 50), 37.5% silenced, but only 4 distinct orgs (< 5).
     const ctrl = JSON.stringify([{ id: 'seo:h1-missing', fired: 5, silenced: 3 }]);
@@ -56,8 +57,15 @@ describe('export-rule-noise-snapshot end-to-end on real PostgreSQL 16', { skip }
     }
     const noise = JSON.stringify([{ id: 'seo:robots-txt', fired: 1, silenced: 9 }]);
     await pg.sql`INSERT INTO scan_findings (ts, source, rules, org_hash) VALUES (NOW() - INTERVAL '1 day', 'cli', ${noise}::jsonb, ${null})`;
+    await pg.sql`INSERT INTO scan_findings (ts, source, rules, org_hash) VALUES (NOW() - INTERVAL '1 day', 'cli', '{}'::jsonb, ${orgs[0]})`;
     await pg.sql`INSERT INTO scan_findings (ts, source, rules, org_hash) VALUES (NOW() - INTERVAL '1 day', 'fixture', ${noise}::jsonb, 'eve@fixture.example')`;
     await pg.sql`INSERT INTO scan_findings (ts, source, rules, org_hash) VALUES (NOW() - INTERVAL '120 days', 'cli', ${noise}::jsonb, 'old@expired.example')`;
+
+    // --limit 2 must retain the 2 NEWEST rows (DESC LIMIT) while outputting ascending (ts, id) order.
+    const lim = await exportRuleNoiseSnapshot({ days: 90, limit: 2, dryRun: true, env: { ...PG_ENV, DATABASE_URL: pg.url } });
+    assert.deepEqual([lim.status, lim.exportedRows], ['ok', 2]);
+    assert.ok(lim.rows[0].ts < lim.rows[1].ts, 'output must be ascending by ts');
+    assert.deepEqual(lim.rows.map((r) => r.org), [toOpaqueOrgKey(orgs[4]), toOpaqueOrgKey(orgs[5])]);
 
     const snapPath = path.join(tmpDir, 'rule-noise-snapshot.json');
     const exp = await exportRuleNoiseSnapshot({ days: 90, out: snapPath, dryRun: false, env: { ...PG_ENV, DATABASE_URL: pg.url } });

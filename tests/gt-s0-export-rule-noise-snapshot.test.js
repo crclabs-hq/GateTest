@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  DEFAULT_DAYS, DEFAULT_LIMIT, EXIT, toOpaqueOrgKey, normalizeNoiseRow, parseArgs, exportRuleNoiseSnapshot, runCli,
+  DEFAULT_DAYS, DEFAULT_LIMIT, MAX_RULE_COUNT, EXIT, toOpaqueOrgKey, normalizeNoiseRow, parseArgs, exportRuleNoiseSnapshot, runCli,
 } = require('../scripts/ops/export-rule-noise-snapshot');
 const { buildDemotions } = require('../scripts/generate-rule-demotions');
 
@@ -40,7 +40,8 @@ describe('normalizeNoiseRow & opaque org attribution', () => {
     assert.equal(toOpaqueOrgKey(opaqueEmail), opaqueEmail);
     const hashed = toOpaqueOrgKey('alice@acme.example');
     assert.match(hashed, /^org_[0-9a-f]{64}$/);
-    assert.equal(hashed, toOpaqueOrgKey('alice@acme.example'));
+    const variants = ['alice@acme.example', ' Alice@acme.example ', 'ALICE@acme.example', 'alice@Acme.example', 'alice@ACME.EXAMPLE'];
+    assert.equal(new Set(variants.map(toOpaqueOrgKey)).size, 1, 'casing/whitespace variants must collapse to 1 org key');
     assert.ok(!hashed.includes('alice') && !hashed.includes('acme'));
     for (const rawOrg of [null, undefined, '', '   ']) {
       assert.deepEqual(normalizeNoiseRow({ ts: '2026-12-01T00:00:00Z', org: rawOrg, rules: [{ id: 'seo:title-empty', fired: 1, silenced: 1 }] }), { ok: false, reason: 'unattributed' });
@@ -52,6 +53,9 @@ describe('normalizeNoiseRow & opaque org attribution', () => {
       id: 42, ts: '2026-12-01T01:02:03Z', org_hash: 'raw-tenant@corp.example',
       rules: [
         null, 'bad', { id: '', fired: 1, silenced: 0 }, { id: 'seo:title-empty', fired: -1, silenced: 2 },
+        { id: 'seo:title-empty', fired: 1.7, silenced: 0.3 }, { id: 'seo:title-empty', fired: 1e308, silenced: 0 },
+        { id: 'seo:robots-txt', fired: MAX_RULE_COUNT + 1, silenced: 0 },
+        { id: 'seo:robots-txt', fired: 900_000_000, silenced: 0 }, { id: 'seo:robots-txt', fired: 900_000_000, silenced: 0 },
         { id: 'not-a-real-rule:custom', fired: 5, silenced: 5 }, { id: 'seo:title-empty', fired: 0, silenced: 0 },
         { id: 'seo:title-empty', fired: 4, silenced: 2 }, { id: 'seo:h1-missing', fired: 3, silenced: 1 },
       ],

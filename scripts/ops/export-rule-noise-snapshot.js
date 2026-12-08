@@ -18,7 +18,7 @@ const { classRuleCounts, classListAvailable, CLASS_LIST_NOT_CHECKED } = require(
 const { redactForLog } = require('../../src/core/redact');
 
 const [DEFAULT_DAYS, MIN_DAYS, MAX_DAYS] = [90, 1, 365];
-const [DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT] = [20000, 1, 50000];
+const [DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, MAX_RULE_COUNT] = [20000, 1, 50000, 1_000_000_000];
 const EXIT = Object.freeze({ OK: 0, INVALID_ARGS: 2, NOT_CHECKED: 3 });
 const ORG_COLUMNS = Object.freeze(['org_hash', 'org_key', 'org', 'owner_hash', 'account_key']);
 const OPAQUE_ORG_RE = /^(?:org_[0-9a-f]{16,64}|em:[0-9a-f]{16,64}|sha256:[0-9a-f]{32,64}|[0-9a-f]{32,64})$/i;
@@ -66,13 +66,14 @@ function parseArgs(argv = []) {
 
 function toOpaqueOrgKey(rawOrg) {
   if (typeof rawOrg !== 'string') return null;
-  const trimmed = rawOrg.trim();
-  if (!trimmed) return null;
-  if (OPAQUE_ORG_RE.test(trimmed)) return trimmed.toLowerCase();
-  return `org_${crypto.createHash('sha256').update(trimmed).digest('hex')}`;
+  const normalized = rawOrg.trim().toLowerCase();
+  if (!normalized) return null;
+  if (OPAQUE_ORG_RE.test(normalized)) return normalized;
+  return `org_${crypto.createHash('sha256').update(normalized).digest('hex')}`;
 }
 
-const isValidCount = (v) => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+const isBoundedInt = (v) => Number.isSafeInteger(v) && v >= 0 && v <= MAX_RULE_COUNT;
+const isValidCount = (v) => v === undefined || isBoundedInt(v);
 
 function parseRuleArray(rawRules) {
   let list = rawRules;
@@ -86,7 +87,9 @@ function parseRuleArray(rawRules) {
     if (!isValidCount(item.fired) || !isValidCount(item.silenced) || !isValidCount(item.fixed) || !isValidCount(item.dismissed)) continue;
     cleaned.push({ id: item.id.trim(), fired: item.fired ?? 0, silenced: item.silenced ?? 0, fixed: item.fixed ?? 0, dismissed: item.dismissed ?? 0 });
   }
-  return classRuleCounts(cleaned).filter((r) => (r.fired + r.silenced + (r.fixed || 0) + (r.dismissed || 0)) > 0);
+  return classRuleCounts(cleaned).filter((r) => isBoundedInt(r.fired) && isBoundedInt(r.silenced)
+    && isValidCount(r.fixed) && isValidCount(r.dismissed)
+    && (r.fired + r.silenced + (r.fixed || 0) + (r.dismissed || 0)) > 0);
 }
 
 function normalizeNoiseRow(rawRow) {
@@ -160,8 +163,8 @@ async function exportRuleNoiseSnapshot(opts = {}, deps = {}) {
     const orgCol = ORG_COLUMNS.find((c) => colSet.has(c)) || null;
     const rawRows = await sql.query(
       `SELECT id, ts, ${orgCol || 'NULL::text'} AS org, rules FROM scan_findings `
-      + "WHERE rules IS NOT NULL AND jsonb_array_length(rules) > 0 AND ts > NOW() - ($1::int * INTERVAL '1 day') "
-      + 'AND source = ANY($2::text[]) ORDER BY ts ASC, id ASC LIMIT $3::int',
+      + "WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END "
+      + "AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int",
       [windowDays, [...PUBLIC_FIGURE_SOURCES], limit],
     );
     const accepted = [];
@@ -225,6 +228,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  DEFAULT_DAYS, MIN_DAYS, MAX_DAYS, DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, EXIT, ORG_COLUMNS,
+  DEFAULT_DAYS, MIN_DAYS, MAX_DAYS, DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, MAX_RULE_COUNT, EXIT, ORG_COLUMNS,
   toOpaqueOrgKey, normalizeNoiseRow, parseArgs, exportRuleNoiseSnapshot, runCli,
 };
