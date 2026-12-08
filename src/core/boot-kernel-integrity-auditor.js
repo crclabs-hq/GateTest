@@ -5,12 +5,10 @@
  * Zero-egress deterministic posture engine with four-state honesty and Ed25519 DSSE v1 signing.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { writeFileAtomicNoFollow: canonicalWriteFileAtomicNoFollow } = require('./atomic-write');
 
 const BOOT_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/boot-kernel-integrity-audit/v1';
@@ -18,7 +16,6 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const VALID_STATUSES = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const GRUB_DANGEROUS_PARAMS = new Set([
   'mitigations=off', 'nokaslr', 'selinux=0', 'apparmor=0', 'enforcing=0', 'lockdown=none', 'nosmep', 'nosmap',
 ]);
@@ -30,22 +27,8 @@ const MODPROBE_FILE_RE = /^(?:modprobe.*|.*blacklist.*)\.conf$/i;
 const TPM_FILE_RE = /^.*(?:tpm|secureboot).*\.json$/i;
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const codedError = (msg, code) => Object.assign(new Error(msg), { code });
 const isSymlinkErr = (err) => Boolean(err && (err.code === 'ELOOP' || err.code === 'EMLINK'));
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeStrEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_FILE_BYTES) {
   const resolved = path.resolve(String(filePath));
@@ -194,7 +177,7 @@ function auditBootKernelIntegrity(targetPath, opts = {}) {
   summary.blocking = findings.filter((f) => f.severity === 'BLOCKING').length;
   summary.advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
   const status = summary.filesAudited === 0 ? 'NOT CHECKED' : (summary.blocking > 0 ? 'BLOCKED' : (summary.advisory > 0 ? 'ADVISORY' : 'PASSED'));
-  const digestSha256 = sha256(canonicalJson({ status, summary, findings }));
+  const digestSha256 = sha256Hex(canonicalJson({ status, summary, findings }));
   const report = { status, target: resolved, digestSha256, summary, findings, dsse: null };
   if (opts.signKeyPem) report.dsse = signDsse(report, opts.signKeyPem, opts);
   return report;
@@ -231,53 +214,18 @@ function formatSarif(report) {
   };
 }
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(opts.subjectName || path.basename(report.target || 'boot-audit')), digest: { sha256: report.digestSha256 } }],
-    predicateType: BOOT_AUDIT_PREDICATE_TYPE,
-    predicate: { timestamp: opts.issuedAt || new Date().toISOString(), status: report.status, summary: report.summary, findings: report.findings },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
-}
+const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: BOOT_AUDIT_PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: String(opts.subjectName || path.basename(r.target || 'boot-audit')), digest: { sha256: r.digestSha256 } }],
+  buildPredicate: (r) => ({ timestamp: opts.issuedAt || new Date().toISOString(), status: r.status, summary: r.summary, findings: r.findings }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, status: 'NOT CHECKED', keyId: null, statement: null, reason });
-  if (!isPlainObject(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Public key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => isPlainObject(s) && safeStrEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No DSSE signature matches trusted keyid "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let validSig = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { validSig = true; break; } } catch (err) { return fail(`Signature error: ${err.message}`); }
-  }
-  if (!validSig) return fail('DSSE Ed25519 cryptographic signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!isPlainObject(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== BOOT_AUDIT_PREDICATE_TYPE) return fail(`Unexpected predicateType "${statement.predicateType}"`);
-  if (!isPlainObject(statement.predicate) || !VALID_STATUSES.has(statement.predicate.status)) return fail('Invalid audit predicate or status');
-  return { verified: true, ok: true, status: statement.predicate.status, keyId: expectedKeyId, statement, reason: `Verified Ed25519 DSSE boot integrity audit (${statement.predicate.status})` };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: BOOT_AUDIT_PREDICATE_TYPE });
+  if (!res.ok) return { ...res, keyId: null, statement: null };
+  if (!VALID_STATUSES.has(res.predicate.status)) return { verified: false, ok: false, valid: false, status: 'tampered', keyId: null, statement: null, reason: 'Invalid audit predicate or status' };
+  return { ...res, status: res.predicate.status, reason: `Verified Ed25519 DSSE boot integrity audit (${res.predicate.status})` };
+};
 
 module.exports = {
   BOOT_AUDIT_PREDICATE_TYPE, MAX_KEY_BYTES,
