@@ -31,6 +31,7 @@ const { findClippedText } = require('../core/clipped-text');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'iphone', width: 390, height: 844 },
@@ -136,6 +137,9 @@ class MobileRenderingModule extends BaseModule {
   }
 
   async _checkOne({ browser, baseUrl, route, viewport, minFontPx, waitMs, timeout, stats }) {
+    const evalTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
+      ? Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS)
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
       userAgent: botUserAgent('MobileRendering'),
@@ -160,9 +164,9 @@ class MobileRenderingModule extends BaseModule {
         return;
       }
       await page.waitForTimeout(waitMs);
-      stats.pagesChecked++;
 
-      const findings = await page.evaluate((minFont) => {
+      const findings = await withPageTimeout(
+        () => page.evaluate((minFont) => {
         const out = { hasOverflow: false, overflowPx: 0, tinyTextSamples: [] };
         out.hasOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
         out.overflowPx = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -190,16 +194,24 @@ class MobileRenderingModule extends BaseModule {
         });
 
         return out;
-      }, minFontPx);
+      }, minFontPx),
+        evalTimeout,
+        'mobile-rendering.overflow-and-font',
+      );
 
       if (findings.hasOverflow) {
         stats.overflow.push({ route, viewport: viewport.name, width: viewport.width, overflowPx: findings.overflowPx });
       } else {
         // No sideways scroll, but a container may be hiding the overflow —
         // text cut off with nothing to scroll to (core/clipped-text.js).
-        const clipped = await page.evaluate(findClippedText, viewport.width);
+        const clipped = await withPageTimeout(
+          () => page.evaluate(findClippedText, viewport.width),
+          evalTimeout,
+          'mobile-rendering.clipped-text',
+        );
         if (clipped.length > 0) stats.clipped.push({ route, viewport: viewport.name, width: viewport.width, samples: clipped });
       }
+      stats.pagesChecked++;
       if (findings.tinyTextSamples.length > 0) {
         stats.tinyText.push({ route, viewport: viewport.name, width: viewport.width, samples: findings.tinyTextSamples });
       }
