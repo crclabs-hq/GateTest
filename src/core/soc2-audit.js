@@ -17,11 +17,10 @@
 
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { TSC_SERIES, TSC_SERIES_TITLES, TSC_CRITERIA } = require('./soc2-tsc-catalog');
 const {
-  sha256Hex, cmpStr, toPosix, safeEqualText,
+  cmpStr, toPosix, safeEqualText,
   readRegularFileNoFollow, atomicWriteNoFollow,
   collectRepoEvidence, evaluatePolicyManifest, collectHostEvidence, ingestScanJson,
 } = require('./soc2-evidence');
@@ -30,15 +29,8 @@ const PKG_VERSION = require('../../package.json').version;
 const SOC2_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/soc2-tsc-audit/v1';
 const DISCLAIMER = 'Automated technical and manifest evidence for SOC 2 Type II audit readiness only. This report is NOT a CPA SOC 2 Type II opinion, attestation, or legal compliance certification.';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['EVIDENCED', 'PARTIAL', 'EXCEPTION', 'NOT CHECKED']);
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function parseNow(rawNow) {
   if (!rawNow) return new Date();

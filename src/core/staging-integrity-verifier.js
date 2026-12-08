@@ -13,8 +13,7 @@ const https = require('https');
 const path = require('path');
 const url = require('url');
 const { tokenizePhp } = require('./ast-php-lexer');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
 
 const SCHEMA_VERSION = '1.0.0';
@@ -26,29 +25,14 @@ const ALLOWED_METHODS = new Set(['GET', 'HEAD']);
 const LOGIN_LOCATION_HINTS = ['/login', '/wp-login', '/signin', '/sign-in', '/auth', '/sso', '/oauth'];
 const WP_KEY_CONSTANTS = Object.freeze(['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT']);
 const WEAK_KEY_PHRASES = Object.freeze(['put your unique phrase here', 'changeme', 'change-me', 'replace-me', 'your-secret-key', 'example-key', 'default-key', 'secret', 'password']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 
 const cmpCodepoints = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosixRel = (root, full) => path.relative(root, full).split(path.sep).join('/');
 const taggedErr = (msg, code) => Object.assign(new Error(msg), { code });
 const mkFinding = (ruleId, status, message, extra) => ({ ruleId, severity: status === 'BLOCKED' ? 'error' : 'warning', status, ...extra, message });
 const isContained = (rootReal, targetReal) => targetReal === rootReal || targetReal.startsWith(rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`);
 const isSafeRelPosix = (rel) => typeof rel === 'string' && Boolean(rel) && !rel.startsWith('/') && !rel.includes('\\') && !rel.includes('\0') && !rel.split('/').some((s) => !s || s === '.' || s === '..');
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function readRegularFileContained(filePath, rootReal, maxBytes) {
   const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));

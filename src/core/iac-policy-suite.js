@@ -15,8 +15,7 @@ const { scanTerraformFiles } = require('./terraform-iac-prover');
 const { scanK8sManifest } = require('./k8s-iac-prover');
 const { scanSqlSource } = require('./sql-migration-prover');
 const { hasBlockingStanding } = require('./rule-standing-gate');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
 
 const IAC_SUITE_PREDICATE_TYPE = 'https://gatetest.io/attestations/iac-policy-suite/v1';
@@ -24,25 +23,11 @@ const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5000;
 const DEFAULT_MAX_DEPTH = 25;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TF_EXTS = new Set(['.tf', '.tfvars', '.hcl']);
 const YAML_EXTS = new Set(['.yaml', '.yml']);
 const DOMAIN_KEYS = Object.freeze(['terraform', 'kubernetes', 'sqlRls']);
 const DOMAIN_LABELS = Object.freeze({ terraform: 'Terraform HCL', kubernetes: 'Kubernetes', sqlRls: 'SQL RLS' });
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8');
-  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function isInsideRoot(canonicalRoot, targetPath) {
   if (targetPath === canonicalRoot) return true;
