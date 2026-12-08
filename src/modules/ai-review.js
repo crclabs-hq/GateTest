@@ -20,6 +20,7 @@ const { repoRelative } = require('../core/repo-path');
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
 const { callModel, untrusted, recordAiUsage } = require('../core/ai-gateway');
+const { redactText } = require('../core/redact');
 
 const MODEL = CHEAP_MODEL;
 const MAX_FILES_PER_REVIEW = 10;
@@ -163,7 +164,8 @@ class AiReviewModule extends BaseModule {
     }
 
     try {
-      const fetchImpl = config && (config._fetchImpl || config.fetchImpl);
+      const rawFetch = config && (config._fetchImpl || config.fetchImpl);
+      const fetchImpl = typeof rawFetch === 'function' ? rawFetch : undefined;
       const review = await this._callClaude(apiKey, fileContents, memory, {
         fetchImpl,
         timeoutMs: config && config._timeoutMs,
@@ -274,14 +276,13 @@ Files to review:
     ];
 
     const res = await callModel({
-      provider: 'anthropic',
       model: MODEL,
       apiKey,
       keySource: 'cli',
       maxTokens: 4096,
       timeoutMs: opts.timeoutMs || 60000,
       messages: [{ role: 'user', content: promptParts }],
-      fetchImpl: opts.fetchImpl,
+      fetchImpl: typeof opts.fetchImpl === 'function' ? opts.fetchImpl : undefined,
     });
 
     if (!res.ok) {
@@ -290,7 +291,9 @@ Files to review:
       throw new Error(res.reason || res.code || 'AI model call failed');
     }
     if (res.data && res.data.error) {
-      throw new Error(`API returned error: ${res.data.error.message || res.data.error.type || 'unknown'}`);
+      let msg = redactText(String(res.data.error.message || res.data.error.type || 'unknown'));
+      if (apiKey && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+      throw new Error(`API returned error: ${msg.slice(0, 240)}`);
     }
     return parseReviewText(res.text || '');
   }

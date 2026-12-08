@@ -36,7 +36,6 @@ const TIMEOUT_MS     = 45_000;
 
 async function callAnthropic(apiKey, systemPrompt, userContent, opts = {}) {
   const res = await callModel({
-    provider: 'anthropic',
     model: MODEL,
     apiKey,
     keySource: 'cli',
@@ -44,7 +43,7 @@ async function callAnthropic(apiKey, systemPrompt, userContent, opts = {}) {
     messages: [{ role: 'user', content: userContent }],
     maxTokens: 1500,
     timeoutMs: opts.timeoutMs || TIMEOUT_MS,
-    fetchImpl: opts.fetchImpl,
+    fetchImpl: typeof opts.fetchImpl === 'function' ? opts.fetchImpl : undefined,
   });
   if (!res.ok) {
     if (res.code === 'TIMEOUT') throw new Error('timeout');
@@ -54,8 +53,11 @@ async function callAnthropic(apiKey, systemPrompt, userContent, opts = {}) {
         const parsed = JSON.parse(res.reason);
         if (parsed && parsed.error && parsed.error.type) errType = String(parsed.error.type);
       } catch {
-        const m = /"type"\s*:\s*"([A-Za-z0-9_]+)"/.exec(String(res.reason || ''));
-        if (m) errType = m[1];
+        const raw = String(res.reason || '');
+        const nested = /"error"\s*:\s*\{[^}]*"type"\s*:\s*"([A-Za-z0-9_]+)"/.exec(raw);
+        const generic = !nested && /"type"\s*:\s*"(?!error")([A-Za-z0-9_]+)"/.exec(raw);
+        if (nested) errType = nested[1];
+        else if (generic) errType = generic[1];
       }
       throw aiCallError(errType, res.httpStatus);
     }
@@ -208,7 +210,8 @@ Return ONLY valid JSON:
 Limit top_risk_files to 8 entries. Focus on files not in the diff that are likely affected.`,
       ];
 
-      const fetchImpl = config && (config._fetchImpl || config.fetchImpl);
+      const rawFetch = config && (config._fetchImpl || config.fetchImpl);
+      const fetchImpl = typeof rawFetch === 'function' ? rawFetch : undefined;
       const responseText = await callAnthropic(apiKey, systemPrompt, userContent, {
         fetchImpl,
         timeoutMs: config && config._timeoutMs,

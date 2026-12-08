@@ -26,6 +26,7 @@ const { execFileSync } = require('child_process');
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('./engine-models');
 const { callModel, untrusted } = require('./ai-gateway');
+const { redactText } = require('./redact');
 
 const MODEL          = CHEAP_MODEL;
 const CLAUDE_TIMEOUT = 60_000;
@@ -35,7 +36,6 @@ const TEST_TIMEOUT   = 15_000;
 
 async function _callClaude(apiKey, system, user, opts = {}) {
   const res = await callModel({
-    provider: 'anthropic',
     model: MODEL,
     apiKey,
     keySource: 'cli',
@@ -43,13 +43,17 @@ async function _callClaude(apiKey, system, user, opts = {}) {
     messages: [{ role: 'user', content: user }],
     maxTokens: 4096,
     timeoutMs: opts.timeoutMs || CLAUDE_TIMEOUT,
-    fetchImpl: opts.fetchImpl,
+    fetchImpl: typeof opts.fetchImpl === 'function' ? opts.fetchImpl : undefined,
   });
   if (!res.ok) {
     if (res.code === 'TIMEOUT') throw new Error('AI provider timeout');
     throw new Error(res.reason || res.code || 'AI model call failed');
   }
-  if (res.data && res.data.error) throw new Error(res.data.error.message || 'AI model error');
+  if (res.data && res.data.error) {
+    let msg = redactText(String(res.data.error.message || res.data.error.type || 'AI model error'));
+    if (apiKey && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+    throw new Error(msg.slice(0, 240));
+  }
   return res.text || '';
 }
 
@@ -140,7 +144,8 @@ async function verifyGeneratedTest(opts) {
     _fetchImpl,
     _timeoutMs,
   } = opts || {};
-  const transport = fetchImpl || _fetchImpl;
+  const rawTransport = fetchImpl || _fetchImpl;
+  const transport = typeof rawTransport === 'function' ? rawTransport : undefined;
 
   if (!testPath || !sourceFilePath) {
     return { certified: false, negativePass: false, positivePass: false,

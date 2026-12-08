@@ -10,7 +10,7 @@
  * on missing keys, provider HTTP errors, and real AbortController timeouts.
  */
 
-const { describe, it, afterEach } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -29,36 +29,24 @@ const PLANTED_AWS = ['AK', 'IA', 'IOSFODNN7WAVE199'].join('');
 const CALLER_KEY = ['sk', 'ant', 'api03', 'CallerWave1Key0123456789abcdef'].join('-');
 
 const okJsonResponse = (text) => ({
-  ok: true,
-  status: 200,
-  text: async () => JSON.stringify({
-    model: 'claude-haiku-4-5',
-    content: [{ type: 'text', text }],
-    usage: { input_tokens: 300, output_tokens: 100 },
-  }),
+  ok: true, status: 200,
+  text: async () => JSON.stringify({ model: 'claude-haiku-4-5', content: [{ type: 'text', text }], usage: { input_tokens: 300, output_tokens: 100 } }),
 });
 
 const errJsonResponse = (status, type, msg) => ({
-  ok: false,
-  status,
-  text: async () => JSON.stringify({ error: { type, message: msg } }),
+  ok: false, status,
+  text: async () => JSON.stringify({ type: 'error', error: { type, message: msg } }),
 });
+const truncated429Response = () => errJsonResponse(429, 'rate_limit_error', `${'x'.repeat(280)} ${CALLER_KEY}`);
 
 const abortingFetch = (_url, init) => new Promise((_resolve, reject) => {
-  const onAbort = () => {
-    const err = new Error('The operation was aborted');
-    err.name = 'AbortError';
-    reject(err);
-  };
+  const onAbort = () => { const err = new Error('The operation was aborted'); err.name = 'AbortError'; reject(err); };
   if (init && init.signal && init.signal.aborted) { onAbort(); return; }
   if (init && init.signal) init.signal.addEventListener('abort', onAbort, { once: true });
 });
 
 function git(cwd, ...args) {
-  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], {
-    cwd,
-    stdio: 'ignore',
-  });
+  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'ignore' });
 }
 
 function makeSecretGitRepo() {
@@ -96,17 +84,15 @@ function assertSecretsRedacted(body, expectedNormalText) {
 }
 
 let savedKey;
+beforeEach(() => { savedKey = process.env.ANTHROPIC_API_KEY; });
 afterEach(() => {
   if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
   else process.env.ANTHROPIC_API_KEY = savedKey;
-  savedKey = undefined;
 });
-
-function withApiKey(val) {
-  savedKey = process.env.ANTHROPIC_API_KEY;
+const withApiKey = (val) => {
   if (val === undefined) delete process.env.ANTHROPIC_API_KEY;
   else process.env.ANTHROPIC_API_KEY = val;
-}
+};
 
 describe('GT-S.17 Wave 1: ArchitectureDrift routes through ai-gateway', () => {
   it('positive control: redacts planted secrets, keeps normal code, and meters usage once', async () => {
@@ -154,6 +140,10 @@ describe('GT-S.17 Wave 1: ArchitectureDrift routes through ai-gateway', () => {
       assert.match(ncErr.message, /authentication_error/);
       assert.match(ncErr.message, /401/);
       assert.equal(ncErr.message.includes(CALLER_KEY), false);
+
+      const trunc429 = makeRecorder();
+      await new ArchitectureDrift().run(trunc429, { projectRoot: root, _fetchImpl: async () => truncated429Response() });
+      assert.match(trunc429.checks.find((c) => c.notChecked).message, /rate_limit_error \(HTTP 429\)/);
 
       const timedOut = makeRecorder();
       await new ArchitectureDrift().run(timedOut, { projectRoot: root, _timeoutMs: 25, _fetchImpl: abortingFetch });
@@ -205,6 +195,10 @@ describe('GT-S.17 Wave 1: IntentVerification routes through ai-gateway', () => {
       assert.match(ncErr.message, /overloaded_error/);
       assert.equal(ncErr.message.includes(CALLER_KEY), false);
 
+      const trunc429 = makeRecorder();
+      await new IntentVerification().run(trunc429, { projectRoot: root, _fetchImpl: async () => truncated429Response() });
+      assert.match(trunc429.checks.find((c) => c.notChecked).message, /rate_limit_error \(HTTP 429\)/);
+
       const timedOut = makeRecorder();
       await new IntentVerification().run(timedOut, { projectRoot: root, _timeoutMs: 25, _fetchImpl: abortingFetch });
       assert.match(timedOut.checks.find((c) => c.notChecked).message, /timeout/);
@@ -243,13 +237,10 @@ describe('GT-S.17 Wave 1: RegressionPredictor routes through ai-gateway', () => 
 
       withApiKey(CALLER_KEY);
       const httpErr = makeRecorder();
-      await new RegressionPredictor().run(httpErr, {
-        projectRoot: root,
-        _fetchImpl: async () => errJsonResponse(429, 'rate_limit_error', `quota hit ${CALLER_KEY}`),
-      });
+      await new RegressionPredictor().run(httpErr, { projectRoot: root, _fetchImpl: async () => truncated429Response() });
       const ncErr = httpErr.checks.find((c) => c.notChecked);
       assert.ok(ncErr && ncErr.passed === false);
-      assert.match(ncErr.message, /rate_limit_error/);
+      assert.match(ncErr.message, /rate_limit_error \(HTTP 429\)/);
       assert.equal(ncErr.message.includes(CALLER_KEY), false);
 
       const timedOut = makeRecorder();
@@ -376,6 +367,17 @@ describe('GT-S.17 Wave 1: AiReviewModule routes through ai-gateway', () => {
       assert.ok(errCheck && errCheck.passed === false && errCheck.severity === 'warning');
       assert.equal(httpErr.checks.some((c) => c.name === 'ai-review:clean'), false);
       assert.equal(JSON.stringify(errCheck).includes(CALLER_KEY), false);
+
+      const err200 = makeRecorder();
+      await new AiReviewModule().run(err200, cfg({
+        _fetchImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ error: { type: 'api_error', message: `echoed ${CALLER_KEY} ${PLANTED_AWS}` } }) }),
+      }));
+      const err200Check = err200.checks.find((c) => c.name === 'ai-review:error');
+      assert.ok(err200Check && err200Check.passed === false);
+      assert.equal(err200.checks.some((c) => c.name === 'ai-review:clean'), false);
+      assert.equal(JSON.stringify(err200Check).includes(CALLER_KEY), false);
+      assert.equal(JSON.stringify(err200Check).includes(PLANTED_AWS), false);
+      assert.match(err200Check.diagnostic || '', /\[REDACTED:/);
 
       const timedOut = makeRecorder();
       await new AiReviewModule().run(timedOut, cfg({ _timeoutMs: 25, _fetchImpl: abortingFetch }));
