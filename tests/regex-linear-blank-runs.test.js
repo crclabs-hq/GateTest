@@ -5,7 +5,7 @@
 // 8.5k never returned). Each line shape below must stay linear.
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
-const { assertGrowsLinearly } = require('./helpers/growth-guard');
+const { assertGrowsLinearly, HANG_GUARD_MS } = require('./helpers/growth-guard');
 const { findSqlConcatInjection } = require('../src/core/request-sink-rules');
 const { carriers, guardCoversSink, splitOrCall } = require('../src/core/guard-coverage');
 const { norm } = require('../src/core/guard-text');
@@ -21,19 +21,21 @@ describe('request-sink-rules: blank runs stay linear', () => {
   for (const [name, head] of [['const alias', 'const x ='], ['destructure', 'const { a } ='], ['bare concat', 'where +=']]) {
     it(`${name} over blank runs grows linearly up to ${LARGE} blanks`, async () => {
       let last = null;
-      await assertGrowsLinearly(assert, `request-sink-rules: ${name}`, (n) => {
-        const lines = ['const q = req.query.q;', head + ' '.repeat(n), SQL];
-        return () => { last = run(lines); };
+      const m = await assertGrowsLinearly(assert, `request-sink-rules: ${name}`, (n) => {
+        const input = ['const q = req.query.q;', head + ' '.repeat(n), SQL];
+        return () => { last = run(input); };
       }, LINEAR_OPTS);
+      assert.ok(m.tLarge < HANG_GUARD_MS, `${name}: ${m.tLarge.toFixed(1)} ms`);
       assert.deepStrictEqual(last, [{ line: 3 }]);
     });
   }
   it(`blanks before a trailing semicolon grow linearly up to ${LARGE} blanks`, async () => {
     let last = null;
-    await assertGrowsLinearly(assert, 'request-sink-rules: trailing semicolon', (n) => {
+    const m = await assertGrowsLinearly(assert, 'request-sink-rules: trailing semicolon', (n) => {
       const lines = ['const q = req.query.q;', 'const x = ' + ' '.repeat(n) + ' ;', SQL];
       return () => { last = run(lines); };
     }, LINEAR_OPTS);
+    assert.ok(m.tLarge < HANG_GUARD_MS, `trailing semicolon: ${m.tLarge.toFixed(1)} ms`);
     assert.deepStrictEqual(last, [{ line: 3 }]);
   });
   it('QUADRATIC CONTROL: assertGrowsLinearly rejects a super-linear blank-run scanner', async () => {
@@ -84,30 +86,39 @@ describe('request-sink-rules: captures unchanged on normal code (control pair)',
 
 describe('guard-coverage: blank runs stay linear', () => {
   it(`destructure and or-exit shapes grow linearly up to ${LARGE} blanks`, async () => {
-    await assertGrowsLinearly(assert, 'guard-coverage: destructure and or-exit', (n) => {
-      const masked = ['const {' + ' '.repeat(n), 'x(' + ' '.repeat(n), 'x ||' + ' '.repeat(n), 'sink(a)'];
+    let lastCarriers = null;
+    let lastCovered = null;
+    const m = await assertGrowsLinearly(assert, 'guard-coverage: destructure and or-exit', (n) => {
+      const lines = ['const {' + ' '.repeat(n), 'x(' + ' '.repeat(n), 'x ||' + ' '.repeat(n), 'sink(a)'];
       return () => {
-        carriers(masked, masked, 3, ['req.query.a'], () => false);
-        guardCoversSink({ lines: masked, masked, sinkIdx: 3, tainted: ['a'], isGuardOp: () => false });
+        lastCarriers = carriers(lines, lines, 3, ['req.query.a'], () => false);
+        lastCovered = guardCoversSink({ lines, masked: lines, sinkIdx: 3, tainted: ['a'], isGuardOp: () => false });
       };
     }, LINEAR_OPTS);
+    assert.deepStrictEqual(
+      { ok: m.tLarge < HANG_GUARD_MS, recs: lastCarriers.recs, covered: lastCovered },
+      { ok: true, recs: [], covered: false },
+      `guard-coverage: ${m.tLarge.toFixed(1)} ms`,
+    );
   });
   it('norm: linear on a blank run, and unchanged on normal text', async () => {
     let last = '';
-    await assertGrowsLinearly(assert, 'guard-text: norm', (n) => {
+    const m = await assertGrowsLinearly(assert, 'guard-text: norm', (n) => {
       const s = 'x' + ' '.repeat(n) + 'y';
       return () => { last = norm(s); };
     }, LINEAR_OPTS);
+    assert.ok(m.tLarge < HANG_GUARD_MS, `norm: ${m.tLarge.toFixed(1)} ms`);
     assert.strictEqual(last, 'x y');
     assert.strictEqual(norm('a . b\n .  c   d'), 'a.b.c d');
     assert.strictEqual(norm('  req . query .name '), ' req.query.name ');
   });
   it('beforeDot: linear on a blank run, same answer as the split it replaced', async () => {
     let last = '';
-    await assertGrowsLinearly(assert, 'test-integrity-live: beforeDot', (n) => {
+    const m = await assertGrowsLinearly(assert, 'test-integrity-live: beforeDot', (n) => {
       const s = 'x' + ' '.repeat(n) + 'y';
       return () => { last = beforeDot(s); };
     }, LINEAR_OPTS);
+    assert.ok(m.tLarge < HANG_GUARD_MS, `beforeDot: ${m.tLarge.toFixed(1)} ms`);
     assert.strictEqual(last.length, LARGE + 2);
     for (const t of ['a.b', 'a  .  b.c', '  a ', 'a\n.b', '.b', 'plain', 'x \t.']) assert.strictEqual(beforeDot(t), t.split(/\s*\.\s*/)[0], JSON.stringify(t));
   });
