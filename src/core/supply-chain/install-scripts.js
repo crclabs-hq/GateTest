@@ -73,13 +73,35 @@ function referencedFile(pkgDir, cmd) {
   } catch { return null; }
 }
 
+function pathPresent(p) {
+  try { fs.lstatSync(p); return true; }
+  catch (err) { return Boolean(err && err.code !== 'ENOENT'); }
+}
+
 function readContainedRef(pkgDir, ref) {
   const cleanRef = ref.replace(/^\.\//, '');
-  if (!cleanRef || cleanRef.includes('..')) {
+  const absPkg = path.resolve(pkgDir);
+  const candidate = path.resolve(absPkg, cleanRef);
+  if (!cleanRef || cleanRef.includes('..') || cleanRef.includes('\\') || path.isAbsolute(cleanRef) || /^[a-zA-Z]:/.test(cleanRef) || !candidate.startsWith(absPkg + path.sep)) {
     return { escaped: true, ref: cleanRef, reason: 'install script path traverses outside package root' };
   }
-  const candidate = path.resolve(pkgDir, cleanRef);
-  if (!fs.existsSync(candidate)) return { missing: true, ref: cleanRef };
+  try { fs.lstatSync(candidate); } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      try {
+        const base = fs.realpathSync(pkgDir);
+        let cur = path.dirname(candidate);
+        while (!pathPresent(cur)) { const parent = path.dirname(cur); if (parent === cur) break; cur = parent; }
+        const realAnc = fs.realpathSync(cur);
+        if (realAnc !== base && !realAnc.startsWith(base + path.sep)) {
+          return { escaped: true, ref: cleanRef, reason: 'install script parent symlink resolves outside package root' };
+        }
+        return { missing: true, ref: cleanRef };
+      } catch (ancErr) {
+        return { unreadable: true, ref: cleanRef, reason: ancErr && ancErr.message ? ancErr.message : 'unreadable' };
+      }
+    }
+    return { unreadable: true, ref: cleanRef, reason: err && err.message ? err.message : 'unreadable' };
+  }
   try {
     const base = fs.realpathSync(pkgDir);
     const real = fs.realpathSync(candidate);
@@ -99,6 +121,7 @@ function collectStage0Artifact(pkgDir, pkg, options = {}) {
   const files = {};
   const refToHook = new Map();
   const existingRefs = new Set();
+  const absentPrepareRefs = new Set();
   const refErrors = new Map();
   for (const hook of STAGE0_HOOKS) {
     const cmd = scripts[hook];
@@ -110,6 +133,11 @@ function collectStage0Artifact(pkgDir, pkg, options = {}) {
       if (loaded.text !== undefined) {
         files[loaded.ref] = loaded.text;
         existingRefs.add(loaded.ref);
+      } else if (loaded.missing && hook === 'prepare') {
+        absentPrepareRefs.add(loaded.ref);
+      } else if (loaded.missing) {
+        existingRefs.add(loaded.ref);
+        refErrors.set(loaded.ref, 'referenced install script missing on disk');
       } else if (loaded.escaped || loaded.unreadable) {
         existingRefs.add(loaded.ref);
         if (loaded.reason) refErrors.set(loaded.ref, loaded.reason);
@@ -118,6 +146,7 @@ function collectStage0Artifact(pkgDir, pkg, options = {}) {
   }
   const hash = crypto.createHash('sha256').update(JSON.stringify(scripts));
   for (const k of Object.keys(files).sort()) hash.update(`\0${k}\0${files[k]}`);
+  for (const k of [...absentPrepareRefs].sort()) hash.update(`\0absent-prepare:${k}`);
   for (const k of [...refErrors.keys()].sort()) hash.update(`\0err:${k}\0${refErrors.get(k)}`);
   const contentDigest = `sha256-${hash.digest('hex').slice(0, 24)}`;
   const integrity = typeof options.integrity === 'string' && options.integrity.trim()
@@ -131,6 +160,7 @@ function collectStage0Artifact(pkgDir, pkg, options = {}) {
       integrity,
       packageJson: pkg,
       files,
+      absentPrepareRefs: [...absentPrepareRefs],
     },
     refToHook,
     existingRefs,
