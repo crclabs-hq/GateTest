@@ -12,6 +12,7 @@
  */
 
 const path = require('path');
+const { stripStringsAndComments } = require('./source-strip');
 const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
@@ -60,32 +61,13 @@ function buildLineStarts(src) {
   return starts;
 }
 
-function isInsideStringOrComment(code, lineStart, target) {
-  let quote = null;
-  let inBlock = false;
-  for (let i = lineStart; i < target; i += 1) {
-    const ch = code[i];
-    if (inBlock) {
-      if (ch === '*' && code[i + 1] === '/') { inBlock = false; i += 1; }
-      continue;
-    }
-    if (quote) {
-      if (ch === '\\') { i += 1; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') quote = ch;
-    else if (ch === '/' && code[i + 1] === '*') { inBlock = true; i += 1; }
-    else if (ch === '/' && code[i + 1] === '/') return true;
-  }
-  return Boolean(quote || inBlock);
-}
-
 function overlapsAny(start, end, spans) {
   return spans.some(([s, e]) => start < e && end > s);
 }
 
-function findNearestRegexOnLine(code, lineStart, lineEnd, raw, expectedStart, claimedSpans) {
+function findNearestRegexOnLine(code, lineStart, lineEnd, raw, expectedStart, lineStartsRef, claimedSpans) {
+  if (lineStartsRef.masked === undefined) lineStartsRef.masked = stripStringsAndComments(code);
+  const masked = lineStartsRef.masked;
   let best = null;
   let bestDist = Infinity;
   let cursor = lineStart;
@@ -93,7 +75,7 @@ function findNearestRegexOnLine(code, lineStart, lineEnd, raw, expectedStart, cl
     const pos = code.indexOf(raw, cursor);
     if (pos < 0 || pos + raw.length > lineEnd) break;
     const end = pos + raw.length;
-    if (!overlapsAny(pos, end, claimedSpans) && !isInsideStringOrComment(code, lineStart, pos)) {
+    if (!overlapsAny(pos, end, claimedSpans) && masked[pos] === '/') {
       const dist = Math.abs(pos - expectedStart);
       if (dist < bestDist || (dist === bestDist && best !== null && pos >= expectedStart && best[0] < expectedStart)) {
         best = [pos, end];
@@ -127,7 +109,7 @@ function remapRegexRange(node, sourceMap, bomStripped, code, lineStartsRef, clai
   if (raw) {
     const nextLineStart = lineStartsRef.starts[startLoc.line];
     const lineEnd = typeof nextLineStart === 'number' ? nextLineStart : code.length;
-    const nearest = findNearestRegexOnLine(code, lineStart, lineEnd, raw, origStart, claimedSpans);
+    const nearest = findNearestRegexOnLine(code, lineStart, lineEnd, raw, origStart, lineStartsRef, claimedSpans);
     if (nearest) return nearest;
   }
   if (node.loc.end) {
