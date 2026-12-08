@@ -14,6 +14,10 @@ import crypto from "crypto";
 import type { NextRequest } from "next/server";
 import { getDb } from "./db";
 import { hashCredential } from "./credential-hash";
+import { TENANT_SCOPE_REQUIRED, normalizeTenantId, withTenantQuery, withTenantTransaction } from "./tenant-rls";
+
+type SqlClient = ReturnType<typeof getDb>;
+type PublicApiKeyRecord = Omit<ApiKeyRecord, "key_hash">;
 
 interface ApiKeyRecord {
   id: string;
@@ -212,6 +216,8 @@ export async function checkRateLimit(key: ApiKeyRecord): Promise<AuthFailure | n
 /** Record an API call for rate-limit accounting and audit. */
 export async function recordApiCall(params: {
   apiKeyId: string;
+  customerEmail?: string | null;
+  sql?: SqlClient;
   repoUrl?: string;
   tier?: string;
   statusCode: number;
@@ -219,8 +225,21 @@ export async function recordApiCall(params: {
   durationMs?: number;
   idempotencyKey?: string;
 }): Promise<void> {
-  const sql = getDb();
+  const tenant = params.customerEmail !== undefined && params.customerEmail !== null
+    ? normalizeTenantId(params.customerEmail)
+    : null;
+  const sql = params.sql ?? getDb();
   try {
+    if (tenant !== null) {
+      await withTenantTransaction(sql, tenant, (tx) => [
+        tx`INSERT INTO api_calls (api_key_id, repo_url, tier, status_code, issues_found, duration_ms, idempotency_key)
+           SELECT id, ${params.repoUrl ?? null}, ${params.tier ?? null}, ${params.statusCode}, ${params.issuesFound ?? null}, ${params.durationMs ?? null}, ${params.idempotencyKey ?? null}
+           FROM api_keys WHERE id = ${params.apiKeyId} AND LOWER(customer_email) = ${tenant}`,
+        tx`UPDATE api_keys SET last_used_at = NOW(), total_calls = total_calls + 1
+           WHERE id = ${params.apiKeyId} AND LOWER(customer_email) = ${tenant}`,
+      ]);
+      return;
+    }
     await sql`
       INSERT INTO api_calls (
         api_key_id, repo_url, tier, status_code,
@@ -241,8 +260,59 @@ export async function recordApiCall(params: {
       WHERE id = ${params.apiKeyId}
     `;
   } catch (err) { // error-ok — usage tracking is best-effort; never block the API response
+    if ((err as { code?: string })?.code === TENANT_SCOPE_REQUIRED) throw err;
     console.error("[GateTest] recordApiCall failed:", err);
   }
+}
+
+/** Issue a tenant-owned API key inside a transaction-scoped RLS boundary. */
+export async function issueApiKey(params: {
+  sql?: SqlClient; customerEmail: string; name: string; tierAllowed?: string; rateLimitPerHour?: number;
+}): Promise<PublicApiKeyRecord & { plaintext: string }> {
+  const tenant = normalizeTenantId(params.customerEmail);
+  const name = typeof params.name === "string" ? params.name.trim() : "";
+  if (!name) throw new Error("issueApiKey: name is required");
+  const tierAllowed = params.tierAllowed === "full" ? "full" : "quick";
+  const rateLimit = Math.max(1, Math.min(10000, Number(params.rateLimitPerHour) || 60));
+  const { plaintext, hash, prefix } = generateApiKey();
+  const id = `key_${crypto.randomBytes(12).toString("hex")}`;
+  const db = params.sql ?? getDb();
+  const rows = (await withTenantQuery(db, tenant, (tx) => tx`
+    INSERT INTO api_keys (id, key_hash, key_prefix, name, customer_email, tier_allowed, rate_limit_per_hour, active)
+    VALUES (${id}, ${hash}, ${prefix}, ${name}, ${tenant}, ${tierAllowed}, ${rateLimit}, TRUE)
+    RETURNING id, key_prefix, name, customer_email, tier_allowed, rate_limit_per_hour, active, created_at, last_used_at, revoked_at, total_calls
+  `)) as PublicApiKeyRecord[];
+  if (!Array.isArray(rows) || !rows[0]) throw new Error("issueApiKey: insert returned no row");
+  return { ...rows[0], plaintext };
+}
+
+/** List API keys belonging to one tenant email (RLS-enforced, never returns key_hash). */
+export async function listApiKeysForEmail(
+  customerEmail: string, opts: { sql?: SqlClient; limit?: number } = {}
+): Promise<PublicApiKeyRecord[]> {
+  const tenant = normalizeTenantId(customerEmail);
+  const limit = Math.max(1, Math.min(200, Number(opts.limit) || 100));
+  const rows = (await withTenantQuery(opts.sql ?? getDb(), tenant, (tx) => tx`
+    SELECT id, key_prefix, name, customer_email, tier_allowed, rate_limit_per_hour, active, created_at, last_used_at, revoked_at, total_calls
+    FROM api_keys WHERE LOWER(customer_email) = ${tenant} ORDER BY created_at DESC LIMIT ${limit}
+  `, { readOnly: true })) as PublicApiKeyRecord[];
+  return rows || [];
+}
+
+/** Revoke one API key belonging to the authenticated tenant email (RLS-enforced). */
+export async function revokeApiKey(params: {
+  sql?: SqlClient; customerEmail: string; keyId: string;
+}): Promise<{ revoked: boolean; id: string | null; revoked_at: string | null }> {
+  const tenant = normalizeTenantId(params.customerEmail);
+  const keyId = typeof params.keyId === "string" ? params.keyId.trim() : "";
+  if (!keyId) throw new Error("revokeApiKey: keyId is required");
+  const rows = (await withTenantQuery(params.sql ?? getDb(), tenant, (tx) => tx`
+    UPDATE api_keys SET active = FALSE, revoked_at = NOW()
+    WHERE id = ${keyId} AND LOWER(customer_email) = ${tenant} AND active = TRUE
+    RETURNING id, revoked_at
+  `)) as Array<{ id: string; revoked_at: string | null }>;
+  const updated = Array.isArray(rows) ? rows : [];
+  return { revoked: updated.length > 0, id: updated[0]?.id ?? null, revoked_at: updated[0]?.revoked_at ?? null };
 }
 
 /**
