@@ -218,7 +218,7 @@ describe('[GT-F.148 Part 2] runtime HTTP 413 + valid-payload controls on all 10 
       '@/app/lib/scan-executor': {
         runScan: async () => ({ status: 'complete', engine: 'cli', modules: [], findings: [], totalModules: 0, totalIssues: 0, duration: 5 }),
       },
-      '@/app/lib/gluecron-client': {
+      '@/app/lib/gluecron-client': { // retired-ok: compatibility module path imported by route.ts
         resolveBaseBranchSha: async () => ({ sha: 'abc123', defaultBranch: 'main', source: 'api', reason: null }),
         withoutServerCredential: async (_h, _t, fn) => fn(),
         gatePublicMerjaxRepo: async () => ({ state: 'public', ref: 'main' }),
