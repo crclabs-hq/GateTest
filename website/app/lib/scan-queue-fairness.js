@@ -17,6 +17,7 @@ const {
 } = require('../../../src/core/tenant-fairness-quota');
 const {
   DEFAULT_SHARD_COUNT,
+  MAX_SHARD_COUNT,
   computeTenantShardKey,
 } = require('../../../src/core/scan-queue-partitioner');
 const { extractOwner } = require('../../../src/core/queue-owner-round-robin');
@@ -34,8 +35,8 @@ const MAX_ATTEMPTS = 5;
 const TENANT_DAILY_QUOTA_ENV = 'GATETEST_TENANT_DAILY_SCAN_QUOTA';
 const WORKER_SHARDS_ENV = 'GATETEST_WORKER_SHARDS';
 const QUEUE_SHARD_COUNT_ENV = 'GATETEST_SCAN_QUEUE_SHARD_COUNT';
-const MAX_SHARD_KEY = 32767;
-const MAX_ASSIGNED_SHARDS = 1024;
+const MAX_SHARD_KEY = MAX_SHARD_COUNT - 1;
+const MAX_ASSIGNED_SHARDS = MAX_SHARD_COUNT;
 
 /**
  * Resolve the per-tenant daily scan quota for `enqueueScan` (GT-S.22).
@@ -248,19 +249,19 @@ function parseWorkerShardsConfig(env = process.env) {
 /** Resolve opt-in queue shard count (`shardCount` or `GATETEST_SCAN_QUEUE_SHARD_COUNT`); malformed fails closed. */
 function resolveQueueShardCount({ shardCount = null, env = process.env } = {}) {
   if (shardCount !== null && shardCount !== undefined) {
-    return (Number.isInteger(shardCount) && shardCount >= 1 && shardCount <= MAX_SHARD_KEY)
+    return (Number.isInteger(shardCount) && shardCount >= 1 && shardCount <= MAX_SHARD_COUNT)
       ? { configured: true, ok: true, shardCount }
-      : { configured: true, ok: false, shardCount: null, reason: `shardCount must be an integer in 1..${MAX_SHARD_KEY}` };
+      : { configured: true, ok: false, shardCount: null, reason: `shardCount must be an integer in 1..${MAX_SHARD_COUNT}` };
   }
   const raw = env && env.GATETEST_SCAN_QUEUE_SHARD_COUNT;
   if (raw === undefined || raw === null || String(raw).trim() === '') return { configured: false, ok: true, shardCount: null };
   const text = String(raw).trim();
   if (/^[1-9]\d*$/.test(text)) {
     const n = Number(text);
-    if (Number.isSafeInteger(n) && n >= 1 && n <= MAX_SHARD_KEY) return { configured: true, ok: true, shardCount: n };
+    if (Number.isSafeInteger(n) && n >= 1 && n <= MAX_SHARD_COUNT) return { configured: true, ok: true, shardCount: n };
   }
   console.warn(`[scan-queue-fairness] ${QUEUE_SHARD_COUNT_ENV}=${JSON.stringify(text.slice(0, 40))} is invalid — failing closed`);
-  return { configured: true, ok: false, shardCount: null, reason: `${QUEUE_SHARD_COUNT_ENV} must be an integer in 1..${MAX_SHARD_KEY}` };
+  return { configured: true, ok: false, shardCount: null, reason: `${QUEUE_SHARD_COUNT_ENV} must be an integer in 1..${MAX_SHARD_COUNT}` };
 }
 
 function normalizeAssignedShards(assignedShards) {
@@ -307,7 +308,7 @@ async function claimNextJobInShards(sql, {
   }
 
   const rows = await sql`
-    WITH cfg AS (
+    WITH cfg AS NOT MATERIALIZED (
       SELECT ${concurrency}::int AS n,
              ${SLOT_STALE_SECONDS}::int AS stale_s,
              ${MAX_ATTEMPTS}::int AS max_attempts,
@@ -331,21 +332,34 @@ async function claimNextJobInShards(sql, {
       ORDER BY s.slot
       FOR UPDATE OF s SKIP LOCKED
       LIMIT 1
-    ), next AS (
+    ), next_indexed AS (
       SELECT q.id FROM scan_queue q, cfg
       WHERE EXISTS (SELECT 1 FROM slot)
         AND q.status = 'queued'
+        AND q.shard_key IS NOT NULL
+        AND q.shard_key = ANY(cfg.assigned_shards)
         AND q.next_run_at <= NOW()
         AND q.attempts < cfg.max_attempts
-        AND (
-          q.shard_key = ANY(cfg.assigned_shards)
-          OR (
-            q.shard_key IS NULL
-            AND (CASE WHEN (q.metadata->>'shardKey') ~ '^[0-9]{1,5}$' THEN (q.metadata->>'shardKey')::int ELSE -1 END) = ANY(cfg.assigned_shards::int[])
-          )
-        )
       ORDER BY q.next_run_at ASC, q.id ASC
       FOR UPDATE OF q SKIP LOCKED
+      LIMIT 1
+    ), next_legacy AS (
+      SELECT q.id FROM scan_queue q, cfg
+      WHERE EXISTS (SELECT 1 FROM slot)
+        AND NOT EXISTS (SELECT 1 FROM next_indexed)
+        AND q.status = 'queued'
+        AND q.shard_key IS NULL
+        AND q.metadata ? 'shardKey'
+        AND q.next_run_at <= NOW()
+        AND q.attempts < cfg.max_attempts
+        AND (CASE WHEN (q.metadata->>'shardKey') ~ '^[0-9]{1,5}$' THEN (q.metadata->>'shardKey')::int ELSE -1 END) = ANY(cfg.assigned_shards::int[])
+      ORDER BY q.next_run_at ASC, q.id ASC
+      FOR UPDATE OF q SKIP LOCKED
+      LIMIT 1
+    ), next AS (
+      SELECT id FROM next_indexed
+      UNION ALL
+      SELECT id FROM next_legacy
       LIMIT 1
     ), claimed AS (
       UPDATE scan_queue q
@@ -366,28 +380,32 @@ async function claimNextJobInShards(sql, {
     )
     SELECT 'claimed' AS outcome, c.id, c.event_id, c.repository, c.sha, c.ref,
            c.pull_request_number, c.host, c.attempts, c.base_sha,
-           c.triggered_by, c.metadata, c.created_at, c.shard_key
+           c.triggered_by, c.metadata, c.created_at, c.shard_key, NULL::int AS slot_count
     FROM claimed c
     UNION ALL
     SELECT 'paused', NULL::bigint, NULL::text, NULL::text, NULL::text, NULL::text,
-           NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb, NULL::timestamptz, NULL::smallint
+           NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb, NULL::timestamptz, NULL::smallint, NULL::int
     WHERE (SELECT is_paused FROM paused)
     UNION ALL
     SELECT 'at-cap', NULL::bigint, NULL::text, NULL::text, NULL::text, NULL::text,
-           NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb, NULL::timestamptz, NULL::smallint
+           NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb, NULL::timestamptz, NULL::smallint,
+           (SELECT COUNT(*)::int FROM scan_slots z, cfg WHERE z.slot <= cfg.n)
     WHERE NOT EXISTS (SELECT 1 FROM slot)
       AND NOT (SELECT is_paused FROM paused)
-      AND EXISTS (
-        SELECT 1 FROM scan_queue d, cfg
-        WHERE d.status = 'queued' AND d.next_run_at <= NOW()
-          AND d.attempts < cfg.max_attempts
-          AND (
-            d.shard_key = ANY(cfg.assigned_shards)
-            OR (
-              d.shard_key IS NULL
-              AND (CASE WHEN (d.metadata->>'shardKey') ~ '^[0-9]{1,5}$' THEN (d.metadata->>'shardKey')::int ELSE -1 END) = ANY(cfg.assigned_shards::int[])
-            )
-          ))
+      AND (
+        EXISTS (
+          SELECT 1 FROM scan_queue d, cfg
+          WHERE d.status = 'queued' AND d.shard_key IS NOT NULL
+            AND d.shard_key = ANY(cfg.assigned_shards)
+            AND d.next_run_at <= NOW() AND d.attempts < cfg.max_attempts
+        )
+        OR EXISTS (
+          SELECT 1 FROM scan_queue d, cfg
+          WHERE d.status = 'queued' AND d.shard_key IS NULL AND d.metadata ? 'shardKey'
+            AND d.next_run_at <= NOW() AND d.attempts < cfg.max_attempts
+            AND (CASE WHEN (d.metadata->>'shardKey') ~ '^[0-9]{1,5}$' THEN (d.metadata->>'shardKey')::int ELSE -1 END) = ANY(cfg.assigned_shards::int[])
+        )
+      )
   `;
 
   const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
@@ -403,10 +421,11 @@ async function claimNextJobInShards(sql, {
     };
   }
   if (row.outcome === 'at-cap') {
-    return { status: 'ok', job: null, deferred: 'concurrency-cap', concurrency };
+    return { status: 'ok', job: null, deferred: 'concurrency-cap', concurrency, slotCount: Number(row.slot_count) || 0 };
   }
-  const { outcome: _outcome, ...job } = row;
+  const { outcome: _outcome, slot_count: _slotCount, ...job } = row;
   void _outcome;
+  void _slotCount;
   return { status: 'ok', job, deferred: null, concurrency };
 }
 
@@ -422,7 +441,11 @@ function withShardScopedClaim(queueStore, { assignedShards, env: defaultEnv } = 
     if (!shards) {
       return { status: 'not_checked', job: null, deferred: 'invalid-shards', notChecked: true, reason: `not checked: assignedShards must be a non-empty array of integers in 0..${MAX_SHARD_KEY}`, concurrency };
     }
-    const out = await claimNextJobInShards(sql, { assignedShards: shards, concurrency, env: effectiveEnv });
+    let out = await claimNextJobInShards(sql, { assignedShards: shards, concurrency, env: effectiveEnv });
+    if (out.deferred === 'concurrency-cap' && out.slotCount < concurrency && typeof queueStore.ensureScanSlots === 'function') {
+      await queueStore.ensureScanSlots(sql, { concurrency });
+      out = await claimNextJobInShards(sql, { assignedShards: shards, concurrency, env: effectiveEnv });
+    }
     if (out.job && opts && opts.emit === true && typeof queueStore.emitQueueEvent === 'function') {
       const kind = (queueStore.QUEUE_EVENT_KINDS && queueStore.QUEUE_EVENT_KINDS.claimed) || 'queue.claimed';
       await queueStore.emitQueueEvent(sql, kind, out.job.id, out.job.attempts, out.job.host, opts.sink);
@@ -441,7 +464,7 @@ function withShardScopedClaim(queueStore, { assignedShards, env: defaultEnv } = 
 }
 
 module.exports = {
-  DEFAULT_GLOBAL_CONCURRENCY, DEFAULT_PER_TENANT_CAP, DEFAULT_SHARD_COUNT,
+  DEFAULT_GLOBAL_CONCURRENCY, DEFAULT_PER_TENANT_CAP, DEFAULT_SHARD_COUNT, MAX_SHARD_COUNT,
   TENANT_DAILY_QUOTA_ENV, WORKER_SHARDS_ENV, QUEUE_SHARD_COUNT_ENV,
   resolveTenantDailyQuota, quotaRefusalResponse, checkTenantQueueQuota, selectFairQueueCandidate,
   assignTenantShard, parseWorkerShardsConfig, resolveQueueShardCount, claimNextJobInShards, withShardScopedClaim,

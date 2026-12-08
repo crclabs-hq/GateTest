@@ -15,3 +15,7 @@ WHERE shard_key IS NULL
 CREATE INDEX IF NOT EXISTS idx_scan_queue_queued_shard
   ON scan_queue (shard_key, next_run_at ASC, id ASC)
   WHERE status = 'queued' AND shard_key IS NOT NULL
+--#
+CREATE INDEX IF NOT EXISTS idx_scan_queue_queued_legacy_shard
+  ON scan_queue (next_run_at ASC, id ASC)
+  WHERE status = 'queued' AND shard_key IS NULL AND metadata ? 'shardKey'
