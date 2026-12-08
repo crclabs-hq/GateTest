@@ -21,9 +21,14 @@
  *
  * Three states, never a quiet success: { ok: true, kind, path } or
  * { ok: false, code, reason } with code 'no_url' | 'pg_dump_missing' | 'dump_failed'
- * | 'verify_failed' | 'version_unknown' | 'version_mismatch'. The caller
- * (db-migrate.js --snapshot) turns the code into an exit status; the deploy turns
- * that into its own numbered exit.
+ * | 'rls_partial_dump_refused' | 'verify_failed' | 'version_unknown' | 'version_mismatch'.
+ * When the dumping role is NOBYPASSRLS and any non-system table enforces RLS for it,
+ * takeSnapshot inspects role GUCs and pg_policies first: it passes --enable-row-security
+ * only when every RLS-enforced table has a PERMISSIVE SELECT/ALL policy that guarantees
+ * an unscoped full-table read and no RESTRICTIVE SELECT/ALL policy, and refuses
+ * (rls_partial_dump_refused) otherwise rather than writing a silent partial dump.
+ * The caller (db-migrate.js --snapshot) turns the code into an exit status; the deploy
+ * turns that into its own numbered exit.
  */
 
 const fs = require('node:fs');
@@ -82,7 +87,106 @@ function dumpTimeoutS(env) {
 
 const timedOut = (r) => Boolean(r.error && (r.error.code === 'ETIMEDOUT' || r.signal === 'SIGTERM'));
 
-/** The server facts through the app adapter: { versionNum } and the restore point. Injected in tests. */
+const UNSCOPED_CONJUNCTS = new Set([
+  'true',
+  "coalesce(current_setting('app.rls_enforce', true), '') <> 'strict'",
+  "coalesce(current_setting('app.rls_enforce', true), '') != 'strict'",
+  "'strict' <> coalesce(current_setting('app.rls_enforce', true), '')",
+  "'strict' != coalesce(current_setting('app.rls_enforce', true), '')",
+  "nullif(current_setting('app.tenant_id', true), '') is null",
+  "coalesce(current_setting('app.tenant_id', true), '') = ''",
+]);
+
+/** Strip balanced outer parentheses, respecting single-quoted SQL string literals. */
+function stripOuterParens(raw) {
+  let s = String(raw || '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0; let inStr = false; let wrapsWhole = true;
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s[i];
+      if (inStr) { if (ch === "'" && s[i + 1] === "'") i += 1; else if (ch === "'") inStr = false; continue; }
+      if (ch === "'") inStr = true;
+      else if (ch === '(') depth += 1;
+      else if (ch === ')' && --depth === 0 && i < s.length - 1) { wrapsWhole = false; break; }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+/** Split an SQL boolean expression on a top-level keyword (`OR` or `AND`). */
+function splitTopLevelKeyword(raw, keyword) {
+  const s = stripOuterParens(raw);
+  const kw = keyword.toUpperCase();
+  const len = kw.length;
+  const parts = [];
+  let depth = 0; let inStr = false; let start = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (inStr) { if (ch === "'" && s[i + 1] === "'") i += 1; else if (ch === "'") inStr = false; continue; }
+    if (ch === "'") inStr = true;
+    else if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    else if (depth === 0 && s.slice(i, i + len).toUpperCase() === kw && i > 0 && /[\s)]/.test(s[i - 1]) && i + len < s.length && /[\s(]/.test(s[i + len])) {
+      parts.push(s.slice(start, i).trim());
+      start = i + len;
+      i += len - 1;
+    }
+  }
+  parts.push(s.slice(start).trim());
+  return parts.length === 1 ? parts : parts.flatMap((p) => splitTopLevelKeyword(p, keyword));
+}
+
+const normalizeSqlAtom = (raw) => stripOuterParens(raw).replace(/::text\b/gi, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** True iff `qual` has a top-level OR branch that is unconditionally true when non-strict and unscoped. */
+function isUnscopedReadQual(qual) {
+  if (typeof qual !== 'string' || !qual.trim()) return false;
+  return splitTopLevelKeyword(qual, 'OR').some((disjunct) => {
+    const conjuncts = splitTopLevelKeyword(disjunct, 'AND');
+    return conjuncts.length > 0 && conjuncts.every((c) => UNSCOPED_CONJUNCTS.has(normalizeSqlAtom(c)));
+  });
+}
+
+const normalizeTableName = (t) => (typeof t === 'string' ? t : t && t.schemaname && t.tablename ? `${t.schemaname}.${t.tablename}` : '');
+
+/** Fail-closed decision on whether pg_dump may safely use --enable-row-security without dropping rows. */
+function evaluateRlsDumpPosture(posture) {
+  const refuse = (reason) => ({ ok: false, code: 'rls_partial_dump_refused', reason });
+  if (!posture || typeof posture !== 'object') return refuse('RLS dump posture is missing; refusing pg_dump rather than risking a partial snapshot');
+  if (posture.bypassesRls) return { ok: true, enableRowSecurity: false, forcedTables: [] };
+  const forcedTables = Array.isArray(posture.forcedTables) ? posture.forcedTables.map(normalizeTableName).filter(Boolean) : [];
+  if (forcedTables.length === 0) return { ok: true, enableRowSecurity: false, forcedTables: [] };
+  const role = posture.roleName || 'current_user';
+  if (posture.pgOptions && /\bapp\.(rls_enforce|tenant_id)\b/i.test(String(posture.pgOptions))) {
+    return refuse(`refusing pg_dump --enable-row-security: PGOPTIONS sets app.rls_enforce or app.tenant_id across ${forcedTables.length} RLS-enforced table(s)`);
+  }
+  if (String(posture.rlsEnforce || '').trim().toLowerCase() === 'strict') {
+    return refuse(`refusing pg_dump --enable-row-security for NOBYPASSRLS role "${role}": session/role has app.rls_enforce='strict', which would dump 0 rows from ${forcedTables.join(', ')}`);
+  }
+  if (String(posture.tenantId || '') !== '') {
+    return refuse(`refusing pg_dump --enable-row-security for NOBYPASSRLS role "${role}": session/role pins app.tenant_id, which would omit other tenants from ${forcedTables.join(', ')}`);
+  }
+  const policies = Array.isArray(posture.policies) ? posture.policies : [];
+  for (const table of forcedTables) {
+    const readPolicies = policies.filter((p) => p && normalizeTableName(p) === table
+      && (String(p.cmd || '').toUpperCase() === 'SELECT' || String(p.cmd || '').toUpperCase() === 'ALL')
+      && p.appliesToRole !== false && p.applies_to_role !== false);
+    const restrictive = readPolicies.find((p) => String(p.permissive || '').toUpperCase() === 'RESTRICTIVE');
+    if (restrictive) {
+      return refuse(`refusing pg_dump --enable-row-security for NOBYPASSRLS role "${role}": table ${table} has RESTRICTIVE policy "${restrictive.policyname || 'unknown'}" on ${restrictive.cmd}`);
+    }
+    if (!readPolicies.some((p) => String(p.permissive || '').toUpperCase() === 'PERMISSIVE' && isUnscopedReadQual(p.qual))) {
+      return refuse(`refusing pg_dump --enable-row-security for NOBYPASSRLS role "${role}": table ${table} has no PERMISSIVE SELECT/ALL policy guaranteeing an unscoped full-table read`);
+    }
+  }
+  return { ok: true, enableRowSecurity: true, forcedTables };
+}
+
+const RLS_ENFORCED_WHERE = "c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_has_role(current_user, c.relowner, 'MEMBER'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
+
+/** The server facts through the app adapter: { versionNum, restorePoint, rlsDumpPosture }. Injected in tests. */
 function defaultDb(url, env) {
   const { fromUrl } = require('./adapter');
   const adapter = fromUrl(url, env);
@@ -94,6 +198,28 @@ function defaultDb(url, env) {
     async restorePoint() {
       const rows = await adapter.query('SELECT now()::text AS ts, pg_current_wal_lsn()::text AS lsn', []);
       return { ts: String(rows[0].ts), lsn: String(rows[0].lsn) };
+    },
+    async rlsDumpPosture() {
+      const [role] = await adapter.query(
+        "SELECT rolsuper OR rolbypassrls AS bypasses_rls, current_user AS role_name, coalesce(current_setting('app.rls_enforce', true), '') AS rls_enforce, coalesce(current_setting('app.tenant_id', true), '') AS tenant_id FROM pg_roles WHERE rolname = current_user",
+        [],
+      );
+      const forcedTables = await adapter.query(
+        `SELECT n.nspname AS schemaname, c.relname AS tablename FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2`,
+        [],
+      );
+      const policies = forcedTables.length === 0 ? [] : await adapter.query(
+        `SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::text[]) OR EXISTS (SELECT 1 FROM unnest(p.roles::text[]) AS r WHERE r <> 'public' AND pg_has_role(current_user, r, 'MEMBER'))) AS applies_to_role FROM pg_policies p JOIN pg_namespace n ON n.nspname = p.schemaname JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2, 3`,
+        [],
+      );
+      return {
+        bypassesRls: Boolean(role && role.bypasses_rls),
+        roleName: role ? String(role.role_name || '') : '',
+        rlsEnforce: role ? String(role.rls_enforce || '') : '',
+        tenantId: role ? String(role.tenant_id || '') : '',
+        forcedTables: forcedTables.map((t) => `${t.schemaname}.${t.tablename}`),
+        policies,
+      };
     },
   };
 }
@@ -159,14 +285,27 @@ async function takeSnapshot({ url, dir, from, to, keep = DEFAULT_KEEP, env = pro
       return { ok: false, code: 'dump_failed', reason: `could not record a Neon restore point: ${String(err && err.message).slice(0, 160)}` };
     }
   }
-  return dumpAndVerify(`${base}.dump`, penv, timeoutS, dir, keep, info);
+  let enableRowSecurity = false;
+  if (typeof handle.rlsDumpPosture === 'function') {
+    let posture;
+    try {
+      posture = await handle.rlsDumpPosture();
+    } catch (err) {
+      return { ok: false, code: 'dump_failed', reason: `could not inspect RLS posture before pg_dump: ${String(err && err.message).slice(0, 160)}` };
+    }
+    const decision = evaluateRlsDumpPosture({ ...posture, pgOptions: penv.PGOPTIONS || '' });
+    if (!decision.ok) return { ok: false, code: decision.code, reason: decision.reason };
+    enableRowSecurity = decision.enableRowSecurity;
+  }
+  return dumpAndVerify(`${base}.dump`, penv, timeoutS, dir, keep, { ...info, enableRowSecurity });
 }
 
 function dumpAndVerify(file, penv, timeoutS, dir, keep, info) {
+  const dumpArgs = info.enableRowSecurity ? ['--enable-row-security', '-Fc', '-f', file] : ['-Fc', '-f', file];
   const prevUmask = process.umask(0o077);
   let d;
   try {
-    d = run('pg_dump', ['-Fc', '-f', file], penv, timeoutS * 1000);
+    d = run('pg_dump', dumpArgs, penv, timeoutS * 1000);
   } finally {
     process.umask(prevUmask);
   }
@@ -189,4 +328,4 @@ function dumpAndVerify(file, penv, timeoutS, dir, keep, info) {
   return { ok: true, kind: 'dump', path: file, entries: entries.length, pruned: prune(dir, keep), ...info };
 }
 
-module.exports = { takeSnapshot, pgEnvFromUrl, describeTarget, prune, DEFAULT_KEEP, DEFAULT_DUMP_TIMEOUT_S };
+module.exports = { takeSnapshot, evaluateRlsDumpPosture, isUnscopedReadQual, pgEnvFromUrl, describeTarget, prune, DEFAULT_KEEP, DEFAULT_DUMP_TIMEOUT_S };
