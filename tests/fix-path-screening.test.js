@@ -27,6 +27,7 @@ const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const { measureGrowth } = require('./helpers/bounded-work');
 
 const { installTsRequire } = require('./helpers/route-harness');
+const { transpileFileCached } = require('./helpers/ts-transpile-cache');
 
 installTsRequire();
 const ROOT = path.join(__dirname, '..');
@@ -135,13 +136,9 @@ function modelReply(text) {
 }
 
 function loadRouteInternals() {
-  const rel = 'website/app/api/scan/fix/route.ts';
-  const file = path.join(ROOT, rel);
+  const file = path.join(ROOT, 'website/app/api/scan/fix/route.ts');
   const ts = require(path.join(ROOT, 'website/node_modules/typescript/lib/typescript.js'));
-  let code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-    fileName: file,
-  }).outputText;
+  let code = transpileFileCached(ts, file, { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true });
   code += '\nmodule.exports.__fx = { askClaude, askClaudeForTest, askClaudeCreate, validateFix };';
   const mod = new Module(file, module);
   mod.filename = file;
@@ -289,7 +286,7 @@ describe('guidance route', () => {
     };
     const file = path.join(ROOT, 'website/app/api/scan/guidance/route.ts');
     const ts = require(path.join(ROOT, 'website/node_modules/typescript/lib/typescript.js'));
-    const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true }, fileName: file }).outputText;
+    const code = transpileFileCached(ts, file, { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true });
     const mod = new Module(file, module);
     mod.filename = file; mod.paths = Module._nodeModulePaths(path.dirname(file));
     process.env.ANTHROPIC_API_KEY = 'sk-ant-fake-never-sent-0123456789abcdef';
@@ -339,7 +336,6 @@ describe('AI review module', () => {
       return realLoad3.call(this, request, ...rest);
     };
     process.env.ANTHROPIC_API_KEY = 'sk-ant-fake-never-sent-0123456789abcdef';
-    // eslint-disable-next-line global-require
     const file = path.join(ROOT, 'website/app/lib/scan-modules/ai.ts');
     delete require.cache[file];
     const mod = require(file);

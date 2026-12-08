@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const { WEB, ROOT } = require('./load-ts-route');
+const { transpileFileCached } = require('./ts-transpile-cache');
 
 const ts = require(path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js'));
 const EXTS = ['.ts', '.tsx', '.js', '.json', '/index.ts', '/index.js'];
@@ -48,9 +49,8 @@ function loadTsTree(file, mocks = {}) {
       return /\.tsx?$/.test(resolved) ? load(resolved) : realRequire(resolved);
     };
     if (/\.tsx?$/.test(abs)) {
-      const { outputText } = ts.transpileModule(fs.readFileSync(abs, 'utf8'), {
-        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, resolveJsonModule: true, jsx: ts.JsxEmit.ReactJSX },
-        fileName: abs,
+      const outputText = transpileFileCached(ts, abs, {
+        module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, resolveJsonModule: true, jsx: ts.JsxEmit.ReactJSX,
       });
       m._compile(outputText, abs);
     } else {

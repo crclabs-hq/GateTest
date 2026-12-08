@@ -10,9 +10,9 @@
  * Call `restore()` from the test file's after().
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
+const { transpileFileCached } = require('./ts-transpile-cache');
 
 const WEB = path.join(__dirname, '..', '..', 'website');
 const APP = path.join(WEB, 'app');
@@ -22,9 +22,8 @@ const saved = {};
 for (const ext of ['.ts', '.tsx']) {
   saved[ext] = Module._extensions[ext];
   Module._extensions[ext] = (mod, filename) => {
-    const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX },
-      fileName: filename,
+    const outputText = transpileFileCached(ts, filename, {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX,
     });
     mod._compile(outputText, filename);
   };
