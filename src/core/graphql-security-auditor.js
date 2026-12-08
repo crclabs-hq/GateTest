@@ -11,6 +11,8 @@ const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } 
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const GRAPHQL_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/graphql-security-audit/v1';
 const MAX_FILE_BYTES = 1024 * 1024, MAX_RECOMMENDED_DEPTH = 12, STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -46,37 +48,29 @@ const lineAt = (text, offset) => text.slice(0, offset).split('\n').length;
 const stripSdlTrivia = (src) => String(src || '').replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*/g, (m) => m.replace(/[^\n]/g, ' '));
 const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? (() => { const b = Buffer.from(b64, 'base64'); return b.toString('base64') === b64 ? b : null; })() : null);
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_FILE_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal) { const real = fs.realpathSync(filePath); if (real !== opts.rootReal && !real.startsWith(`${opts.rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes repository root' }; }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let root;
+  for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { root = o[k]; break; }
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_FILE_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, root === undefined ? null : (root === null ? '' : normDarwin(root)));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes repository root' };
+  return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
-function writeTextAtomicNoFollow(destPath, text) {
-  const resolved = path.resolve(String(destPath));
-  let checkFd;
-  try { checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); if (!fs.fstatSync(checkFd).isFile()) { const e = new Error(`Refusing non-regular output path: ${resolved}`); e.code = 'EINVAL'; throw e; } } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) { const e = new Error(`Symlink refused (O_NOFOLLOW): ${resolved}`); e.code = 'ELOOP'; throw e; }
-    if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (checkFd !== undefined) try { fs.closeSync(checkFd); } catch { /* error-ok: fd cleanup */ } }
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  const tmp = path.join(fs.realpathSync(path.dirname(resolved)), `.gt-gql-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, Buffer.from(text, 'utf8')); fs.fsyncSync(fd); }
-  catch (err) { try { fs.closeSync(fd); } catch { /* error-ok: cleanup */ } try { fs.unlinkSync(tmp); } catch { /* error-ok: cleanup */ } throw err; }
-  fs.closeSync(fd); fs.renameSync(tmp, resolved);
-  return resolved;
+function writeTextAtomicNoFollow(destPath, text, opts = {}) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, typeof text === 'string' || Buffer.isBuffer(text) ? text : String(text), {
+    mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'graphql-audit', ...rootOpt,
+  });
 }
 function findMatching(str, openIdx, openCh, closeCh) {
   for (let i = openIdx, depth = 0; i < str.length; i += 1) { if (str[i] === openCh) depth += 1; else if (str[i] === closeCh && --depth === 0) return i; }
@@ -227,7 +221,7 @@ function auditGraphqlSecurity(opts = {}) {
     targets.push({ absPath, relPath: rootReal ? path.relative(rootReal, absPath).replace(/\\/g, '/') : path.basename(absPath), kind: GRAPHQL_EXTS.has(path.extname(base)) ? 'sdl' : (base.endsWith('.json') ? 'config' : 'sdl') });
   }
   for (const item of targets) {
-    const read = readTextSafe(item.absPath, { rootReal });
+    const read = readTextSafe(item.absPath, rootReal ? { rootReal } : undefined);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     if (item.kind === 'config') {
       let parsed;

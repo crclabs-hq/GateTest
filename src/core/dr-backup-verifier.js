@@ -11,6 +11,8 @@ const crypto = require('node:crypto'), fs = require('node:fs'), path = require('
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
 
 const DR_BACKUP_PREDICATE_TYPE = 'https://gatetest.io/schemas/dr-backup-verification/v1';
 const DEFAULT_MAX_DRILL_AGE_DAYS = 90, MIN_RETENTION_DAYS = 30, MAX_EVIDENCE_BYTES = 1024 * 1024, MS_PER_DAY = 86_400_000;
@@ -34,7 +36,6 @@ const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex
 const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
 const makeFinding = (ruleId, file, message) => ({ ruleId, severity: RULES[ruleId].severity, file, line: 1, message, remediation: RULES[ruleId].remediation });
 const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
-const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
 const parseTimestampMs = (raw) => (typeof raw === 'string' && raw.trim() ? (Number.isFinite(Date.parse(raw)) ? Date.parse(raw) : null) : null);
 const decodeStrictBase64 = (b64) => {
   if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
@@ -42,47 +43,30 @@ const decodeStrictBase64 = (b64) => {
   return buf.toString('base64') === b64 ? buf : null;
 };
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_EVIDENCE_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal && !isContained(opts.rootReal, fs.realpathSync(filePath))) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes root directory' };
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let root;
+  for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { root = o[k]; break; }
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_EVIDENCE_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, root === undefined ? null : (root === null ? '' : normDarwin(root)));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes root directory' };
+  return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
 
-function writeTextAtomicNoFollow(destPath, text) {
-  const resolved = path.resolve(String(destPath));
-  let checkFd;
-  try {
-    checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(checkFd).isFile()) { const e = new Error(`Refusing non-regular output path: ${resolved}`); e.code = 'EINVAL'; throw e; }
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) { const e = new Error(`Symlink refused by O_NOFOLLOW: ${resolved}`); e.code = 'ELOOP'; throw e; }
-    if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (checkFd !== undefined) { try { fs.closeSync(checkFd); } catch { /* error-ok: best-effort fd cleanup */ } } }
-  const parent = path.dirname(resolved);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o755 });
-  const tmp = path.join(fs.realpathSync(parent), `.gt-dr-audit-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, Buffer.from(String(text), 'utf8')); fs.fsyncSync(fd); }
-  catch (err) {
-    try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ }
-    try { fs.unlinkSync(tmp); } catch { /* error-ok: best-effort tmp cleanup */ }
-    throw err;
-  }
-  fs.closeSync(fd);
-  fs.renameSync(tmp, resolved);
-  return resolved;
+function writeTextAtomicNoFollow(destPath, text, opts = {}) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, typeof text === 'string' || Buffer.isBuffer(text) ? text : String(text), {
+    mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'dr-audit', ...rootOpt,
+  });
 }
 
 function openDirNoFollow(dirPath) {
@@ -126,7 +110,7 @@ function discoverDrEvidenceFiles(rootDir) {
       if (d.isDirectory()) {
         if (isExcludedDirAt(relSegs, d.name) || isAuditNonProdDir(relSegs, d.name)) continue;
         const sub = openDirNoFollow(nextAbs);
-        if (!sub.ok || !isContained(rootReal, sub.realPath)) notChecked.push({ path: nextRel, code: sub.ok ? 'PATH_ESCAPE' : sub.code, reason: sub.ok ? 'Directory escapes root' : sub.reason });
+        if (!sub.ok || !isWithinRealRoot(rootReal, sub.realPath)) notChecked.push({ path: nextRel, code: sub.ok ? 'PATH_ESCAPE' : sub.code, reason: sub.ok ? 'Directory escapes root' : sub.reason });
         else walk(nextAbs, [...relSegs, d.name]);
         continue;
       }
@@ -190,10 +174,10 @@ function auditDrBackupEvidence(opts = {}) {
   }
   for (const f of Array.isArray(opts.files) ? opts.files : []) {
     const absPath = path.resolve(f);
-    targets.push({ absPath, relPath: rootReal && isContained(rootReal, absPath) ? path.relative(rootReal, absPath).replace(/\\/g, '/') : path.basename(absPath), kind: classifyByName(path.basename(absPath)) });
+    targets.push({ absPath, relPath: rootReal && isWithinRealRoot(rootReal, absPath) ? path.relative(rootReal, absPath).replace(/\\/g, '/') : path.basename(absPath), kind: classifyByName(path.basename(absPath)) });
   }
   for (const item of targets) {
-    const read = readTextSafe(item.absPath, { rootReal: item.kind && rootReal && isContained(rootReal, item.absPath) ? rootReal : null });
+    const read = readTextSafe(item.absPath, item.kind && rootReal && isWithinRealRoot(rootReal, item.absPath) ? { rootReal } : undefined);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     if (item.kind === 'backup-unit' || item.kind === 'verify-unit') {
       const hasExec = /^\s*ExecStart\s*=\s*\S+/m.test(read.content);
