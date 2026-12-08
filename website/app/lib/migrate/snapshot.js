@@ -41,7 +41,7 @@ const NEON_HOST = /\.neon\.tech$/;
 const DEFAULT_DUMP_TIMEOUT_S = 900;
 const DEFAULT_KEEP = 5;
 
-/** libpq environment for a postgres:// URL (query params host/port/sslmode honoured). */
+/** libpq environment for a postgres:// URL (last query param wins, matching pg-connection-string). */
 function pgEnvFromUrl(url, base = process.env) {
   let u;
   try {
@@ -53,14 +53,29 @@ function pgEnvFromUrl(url, base = process.env) {
   const env = { ...base };
   for (const k of Object.keys(env)) if (k.startsWith('PG') || k === 'DATABASE_URL') delete env[k];
   const q = u.searchParams;
+  const last = (k) => { const a = q.getAll(k); return a.length ? a[a.length - 1] : ''; };
   const set = (k, v) => { if (v) env[k] = v; };
-  set('PGHOST', q.get('host') || decodeURIComponent(u.hostname));
-  set('PGPORT', q.get('port') || u.port);
-  set('PGUSER', decodeURIComponent(u.username));
-  set('PGPASSWORD', decodeURIComponent(u.password));
-  set('PGDATABASE', decodeURIComponent(u.pathname.replace(/^\//, '')));
-  set('PGSSLMODE', q.get('sslmode'));
+  set('PGHOST', last('host') || decodeURIComponent(u.hostname));
+  set('PGPORT', last('port') || u.port);
+  set('PGUSER', last('user') || decodeURIComponent(u.username));
+  set('PGPASSWORD', last('password') || decodeURIComponent(u.password));
+  set('PGDATABASE', last('dbname') || decodeURIComponent(u.pathname.replace(/^\//, '')));
+  set('PGSSLMODE', last('sslmode'));
   return env;
+}
+
+/** Rebuild a clean option-free URL from `penv` so defaultDb() matches pg_dump's exact target & role. */
+function urlFromPgEnv(penv) {
+  const isSock = Boolean(penv.PGHOST && penv.PGHOST.startsWith('/'));
+  const auth = penv.PGUSER ? `${encodeURIComponent(penv.PGUSER)}${penv.PGPASSWORD ? `:${encodeURIComponent(penv.PGPASSWORD)}` : ''}@` : '';
+  const host = isSock ? 'localhost' : (penv.PGHOST || 'localhost').includes(':') ? `[${penv.PGHOST}]` : (penv.PGHOST || 'localhost');
+  const port = !isSock && penv.PGPORT ? `:${encodeURIComponent(penv.PGPORT)}` : '';
+  const qs = new URLSearchParams();
+  if (isSock) qs.set('host', penv.PGHOST);
+  if (isSock && penv.PGPORT) qs.set('port', penv.PGPORT);
+  if (penv.PGSSLMODE) qs.set('sslmode', penv.PGSSLMODE);
+  const q = qs.toString();
+  return `postgresql://${auth}${host}${port}/${encodeURIComponent(penv.PGDATABASE || '')}${q ? `?${q}` : ''}`;
 }
 
 /** Where a URL points, with no credential, for messages. */
@@ -97,11 +112,14 @@ const UNSCOPED_CONJUNCTS = new Set([
   "coalesce(current_setting('app.tenant_id', true), '') = ''",
 ]);
 
+const WORD_LEFT = /[\p{L}\p{N}_$.\uD800-\uDFFF]/u;
+const WORD_RIGHT = /[\p{L}\p{N}_$\uD800-\uDFFF]/u;
+
 /** Skip a SQL single-quoted ('...'/E'...'), double-quoted ("..."), or dollar-quoted ($tag$...$tag$) literal. */
 function skipSqlLiteral(s, i) {
   const ch = s[i];
   if (ch === "'" || ch === '"') {
-    const esc = ch === "'" && i > 0 && (s[i - 1] === 'E' || s[i - 1] === 'e') && (i === 1 || !/[a-z0-9_$]/i.test(s[i - 2]));
+    const esc = ch === "'" && i > 0 && (s[i - 1] === 'E' || s[i - 1] === 'e') && (i === 1 || !WORD_RIGHT.test(s[i - 2]));
     for (let j = i + 1; j < s.length; j += 1) {
       if (esc && s[j] === '\\') j += 1;
       else if (s[j] === ch && s[j + 1] === ch) j += 1;
@@ -122,7 +140,7 @@ function skipSqlLiteral(s, i) {
 function matchWordAt(s, i, word) {
   const len = word.length;
   if (s.slice(i, i + len).toUpperCase() !== word) return false;
-  return (i === 0 || !/[a-z0-9_$.]/i.test(s[i - 1])) && (i + len >= s.length || !/[a-z0-9_$]/i.test(s[i + len]));
+  return (i === 0 || !WORD_LEFT.test(s[i - 1])) && (i + len >= s.length || !WORD_RIGHT.test(s[i + len]));
 }
 
 /** Strip balanced outer parentheses, respecting SQL string, identifier, and dollar-quoted literals. */
@@ -180,17 +198,24 @@ function isUnscopedReadQual(qual) {
 
 const normalizeTableName = (t) => (typeof t === 'string' ? t : t && t.schemaname && t.tablename ? `${t.schemaname}.${t.tablename}` : '');
 
+const RISKY_PGOPTIONS = /\b(?:app\.(?:rls_enforce|tenant_id)|role|session_authorization|row_security)\b/i;
+
 /** Fail-closed decision on whether pg_dump may safely use --enable-row-security without dropping rows. */
 function evaluateRlsDumpPosture(posture) {
   const refuse = (reason) => ({ ok: false, code: 'rls_partial_dump_refused', reason });
   if (!posture || typeof posture !== 'object') return refuse('RLS dump posture is missing; refusing pg_dump rather than risking a partial snapshot');
+  const pgOpts = String(posture.pgOptions || '').trim();
+  const role = posture.roleName || 'current_user';
+  if (posture.expectedRole && posture.roleName && posture.roleName !== posture.expectedRole) {
+    return refuse(`refusing pg_dump: inspected role "${posture.roleName}" does not match pg_dump role "${posture.expectedRole}"`);
+  }
+  if (pgOpts && RISKY_PGOPTIONS.test(pgOpts)) {
+    return refuse('refusing pg_dump: PGOPTIONS/?options= sets RLS/role GUCs that diverge from pg_dump');
+  }
   if (posture.bypassesRls) return { ok: true, enableRowSecurity: false, forcedTables: [] };
   const forcedTables = Array.isArray(posture.forcedTables) ? posture.forcedTables.map(normalizeTableName).filter(Boolean) : [];
   if (forcedTables.length === 0) return { ok: true, enableRowSecurity: false, forcedTables: [] };
-  const role = posture.roleName || 'current_user';
-  if (posture.pgOptions && /\bapp\.(rls_enforce|tenant_id)\b/i.test(String(posture.pgOptions))) {
-    return refuse(`refusing pg_dump --enable-row-security: PGOPTIONS sets app.rls_enforce or app.tenant_id across ${forcedTables.length} RLS-enforced table(s)`);
-  }
+  if (pgOpts) return refuse(`refusing pg_dump --enable-row-security: PGOPTIONS/?options= set across ${forcedTables.length} RLS-enforced table(s)`);
   if (String(posture.rlsEnforce || '').trim().toLowerCase() === 'strict') {
     return refuse(`refusing pg_dump --enable-row-security for NOBYPASSRLS role "${role}": session/role has app.rls_enforce='strict', which would dump 0 rows from ${forcedTables.join(', ')}`);
   }
@@ -303,7 +328,7 @@ async function takeSnapshot({ url, dir, from, to, keep = DEFAULT_KEEP, env = pro
   let serverMajor;
   let handle;
   try {
-    handle = db || defaultDb(url, env);
+    handle = db || defaultDb(urlFromPgEnv(penv), penv);
     serverMajor = majorOfVersionNum(await handle.serverVersionNum());
   } catch (err) {
     return { ok: false, code: 'version_unknown', reason: `could not read the server version (SHOW server_version_num): ${String(err && err.message).slice(0, 120)}` };
@@ -339,10 +364,10 @@ async function takeSnapshot({ url, dir, from, to, keep = DEFAULT_KEEP, env = pro
     } catch (err) {
       return { ok: false, code: 'dump_failed', reason: `could not inspect RLS posture before pg_dump: ${String(err && err.message).slice(0, 160)}` };
     }
-    let urlOptions = '';
-    try { urlOptions = new URL(url).searchParams.get('options') || ''; } catch { /* error-ok: url validated by pgEnvFromUrl */ }
-    const pgOptions = [posture && posture.pgOptions, urlOptions, env && env.PGOPTIONS, process.env.PGOPTIONS, penv.PGOPTIONS].filter(Boolean).join(' ');
-    const decision = evaluateRlsDumpPosture({ ...posture, pgOptions });
+    let urlOptions = [];
+    try { urlOptions = new URL(url).searchParams.getAll('options'); } catch { /* error-ok: url validated by pgEnvFromUrl */ }
+    const pgOptions = [posture && posture.pgOptions, ...urlOptions, env && env.PGOPTIONS, process.env.PGOPTIONS, penv.PGOPTIONS].filter(Boolean).join(' ');
+    const decision = evaluateRlsDumpPosture({ ...posture, pgOptions, expectedRole: penv.PGUSER || '' });
     if (!decision.ok) return { ok: false, code: decision.code, reason: decision.reason };
     enableRowSecurity = decision.enableRowSecurity;
   }

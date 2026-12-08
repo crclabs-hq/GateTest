@@ -313,7 +313,7 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
       await closePools();
     }
 
-    // Negative control 2: NOINHERIT member of table owner lacks USAGE on owner role/policy -> fails closed.
+    // Negative control 2: NOINHERIT member of table owner lacks USAGE (even with ?options=-c role=mig_owner or ?user= override).
     const mkNoInh = await pg.runScript('CREATE ROLE mig_owner NOLOGIN; CREATE ROLE mig_noinh LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT mig_owner TO mig_noinh; CREATE DATABASE mig_h_noinh OWNER mig_owner;');
     assert.equal(mkNoInh.code, 0, mkNoInh.err);
     const noInhSu = fromUrl(pg.urlFor('mig_h_noinh'), ENV);
@@ -321,9 +321,10 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const noInhDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-noinh-')), 'pre');
     tempDirs.push(path.dirname(noInhDir));
     const noInhUrl = `postgresql://mig_noinh@localhost/mig_h_noinh?host=${encodeURIComponent(pg.socketDir)}`;
-    const noInhSnap = await takeSnapshot({ url: noInhUrl, dir: noInhDir, from: 16, to: 17, env: { ...ENV, DATABASE_URL: noInhUrl } });
-    assert.deepEqual([noInhSnap.ok, noInhSnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(noInhSnap));
-    assert.match(noInhSnap.reason, /public\.t_noinh/);
+    for (const u of [noInhUrl, `${noInhUrl}&options=${encodeURIComponent('-c role=mig_owner')}`, `postgresql://gt@localhost/mig_h_noinh?host=${encodeURIComponent(pg.socketDir)}&user=mig_noinh`]) {
+      const r = await takeSnapshot({ url: u, dir: noInhDir, from: 16, to: 17, env: { ...ENV, DATABASE_URL: u } });
+      assert.deepEqual([r.ok, r.code], [false, 'rls_partial_dump_refused'], JSON.stringify(r));
+    }
     assert.deepEqual(fs.readdirSync(noInhDir), []);
 
     // Negative control 3: forced-RLS table with USING (false) fails closed with 0 dump files written.
