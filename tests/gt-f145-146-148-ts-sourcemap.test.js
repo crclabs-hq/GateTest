@@ -10,7 +10,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('../src/core/ts-strip-sourcemap');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation, remapAstLocations } = require('../src/core/ts-strip-sourcemap');
+const { parseEstreeWithRanges } = require('../src/core/ast-auth-exports');
 const { analyzePlaywrightRouteContainment } = require('../src/core/playwright-route-containment');
 const { analyzeUntrustedPageTimeouts } = require('../src/core/untrusted-page-timeout');
 const { BOUNDED_HELPERS, analyzeUnboundedRequestBody } = require('../src/core/unbounded-request-body');
@@ -240,6 +241,80 @@ describe('[GT-F.145/146/148] ts-strip-sourcemap helper and 3-analyzer control pa
         assert.equal(res.unparsed, true);
         assert.deepEqual(res.findings, []);
       }
+    }
+  });
+
+  it('CANONICAL remapAstLocations: micro-hardenings (a) unmapped end-segment, (b) end<start clamp, (c) U+2028/U+2029, 3000-deep AST, and zero duplicate callers', () => {
+    // (a) Unmapped end-segment guard: unmapped entry must NOT over-advance column; mapped entry still advances
+    const origLine = 'const alpha = "1234567890abcdef";';
+    const makeNode = (sCol, eCol) => ({
+      type: 'Identifier', start: sCol, end: eCol, range: [sCol, eCol],
+      loc: { start: { line: 1, column: sCol }, end: { line: 1, column: eCol } },
+    });
+    const unmapped = makeNode(6, 11);
+    remapAstLocations(unmapped, { findEntry: () => ({ generatedLine: 0, generatedColumn: 0 }) }, origLine, { remapRanges: true });
+    assert.deepEqual(unmapped.loc.end, { line: 1, column: 11 });
+    assert.deepEqual(unmapped.range, [6, 11]);
+    const negUnmapped = makeNode(6, 11);
+    remapAstLocations(negUnmapped, { findEntry: () => ({ generatedLine: 0, generatedColumn: 0, originalLine: -1, originalColumn: -1 }) }, origLine, { remapRanges: true });
+    assert.deepEqual(negUnmapped.loc.end, { line: 1, column: 11 });
+    const mapped = makeNode(6, 11);
+    remapAstLocations(mapped, { findEntry: () => ({ generatedLine: 0, generatedColumn: 6, originalLine: 0, originalColumn: 6 }) }, origLine, { remapRanges: true });
+    assert.deepEqual(mapped.loc.end, { line: 1, column: 11 });
+
+    // (b) Synthetic inverted end < start clamps loc.end = { ...loc.start } consistently with start/end/range
+    const invertedSrc = 'line0();\nconst a = 1;\nconst b = 2;\n';
+    const invMap = {
+      findEntry: (line) => (line === 0
+        ? { generatedLine: 0, generatedColumn: 0, originalLine: 2, originalColumn: 6 }
+        : { generatedLine: 1, generatedColumn: 0, originalLine: 0, originalColumn: 2 }),
+    };
+    const invNode = {
+      type: 'ExpressionStatement', start: 0, end: 20, range: [0, 20],
+      loc: { start: { line: 1, column: 0 }, end: { line: 2, column: 0 } },
+    };
+    remapAstLocations(invNode, invMap, invertedSrc, { remapRanges: true });
+    assert.deepEqual(invNode.loc.start, { line: 3, column: 6 });
+    assert.deepEqual(invNode.loc.end, { line: 3, column: 6 });
+    assert.notEqual(invNode.loc.end, invNode.loc.start);
+    assert.equal(invNode.start, invNode.end);
+    assert.deepEqual(invNode.range, [invNode.start, invNode.start]);
+    assert.equal(invertedSrc.slice(invNode.start, invNode.start + 1), 'b');
+
+    // (c) Raw U+2028 / U+2029 inside TS string literals must NOT shift line-start table
+    const u2028Lines = [
+      'enum Mode { A = 1 }',
+      'const sep = "hello\u2028world\u2029tail";',
+      'export const target = Mode.A;',
+    ];
+    const u2028Src = u2028Lines.join('\n');
+    const parsedU2028 = parseEstreeWithRanges('src/u2028.ts', u2028Src);
+    assert.ok(parsedU2028.ast);
+    const expStmt = parsedU2028.ast.body.find((s) => s.type === 'ExportNamedDeclaration');
+    assert.ok(expStmt);
+    assert.equal(expStmt.loc.start.line, 3);
+    assert.equal(u2028Src.slice(expStmt.start, expStmt.end), 'export const target = Mode.A;');
+
+    // Iterative traversal safety on 3,000-deep nested AST with stripped BOM
+    let deep = { type: 'Identifier', name: 'x', start: 3000, end: 3001, range: [3000, 3001], loc: { start: { line: 1, column: 3000 }, end: { line: 1, column: 3001 } } };
+    const leaf = deep;
+    for (let i = 2999; i >= 0; i -= 1) {
+      deep = { type: 'UnaryExpression', operator: '!', argument: deep, start: i, end: 3001, range: [i, 3001], loc: { start: { line: 1, column: i }, end: { line: 1, column: 3001 } } };
+    }
+    remapAstLocations(deep, null, `\uFEFF${'!'.repeat(3000)}x`, { bomStripped: true, remapRanges: true });
+    assert.equal(leaf.loc.start.column, 3001);
+    assert.deepEqual(leaf.range, [3001, 3002]);
+
+    // Anti-accretion guard: all 8 callers delegate to canonical remapAstLocations with zero local duplicates
+    const callers = [
+      'ast-tls-parse.js', 'ast-auth-exports.js', 'ast-prompt-parse.js', 'ast-secrets.js',
+      'ai-app-ast.js', 'ai-inventory-ast.js', 'npm-import-extractor.js', 'sentry-consent-gate.js',
+    ];
+    for (const file of callers) {
+      const text = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', file), 'utf8');
+      assert.equal(/\bfunction\s+remapAstLocations\b/.test(text), false, `${file} must not declare local remapAstLocations`);
+      assert.equal(/\bfunction\s+(?:buildLineTable|remapPos)\b/.test(text), false, `${file} must not declare local buildLineTable/remapPos`);
+      assert.equal(/\bremapAstLocations\b/.test(text), true, `${file} must import canonical remapAstLocations`);
     }
   });
 });
