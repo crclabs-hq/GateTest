@@ -3,7 +3,8 @@
 /**
  * GT-F.145: Close WebRTC/STUN UDP SSRF bypass in src/core/ssrf-guard.js.
  * Proves WEBRTC_REFUSAL_SCRIPT, guardWebRtc, guardBrowserContext, and guardBrowser
- * strip WebRTC constructors fail-closed in node:vm and real headless Chromium.
+ * strip WebRTC constructors fail-closed via deterministic node:vm and AST control pairs.
+ * Real headless Chromium verification lives in tests/heavy/gt-f145-ssrf-guard-webrtc-chromium.test.js.
  */
 
 const { describe, it } = require('node:test');
@@ -13,9 +14,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { WEBRTC_REFUSAL_SCRIPT, guardWebRtc, guardBrowserContext, guardBrowser } = require('../src/core/ssrf-guard');
-const { launchBrowser } = require('../src/core/browser-launcher');
 const { analyzePlaywrightRouteContainment } = require('../src/core/playwright-route-containment');
-const { loadPlaywright, browserUnavailable } = require('./helpers/browser');
 
 const RTC_GLOBALS = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel'];
 
@@ -138,61 +137,12 @@ describe('GT-F.145 Control Pair 3: guardBrowser(browser, true) vs guardBrowser(b
   });
 });
 
-describe('GT-F.145 Control Pair 4: static dogfood & real headless Chromium verification', () => {
+describe('GT-F.145 Control Pair 4: static dogfood verification', () => {
   it('GT-F.145 AST rule recognizes WebRTC disablement in src/core/ssrf-guard.js', () => {
     const filePath = path.join(__dirname, '..', 'src', 'core', 'ssrf-guard.js');
     const analysis = analyzePlaywrightRouteContainment(fs.readFileSync(filePath, 'utf8'), { filePath });
     assert.equal(analysis.checked, true);
     assert.equal(analysis.unparsed, false);
     assert.equal(analysis.containment.hasRtcDisabled, true);
-  });
-
-  it('real Chromium: unguarded context exposes RTCPeerConnection; hosted guardBrowser strips and locks it', async (t) => {
-    const { playwright, reason } = loadPlaywright();
-    if (!playwright) return browserUnavailable(t, reason);
-    let localBrowser, hostedBrowser;
-    try {
-      localBrowser = await launchBrowser(playwright.chromium, { headless: true });
-      hostedBrowser = await launchBrowser(playwright.chromium, { headless: true });
-    } catch (err) {
-      if (localBrowser) await localBrowser.close().catch(() => { /* error-ok: cleanup */ });
-      return browserUnavailable(t, String(err && err.message ? err.message : err).split('\n')[0]);
-    }
-    try {
-      const probeHtml = 'data:text/html,<!doctype html><title>webrtc-probe</title>';
-      const localCtx = await guardBrowser(localBrowser, false).newContext();
-      const localPage = await localCtx.newPage();
-      await localPage.goto(probeHtml);
-      const before = await localPage.evaluate(() => ({
-        rtc: typeof globalThis.RTCPeerConnection,
-        dc: typeof globalThis.RTCDataChannel,
-      }));
-      assert.equal(before.rtc, 'function', 'negative control: unguarded Chromium exposes RTCPeerConnection');
-      assert.equal(before.dc, 'function', 'negative control: unguarded Chromium exposes RTCDataChannel');
-      await localCtx.close();
-
-      const hostedCtx = await guardBrowser(hostedBrowser, true).newContext();
-      const hostedPage = await hostedCtx.newPage();
-      await hostedPage.goto(probeHtml);
-      const after = await hostedPage.evaluate(() => {
-        let ctorThrew = false;
-        let defineThrew = false;
-        try { new globalThis.RTCPeerConnection(); } catch { ctorThrew = true; }
-        try { Object.defineProperty(globalThis, 'RTCPeerConnection', { value: function () {} }); } catch { defineThrew = true; }
-        return {
-          rtc: typeof globalThis.RTCPeerConnection,
-          webkit: typeof globalThis.webkitRTCPeerConnection,
-          moz: typeof globalThis.mozRTCPeerConnection,
-          dc: typeof globalThis.RTCDataChannel,
-          ctorThrew,
-          defineThrew,
-        };
-      });
-      assert.deepEqual(after, { rtc: 'undefined', webkit: 'undefined', moz: 'undefined', dc: 'undefined', ctorThrew: true, defineThrew: true });
-      await hostedCtx.close();
-    } finally {
-      if (localBrowser) await localBrowser.close().catch(() => { /* error-ok: cleanup */ });
-      if (hostedBrowser) await hostedBrowser.close().catch(() => { /* error-ok: cleanup */ });
-    }
   });
 });
