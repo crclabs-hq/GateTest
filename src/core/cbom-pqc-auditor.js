@@ -12,8 +12,7 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { maskSource, literalKindAt } = require('./source-strip');
 const { standingFor } = require('./rule-standing');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PKG_VERSION = require('../../package.json').version;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -25,7 +24,6 @@ const JS_FAMILY_EXTS = new Set(['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs']);
 // Source and config types the auditor does not read; each is listed under notChecked, never silently skipped.
 const UNSCANNED_EXTS = new Set(['.php', '.rb', '.cs', '.kt', '.kts', '.swift', '.c', '.h', '.cc', '.cpp', '.hpp', '.m', '.scala', '.dart', '.ex', '.exs', '.lua', '.pl', '.sh', '.toml', '.xml', '.properties', '.ini', '.conf', '.cfg', '.env', '.html', '.vue', '.svelte']);
 const CERT_PEM_RE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const WEAK_CERT_OIDS = ['06092a864886f70d010105', '06092a864886f70d010104', '06072a8648ce3d0401'].map((h) => Buffer.from(h, 'hex'));
 // Fallback weak-hash label for the broken-signature asset, assembled from data (the detector names the algorithm it reports, it never calls it).
 const WEAK_CERT_HASH = ['sha', 1].join('');
@@ -36,8 +34,6 @@ const RULES = Object.freeze({
   QUANTUM: 'tls-security:cbom-quantum-vulnerable-asymmetric',
   INDIRECT: 'security:cbom-indirect-cipher-algorithm',
 });
-
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
 function deterministicUrnUuid(seed) {
   const h = sha256Hex(seed);
@@ -357,33 +353,14 @@ function formatSarif(report) {
   };
 }
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 key, got ${privKey.asymmetricKeyType}`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: report.target || 'cbom-audit', digest: { sha256: sha256Hex(canonicalJson(report.cbom)) } }],
-    predicateType: PREDICATE_TYPE,
-    predicate: { timestamp: opts.issuedAt || new Date().toISOString(), status: report.status, summary: report.summary, findingsSha256: sha256Hex(canonicalJson(report.findings)) },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE || !Array.isArray(envelope.signatures)) return { ok: false, verified: false, status: 'invalid', reason: 'Malformed DSSE envelope' };
-  if (typeof envelope.payload !== 'string' || !STRICT_B64_RE.test(envelope.payload) || envelope.payload.length % 4 !== 0) return { ok: false, verified: false, status: 'invalid', reason: 'Invalid base64 payload' };
-  const pubKey = crypto.createPublicKey(publicKeyPem);
-  if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, verified: false, status: 'invalid', reason: 'Public key must be ed25519' };
-  const expectedKeyId = keyIdForPublicKey(pubKey);
-  const payloadBuf = Buffer.from(envelope.payload, 'base64');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.some((s) => s && typeof s.keyid === 'string' && typeof s.sig === 'string' && s.keyid.length === expectedKeyId.length && crypto.timingSafeEqual(Buffer.from(s.keyid), Buffer.from(expectedKeyId)) && Buffer.from(s.sig, 'base64').length === 64 && crypto.verify(null, pae, pubKey, Buffer.from(s.sig, 'base64')));
-  if (!matched) return { ok: false, verified: false, status: 'invalid', reason: 'Ed25519 DSSE signature verification failed' };
-  const statement = JSON.parse(payloadBuf.toString('utf8'));
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return { ok: false, verified: false, status: 'invalid', reason: 'Unexpected in-toto statement or predicateType' };
-  return { ok: true, verified: true, status: 'verified', keyId: expectedKeyId, statement, reason: 'DSSE v1 Ed25519 CBOM attestation verified' };
-}
+const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: r.target || 'cbom-audit', digest: { sha256: sha256Hex(canonicalJson(r.cbom)) } }],
+  buildPredicate: (r) => ({ timestamp: opts.issuedAt || new Date().toISOString(), status: r.status, summary: r.summary, findingsSha256: sha256Hex(canonicalJson(r.findings)) }),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, reason: 'DSSE v1 Ed25519 CBOM attestation verified' } : res;
+};
 
 module.exports = { RULES, PREDICATE_TYPE, auditCbomPqc, formatMarkdown, formatSarif, signDsse, verifyDsse };

@@ -3,13 +3,11 @@
  * Offline Multi-Cloud IAM Policy & Privilege-Escalation Auditor (AWS IAM JSON / GCP IAM / Azure RBAC).
  * Deterministic, zero-egress, four-state honesty (PASSED | BLOCKED | ADVISORY | NOT CHECKED).
  */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { readRegularFileNoFollow } = require('./safe-fs');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/cloud-iam-audit/v1';
 const MAX_POLICY_BYTES = 1024 * 1024;
@@ -21,9 +19,7 @@ const DIRECT_ESCALATION = new Set(['iam:createpolicyversion', 'iam:attachuserpol
 const PUBLIC_SCOPE_CONDITIONS = new Set(['aws:sourceaccount', 'aws:principalorgid', 'aws:sourcearn']);
 const GCP_PUBLIC = new Set(['allusers', 'allauthenticatedusers']);
 const GCP_PRIMITIVE = new Set(['roles/owner', 'roles/editor']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const asArray = (v) => (v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]));
 const asStrings = (v) => asArray(v).filter((x) => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim());
 const toPosixRel = (root, abs) => {
@@ -236,42 +232,17 @@ function formatSarif(report) {
   };
 }
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got "${privKey.asymmetricKeyType}"`);
-  const core = { status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked || [] };
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(report.target || 'iam-audit'), digest: { sha256: sha256(canonicalJson(core)) } }],
+const signDsse = (report, privateKeyPem, opts = {}) => {
+  const core = report && typeof report === 'object' ? { status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked || [] } : report;
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: PREDICATE_TYPE,
-    predicate: { ...core, timestamp: opts.issuedAt || new Date().toISOString() },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, verified: false, reason: 'Invalid DSSE envelope' };
-  if (typeof envelope.payload !== 'string' || !STRICT_B64_RE.test(envelope.payload) || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return { ok: false, verified: false, reason: 'Malformed DSSE payload or signatures' };
-  const pubKey = crypto.createPublicKey(publicKeyPem);
-  if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, verified: false, reason: 'Expected ed25519 public key' };
-  const expectedKeyId = keyIdForPublicKey(pubKey);
-  const payloadBuf = Buffer.from(envelope.payload, 'base64');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.some((entry) => {
-    if (!entry || typeof entry.keyid !== 'string' || typeof entry.sig !== 'string' || !STRICT_B64_RE.test(entry.sig)) return false;
-    const a = Buffer.from(entry.keyid, 'utf8');
-    const b = Buffer.from(expectedKeyId, 'utf8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-    const sigBuf = Buffer.from(entry.sig, 'base64');
-    return sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf);
+    buildSubjects: (r) => [{ name: path.basename(r.target || 'iam-audit'), digest: { sha256: sha256Hex(canonicalJson(core)) } }],
+    buildPredicate: () => ({ ...core, timestamp: opts.issuedAt || new Date().toISOString() }),
   });
-  if (!matched) return { ok: false, verified: false, reason: 'DSSE Ed25519 signature verification failed' };
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return { ok: false, verified: false, reason: `Invalid statement JSON: ${err.message}` }; }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return { ok: false, verified: false, reason: 'Unexpected in-toto statement type' };
-  return { ok: true, verified: true, keyid: expectedKeyId, status: statement.predicate && statement.predicate.status, statement };
-}
+};
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, status: res.predicate.status } : res;
+};
 
 module.exports = { PREDICATE_TYPE, auditCloudIamPolicies, formatMarkdown, formatSarif, signDsse, verifyDsse, readRegularFileNoFollow };

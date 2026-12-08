@@ -2,14 +2,12 @@
 
 /** Offline Data-Classification, GDPR/HIPAA/PCI Retention & Sovereignty Residency Auditor. */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { readRegularFileNoFollow } = require('./safe-fs');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILES = 2000;
@@ -18,7 +16,6 @@ const MAX_RETENTION_DAYS = 2555;
 const MAX_ERASURE_SLA_DAYS = 30;
 const POLICY_FILE_RE = /(?:data-policy|retention|classification|gdpr).*\.(?:json|ya?ml)$/i;
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/data-retention-policy/v1';
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const RULES = Object.freeze({
   RETENTION: 'data-integrity:pii-retention-missing-or-unbounded',
@@ -212,56 +209,19 @@ function formatSarif(report) {
   };
 }
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const clean = { ...report };
-  delete clean.dsse;
-  const digest = crypto.createHash('sha256').update(canonicalJson(clean)).digest('hex');
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(report.target || 'data-policy'), digest: { sha256: digest } }],
+const signDsse = (report, privateKeyPem, opts = {}) => {
+  const clean = report && typeof report === 'object' ? { ...report } : report;
+  if (clean && typeof clean === 'object') delete clean.dsse;
+  const digest = clean && typeof clean === 'object' ? sha256Hex(canonicalJson(clean)) : '';
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: PREDICATE_TYPE,
-    predicate: { timestamp: opts.issuedAt || new Date().toISOString(), status: report.status, summary: report.summary, findingsDigest: digest },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, verified: false, status: 'invalid', reason });
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE || !Array.isArray(envelope.signatures)) return fail('Invalid DSSE envelope structure');
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('Invalid canonical base64 payload');
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail('Expected ed25519 public key');
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const expectedBuf = Buffer.from(expectedKeyId, 'utf8');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const sigOk = envelope.signatures.some((entry) => {
-    if (!entry || typeof entry.keyid !== 'string') return false;
-    const keyBuf = Buffer.from(entry.keyid, 'utf8');
-    if (keyBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(keyBuf, expectedBuf)) return false;
-    const sigBuf = decodeStrictBase64(entry.sig);
-    return Boolean(sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf));
+    buildSubjects: (r) => [{ name: path.basename(r.target || 'data-policy'), digest: { sha256: digest } }],
+    buildPredicate: (r) => ({ timestamp: opts.issuedAt || new Date().toISOString(), status: r.status, summary: r.summary, findingsDigest: digest }),
   });
-  if (!sigOk) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return fail('Unexpected in-toto statement or predicateType');
-  return { ok: true, verified: true, status: 'verified', reason: 'DSSE v1 Ed25519 attestation verified', keyId: expectedKeyId, statement };
-}
+};
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, reason: 'DSSE v1 Ed25519 attestation verified' } : res;
+};
 
 module.exports = { RULES, PREDICATE_TYPE, auditDataRetentionPolicies, formatMarkdown, formatSarif, signDsse, verifyDsse, readRegularFileNoFollow, writeFileNoFollow };

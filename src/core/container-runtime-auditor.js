@@ -3,19 +3,16 @@
  * Offline Container Runtime Hardening Auditor (Docker daemon.json, containerd TOML, seccomp JSON).
  * Bounded O_NOFOLLOW reads, four-state honesty, Markdown, SARIF 2.1.0, and Ed25519 DSSE signing.
  */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PKG_VERSION = require('../../package.json').version;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 1024 * 1024;
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/container-runtime-audit/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const RULES = Object.freeze({
   DOCKER_DEFAULTS: 'security:docker-daemon-unsafe-defaults',
@@ -230,56 +227,18 @@ function formatSarif(report) {
   };
 }
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const core = { schema: report.schema, status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked };
-  const digest = crypto.createHash('sha256').update(canonicalJson(core)).digest('hex');
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(report.target || 'target'), digest: { sha256: digest } }],
+const signDsse = (report, privateKeyPem, opts = {}) => {
+  const core = report && typeof report === 'object' ? { schema: report.schema, status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked } : report;
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: PREDICATE_TYPE,
-    predicate: { ...core, toolVersion: PKG_VERSION, timestamp: opts.issuedAt || new Date().toISOString() },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig }] };
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, verified: false, reason: 'Invalid DSSE envelope' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return { ok: false, verified: false, reason: 'Invalid DSSE payload or signatures' };
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, verified: false, reason: 'Trusted key must be ed25519' };
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return { ok: false, verified: false, reason: `Invalid public key: ${err.message}` }; }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const expectedBuf = Buffer.from(expectedKeyId, 'utf8');
-  const verified = envelope.signatures.some((entry) => {
-    if (!entry || typeof entry.keyid !== 'string') return false;
-    const keyBuf = Buffer.from(entry.keyid, 'utf8');
-    if (keyBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(keyBuf, expectedBuf)) return false;
-    const sigBuf = decodeStrictBase64(entry.sig);
-    return Boolean(sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf));
+    buildSubjects: (r) => [{ name: path.basename(r.target || 'target'), digest: { sha256: sha256Hex(canonicalJson(core)) } }],
+    buildPredicate: () => ({ ...core, toolVersion: PKG_VERSION, timestamp: opts.issuedAt || new Date().toISOString() }),
   });
-  if (!verified) return { ok: false, verified: false, reason: 'Ed25519 signature verification failed' };
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return { ok: false, verified: false, reason: `Invalid JSON payload: ${err.message}` }; }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) {
-    return { ok: false, verified: false, reason: 'Unexpected in-toto statement or predicate type' };
-  }
-  return { ok: true, verified: true, keyid: expectedKeyId, status: statement.predicate && statement.predicate.status, statement };
-}
+};
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, status: res.predicate.status } : res;
+};
 
 module.exports = {
   RULES, DANGEROUS_SYSCALLS, PREDICATE_TYPE, MAX_FILE_BYTES,
