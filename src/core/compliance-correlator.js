@@ -6,9 +6,8 @@
  * checks, and GateTest AST/CFG findings into an Ed25519 DSSE-signed dossier.
  */
 
-const crypto = require('crypto');
 const { validateSarif210 } = require('./sarif-validator');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const SCHEMA_VERSION = '1.0.0';
 const CORRELATED_PREDICATE_TYPE = 'https://gatetest.io/attestations/correlated-compliance-dossier/v1';
@@ -302,54 +301,30 @@ function validateDossierHonesty(dossier) {
 function signCorrelatedDossier(dossier, privateKeyPem, opts = {}) {
   const err = validateDossierHonesty(dossier);
   if (err) throw new Error(err);
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const dossierSha256 = sha256Hex(canonicalJson(dossier));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(opts.subjectName || dossier.subject || 'correlated-compliance-dossier'), digest: { sha256: dossierSha256 } }],
+  return signDsseStatement(dossier, privateKeyPem, {
     predicateType: CORRELATED_PREDICATE_TYPE,
-    predicate: { schemaVersion: dossier.schemaVersion || SCHEMA_VERSION, verdict: dossier.verdict, generatedAt: dossier.generatedAt || null, dossierSha256, findingsDigest: dossier.findingsDigest, summary: dossier.summary, dossier },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+    keyId: opts.keyId,
+    buildSubjects: () => [{ name: String(opts.subjectName || dossier.subject || 'correlated-compliance-dossier'), digest: { sha256: dossierSha256 } }],
+    buildPredicate: () => ({ schemaVersion: dossier.schemaVersion || SCHEMA_VERSION, verdict: dossier.verdict, generatedAt: dossier.generatedAt || null, dossierSha256, findingsDigest: dossier.findingsDigest, summary: dossier.summary, dossier }),
+  });
 }
 
 /** Offline Ed25519 verification of a correlated compliance dossier DSSE envelope. */
 function verifyCorrelatedDossier(envelope, publicKeyPem, expected = {}) {
   const fail = (reason, status = 'INVALID') => ({ ok: false, status, reason });
-  if (!isPlainObj(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('No trusted Ed25519 public key provided', 'NOT CHECKED');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('DSSE envelope missing signatures');
-
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-
-  const matching = envelope.signatures.filter((s) => isPlainObj(s) && safeHexEqual(s.keyid, expectedKeyId));
-  if (!matching.length) return fail(`DSSE keyid mismatch for trusted public key "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((e) => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) return fail('DSSE Ed25519 signature verification failed');
-
-  let stmt;
-  try { stmt = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Decoded DSSE payload is invalid JSON: ${err.message}`); }
-  if (!stmt || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== CORRELATED_PREDICATE_TYPE) return fail('DSSE statement _type or predicateType mismatch');
-  const pred = stmt.predicate; const sub = Array.isArray(stmt.subject) ? stmt.subject[0] : null;
-  if (!pred || !sub || !sub.digest || !pred.dossier) return fail('DSSE statement missing subject digest or dossier payload');
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: CORRELATED_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'NOT CHECKED' : 'INVALID');
+  const stmt = res.statement;
+  const pred = res.predicate;
+  const sub = stmt.subject[0];
+  if (!sub || !sub.digest || !pred.dossier) return fail('DSSE statement missing subject digest or dossier payload');
   const honestyErr = validateDossierHonesty(pred.dossier);
   if (honestyErr) return fail(honestyErr);
   const actualSha = sha256Hex(canonicalJson(pred.dossier));
   if (!safeHexEqual(actualSha, pred.dossierSha256) || !safeHexEqual(actualSha, sub.digest.sha256)) return fail('Dossier digest mismatch between subject and predicate');
   if (expected.requireVerdict && pred.verdict !== expected.requireVerdict) return fail(`Verdict mismatch: required "${expected.requireVerdict}", got "${pred.verdict}"`);
-  return { ok: true, status: 'VERIFIED', keyId: expectedKeyId, predicateType: stmt.predicateType, verdict: pred.verdict, dossierSha256: actualSha, statement: stmt, dossier: pred.dossier };
+  return { ok: true, status: 'VERIFIED', keyId: res.keyId, predicateType: stmt.predicateType, verdict: pred.verdict, dossierSha256: actualSha, statement: stmt, dossier: pred.dossier };
 }
 
 /** Render a clean, vendor-neutral Executive & Auditor Compliance Markdown dossier. */

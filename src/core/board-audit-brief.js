@@ -9,18 +9,15 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { collectPortalRepos, PORTAL_CSP } = require('./sovereign-portal');
 const { escapeHtml } = require('./sovereign-console');
 const { sanitizeColor } = require('./template-escape');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 const { writeFileAtomic } = require('./atomic-write');
 
 const BOARD_BRIEF_PREDICATE_TYPE = 'https://gatetest.io/attestations/sovereign-board-brief/v1';
 const MAX_KEY_BYTES = 64 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function makeSymlinkError(label, targetPath) {
   const err = new Error(`Symlink refused by O_NOFOLLOW for ${label}: ${targetPath}`);
@@ -37,15 +34,6 @@ function readKeyFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
     : (res.reason === 'file-too-large' ? `${label} exceeds size ceiling (${res.size} > ${maxBytes} bytes)` : `${label} unreadable (${res.reason}): ${resolved}`);
   throw Object.assign(new Error(msg), { code: res.reason === 'not-regular-file' ? 'EINVAL' : res.code });
 }
-
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
-
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length
-  && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /** Deterministic executive grade: A, B, C, D, F, or NOT CHECKED (0 repos). */
 function computePortfolioGrade(summary) {
@@ -179,46 +167,20 @@ function resolvePrivateKeyPem(opts) {
   return null;
 }
 
-function signBriefDsse(payloadObj, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: payloadObj.org, digest: { sha256: payloadObj.briefDigestSha256 } }],
+function signBriefDsse(payloadObj, privateKeyPem, keyId) {
+  const dsse = signDsseStatement(payloadObj, privateKeyPem, {
     predicateType: BOARD_BRIEF_PREDICATE_TYPE,
-    predicate: payloadObj,
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { keyid, dsse: { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] } };
+    keyId,
+    buildSubjects: (p) => [{ name: p.org, digest: { sha256: p.briefDigestSha256 } }],
+  });
+  return { keyid: dsse.signatures[0].keyid, dsse };
 }
 
 /** Verify a board brief Ed25519 DSSE v1 envelope offline using only the public key. */
 function verifyBoardAuditBriefDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, status: 'invalid', reason });
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail('Invalid DSSE envelope or payloadType');
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('Missing canonical base64 payload or signatures');
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail('Trusted key must be ed25519');
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail('No signature entry matches trusted public key');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((s) => { const b = decodeStrictBase64(s.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) {
-    return fail('Ed25519 signature verification failed');
-  }
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== BOARD_BRIEF_PREDICATE_TYPE) {
-    return fail('Unexpected in-toto statement type or predicateType');
-  }
-  return { ok: true, status: 'verified', keyId: expectedKeyId, statement };
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: BOARD_BRIEF_PREDICATE_TYPE });
+  if (!res.ok) return { ok: false, status: res.status === 'not-checked' ? 'not-checked' : 'invalid', reason: res.reason };
+  return { ok: true, status: 'verified', keyId: res.keyId, statement: res.statement };
 }
 
 /** Build the executive board audit brief in memory from a multi-repo evidence directory. */
@@ -249,14 +211,14 @@ function buildBoardAuditBrief(reposDir, opts = {}) {
   const verdict = derivePortfolioVerdict(collected.ok, summary);
   const repos = collected.repos.map(({ evidence: _e, compliance: _c, ...rest }) => rest);
   const gaps = collectGaps(repos, collected.notChecked, collected.reason);
-  const briefDigestSha256 = crypto.createHash('sha256').update(canonicalJson({
+  const briefDigestSha256 = sha256Hex(canonicalJson({
     schemaVersion: 1, title, org, verdict, grade, summary,
     repos: repos.map((r) => ({ slug: r.slug, verdict: r.verdict, digestSha256: r.digestSha256 })),
     notChecked: collected.notChecked,
-  }), 'utf8').digest('hex');
+  }));
   const signed = privateKeyPem ? signBriefDsse({
     schemaVersion: 1, title, org, generatedAt, verdict, grade, briefDigestSha256, summary, repos, notChecked: collected.notChecked, gaps,
-  }, privateKeyPem) : null;
+  }, privateKeyPem, opts.keyId) : null;
   const brief = {
     schemaVersion: 1, ok: collected.ok, reason: collected.reason, title, org, generatedAt,
     verdict, grade, briefDigestSha256, summary: { ...summary, grade, verdict },
