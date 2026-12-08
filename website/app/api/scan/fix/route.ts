@@ -365,9 +365,10 @@ const fixScreen = require("@/app/lib/fix-path-screening") as {
   NOT_APPLIED: string;
   describeScreenForLog: (file: string, screen: { kind: string; ids: string[] }) => string;
 };
-const { buildFixContextBlock, mergeFixPromptContext, createCachedRepoFetcher } = require("@/app/lib/fix-context-prompt") as {
+const { MAX_FETCH_BYTES, buildFixContextBlock, mergeFixPromptContext, createCachedRepoFetcher } = require("@/app/lib/fix-context-prompt") as {
+  MAX_FETCH_BYTES: number;
   buildFixContextBlock: (o: { filePath: string; fileContent: string; allFiles: string[]; fetchFile: (p: string) => Promise<string | null>; wrapRepoText?: (label: string, text: string) => string }) => Promise<{ header: string; summary: string; consumers: string[]; dependencies: string[]; stackHints: string[] }>;
-  mergeFixPromptContext: (conventionsHeader: string, contextBlock: string | { header: string; summary: string }) => string;
+  mergeFixPromptContext: (conventionsHeader: string, contextBlock: string | { header: string; summary: string }, opts?: { wrapped?: boolean }) => string;
   createCachedRepoFetcher: (initial: Record<string, string>, readFile?: (p: string) => Promise<string | null>) => (p: string) => Promise<string | null>;
 };
 
@@ -1693,9 +1694,10 @@ export async function POST(req: NextRequest) {
   // Conventions header order: STACK -> PROJECT CONVENTIONS -> PRIOR FIXES.
   const conventionsHeader = stackHeader + formatGroundingHeader(groundingExtract.found) + priorArtHeader;
   const groundingSummary  = summariseGrounding(groundingExtract);
-  const contextAllFiles = [...new Set([...Object.keys(stackFileContents), ...issuesByFile.keys(), ...(Object.keys(stackFileContents).length === 0 ? ["package.json"] : [])])];
+  const hasManifest = Object.keys(stackFileContents).some((p) => p === "package.json" || p.endsWith("/package.json"));
+  const contextAllFiles = [...new Set([...Object.keys(stackFileContents), ...issuesByFile.keys(), ...(hasManifest ? [] : ["package.json"])])];
   const contextFetchFile = createCachedRepoFetcher(stackFileContents, async (p) => {
-    const r = await readBlob(owner, repo, p, "", token, { host });
+    const r = await readBlob(owner, repo, p, "", token, { host, maxBytes: MAX_FETCH_BYTES });
     return r.state === "ok" ? r.content : null;
   });
 
@@ -1891,7 +1893,7 @@ export async function POST(req: NextRequest) {
                 endLine: ctx.endLine,
                 issues: [issue.text],
               });
-              const surgicalHeader = mergeFixPromptContext(conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) : "", fixContext.header);
+              const surgicalHeader = mergeFixPromptContext(conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) : "", fixContext.header, { wrapped: true });
               const prompt = (surgicalHeader ? surgicalHeader + "\n" : "") + surgical.prompt;
               const claudeText = await askClaudeForTest(prompt, { screen: false });
               const replacement = fixScreen.restoreOrFail(surgical.restore, surgicalFix.parseReplacementBlock(claudeText));
@@ -1990,7 +1992,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Whole-file fallback path when issues lack line numbers (guarded by mutationGuard).
-      const wholeFileConventions = mergeFixPromptContext(conventionsHeader, fixContext);
+      const wholeFileConventions = mergeFixPromptContext(conventionsHeader, fixContext, { wrapped: false });
       const loopResult = await attemptFixWithRetries({
         askClaude: (currentIssues: string[]) => askClaude(originalContent, filePath, currentIssues, wholeFileConventions),
         validateFix,
