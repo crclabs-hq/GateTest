@@ -23,8 +23,8 @@ const STATUTE_WATCH_LIST = Object.freeze([
   // EU Publications Office Cellar RDF/XML API.
   { id: 'eu-gdpr-2016', jurisdiction: 'EU', title: 'General Data Protection Regulation (EU 2016/679)', url: 'https://eur-lex.europa.eu/eli/reg/2016/679/oj', feedUrl: 'https://publications.europa.eu/resource/celex/32016R0679', format: 'eu-cellar-xml' },
   { id: 'eu-crd-2011', jurisdiction: 'EU', title: 'Consumer Rights Directive (2011/83/EU)', url: 'https://eur-lex.europa.eu/eli/dir/2011/83/oj', feedUrl: 'https://publications.europa.eu/resource/celex/32011L0083', format: 'eu-cellar-xml' },
-  // Australia Federal Register of Legislation official OData JSON API.
-  { id: 'au-acl-2010', jurisdiction: 'AU', title: 'Competition and Consumer Act 2010 (AU ACL)', url: 'https://www.legislation.gov.au/C2004A00109/latest/text', feedUrl: 'https://api.prod.legislation.gov.au/v1/titles/C2004A00109', format: 'au-frl-json' },
+  // Australia Federal Register of Legislation official OData latest compilation API.
+  { id: 'au-acl-2010', jurisdiction: 'AU', title: 'Competition and Consumer Act 2010 (AU ACL)', url: 'https://www.legislation.gov.au/C2004A00109/latest/text', feedUrl: "https://api.prod.legislation.gov.au/v1/versions?%24filter=titleId%20eq%20'C2004A00109'%20and%20isLatest%20eq%20true&%24top=1", format: 'au-frl-json' },
   // US 18 U.S.C. 1030 via Cornell LII (uses structured Last-Modified / meta).
   { id: 'us-cfaa-1030', jurisdiction: 'US', title: 'Computer Fraud and Abuse Act (18 U.S.C. § 1030)', url: 'https://www.law.cornell.edu/uscode/text/18/1030', feedUrl: 'https://www.law.cornell.edu/uscode/text/18/1030', format: 'http-last-modified' },
 ]);
@@ -62,19 +62,19 @@ function parseStatuteFeedResponse(body, headers = {}, format = 'nz-pco-html') {
     const m = /<dc:modified>([^<]+)<\/dc:modified>|<dct:modified>([^<]+)<\/dct:modified>/i.exec(body);
     if (m) { revisionDate = (m[1] || m[2]).trim(); basis = `uk:${revisionDate}`; }
   } else if (format === 'eu-cellar-xml') {
-    const m = /<LASTMODIFICATIONDATE[^>]*>[\s\S]{0,120}?<VALUE>([^<]+)<\/VALUE>|lastModificationDate[^>]*>([^<]+)</i.exec(body);
+    const m = /<LASTMODIFICATIONDATE\b[^>]*>[\s\S]{0,120}?<VALUE>([^<]+)<\/VALUE>[\s\S]{0,120}?<\/LASTMODIFICATIONDATE>|<(?:[a-z0-9_-]+:)?lastModificationDate\b[^>]*>([^<]+)<\/(?:[a-z0-9_-]+:)?lastModificationDate>/i.exec(body);
     if (m) { revisionDate = (m[1] || m[2]).trim(); basis = `eu:${revisionDate}`; }
   } else if (format === 'au-frl-json') {
     let parsed;
     try { parsed = JSON.parse(body); } catch { return { ok: false, reason: 'invalid_json' }; }
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.id !== 'string' || typeof parsed.status !== 'string') {
-      return { ok: false, reason: 'missing_au_metadata' };
+    const v = parsed && Array.isArray(parsed.value) ? parsed.value[0] : null;
+    if (!v || typeof v !== 'object' || typeof v.registerId !== 'string' || !v.registerId.trim()) {
+      return { ok: false, reason: 'missing_au_compilation' };
     }
-    const statusDates = Array.isArray(parsed.statusHistory) ? parsed.statusHistory.map((s) => s && s.start).filter(Boolean) : [];
-    const nameDates = Array.isArray(parsed.nameHistory) ? parsed.nameHistory.map((s) => s && s.start).filter(Boolean) : [];
-    revisionDate = String(statusDates[statusDates.length - 1] || nameDates[nameDates.length - 1] || parsed.asMadeRegisteredAt || parsed.makingDate || '');
-    if (!revisionDate) return { ok: false, reason: 'missing_revision_date' };
-    basis = `au:${parsed.id}|${parsed.status}|${Boolean(parsed.isInForce)}|${Boolean(parsed.hasCommencedUnincorporatedAmendments)}|${revisionDate}|${statusDates.length}|${nameDates.length}`;
+    const compDate = (typeof v.registeredAt === 'string' && v.registeredAt.trim()) || (typeof v.start === 'string' && v.start.trim()) || '';
+    if (!compDate) return { ok: false, reason: 'missing_revision_date' };
+    revisionDate = `${v.registerId.trim()} (comp ${v.compilationNumber || 'n/a'}, ${compDate.slice(0, 10)})`;
+    basis = `au:${v.titleId || ''}|${v.registerId.trim()}|${v.compilationNumber || ''}|${compDate}|${Boolean(v.hasUnincorporatedAmendments)}`;
   } else if (format === 'http-last-modified') {
     const metaDate = extractMetaDate(body);
     const chosen = metaDate || lastModified;
