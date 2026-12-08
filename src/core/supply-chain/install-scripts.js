@@ -23,6 +23,7 @@ const {
   STAGE0_SCORER_VERSION,
   analyzePackageArtifactStage0,
   createDetonationCache,
+  scanShellTransfer,
 } = require('../supply-chain-detonation-stage0');
 
 const HOOKS = ['preinstall', 'install', 'postinstall'];
@@ -31,12 +32,11 @@ const MAX_PACKAGES = 5000;
 const MAX_FILE = 256 * 1024;
 const NODE_REF_RE = /(?:^|&&|\|\||;)\s*node\s+(?:--[\w=-]+\s+)*['"]?(\.?\/?[\w@./-]+\.(?:c|m)?js)['"]?(?=\s|$|&&|\|\||;)/g;
 
-const PIPE_TO_SHELL = /\b(?:curl|wget)\b[^\n|;]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:iwr|Invoke-WebRequest|irm|Invoke-RestMethod)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b/i;
-const FETCH_AND_RUN = /\b(?:curl|wget)\b[^\n]*(?:&&|;)\s*(?:chmod\s+\+x|sh|bash|\.\/)/i;
-const EVAL_DECODED = /\b(?:eval|new\s+Function|vm\.runIn\w+)\s*\([^)]*(?:atob|base64|fromCharCode)|(?:atob|Buffer\.from)\s*\([^)]*(?:base64)[^)]*\)\s*[^;\n]*\b(?:eval|Function)\b|base64\s+(?:-d|--decode)[^\n]*\|\s*(?:ba)?sh\b/i;
+const EVAL_DECODED_CALL = /(?:(?:^|[^\w.])(?:(?:globalThis|global|window)\.)?(?:eval|new\s+Function|vm\.(?:runIn\w+|compileFunction|Script))|(?:^|[^\w.])(?:execSync|spawnSync)|(?:child_process['"]\)\.|cp\.)(?:exec|execSync|spawn|spawnSync))\s*\([^)\n]{0,160}(?:atob\s*\(|Buffer\.from\s*\([^)\n]{0,300}(?:base64|hex)|String\.fromCharCode\s*\()/i;
+const EVAL_DECODED_SEQ = /(?:atob\s*\([^)\n]{0,200}\)|Buffer\.from\s*\([^)\n]{0,200}(?:base64|hex)[^)\n]{0,40}\))[^;\n]{0,200}\b(?:eval|Function|execSync)\s*\(/i;
 const BIG_BLOB = /[A-Za-z0-9+/]{200,}={0,2}/;
-const NET_CLIENT = /\b(?:require\(\s*['"](?:node:)?https?['"]\s*\)|fetch\(|XMLHttpRequest|\bcurl\b|\bwget\b|net\.connect|dns\.resolve)/;
-const CREDENTIAL_READ = /(?:\.npmrc|NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|\.ssh\/id_|\.aws\/credentials)/;
+const NET_CLIENT = /\b(?:require\(\s*['"](?:node:)?(?:https?|net|dns|axios|got|undici|node-fetch)['"]\s*\)|fetch\(|XMLHttpRequest|\bcurl\b|\bwget\b|net\.connect|dns\.(?:resolve|lookup)|(?:axios|got|undici)\.(?:post|get|put|request)\()/;
+const CREDENTIAL_READ = /(?:\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.kube\/config|\.docker\/config\.json|NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AWS_SESSION_TOKEN|ANTHROPIC_API_KEY|\.ssh\/id_|\.aws\/credentials|\$\(\s*env\s*\)|\bprintenv\b)/;
 
 const BINARY_DOWNLOADERS = new Set([
   'esbuild', 'puppeteer', 'puppeteer-core', 'electron', 'sharp', 'playwright', 'playwright-core', 'cypress',
@@ -47,9 +47,10 @@ const BINARY_DOWNLOADERS = new Set([
 
 function judgeText(text, { allowNetwork }) {
   const reasons = [];
-  if (PIPE_TO_SHELL.test(text)) reasons.push('downloads and pipes straight into a shell');
-  else if (FETCH_AND_RUN.test(text)) reasons.push('downloads a file and runs it');
-  if (EVAL_DECODED.test(text)) reasons.push('evaluates a base64-decoded payload');
+  const shell = scanShellTransfer(text);
+  if (shell.pipeToShell) reasons.push('downloads and pipes straight into a shell');
+  else if (shell.fetchAndRun) reasons.push('downloads a file and runs it');
+  if (shell.base64Pipe || EVAL_DECODED_CALL.test(text) || EVAL_DECODED_SEQ.test(text)) reasons.push('evaluates a base64-decoded payload');
   if (BIG_BLOB.test(text)) reasons.push('contains a large base64-looking blob');
   if (!allowNetwork && NET_CLIENT.test(text) && CREDENTIAL_READ.test(text)) reasons.push('reads credentials and has a network client');
   return reasons;
@@ -63,7 +64,7 @@ function readSmall(file) {
 }
 
 function referencedFile(pkgDir, cmd) {
-  const m = /^\s*node\s+(?:--[\w-]+\s+)*['"]?(\.?\/?[\w@./-]+\.(?:c|m)?js)['"]?\s*$/.exec(cmd);
+  const m = /^\s*node\s+(?:--[\w=-]+\s+)*['"]?(\.?\/?[\w@./-]+\.(?:c|m)?js)['"]?\s*$/.exec(cmd);
   if (!m) return null;
   try {
     // realpath both sides: a symlinked hook target outside the package is never read.
