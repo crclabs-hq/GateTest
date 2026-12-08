@@ -153,7 +153,7 @@ function loadRouteHarness(rel, spy) {
         '@/app/lib/notify-store': {
           addSignup: async (_sql, arg) => { spy.called += 1; spy.body = arg; return { ok: true, alreadySignedUp: false }; },
           isValidEmail: (e) => typeof e === 'string' && e.includes('@'),
-          VALID_TOPICS: new Set(['gluecron']),
+          VALID_TOPICS: new Set(['merjax']),
         },
       });
     case 'app/api/releases/notify/route.ts':
@@ -225,7 +225,7 @@ const VALID_PAYLOADS = {
   'app/api/chat/route.ts': { message: 'How does GateTest work?' },
   'app/api/chat/rating/route.ts': { conversationId: 'sc_1', rating: 'up' },
   'app/api/feedback/route.ts': { surface: 'web', rating: 'up' },
-  'app/api/notify/route.ts': { email: 'dev@example.com', topic: 'gluecron' },
+  'app/api/notify/route.ts': { email: 'dev@example.com', topic: 'merjax' },
   'app/api/releases/notify/route.ts': { version: '1.2.3' },
   'app/api/dissent/route.ts': { repoUrl: 'https://example.com/org/repo', module: 'security', kind: 'false_positive' },
   'app/api/telemetry/scan/route.ts': { records: [{ source: 'cli', suite: 'quick', gateStatus: 'PASSED' }] },
@@ -263,8 +263,8 @@ describe('[GT-F.148] runtime HTTP 413 enforcement (Content-Length + chunked stre
         DATABASE_URL: process.env.DATABASE_URL,
         GATETEST_INTERNAL_TOKEN: process.env.GATETEST_INTERNAL_TOKEN,
       };
-      process.env.DATABASE_URL = 'postgres://fixture-not-real/db'; // gluecron:allow-secret
-      process.env.GATETEST_INTERNAL_TOKEN = 'test-internal-token-fixture'; // gluecron:allow-secret
+      process.env.DATABASE_URL = 'postgres://fixture-not-real/db';
+      process.env.GATETEST_INTERNAL_TOKEN = 'test-internal-token-fixture';
       const authHeaders = rel === 'app/api/releases/notify/route.ts'
         ? { authorization: 'Bearer test-internal-token-fixture' }
         : {};
