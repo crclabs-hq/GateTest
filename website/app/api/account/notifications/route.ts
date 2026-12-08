@@ -19,6 +19,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import crypto from "crypto";
 import { getDb } from "@/app/lib/db";
@@ -28,6 +29,7 @@ const { ensureSchema, verifyUnsubscribeToken } = require("@/app/lib/release-noti
 import { publicError } from "@/app/lib/api-error";
 
 export const dynamic = "force-dynamic";
+const MAX_BODY_BYTES = 16 * 1024;
 
 /** The session's verified address, or the refusal to return as is (401 signed out, 403 not verified). */
 async function requireSessionEmail(): Promise<{ email: string } | { refusal: NextResponse }> {
@@ -56,12 +58,14 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  let body: { optIn?: boolean; token?: string };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: read.status === 413 ? "Request body too large" : "invalid JSON body" },
+      { status: read.status }
+    );
   }
+  const body = read.body as { optIn?: boolean; token?: string };
 
   // One-click unsubscribe link — no login required, identity comes from the
   // signed token (mirrors the release-notifier lib's own verify function).

@@ -24,7 +24,7 @@
  * free-suite guard (app/lib/free-suite-limit.ts).
  */
 
-import { isPlainObject } from "@/app/lib/json-body";
+import { readJsonBody } from "@/app/lib/json-body";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runScan } from "@/app/lib/scan-executor";
@@ -58,6 +58,7 @@ const gateVerdict = require("@/app/lib/gate-verdict") as {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
+const MAX_BODY_BYTES = 16 * 1024;
 
 // One free scan per IP per window — the same guard the stream and the preview use.
 const freeSuiteGuard = createFreeSuiteGuard("free-suite-playground");
@@ -126,13 +127,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: { repo_url?: string };
-  try {
-    body = await req.json();
-  } catch {
-    return problem(400, "Invalid JSON body", "invalid_request");
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return read.status === 413
+      ? problem(413, "Request body too large", "payload_too_large")
+      : problem(400, "Invalid JSON body", "invalid_request");
   }
-  if (!isPlainObject(body)) return problem(400, "Invalid JSON body", "invalid_request");
+  const body = read.body as { repo_url?: string };
 
   const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
 
