@@ -50,26 +50,29 @@ describe('[GT-S.0] final 6 readRegularFileAtomic -> canonical safe-fs', () => {
         assert.ok(Buffer.isBuffer(ok.buffer) && ok.buffer.equals(raw), `${rel} raw binary fidelity`);
         assert.equal(ok.bytes, raw.length, rel);
         if (optsRoot) assert.equal(ok.path, path.resolve(okFile), rel);
-
         const contained = optsRoot ? readRegularFileAtomic(okFile, { maxBytes: 64, rootDir: proj }) : readRegularFileAtomic(okFile, 64, proj);
         assert.equal(contained.ok, true, `${rel} valid root containment`);
         assert.ok(contained.buffer.equals(raw), `${rel} contained binary fidelity`);
-
         const sym = readRegularFileAtomic(linkFile);
         assert.equal(sym.ok, false, `${rel} symlink refused`);
         assert.equal(sym.code, symCode, rel);
-
         assert.equal(readRegularFileAtomic(proj).code, 'not-regular-file', rel);
         const over = optsRoot ? readRegularFileAtomic(okFile, { maxBytes: raw.length - 1 }) : readRegularFileAtomic(okFile, raw.length - 1);
         assert.equal(over.ok, false, rel);
         assert.equal(over.code, 'file-too-large', rel);
-
         const sib = optsRoot ? readRegularFileAtomic(sibFile, { maxBytes: 64, rootDir: proj }) : readRegularFileAtomic(sibFile, 64, proj);
         assert.equal(sib.ok, false, `${rel} sibling-prefix escape refused`);
-
         for (const badRoot of ['', '   ', false, 0, null]) {
           const res = optsRoot ? readRegularFileAtomic(okFile, { maxBytes: 64, rootDir: badRoot }) : readRegularFileAtomic(okFile, 64, badRoot);
           assert.equal(res.ok, false, `${rel} falsy root ${String(badRoot)} must fail closed`);
+        }
+        if (optsRoot) {
+          assert.equal(readRegularFileAtomic(okFile, { maxBytes: 64, rootDir: undefined, realRoot: proj }).ok, true);
+          assert.equal(readRegularFileAtomic(sibFile, { maxBytes: 64, rootDir: undefined, realRoot: proj }).ok, false);
+          assert.equal(readRegularFileAtomic(sibFile, { maxBytes: 64, rootDir: undefined, rootPrefix: proj }).ok, false);
+          assert.equal(readRegularFileAtomic(sibFile, { maxBytes: 64, rootDir: undefined }, proj).ok, false);
+          assert.equal(readRegularFileAtomic(okFile, { maxBytes: 64, rootDir: undefined, realRoot: '' }).ok, false);
+          assert.equal(readRegularFileAtomic(okFile, { maxBytes: 64, rootDir: null, realRoot: proj }).ok, false);
         }
       }
     } finally { removeTempDir(base); }

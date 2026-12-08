@@ -25,9 +25,9 @@ const normalizeRole = (role) => {
 function readRegularFileAtomic(filePath, opts = {}, ...rootArg) {
   const isObj = opts !== null && typeof opts === 'object';
   const maxBytes = typeof opts === 'number' ? opts : (isObj && opts.maxBytes !== undefined ? opts.maxBytes : MAX_FILE_BYTES);
-  const rootKey = isObj ? ['rootDir', 'realRoot', 'rootPrefix'].find((k) => Object.prototype.hasOwnProperty.call(opts, k)) : null;
+  const rootKey = isObj ? ['rootDir', 'realRoot', 'rootPrefix'].find((k) => Object.prototype.hasOwnProperty.call(opts, k) && opts[k] !== undefined) : null;
   const rawRoot = rootKey ? opts[rootKey] : (rootArg.length > 0 ? rootArg[0] : undefined);
-  const hasRoot = (Boolean(rootKey) || rootArg.length > 0) && rawRoot !== undefined;
+  const hasRoot = rawRoot !== undefined;
   const res = readRegularFileNoFollow(filePath, maxBytes, hasRoot ? (rawRoot === null ? '' : rawRoot) : null);
   if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes, path: path.resolve(filePath) };
   const errMap = { 'invalid-path': ['invalid-path', 'Empty or invalid file path'], 'symlink-refused': ['symlink-refused', `Symlink refused: ${filePath}`], 'path-escape-refused': ['symlink-refused', `Path escapes allowed root: ${filePath}`], 'not-found': ['file-not-found', `File not found: ${filePath}`], 'not-regular-file': ['not-regular-file', `Not a regular file: ${filePath}`], 'file-too-large': ['file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`] };
