@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { DRILL_RECORD_FILE, isValidWalSegmentName, inspectWalArchive, buildPitrRecoveryConf } = require('../src/core/pitr-wal-archive');
-const { validateVerifySql } = require('../scripts/ops/pitr-restore-drill');
+const { validateVerifySql, runPitrRestoreDrill } = require('../scripts/ops/pitr-restore-drill');
 
 function seedArchive({ wals = [], baseBackup = true, drill = null, baseMtimeMs = null, walMtimeMs = null } = {}) {
   const dir = makeTempDir('gt-wal-unit-');
@@ -69,6 +69,8 @@ describe('pitr-wal-archive unit controls (GT-F.125)', () => {
     assert.throws(() => buildPitrRecoveryConf({ archiveDir: '/tmp/wal' }));
     assert.throws(() => buildPitrRecoveryConf({ archiveDir: '/tmp/wal', targetName: 't1', targetTime: '2026-12-08T01:00:00Z' }));
     assert.equal(validateVerifySql('SELECT 1;'), 'SELECT 1');
-    for (const badSql of ['\\! id', 'SELECT 1; DROP TABLE orders', 'SET TRANSACTION READ WRITE', 'ALTER SYSTEM SET fsync=off']) assert.throws(() => validateVerifySql(badSql));
+    for (const badSql of ['\\! id', 'SELECT 1; DROP TABLE orders', "SELECT set_config('default_transaction_read_only','off',false)", "SELECT pg_read_file('/etc/passwd')", 'SET /*x*/ default_transaction_read_only = off', 'SELECT 1 -- c', 'WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d']) assert.throws(() => validateVerifySql(badSql));
+    const orphanDir = seedArchive({ wals: [['000000010000000000000001', VALID_WAL]] });
+    assert.equal(runPitrRestoreDrill({ archiveDir: orphanDir, targetName: 't1', expectStdout: 'ok' }).reason, 'expectStdout requires verifySql');
   });
 });

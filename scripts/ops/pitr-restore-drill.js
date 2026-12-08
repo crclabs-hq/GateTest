@@ -5,7 +5,7 @@ const crypto = require('node:crypto'); const fs = require('node:fs'); const os =
 const { spawnSync } = require('node:child_process');
 const { SAFE_ABS_PATH_RE, DRILL_RECORD_FILE, buildPitrRecoveryConf, inspectWalArchive } = require('../../src/core/pitr-wal-archive');
 
-const FORBIDDEN_VERIFY_SQL_RE = /\b(?:SET\s+(?:SESSION|LOCAL|TRANSACTION|ROLE|DEFAULT_TRANSACTION_READ_ONLY)|READ\s+WRITE|ALTER\s+SYSTEM|COPY)\b/i;
+const FORBIDDEN_VERIFY_SQL_RE = /\/\*|\*\/|--|\b(?:set_config|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_reload_conf|pg_rotate_logfile|pg_terminate_backend|pg_cancel_backend|lo_import|lo_export|dblink|pg_execute_server_program|pg_write_file|SET|ALTER|COPY|DO|RESET|INSERT|UPDATE|DELETE|DROP|CREATE|TRUNCATE|GRANT|REVOKE|CALL)\b|\bREAD\s+WRITE\b/i;
 
 function isExecutable(p) {
   try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch (err) { return !err; }
@@ -30,7 +30,7 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
 function validateVerifySql(sql) {
   if (typeof sql !== 'string' || !sql.trim()) throw new Error('verifySql must be a non-empty SQL statement');
   const trimmed = sql.trim().replace(/;\s*$/, '');
-  if (!trimmed || trimmed.includes(';') || trimmed.includes('\\') || trimmed.includes('\0') || FORBIDDEN_VERIFY_SQL_RE.test(trimmed)) throw new Error('Unsafe verifySql refused');
+  if (!trimmed || !/^(?:SELECT|WITH)\b/i.test(trimmed) || trimmed.includes(';') || trimmed.includes('\\') || trimmed.includes('\0') || FORBIDDEN_VERIFY_SQL_RE.test(trimmed)) throw new Error('Unsafe verifySql refused');
   return trimmed;
 }
 
@@ -71,6 +71,9 @@ function runPitrRestoreDrill(opts = {}) {
   const target = opts.targetName || opts.targetTime || null; const targetType = opts.targetName ? 'name' : 'time';
   const db = opts.db || 'postgres'; const user = opts.user || process.env.PGUSER || 'gt';
   const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 60000;
+  if (opts.expectStdout !== undefined && (opts.verifySql === undefined || opts.verifySql === null || !String(opts.verifySql).trim())) {
+    return { status: 'failed', verified: false, exitCode: 1, reason: 'expectStdout requires verifySql' };
+  }
   const [pgCtl, psql, postgres] = ['pg_ctl', 'psql', 'postgres'].map(findPgBin);
   if (!pgCtl || !psql || !postgres) return { status: 'not_checked', verified: false, exitCode: 2, reason: 'pg_binaries_missing' };
   if (!archiveDir || !fs.existsSync(archiveDir) || !fs.existsSync(path.join(baseBackupDir, 'PG_VERSION'))) return { status: 'not_checked', verified: false, exitCode: 2, reason: 'missing_archive_or_basebackup' };
