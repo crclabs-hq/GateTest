@@ -1374,7 +1374,7 @@ class AccessibilityModule extends BaseModule {
           if (results.length >= 200) break;
         }
         return results;
-      }), pageTimeoutMs, 'accessibility:liveContrast');
+      }), pageTimeoutMs, 'accessibility.liveContrast');
 
       let issueCount = 0;
       for (const el of elements) {

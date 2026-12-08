@@ -288,14 +288,14 @@ class InteractiveElementsModule extends BaseModule {
   async _boundedScroll(page, steps, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
     for (let i = 0; i < steps; i++) {
       try {
-        await withPageTimeout(() => page.evaluate(() => window.scrollBy(0, window.innerHeight)), timeoutMs, 'interactiveElements:scrollBy');
+        await withPageTimeout(() => page.evaluate(() => window.scrollBy(0, window.innerHeight)), timeoutMs, 'interactiveElements.scrollBy');
       } catch (err) {
         if (err instanceof RangeError) throw err;
         if (err && err.code === 'PAGE_CALL_TIMEOUT') return;
       } // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
       await page.waitForTimeout(150);
     }
-    await withPageTimeout(() => page.evaluate(() => window.scrollTo(0, 0)), timeoutMs, 'interactiveElements:scrollTo').catch((err) => { if (err instanceof RangeError) throw err; }); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
+    await withPageTimeout(() => page.evaluate(() => window.scrollTo(0, 0)), timeoutMs, 'interactiveElements.scrollTo').catch((err) => { if (err instanceof RangeError) throw err; }); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
     await page.waitForTimeout(150);
   }
 
@@ -346,7 +346,7 @@ class InteractiveElementsModule extends BaseModule {
         });
 
       return { links, buttons };
-    }, baseUrl), timeoutMs, 'interactiveElements:discover');
+    }, baseUrl), timeoutMs, 'interactiveElements.discover');
   }
 
   async _checkLinks(links, checkedLinkUrls, httpTimeout, stats) {
@@ -425,7 +425,7 @@ class InteractiveElementsModule extends BaseModule {
       : page.locator('button, [role="button"], input[type="button"], input[type="submit"]').nth(btn.nthFallback - 1);
 
     const beforeUrl = page.url();
-    const beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), timeoutMs, 'interactiveElements:beforeHtmlLen').catch(rethrowTimeout(0));
+    const beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), timeoutMs, 'interactiveElements.beforeHtmlLen').catch(rethrowTimeout(0));
     const beforeModalCount = await this._countModals(page, timeoutMs);
     const beforeSelfState = await this._readSelfState(locator, timeoutMs);
     const beforeRootState = await this._readRootState(page, timeoutMs);
@@ -452,7 +452,7 @@ class InteractiveElementsModule extends BaseModule {
     }
 
     const afterUrl = page.url();
-    const afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), timeoutMs, 'interactiveElements:afterHtmlLen').catch(rethrowTimeout(0));
+    const afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), timeoutMs, 'interactiveElements.afterHtmlLen').catch(rethrowTimeout(0));
     const afterModalCount = await this._countModals(page, timeoutMs);
     const afterSelfState = await this._readSelfState(locator, timeoutMs);
     const afterRootState = await this._readRootState(page, timeoutMs);
@@ -516,7 +516,7 @@ class InteractiveElementsModule extends BaseModule {
     try {
       return await withPageTimeout(() => locator.evaluate((el) => [
         el.className, el.getAttribute('aria-expanded'), el.getAttribute('aria-pressed'), el.getAttribute('data-state'),
-      ].join('|')), timeoutMs, 'interactiveElements:readSelfState');
+      ].join('|')), timeoutMs, 'interactiveElements.readSelfState');
     } catch { return '__gone__'; }
   }
 
@@ -533,11 +533,11 @@ class InteractiveElementsModule extends BaseModule {
     return withPageTimeout(() => page.evaluate(() => {
       const root = document.documentElement;
       return [root.className, root.getAttribute('data-theme'), document.body.className].join('|');
-    }), timeoutMs, 'interactiveElements:readRootState').catch(() => '__gone__');
+    }), timeoutMs, 'interactiveElements.readRootState').catch(() => '__gone__');
   }
 
   async _countModals(page, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
-    return withPageTimeout(() => page.evaluate((selectors) => selectors.reduce((count, sel) => count + document.querySelectorAll(sel).length, 0), MODAL_SELECTORS), timeoutMs, 'interactiveElements:countModals').catch(() => 0);
+    return withPageTimeout(() => page.evaluate((selectors) => selectors.reduce((count, sel) => count + document.querySelectorAll(sel).length, 0), MODAL_SELECTORS), timeoutMs, 'interactiveElements.countModals').catch(() => 0);
   }
 
   async _dismissModals(page, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {

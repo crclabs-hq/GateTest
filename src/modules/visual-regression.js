@@ -305,7 +305,7 @@ class VisualRegressionModule extends BaseModule {
       }
       await page.waitForTimeout(waitMs);
       const shotOpts = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? { fullPage: true, timeout: timeoutMs } : { fullPage: true };
-      return await withPageTimeout(() => page.screenshot(shotOpts), timeoutMs, 'visualRegression:page.screenshot');
+      return await withPageTimeout(() => page.screenshot(shotOpts), timeoutMs, 'visualRegression.page.screenshot');
     } finally {
       await page.close().catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
       await context.close().catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
@@ -331,7 +331,7 @@ class VisualRegressionModule extends BaseModule {
           el.style.visibility = 'hidden';
         }
       }
-    }, DYNAMIC_TEXT_PATTERNS.map((re) => re.source)), timeoutMs, 'visualRegression:maskDynamicTextContent');
+    }, DYNAMIC_TEXT_PATTERNS.map((re) => re.source)), timeoutMs, 'visualRegression.maskDynamicTextContent');
   }
 
   async _checkRoute({ browser, baseUrl, route, viewport, platform, baselineDir, artifactDir = baselineDir, artifactsOff = false, threshold, waitMs, maskSelectors, moduleCfg, result }) {

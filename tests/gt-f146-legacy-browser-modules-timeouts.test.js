@@ -83,7 +83,7 @@ describe('GT-F.146 Part 4 — InteractiveElementsModule runtime timeout controls
     const start = Date.now();
     await assert.rejects(
       () => mod._discover({ evaluate: never }, 'https://example.com/', 35),
-      (err) => err && err.code === 'PAGE_CALL_TIMEOUT' && err.label === 'interactiveElements:discover',
+      (err) => err && err.code === 'PAGE_CALL_TIMEOUT' && err.label === 'interactiveElements.discover',
     );
     assert.ok(Date.now() - start < 500);
 
@@ -170,7 +170,7 @@ describe('GT-F.146 Part 4 — VisualRegressionModule runtime timeout controls', 
     const start = Date.now();
     await assert.rejects(
       () => mod._captureScreenshot(makeBrowser({ screenshotFn: never }), 'https://example.com', '/', { width: 100, height: 100 }, 0, [], false, 35),
-      (err) => err && err.code === 'PAGE_CALL_TIMEOUT' && err.label === 'visualRegression:page.screenshot',
+      (err) => err && err.code === 'PAGE_CALL_TIMEOUT' && err.label === 'visualRegression.page.screenshot',
     );
     assert.ok(Date.now() - start < 500);
     assert.deepEqual(seenOpts[0], { fullPage: true, timeout: 35 });
@@ -187,7 +187,7 @@ describe('GT-F.146 Part 4 — VisualRegressionModule runtime timeout controls', 
 
     await assert.rejects(
       () => mod._maskDynamicTextContent({ evaluate: never }, 25),
-      (err) => err && err.code === 'PAGE_CALL_TIMEOUT' && err.label === 'visualRegression:maskDynamicTextContent',
+      (err) => err && err.code === 'PAGE_CALL_TIMEOUT' && err.label === 'visualRegression.maskDynamicTextContent',
     );
   });
 
