@@ -150,3 +150,50 @@ describe('refund eligibility & dispute packet (control pairs including Date TIME
     assert.equal(bad.disputePacket, null);
   });
 });
+
+describe('ledger ordering, limit clamping, and fail-closed priority (control pairs)', () => {
+  const ev = (action, id, extra = {}) => ({ actor: 'sys', action, id, metadata: { tier: 'quick' }, ...extra });
+  const storeOf = (rows, limits = []) => ({ computeRowHash, async listEvents(_s, opts) { limits.push(opts.limit); return rows; } });
+
+  it('clamps the query limit into [1, 1000] and defaults resourceType/claim', async () => {
+    const limits = [];
+    for (const limit of [5000, -10, 0, 'invalid', 25]) await loadScanEvidence(null, 's', { auditStore: storeOf([], limits), limit });
+    assert.deepEqual(limits, [1000, 1, 1000, 1000, 25]);
+    const written = [];
+    await recordEvidenceEvent(null, { actor: 'u', action: EVIDENCE_ACTIONS.REPORT_VIEWED, resourceId: 's', auditStore: { recordEvent: async (_s, p) => written.push(p) } });
+    assert.deepEqual(written[0], { actor: 'u', action: EVIDENCE_ACTIONS.REPORT_VIEWED, resourceType: 'scan', resourceId: 's', metadata: {} });
+    const chain = makeChain([ev(EVIDENCE_ACTIONS.SCAN_COMPLETED, 1)]);
+    const res = await assessRefundClaim(null, 'scan-001', undefined, { auditStore: storeOf(chain) });
+    assert.deepEqual(res.evaluation, evaluateRefundEligibility(chain, {}));
+  });
+
+  it('sorts by integer id without mutating input, falls back to created_at, and allows interleaved non-contiguous chains', async () => {
+    const chain = makeChain([ev(EVIDENCE_ACTIONS.SCAN_COMPLETED, '1'), ev(EVIDENCE_ACTIONS.REPORT_VIEWED, '2'), ev(EVIDENCE_ACTIONS.REPORT_DOWNLOADED, '10')]);
+    const input = [chain[2], chain[0], chain[1]];
+    const sorted = await loadScanEvidence(null, 'scan-001', { auditStore: storeOf(input) });
+    assert.deepEqual(input.map((r) => r.id), ['10', '1', '2']);
+    assert.deepEqual(sorted.events.map((r) => r.id), ['1', '2', '10']);
+    assert.equal(sorted.hashIntact, true);
+
+    const byTime = makeChain([ev(EVIDENCE_ACTIONS.SCAN_COMPLETED, 'x'), ev(EVIDENCE_ACTIONS.REPORT_VIEWED, 'y')]);
+    const fallback = await loadScanEvidence(null, 'scan-001', { auditStore: storeOf([byTime[1], byTime[0]]) });
+    assert.deepEqual(fallback.events.map((r) => r.id), ['x', 'y']);
+    assert.equal(fallback.hashIntact, true);
+
+    const interleaved = [makeChain([ev(EVIDENCE_ACTIONS.SCAN_COMPLETED, 1)])[0], makeChain([ev(EVIDENCE_ACTIONS.REPORT_VIEWED, 5)])[0]];
+    assert.equal((await loadScanEvidence(null, 'scan-001', { auditStore: storeOf(interleaved) })).hashIntact, true);
+    const tampered = chain.map((r, i) => (i === 1 ? { ...r, actor: 'forged' } : r));
+    assert.equal((await loadScanEvidence(null, 'scan-001', { auditStore: storeOf(tampered) })).hashIntact, false);
+  });
+
+  it('reports LEDGER_INTEGRITY_FAILED over LEDGER_HISTORY_TRUNCATED when 1000 rows are both truncated and corrupted', async () => {
+    const full = makeChain(Array.from({ length: 1000 }, (_, i) => ev(EVIDENCE_ACTIONS.REPORT_VIEWED, i + 1, { created_at: '2026-12-08T00:00:00.000Z' })));
+    const truncatedOnly = await assessRefundClaim(null, 'scan-001', {}, { auditStore: storeOf(full) });
+    assert.equal(truncatedOnly.evaluation.reason, 'LEDGER_HISTORY_TRUNCATED');
+    const corrupted = full.map((r, i) => (i === 500 ? { ...r, actor: 'corrupted' } : r));
+    const both = await assessRefundClaim(null, 'scan-001', {}, { auditStore: storeOf(corrupted) });
+    assert.deepEqual([both.hashIntact, both.truncated, both.eventCount], [false, true, 1000]);
+    assert.equal(both.evaluation.reason, 'LEDGER_INTEGRITY_FAILED');
+    assert.equal(both.disputePacket, null);
+  });
+});
