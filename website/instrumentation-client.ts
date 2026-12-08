@@ -4,12 +4,12 @@
 // docs.sentry.io/platforms/javascript/guides/nextjs/). Loaded
 // automatically by Next.js when the app boots in the browser.
 //
-// Privacy contract (ePrivacy / PECR / GDPR; no consent mechanism exists yet):
-// - sendDefaultPii is FALSE: no IP address, cookie or user identifier is
-//   attached to a browser event.
-// - Session Replay is OFF and its integration is not imported, so the replay
-//   bundle is not shipped. Re-enabling it needs a consent gate first (KI 225,
-//   tests/sentry-privacy.test.js fails until one exists).
+// Privacy contract (ePrivacy / PECR / GDPR; KI 225, GT-F.280):
+// - sendDefaultPii stays FALSE unconditionally: no IP address, cookie or user
+//   identifier is attached to a browser event.
+// - Session Replay is OFF by default and only enabled after explicit,
+//   non-expired, version-matched opt-in consent via ConsentBanner /
+//   telemetry-consent.ts (with maskAllText and blockAllMedia enforced).
 // Error monitoring stays on as essential, scrubbed error reporting.
 
 import * as Sentry from "@sentry/nextjs";
@@ -17,15 +17,23 @@ import * as Sentry from "@sentry/nextjs";
 // Client-side captures can leak DOM-extracted data (form fields, URL
 // query strings, localStorage), so the same redaction rules apply.
 import { scrubEvent, scrubBreadcrumb } from "./app/lib/sentry-scrubber";
+import { createReplayConsentSync, getConsent, subscribeTelemetryConsent } from "./app/lib/telemetry-consent";
+
+const SENTRY_DSN = process.env.NEXT_PUBLIC_SENTRY_DSN?.trim() || "";
+const REPLAY_POLICY = { requireExpiry: true, replaysSessionSampleRate: 0.1, replaysOnErrorSampleRate: 1.0 } as const;
 
 Sentry.init({
-  dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  dsn: SENTRY_DSN || undefined,
 
-  // off-by-default: 2026-11-24 no consent mechanism; ePrivacy/PECR (docs/ops/FEATURE-SWITCHES.md)
+  // off-by-default: 2026-11-24 ePrivacy/PECR fail-closed PII posture (docs/ops/FEATURE-SWITCHES.md)
   sendDefaultPii: false,
 
   // 100% in dev, 10% in prod: Sentry's recommended baseline.
   tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.1,
+
+  replaysSessionSampleRate: 0,
+  replaysOnErrorSampleRate: 0,
+  integrations: [],
 
   enableLogs: true,
 
@@ -55,6 +63,15 @@ Sentry.init({
     }
   },
 });
+
+const syncSentryReplayConsent = createReplayConsentSync({
+  dsn: SENTRY_DSN,
+  policy: REPLAY_POLICY,
+  sentry: Sentry,
+});
+
+syncSentryReplayConsent(getConsent());
+subscribeTelemetryConsent(syncSentryReplayConsent);
 
 // Hook into App Router navigation transitions so client-side route
 // changes show up as proper spans in Sentry tracing.
