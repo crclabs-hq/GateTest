@@ -21,11 +21,7 @@ const vm     = require('vm');
 const https  = require('https');
 const { execFileSync } = require('child_process');
 const { verifyGeneratedTest } = require('./bidirectional-test-gate');
-const {
-  recordFixEvent,
-  executePlaybackSimulation,
-  distillRecipes,
-} = require('./flywheel-playback-engine');
+const { recordFixEvent, executePlaybackSimulation, distillRecipes } = require('./flywheel-playback-engine');
 const { resolveRecipePath, countRecipes, describePlayback } = require('./recipe-store-path');
 
 const { CHEAP_MODEL } = require('./engine-models');
@@ -38,6 +34,7 @@ const {
   wrapUntrusted, safePromptPath, isContainedTargetPath, validateTargetPath,
   screenFixOutput, buildGuardedHypothesisPrompt, screenHypotheses,
 } = require('./fix-guard');
+const { screenFixDiffWithEngine, runFixDiffGate, screenHypothesesDiff } = require('./fix-diff-security-screen');
 
 const TIMEOUT_MS      = 90_000;
 const TEST_TIMEOUT_MS = 15_000;
@@ -241,15 +238,8 @@ function _rank({ syntaxOk, testOk }) {
  * @returns {Promise<object>}
  */
 async function runFixOrchestration(opts) {
-  const {
-    filePath,
-    issues,
-    projectRoot = process.cwd(),
-    context     = '',
-    maxAttempts = MAX_ATTEMPTS,
-    model       = CHEAP_MODEL,
-    dryRun      = false,
-  } = opts;
+  const { filePath, issues, projectRoot = process.cwd(), context = '', maxAttempts = MAX_ATTEMPTS, model = CHEAP_MODEL, dryRun = false } = opts;
+  const diffScreener = opts._screenFixDiff || opts.screenFixDiff || screenFixDiffWithEngine;
   // Honor an explicitly-passed apiKey even when empty (caller forcing the
   // no-key early-exit); only fall back to the env var when omitted entirely.
   const apiKey = opts.apiKey !== undefined ? opts.apiKey : process.env.ANTHROPIC_API_KEY;
@@ -297,30 +287,17 @@ async function runFixOrchestration(opts) {
   if (playback.hit && playback.code) {
     const pbScreen = screenFixOutput({ originalContent: content, proposedContent: playback.code, filePath, projectRoot: opts.projectRoot, apiKey });
     if (!pbScreen.ok) return { fixed: false, reason: pbScreen.reason, blocked: true };
+    const pbDiff = await runFixDiffGate({ filePath, projectRoot: opts.projectRoot || projectRoot, originalContent: content, proposedContent: playback.code, screenFixDiff: diffScreener });
+    if (!pbDiff.ok) return { fixed: false, reason: pbDiff.reason, blocked: true, ...(pbDiff.notChecked ? { notChecked: true } : {}) };
     if (!dryRun) {
       fs.writeFileSync(filePath, playback.code, 'utf-8');
-      recordFixEvent({
-        ruleKey:    issues[0] || '',
-        layer:      playback.layer,
-        success:    true,
-        durationMs: Date.now() - t0,
-        fileExt:    ext,
-        eventsPath: opts.eventsPath || undefined,
-      });
+      recordFixEvent({ ruleKey: issues[0] || '', layer: playback.layer, success: true, durationMs: Date.now() - t0, fileExt: ext, eventsPath: opts.eventsPath || undefined });
     }
     return {
-      fixed:      true,
-      rank:       1,
-      hypothesis: 'Playback',
-      attempt:    0,
-      lineDelta:  Math.abs(playback.code.split('\n').length - content.split('\n').length),
-      testsPassed: false,
-      testGate:   null,
-      playback:   true,
-      recipeId:   playback.recipeId || null,
-      code:       playback.code,
-      original:   content,
-      dryRun,
+      fixed: true, rank: 1, hypothesis: 'Playback', attempt: 0,
+      lineDelta: Math.abs(playback.code.split('\n').length - content.split('\n').length),
+      testsPassed: false, testGate: null, playback: true, recipeId: playback.recipeId || null,
+      code: playback.code, original: content, dryRun,
     };
   }
 
@@ -361,17 +338,28 @@ async function runFixOrchestration(opts) {
         hypotheses = clean;
       }
 
-      // Write each hypothesis to an isolated temp file (skipped on a dry
-      // run — a dry run touches no disk, scratch or otherwise).
+      // Syntax gate first — cheap and safe to do in one pass — followed by the
+      // multi-module diff security screen before any candidate touches disk.
+      let withSyntax = hypotheses.map((h) => ({ ...h, syntaxResult: _validateSyntax(h.code, ext) }));
+      const syntaxOk = withSyntax.filter((h) => h.syntaxResult.passed);
+      if (syntaxOk.length > 0) {
+        const diffScreened = await screenHypothesesDiff({
+          hypotheses: syntaxOk, originalContent: content, filePath,
+          projectRoot: opts.projectRoot || projectRoot, screenFixDiff: diffScreener,
+        });
+        if (!diffScreened.ok) {
+          return { fixed: false, reason: diffScreened.reason, blocked: true, ...(diffScreened.notChecked ? { notChecked: true } : {}) };
+        }
+        withSyntax = diffScreened.hypotheses;
+      }
+
+      // Write each surviving hypothesis to an isolated temp file (skipped on dry run).
       if (!dryRun) {
-        for (const h of hypotheses) {
+        for (const h of withSyntax) {
           h.tempPath = path.join(tmpDir, `hypothesis-${h.index}${ext}`);
           fs.writeFileSync(h.tempPath, h.code, 'utf-8');
         }
       }
-
-      // Syntax gate first — cheap and safe to do in one pass.
-      const withSyntax = hypotheses.map((h) => ({ ...h, syntaxResult: _validateSyntax(h.code, ext) }));
 
       // Tests must exercise the HYPOTHESIS. `node --test` loads the source
       // from disk, so running it without swapping the candidate in meant
@@ -630,6 +618,8 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
       distillPath: recipeStore.distill.allowed ? recipeStore.path : null,
       ...failingTestOpts,
       ...(opts._callClaude ? { _callClaude: opts._callClaude } : {}),
+      ...(opts._screenFixDiff ? { _screenFixDiff: opts._screenFixDiff } : {}),
+      ...(opts.screenFixDiff ? { screenFixDiff: opts.screenFixDiff } : {}),
     });
     if (result.fixed) {
       // Apply mode: runFixOrchestration wrote the winning hypothesis to

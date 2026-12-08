@@ -31,6 +31,7 @@
  */
 
 const { apiUrl, headers } = require('../anthropic-config');
+const { classifyAnthropicError, formatAnthropicError } = require('../anthropic-error');
 // wrapUntrusted only: the guard's shared preamble tells a model never to
 // reveal prices, which is this agent's job, so RULES states the untrusted-
 // input rule itself.
@@ -160,7 +161,7 @@ function buildRequest(tierName, { history = [], question, runtimeFacts = [], own
  *
  * @param {{ tier: object, json: string }} req
  * @param {{ fetch: Function, apiKey: string }} deps
- * @returns {Promise<{ ok: true, response: object } | { ok: false, outcome: 'http_error'|'network_error'|'bad_body', status?: number, response?: object }>}
+ * @returns {Promise<{ ok: true, response: object } | { ok: false, outcome: 'http_error'|'network_error'|'bad_body', status?: number, errorKind?: string, errorMessage?: string, classified?: object, response?: object }>}
  */
 async function send(req, { fetch: fetchImpl, apiKey }) {
   const extra = req.tier.fallback ? { 'anthropic-beta': FALLBACK_BETA } : {};
@@ -176,8 +177,27 @@ async function send(req, { fetch: fetchImpl, apiKey }) {
     return { ok: false, outcome: 'network_error' }; // error-ok — classified and handled by the engine (escalate, then hand off)
   }
   let data = null;
-  try { data = await res.json(); } catch { data = null; } // error-ok — an unreadable body is reported as bad_body below
-  if (!res.ok) return { ok: false, outcome: 'http_error', status: res.status, response: data || undefined };
+  let rawBody = '';
+  if (typeof res.text === 'function') {
+    try { rawBody = await res.text(); } catch { rawBody = ''; } // error-ok — unreadable body handled below
+    if (rawBody) {
+      try { data = JSON.parse(rawBody); } catch { data = null; } // error-ok — non-JSON body handled below
+    }
+  } else {
+    try { data = await res.json(); } catch { data = null; } // error-ok — an unreadable body is reported as bad_body below
+  }
+  if (!res.ok) {
+    const classified = classifyAnthropicError(res.status, rawBody || data || '');
+    return {
+      ok: false,
+      outcome: 'http_error',
+      status: res.status,
+      errorKind: classified.kind,
+      errorMessage: formatAnthropicError(classified),
+      classified,
+      response: data || undefined,
+    };
+  }
   if (!data || typeof data !== 'object') return { ok: false, outcome: 'bad_body', status: res.status };
   return { ok: true, response: data };
 }

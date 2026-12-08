@@ -68,6 +68,7 @@ const APP_PERMISSIONS = [
     label: 'Read & write',
     why: 'Open the auto-fix PR and leave inline review comments',
     endpoints: [
+      'GET /repos/{owner}/{repo}/pulls',
       'POST /repos/{owner}/{repo}/pulls',
       'PATCH /repos/{owner}/{repo}/pulls/{number}',
       'POST /repos/{owner}/{repo}/pulls/{number}/comments',

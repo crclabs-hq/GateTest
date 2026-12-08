@@ -184,6 +184,32 @@ function startLocalPg() {
     });
   }
 
+  /** Run a callback batch inside one real PostgreSQL BEGIN...COMMIT transaction over psql. */
+  sql.transaction = async (queriesOrFn) => {
+    const tx = (strings, ...values) => ({ __pgLocalTx: true, ...script(strings, values) });
+    const queries = typeof queriesOrFn === 'function' ? queriesOrFn(tx) : queriesOrFn;
+    if (!Array.isArray(queries)) throw new TypeError('sql.transaction requires an array or callback returning an array');
+    const parts = ['BEGIN;\n'];
+    queries.forEach((entry, idx) => {
+      if (!entry || !entry.__pgLocalTx) throw new Error('pg-local sql.transaction takes queries built with tx`...`');
+      parts.push(entry.text, `\\echo @@GT_TX_SEP_${idx}\n`);
+    });
+    parts.push('COMMIT;\n');
+    const res = await runScript(parts.join(''));
+    if (res.code !== 0) throw new Error(`psql tx: ${res.err.trim() || `exit ${res.code}`}`);
+    const results = [];
+    let cursor = 0;
+    for (let idx = 0; idx < queries.length; idx += 1) {
+      const marker = `@@GT_TX_SEP_${idx}`;
+      const pos = res.out.indexOf(marker, cursor);
+      if (pos < 0) throw new Error(`psql tx: missing output marker ${marker}`);
+      const chunk = res.out.slice(cursor, pos).replace(/^\n+|\n+$/g, '');
+      results.push(chunk ? rowsOf(`${chunk}\n`) : []);
+      cursor = pos + marker.length + (res.out[pos + marker.length] === '\n' ? 1 : 0);
+    }
+    return results;
+  };
+
   /**
    * One psql run over a whole script (several statements, \\echo markers, a
    * transaction), for callers that need psql's own output rather than a

@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const { SUITE_DEFERRALS } = require('./config');
 const { MIN_SIGNING_KEY_LENGTH, REPORT_CLAIM_FIELDS, verifyReport, canonicalJson, packClaimDigests } = require('./report-provenance');
+const { redactText } = require('./redact');
 const FULL_SUITE_DEFERRALS = Array.isArray(SUITE_DEFERRALS.full) ? SUITE_DEFERRALS.full : [];
 
 const ESTATE_FRESH_HOURS = 26, ESTATE_FRESHNESS_MAX_AGE_MS = ESTATE_FRESH_HOURS * 3600000, SUBMIT_FAILURE_EXIT_CODE = 4;
@@ -208,9 +209,12 @@ function evaluateEstateFreshness(input) {
 }
 
 function redactTokens(t) {
-  return String(t || '').replace(/\b(?:gtes|gtns|gtmcp)_[A-Za-z0-9_-]+/g, '[redacted-key]')
-    .replace(/\b(Bearer|Basic)\s+[^\s)]+/gi, '$1 [redacted]').replace(/\b(x-api-key)\s*[:=]\s*[^\s)]+/gi, '$1: [redacted]')
-    .replace(/:\/\/[^/\s@]+@/g, '://[redacted]@').replace(/([?&](?:token|key|api_key|secret)=)[^&\s)'"]+/gi, '$1[redacted]').trim();
+  return redactText(String(t || ''))
+    .replace(/\b(?:gtes|gtns|gtmcp)_[A-Za-z0-9_-]+/g, '[redacted-key]')
+    .replace(/\b(Bearer|Basic)\s+(?!\[REDACTED:[a-z_]+\](?:[\s)"',;]|$))(?:\[REDACTED:[a-z_]+\])?[^\s)]+/gi, '$1 [redacted]')
+    .replace(/\b(x-api-key)\s*[:=]\s*[^\s)]+/gi, '$1: [redacted]')
+    .replace(/:\/\/(?!\[REDACTED:[a-z_]+\]@)[^/\s@]+@/g, '://[redacted]@')
+    .replace(/([?&](?:token|key|api_key|secret)=)[^&\s)'"]+/gi, '$1[redacted]').trim();
 }
 function formatSubmitFailure(error) {
   let message = 'SUBMIT: NOT SENT unknown submission error';
