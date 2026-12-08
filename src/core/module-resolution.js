@@ -289,21 +289,34 @@ function resolvePackageSubpath(pkgDir, sub) {
 
 /** Absolute base paths an aliased specifier maps to, or null when no alias applies. */
 function resolveAlias(fromFile, importPath, projectRoot) {
+  if (typeof importPath !== 'string' || !importPath || importPath.includes('\0') || importPath.includes('\\') || path.isAbsolute(importPath)) return null;
+  const spec = path.posix.normalize(importPath);
+  if (spec === '..' || spec.startsWith('../') || spec.startsWith('/')) return null;
   const root = path.resolve(projectRoot);
+  const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   let dir = path.dirname(path.resolve(fromFile));
+  if (dir !== root && !dir.startsWith(rootPrefix)) return null;
   for (;;) {
     const aliases = loadPathAliases(dir);
     if (aliases) {
       for (const a of aliases) {
-        if (a.wildcard ? importPath.startsWith(a.prefix) : importPath === a.prefix) {
-          const rest = a.wildcard ? importPath.slice(a.prefix.length) : '';
-          return a.targets.map((t) => (a.wildcard ? path.join(t, rest) : t));
+        const pfx = a.prefix.endsWith('/') ? a.prefix : `${a.prefix}/`;
+        const hit = a.wildcard ? (a.prefix === '' || spec.startsWith(pfx)) : spec === a.prefix;
+        if (hit) {
+          const rest = a.wildcard ? spec.slice(a.prefix === '' ? 0 : pfx.length) : '';
+          if (rest === '..' || rest.startsWith('../') || path.isAbsolute(rest)) return null;
+          const resolved = [];
+          for (const t of a.targets) {
+            const p = path.resolve(a.wildcard ? path.join(t, rest) : t);
+            if (p === root || p.startsWith(rootPrefix)) resolved.push(p);
+          }
+          return resolved.length ? resolved : null;
         }
       }
     }
-    if (dir === root || !dir.startsWith(root)) return null;
+    if (dir === root) return null;
     const up = path.dirname(dir);
-    if (up === dir) return null;
+    if (up === dir || (up !== root && !up.startsWith(rootPrefix))) return null;
     dir = up;
   }
 }

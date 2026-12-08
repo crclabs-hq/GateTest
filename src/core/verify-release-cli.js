@@ -110,15 +110,17 @@ function pathExistsNoFollow(p) {
 
 function loadExplicitSbom(rawSbom, realDir, cwd, entries) {
   const inDir = path.resolve(realDir, rawSbom);
-  const candidate = path.isAbsolute(rawSbom) ? rawSbom : (pathExistsNoFollow(inDir) ? inDir : (pathExistsNoFollow(path.resolve(cwd, rawSbom)) ? path.resolve(cwd, rawSbom) : inDir));
+  const inCwd = path.resolve(cwd, rawSbom);
+  const candidate = path.resolve(path.isAbsolute(rawSbom) ? rawSbom : (pathExistsNoFollow(inDir) ? inDir : (pathExistsNoFollow(inCwd) ? inCwd : inDir)));
   const sbomRead = readBoundedFileNoFollow(candidate, MAX_MANIFEST_BYTES, '--sbom');
   if (!sbomRead.ok) {
     const normRel = rawSbom.replace(/\\/g, '/').replace(/^\.\//, '');
     if (sbomRead.enoent && entries.some((e) => e.path === normRel)) return { ok: true, sbomRelPath: normRel };
     return { ok: false, status: sbomRead.status, violation: issue(sbomRead.code, sbomRead.status, candidate, sbomRead.message) };
   }
+  const dirPrefix = realDir.endsWith(path.sep) ? realDir : `${realDir}${path.sep}`;
   let sbomRelPath;
-  if (candidate.startsWith(`${realDir}${path.sep}`)) {
+  if (candidate.startsWith(dirPrefix)) {
     const rawRel = path.relative(realDir, candidate).split(path.sep).join('/');
     if (isSafeRelPath(rawRel)) {
       const check = inspectArtifactUnderDir(realDir, rawRel);
@@ -126,7 +128,7 @@ function loadExplicitSbom(rawSbom, realDir, cwd, entries) {
     }
   }
   const realSbom = fs.realpathSync(candidate);
-  if (realSbom.startsWith(`${realDir}${path.sep}`)) {
+  if (realSbom.startsWith(dirPrefix)) {
     const rel = path.relative(realDir, realSbom).split(path.sep).join('/');
     if (isSafeRelPath(rel)) sbomRelPath = rel;
   }

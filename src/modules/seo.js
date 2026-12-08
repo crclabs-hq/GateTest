@@ -136,10 +136,11 @@ class SeoModule extends BaseModule {
       this._pkgCache = new Map();
     }
     const root = path.resolve(projectRoot);
+    const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
     let dir = path.dirname(path.resolve(file));
     const visited = [];
     let verdict = false;
-    while (dir.startsWith(root)) {
+    while (dir === root || dir.startsWith(rootPrefix)) {
       if (this._pkgCache.has(dir)) { verdict = this._pkgCache.get(dir); break; }
       visited.push(dir);
       const pkgPath = path.join(dir, 'package.json');
@@ -151,7 +152,7 @@ class SeoModule extends BaseModule {
         } catch { verdict = false; }
         break;
       }
-      if (dir === root) break;
+      if (dir === root || path.dirname(dir) === dir) break;
       dir = path.dirname(dir);
     }
     for (const d of visited) this._pkgCache.set(d, verdict);
