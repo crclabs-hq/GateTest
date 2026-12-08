@@ -336,15 +336,15 @@ describe('false-positive SLA guard — live check (network, opt-in)', () => {
   it(
     'no open false-positive issue on the real repo breaches the 7-day SLA',
     { skip: !enabled ? 'not checked: set GATETEST_FP_SLA_NETWORK_CHECK=1 (with MERJAX_TOKEN) to run this against Merjax; the offline ledger check above ran' : false },
-    async () => {
-      const result = await checkLiveFalsePositiveSla(REPO);
-      if (result.status === 'not_checked') {
-        console.log(`[false-positive-ledger] live SLA not checked: ${result.reason}`);
+    async (t) => {
+      const live = await checkLiveFalsePositiveSla(REPO);
+      if (live.status === 'not_checked') {
+        t.skip(`NOT CHECKED: ${live.reason}`);
         return;
       }
       assert.ok(
-        result.status === 'ok',
-        `false-positive SLA breached:\n${result.breaches.map((b) => `  #${b.number} open ${b.ageDays}d, no retracted/not-a-false-positive label`).join('\n')}`
+        live.status === 'ok',
+        `false-positive SLA breached:\n${live.breaches.map((b) => `  #${b.number} open ${b.ageDays}d, no retracted/not-a-false-positive label`).join('\n')}`
       );
     }
   );

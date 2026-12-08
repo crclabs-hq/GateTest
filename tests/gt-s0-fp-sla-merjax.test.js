@@ -203,17 +203,50 @@ describe('[GT-S.0] fp-sla-guard — Merjax REST live SLA control pairs', () => {
     assert.match(res.reason, /pagination cap/);
   });
 
-  it('supports MERJAX_API_BASE, legacy token alias, and retired gh CLI removal', async () => {
+  it('normalizes /api and /api/v1..v3 base URLs, prefers MERJAX_* over legacy aliases, and removes retired gh CLI', async () => {
     assert.equal(fetchOpenFalsePositiveIssues, fetchOpenFalsePositiveIssuesMerjax);
+    for (const raw of ['https://merjax.com', 'https://merjax.com/api', 'https://merjax.com/api/v1', 'https://merjax.com/api/v2', 'https://merjax.com/api/v3']) {
+      assert.deepEqual(resolveBaseUrl({ baseUrl: raw }), { ok: true, apiRoot: 'https://merjax.com/api/v3' }, raw);
+    }
+    let capturedAuth = '';
     let capturedUrl = '';
-    const fetchFn = async (url) => { capturedUrl = url; return jsonRes(200, []); };
-    const env = { MERJAX_API_BASE: 'https://merjax.com/api/v3', GLUECRON_TOKEN: 'legacy_tok' }; // retired-ok: compatibility env name
-    const fetched = await fetchOpenFalsePositiveIssuesMerjax(DEFAULT_REPO, { env, fetchFn });
-    assert.equal(fetched.ok, true);
+    const fetchFn = async (url, init) => { capturedUrl = url; capturedAuth = init.headers.Authorization; return jsonRes(200, []); };
+    const envNewWins = { MERJAX_BASE_URL: 'https://merjax.com/api/v2', MERJAX_API_TOKEN: 'new', GLUECRON_TOKEN: 'stale' }; // retired-ok: compatibility env name
+    assert.equal((await fetchOpenFalsePositiveIssuesMerjax(DEFAULT_REPO, { env: envNewWins, fetchFn })).ok, true);
+    assert.equal(capturedAuth, 'Bearer new');
     assert.match(capturedUrl, /^https:\/\/merjax\.com\/api\/v3\/repos\/ccantynz\/gatetest\/issues\?/);
+
+    const envLegacy = { GLUECRON_TOKEN: 'legacy_tok' }; // retired-ok: compatibility env name
+    assert.equal((await fetchOpenFalsePositiveIssuesMerjax(DEFAULT_REPO, { env: envLegacy, fetchFn })).ok, true);
+    assert.equal(capturedAuth, 'Bearer legacy_tok');
 
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'fp-sla-guard.js'), 'utf8');
     assert.equal(src.includes('child_process'), false, 'fp-sla-guard must not spawn subprocesses');
     assert.equal(src.includes('execFileSync'), false, 'fp-sla-guard must not shell out to retired gh CLI');
+  });
+
+  it('rejects array items as malformed and ignores closed or unlabelled rows from unfiltered server responses', async () => {
+    const badRes = await checkLiveFalsePositiveSla(DEFAULT_REPO, {
+      token: 'mjx_tok',
+      fetchFn: async () => jsonRes(200, [[]]),
+      now: NOW,
+    });
+    assert.equal(badRes.status, 'not_checked');
+    assert.equal(badRes.checked, false);
+    assert.match(badRes.reason, /malformed issue entry/);
+
+    const filteredRes = await checkLiveFalsePositiveSla(DEFAULT_REPO, {
+      token: 'mjx_tok',
+      fetchFn: async () => jsonRes(200, [
+        { number: 901, state: 'closed', created_at: OLD_DATE, labels: [{ name: 'false-positive' }] },
+        { number: 902, state: 'CLOSED', created_at: OLD_DATE, labels: [{ name: 'false-positive' }] },
+        { number: 903, state: 'open', created_at: OLD_DATE, labels: [{ name: 'bug' }] },
+        { number: 904, state: 'open', created_at: FRESH_DATE, labels: [{ name: 'false-positive' }] },
+      ]),
+      now: NOW,
+    });
+    assert.equal(filteredRes.status, 'ok');
+    assert.equal(filteredRes.checked, true);
+    assert.equal(filteredRes.issuesChecked, 1);
   });
 });

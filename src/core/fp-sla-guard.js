@@ -9,7 +9,7 @@
  * returns an explicit three-state result (`ok` | `breach` | `not_checked`).
  */
 
-const { DEFAULT_GIT_HOST_URL, merjaxEnv } = require('./git-host-config');
+const { gitHostBaseUrl, merjaxEnv } = require('./git-host-config');
 
 const SLA_DAYS = 7;
 const CLOSING_LABELS = new Set(['retracted', 'not-a-false-positive']);
@@ -75,7 +75,7 @@ function validateRepoSlug(repo) {
 }
 
 function resolveBaseUrl({ baseUrl, env = process.env, allowInsecureLocalhost = false } = {}) {
-  const raw = baseUrl !== undefined ? baseUrl : (merjaxEnv('BASE_URL', env) || merjaxEnv('API_BASE', env) || DEFAULT_GIT_HOST_URL);
+  const raw = baseUrl !== undefined ? baseUrl : gitHostBaseUrl(env);
   if (typeof raw !== 'string' || !raw.trim()) return { ok: false, reason: 'invalid Merjax base URL: empty value' };
   let parsed;
   try { parsed = new URL(raw.trim()); } catch { return { ok: false, reason: 'invalid Merjax base URL: failed to parse URL' }; }
@@ -87,14 +87,23 @@ function resolveBaseUrl({ baseUrl, env = process.env, allowInsecureLocalhost = f
     && parsed.protocol === 'http:'
     && LOCALHOST_HOSTS.has(parsed.hostname.toLowerCase());
   if (!isHttps && !isAllowedLocalHttp) return { ok: false, reason: `refused non-HTTPS Merjax base URL (${parsed.protocol})` };
-  const basePath = parsed.pathname.replace(/\/+$/, '');
-  const apiRoot = /\/api\/v[123]$/.test(basePath) ? `${parsed.origin}${basePath}` : `${parsed.origin}${basePath}/api/v3`;
+  const basePath = parsed.pathname.replace(/\/+$/, '').replace(/\/api(?:\/v[123])?$/i, '');
+  const apiRoot = `${parsed.origin}${basePath}/api/v3`;
   return { ok: true, apiRoot };
 }
 
+function resolveEnvToken(env) {
+  const src = env || {};
+  for (const key of ['MERJAX_API_TOKEN', 'MERJAX_TOKEN', 'MERJAX_PAT']) {
+    const v = src[key];
+    if (typeof v === 'string' && v.trim() !== '') return v;
+  }
+  return merjaxEnv('API_TOKEN', src) || merjaxEnv('TOKEN', src) || merjaxEnv('PAT', src);
+}
+
 function resolveToken({ token, env = process.env } = {}) {
-  const raw = token !== undefined ? token : (merjaxEnv('TOKEN', env) || merjaxEnv('API_TOKEN', env) || merjaxEnv('PAT', env));
-  if (typeof raw !== 'string' || !raw.trim()) return { ok: false, reason: 'no Merjax token configured (set MERJAX_TOKEN)' };
+  const raw = token !== undefined ? token : resolveEnvToken(env);
+  if (typeof raw !== 'string' || !raw.trim()) return { ok: false, reason: 'no Merjax token configured (set MERJAX_API_TOKEN or MERJAX_TOKEN)' };
   const trimmed = raw.trim();
   if (trimmed.includes('${{') || /[\r\n\0]/.test(trimmed)) return { ok: false, reason: 'invalid Merjax token format' };
   return { ok: true, token: trimmed };
@@ -162,13 +171,17 @@ async function fetchOpenFalsePositiveIssuesMerjax(repo = DEFAULT_REPO, opts = {}
       const pageItems = Array.isArray(data) ? data : (data && Array.isArray(data.issues) ? data.issues : null);
       if (!pageItems) return fail('Merjax issues API returned unexpected payload shape (expected array)');
 
+      const labelLower = label.toLowerCase();
       for (const item of pageItems) {
-        if (!item || typeof item !== 'object') return fail('Merjax issues API returned malformed issue entry');
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return fail('Merjax issues API returned malformed issue entry');
         if (item.pull_request) continue;
+        if (typeof item.state === 'string' && item.state.trim().toLowerCase() === 'closed') continue;
+        const labelNames = extractLabelNames(item.labels);
+        if (!labelNames.some((n) => n.toLowerCase() === labelLower)) continue;
         issues.push({
           number: item.number,
           createdAt: item.createdAt !== undefined ? item.createdAt : (item.created_at ?? null),
-          labels: extractLabelNames(item.labels).map((name) => ({ name })),
+          labels: labelNames.map((name) => ({ name })),
         });
       }
       if (pageItems.length < perPage) break;
