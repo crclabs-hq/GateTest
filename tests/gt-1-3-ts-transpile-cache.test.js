@@ -15,7 +15,7 @@
  *      `transformers` bypasses the cache; cache size stays bounded.
  */
 
-const { describe, it, beforeEach } = require('node:test');
+const { describe, it, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -50,6 +50,7 @@ function makeCountingTs() {
 
 describe('GT-1.3: ts-transpile-cache hit/miss and invalidation control pairs', () => {
   beforeEach(() => clearTranspileCache());
+  after(() => clearTranspileCache());
 
   it('positive control: identical source, options (regardless of key order), and fileName hit cache and match raw output', () => {
     const wrappedTs = makeCountingTs();
@@ -128,17 +129,36 @@ describe('GT-1.3: ts-transpile-cache hit/miss and invalidation control pairs', (
     assert.equal(getTranspileCacheStats().size, 0);
   });
 
+  it('negative control: distinct ts compiler instances do not collide without clearing the cache', () => {
+    const src = 'export const n: number = 1;\n';
+    const opts = { compilerOptions: { module: ts.ModuleKind.CommonJS }, fileName: 'virtual/shared.ts' };
+    const compilerA = { transpileModule: () => ({ outputText: '/* compiler-A */ exports.n = 1;\n' }) };
+    const compilerB = { transpileModule: () => ({ outputText: '/* compiler-B */ exports.n = 1;\n' }) };
+
+    const outA = transpileCached(compilerA, src, opts);
+    const outB = transpileCached(compilerB, src, opts);
+    assert.notEqual(outA, outB);
+    assert.equal(transpileCached(compilerA, src, opts), outA);
+    assert.equal(transpileCached(compilerB, src, opts), outB);
+    assert.equal(getTranspileCacheStats(compilerA).size, 1);
+    assert.equal(getTranspileCacheStats(compilerB).size, 1);
+    assert.equal(getTranspileCacheStats().hits, 2);
+    assert.equal(getTranspileCacheStats().misses, 2);
+  });
+
   it('cache size stays bounded at MAX_CACHE_ENTRIES', () => {
     const fakeTs = { transpileModule: (source) => ({ outputText: source }) };
     for (let i = 0; i < MAX_CACHE_ENTRIES + 5; i += 1) {
       transpileCached(fakeTs, `export const v = ${i};`, { compilerOptions: {}, fileName: `f${i}.ts` });
     }
+    assert.equal(getTranspileCacheStats(fakeTs).size, MAX_CACHE_ENTRIES);
     assert.equal(getTranspileCacheStats().size, MAX_CACHE_ENTRIES);
   });
 });
 
 describe('GT-1.3: cached transpilation preserves full per-call Module isolation', () => {
   beforeEach(() => clearTranspileCache());
+  after(() => clearTranspileCache());
 
   it('loadTsTree hits cache while keeping mutable module-level state 100% isolated across loads', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-1-3-iso-'));
@@ -181,7 +201,7 @@ describe('GT-1.3: cached transpilation preserves full per-call Module isolation'
     assert.equal((await routeB.GET()).label, 'second');
   });
 
-  it('loadRecordingClient hits cache on gluecron-client.ts while isolating per-call logs and client exports', () => {
+  it('loadRecordingClient hits cache on the hosted git client while isolating per-call logs and client exports', () => {
     const a = loadRecordingClient();
     const b = loadRecordingClient();
     assert.equal(getTranspileCacheStats().misses, 1);

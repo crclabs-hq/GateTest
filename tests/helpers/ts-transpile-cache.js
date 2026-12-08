@@ -3,7 +3,8 @@
 /**
  * In-process memoizer for TypeScript `ts.transpileModule` output strings.
  *
- * Caches ONLY the transpiled JavaScript source string, keyed by:
+ * Caches ONLY the transpiled JavaScript source string, scoped per `ts` compiler
+ * object (`WeakMap<object, Map<string, string>>`) and keyed by:
  *   (fileName, canonical compilerOptions/options, source length + SHA-256).
  *
  * Callers STILL instantiate a fresh `new Module(file, module)` and invoke
@@ -17,10 +18,11 @@ const fs = require('node:fs');
 
 const MAX_CACHE_ENTRIES = 512;
 
-const cache = new Map();
+let compilerCaches = new WeakMap();
 let hits = 0;
 let misses = 0;
 let bypasses = 0;
+let totalSize = 0;
 
 function canonicalize(value) {
   if (value === null || typeof value !== 'object') return value;
@@ -46,17 +48,33 @@ function buildCacheKey(source, options) {
   return `${fileName}\0${JSON.stringify(keyOpts)}\0${source.length}:${sha}`;
 }
 
-function setBounded(key, value) {
-  if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(key)) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+function cacheFor(ts) {
+  let perCompiler = compilerCaches.get(ts);
+  if (!perCompiler) {
+    perCompiler = new Map();
+    compilerCaches.set(ts, perCompiler);
   }
-  cache.set(key, value);
+  return perCompiler;
+}
+
+function setBounded(perCompiler, key, value) {
+  if (!perCompiler.has(key)) {
+    if (perCompiler.size >= MAX_CACHE_ENTRIES) {
+      const oldest = perCompiler.keys().next().value;
+      if (oldest !== undefined) {
+        perCompiler.delete(oldest);
+        totalSize -= 1;
+      }
+    }
+    totalSize += 1;
+  }
+  perCompiler.set(key, value);
 }
 
 /**
  * Transpile TypeScript `source` with `ts.transpileModule`, memoizing the
- * resulting CommonJS/ESM JavaScript string across identical calls.
+ * resulting CommonJS/ESM JavaScript string across identical calls for the same
+ * `ts` compiler instance.
  *
  * @param {object} ts  loaded TypeScript compiler module
  * @param {string} source  TypeScript source text
@@ -68,15 +86,16 @@ function transpileCached(ts, source, options = {}) {
     bypasses += 1;
     return ts.transpileModule(source, options).outputText;
   }
+  const perCompiler = cacheFor(ts);
   const key = buildCacheKey(source, options);
-  const cached = cache.get(key);
+  const cached = perCompiler.get(key);
   if (cached !== undefined) {
     hits += 1;
     return cached;
   }
   misses += 1;
   const { outputText } = ts.transpileModule(source, options);
-  setBounded(key, outputText);
+  setBounded(perCompiler, key, outputText);
   return outputText;
 }
 
@@ -94,15 +113,17 @@ function transpileFileCached(ts, filePath, compilerOptions) {
   return transpileCached(ts, source, { compilerOptions, fileName: filePath });
 }
 
-function getTranspileCacheStats() {
-  return { hits, misses, bypasses, size: cache.size, maxEntries: MAX_CACHE_ENTRIES };
+function getTranspileCacheStats(ts) {
+  const size = ts ? ((compilerCaches.get(ts) && compilerCaches.get(ts).size) || 0) : totalSize;
+  return { hits, misses, bypasses, size, maxEntries: MAX_CACHE_ENTRIES };
 }
 
 function clearTranspileCache() {
-  cache.clear();
+  compilerCaches = new WeakMap();
   hits = 0;
   misses = 0;
   bypasses = 0;
+  totalSize = 0;
 }
 
 module.exports = {
