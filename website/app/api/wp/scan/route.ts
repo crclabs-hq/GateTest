@@ -81,12 +81,9 @@ async function readBoundedFormUrl(
       const all = new Uint8Array(total);
       let at = 0;
       for (const c of chunks) { all.set(c, at); at += c.byteLength; }
-      const bounded = new Request("http://localhost/api/wp/scan", {
-        method: "POST",
+      const form = await new Response(all, {
         headers: { "content-type": contentType || "application/x-www-form-urlencoded" },
-        body: all,
-      });
-      const form = await bounded.formData();
+      }).formData();
       return { ok: true, url: String(form.get("url") || "") };
     }
     const form = await req.formData();
