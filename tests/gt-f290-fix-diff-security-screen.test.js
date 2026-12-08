@@ -23,7 +23,7 @@ const BASE_HANDLER = [
   'module.exports = app;',
 ].join('\n') + '\n';
 
-const countFixDiffTempDirs = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('gt-fixdiff-')).length;
+const countFixDiffTempDirs = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith(`gt-fixdiff-${process.pid}-`)).length;
 
 describe('GT-F.290 multi-module fix-diff security screen', () => {
   it('exposes the frozen SCREEN_MODULE_IDS contract', () => {
