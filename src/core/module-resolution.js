@@ -289,9 +289,8 @@ function resolvePackageSubpath(pkgDir, sub) {
 
 /** Absolute base paths an aliased specifier maps to, or null when no alias applies. */
 function resolveAlias(fromFile, importPath, projectRoot) {
-  if (typeof importPath !== 'string' || !importPath || importPath.includes('\0') || importPath.includes('\\') || path.isAbsolute(importPath)) return null;
-  const spec = path.posix.normalize(importPath);
-  if (spec === '..' || spec.startsWith('../') || spec.startsWith('/')) return null;
+  if (typeof importPath !== 'string' || !importPath || importPath.includes('\0') || importPath.includes('\\')
+    || path.isAbsolute(importPath) || importPath.split('/').includes('..')) return null;
   const root = path.resolve(projectRoot);
   const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   let dir = path.dirname(path.resolve(fromFile));
@@ -301,14 +300,17 @@ function resolveAlias(fromFile, importPath, projectRoot) {
     if (aliases) {
       for (const a of aliases) {
         const pfx = a.prefix.endsWith('/') ? a.prefix : `${a.prefix}/`;
-        const hit = a.wildcard ? (a.prefix === '' || spec.startsWith(pfx)) : spec === a.prefix;
+        const hit = a.wildcard ? (a.prefix === '' || importPath.startsWith(pfx)) : importPath === a.prefix;
         if (hit) {
-          const rest = a.wildcard ? spec.slice(a.prefix === '' ? 0 : pfx.length) : '';
+          const rawRest = a.wildcard ? importPath.slice(a.prefix === '' ? 0 : pfx.length) : '';
+          const rest = rawRest ? path.posix.normalize(rawRest) : '';
           if (rest === '..' || rest.startsWith('../') || path.isAbsolute(rest)) return null;
           const resolved = [];
           for (const t of a.targets) {
-            const p = path.resolve(a.wildcard ? path.join(t, rest) : t);
-            if (p === root || p.startsWith(rootPrefix)) resolved.push(p);
+            const tAbs = path.resolve(t);
+            const tPrefix = tAbs.endsWith(path.sep) ? tAbs : `${tAbs}${path.sep}`;
+            const p = path.resolve(a.wildcard ? path.join(tAbs, rest) : tAbs);
+            if ((p === tAbs || p.startsWith(tPrefix)) && (p === root || p.startsWith(rootPrefix))) resolved.push(p);
           }
           return resolved.length ? resolved : null;
         }

@@ -49,24 +49,55 @@ describe('[GT-F.144] first-party sibling-prefix & unnormalized path-traversal fi
     assert.equal(isDocsSiteMarkdown(root, path.join(root, 'guide.md')), true);
   }));
 
-  it('2. src/core/module-resolution.js blocks sibling roots, traversal specifiers, and sibling alias prefixes', () => withTempWorkspace((base) => {
+  it('2. src/core/module-resolution.js blocks sibling roots, traversal specifiers, overlapping alias escapes, and sibling alias prefixes', () => withTempWorkspace((base) => {
     const root = path.join(base, 'repo');
     const sibling = path.join(base, 'repo-evil');
+    const pathsOnlyRoot = path.join(base, 'repo-paths-only');
     writeFile(path.join(sibling, 'tsconfig.json'), '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}');
     writeFile(path.join(sibling, 'sub', 'a.ts'), 'export const x = 1;\n');
-    writeFile(path.join(root, 'tsconfig.json'), '{"compilerOptions":{"paths":{"@/*":["./src/*"],"@app*":["./src/app*"]}}}');
-    writeFile(path.join(root, 'src', 'a.ts'), 'export const a = 1;\n');
+    writeFile(path.join(pathsOnlyRoot, 'tsconfig.json'), '{"compilerOptions":{"paths":{"@app*":["./src/app*"]}}}');
+    const pathsOnlyFile = path.join(pathsOnlyRoot, 'src', 'a.ts');
+    writeFile(pathsOnlyFile, 'export const p = 1;\n');
+    writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: {
+        baseUrl: '.',
+        paths: {
+          '@/*': ['./src/*'],
+          '~/*': ['./src/tilde/*'],
+          '@app/lib/*': ['./src/lib/*'],
+          '@app/*': ['./src/app/*'],
+        },
+      },
+    }));
+    const fromFile = path.join(root, 'src', 'a.ts');
+    writeFile(fromFile, 'export const a = 1;\n');
 
-    // Sibling fromFile must not load sibling tsconfig or match under root.
+    // Sibling fromFile must not load sibling tsconfig or match under root; sibling alias prefix without baseUrl must fail closed.
     assert.equal(resolveAlias(path.join(sibling, 'sub', 'a.ts'), '@/x', root), null);
-    // Unnormalized traversal, absolute specifiers, and sibling alias prefixes must fail closed.
-    assert.equal(resolveAlias(path.join(root, 'src', 'a.ts'), '@/../../etc/passwd', root), null);
-    assert.equal(resolveAlias(path.join(root, 'src', 'a.ts'), '/etc/passwd', root), null);
-    assert.equal(resolveAlias(path.join(root, 'src', 'a.ts'), '@app-evil/secret', root), null);
+    assert.equal(resolveAlias(pathsOnlyFile, '@app-evil/secret', pathsOnlyRoot), null);
+    assert.deepEqual(resolveAlias(pathsOnlyFile, '@app/btn', pathsOnlyRoot), [path.join(pathsOnlyRoot, 'src', 'app', 'btn')]);
 
-    // Legitimate contained aliases still resolve accurately.
-    assert.deepEqual(resolveAlias(path.join(root, 'src', 'a.ts'), '@/utils/ok', root), [path.join(root, 'src', 'utils', 'ok')]);
-    assert.deepEqual(resolveAlias(path.join(root, 'src', 'a.ts'), '@app/btn', root), [path.join(root, 'src', 'app', 'btn')]);
+    // Traversal (including baseUrl fallthrough and overlapping alias escapes), absolute, null-byte, and backslash specifiers fail closed.
+    for (const bad of [
+      '@/../../etc/passwd',
+      '@/a/../../b',
+      '@/../secret',
+      '@app/lib/../secret',
+      '@app/lib/a/../../secret',
+      '@app/lib//etc/passwd',
+      '/etc/passwd',
+      '@/ok\0evil',
+      '@\\..\\secret',
+    ]) {
+      assert.equal(resolveAlias(fromFile, bad, root), null, `expected null for ${JSON.stringify(bad)}`);
+    }
+
+    // Legitimate contained aliases (@/*, ~/*, overlapping @app/lib/*, @app/*, and baseUrl) still resolve accurately.
+    assert.deepEqual(resolveAlias(fromFile, '@/utils/ok', root), [path.join(root, 'src', 'utils', 'ok')]);
+    assert.deepEqual(resolveAlias(fromFile, '~/helpers/ok', root), [path.join(root, 'src', 'tilde', 'helpers', 'ok')]);
+    assert.deepEqual(resolveAlias(fromFile, '@app/lib/ok', root), [path.join(root, 'src', 'lib', 'ok')]);
+    assert.deepEqual(resolveAlias(fromFile, '@app/btn', root), [path.join(root, 'src', 'app', 'btn')]);
+    assert.deepEqual(resolveAlias(fromFile, 'src/shared/ok', root), [path.join(root, 'src', 'shared', 'ok')]);
   }));
 
   it('3. src/modules/resource-leak.js ignores sibling-prefix package.json while reading contained package.json', () => withTempWorkspace((base) => {
