@@ -17,6 +17,7 @@ const MAX_LIST_LIMIT = 200;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const FORBIDDEN_HOST_CHAR_RE = /[\s/:?#@*\\[\]]/;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DNS_TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$/;
 const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(Z|([+-])(\d{2}):(\d{2}))$/;
 
 function assertTransactionalSql(sql) {
@@ -42,8 +43,8 @@ function normalizeTargetHost(host) {
   if (labels.length < 2 || normalized === 'localhost' || normalized.endsWith('.localhost')) {
     throw new Error('targetHost must be a multi-label non-localhost DNS hostname.');
   }
-  if (!labels.every((label) => DNS_LABEL_RE.test(label)) || /^\d+$/.test(labels[labels.length - 1])) {
-    throw new Error('targetHost contains an invalid DNS label or numeric TLD.');
+  if (!labels.every((label) => DNS_LABEL_RE.test(label)) || !DNS_TLD_RE.test(labels[labels.length - 1])) {
+    throw new Error('targetHost contains an invalid DNS label or TLD.');
   }
   return normalized;
 }

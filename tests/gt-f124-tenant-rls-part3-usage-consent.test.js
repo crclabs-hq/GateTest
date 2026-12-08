@@ -38,11 +38,13 @@ describe('GT-F.124 Part 3: live-scan-consent-store controls', () => {
   it('normalizeTargetHost accepts valid bare DNS hosts and rejects malformed inputs fail-closed', () => {
     assert.equal(consentStore.normalizeTargetHost('  App.Example.COM. '), 'app.example.com');
     assert.equal(consentStore.normalizeTargetHost('a1-b2.sub.example.test'), 'a1-b2.sub.example.test');
+    assert.equal(consentStore.normalizeTargetHost('sub.xn--p1ai'), 'sub.xn--p1ai');
     const badHosts = [
       null, undefined, 42, '', '   ', 'app.example.com\n', 'app\0.example.com', 'app example.com',
       'https://app.example.com', 'app.example.com/path', 'app.example.com:8443', '*.example.com',
       'app..example.com', 'app.example.com..', '-bad.example.com', 'bad-.example.com',
       '127.0.0.1', '169.254.169.254', '0.0.0.0', 'localhost', 'sub.localhost', 'a', 'example.123',
+      '127.0.0.0x1', '0x7f.0x0.0x0.0x1', '0177.0.0.0x1', '127.0x1', '169.254.169.0xfe',
       `${'a'.repeat(64)}.example.com`, `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.${'e'.repeat(20)}`,
     ];
     for (const bad of badHosts) assert.throws(() => consentStore.normalizeTargetHost(bad), `expected throw for ${JSON.stringify(bad)}`);
