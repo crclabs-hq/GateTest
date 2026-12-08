@@ -9,6 +9,7 @@ const path = require('node:path');
 
 const canonical = require('../src/core/redact');
 const auditRedactor = require('../src/core/audit-evidence-redactor');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 
 const {
   pseudonym,
@@ -124,7 +125,7 @@ describe('GT-S.17 Control Pair 2: positive & negative controls for PEM, URL user
     assert.equal(second.redactionCount, 0);
   });
 
-  it('quiet controls: leaves public PEM, non-credential URLs, and ordinary Bearer prose untouched', () => {
+  it('quiet controls: leaves public PEM, non-credential URLs, and ordinary Bearer prose untouched', async () => {
     const publicPem = J('-----BEGIN PUBLIC', ' KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END PUBLIC', ' KEY-----');
     const quietInputs = [
       publicPem,
@@ -141,12 +142,13 @@ describe('GT-S.17 Control Pair 2: positive & negative controls for PEM, URL user
     }
 
     // ReDoS regression guard inherited from canonical pem_private_key rule
-    const unclosedHeaders = `${J('-----BEGIN PRIVATE', ' KEY-----')}\n`.repeat(1800);
-    const t0 = performance.now();
-    const res = redactText(unclosedHeaders, { salt: SALT });
-    const elapsedMs = performance.now() - t0;
+    const unclosedHeaderLine = `${J('-----BEGIN PRIVATE', ' KEY-----')}\n`;
+    const res = redactText(unclosedHeaderLine.repeat(1800), { salt: SALT });
     assert.equal(res.redactionCount, 0);
-    assert.ok(elapsedMs < 50, `expected linear-time PEM scan (< 50ms), took ${elapsedMs.toFixed(2)}ms`);
+    await assertGrowsLinearly(assert, 'audit-redactor unclosed PEM headers', (n) => {
+      const input = unclosedHeaderLine.repeat(n);
+      return () => redactText(input, { salt: SALT });
+    }, { sizes: [225, 1800], maxEscalation: 1 });
   });
 
   it('preserves redactDirectory bundle & Ed25519 DSSE certificate parity with clean idempotent re-run', () => {
@@ -323,7 +325,7 @@ describe('GT-S.17 Control Pair 5: Round-3 prose/env-var/key-assignment quiet con
     }
   });
 
-  it('redacts trailing-period tokens, dotted JWTs, single-= and ==-padded base64 tokens cleanly in linear time', () => {
+  it('redacts trailing-period tokens, dotted JWTs, single-= and ==-padded base64 tokens cleanly in linear time', async () => {
     const jwtTok = J('eyJhbGciOiJIUzI1NiJ9', '.', 'eyJzdWIiOiIxMjMifQ', '.', 'abc123def456');
     const positiveCases = [
       { label: 'tok + trailing period', input: 'Bearer tok_12345678.', expectedCanon: 'Bearer [REDACTED:auth_header].', raw: 'tok_12345678', endsDot: true },
@@ -348,11 +350,12 @@ describe('GT-S.17 Control Pair 5: Round-3 prose/env-var/key-assignment quiet con
       assert.equal(redactText(auditOut.text, { salt: SALT }).redactionCount, 0, `${c.label}: audit not idempotent`);
     }
 
-    const redosProbe = `Bearer ${'a.'.repeat(50000)}`;
-    const t0 = performance.now();
-    canonical.redactText(redosProbe);
-    redactText(redosProbe, { salt: SALT });
-    const elapsedMs = performance.now() - t0;
-    assert.ok(elapsedMs < 50, `expected linear-time dotted Bearer scan (< 50ms), took ${elapsedMs.toFixed(2)}ms`);
+    await assertGrowsLinearly(assert, 'dotted Bearer ReDoS guard', (n) => {
+      const redosProbe = `Bearer ${'a.'.repeat(n)}`;
+      return () => {
+        canonical.redactText(redosProbe);
+        redactText(redosProbe, { salt: SALT });
+      };
+    }, { sizes: [6250, 50000], maxEscalation: 1 });
   });
 });

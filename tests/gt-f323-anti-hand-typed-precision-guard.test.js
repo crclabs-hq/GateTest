@@ -5,8 +5,8 @@ const assert = require('assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { performance } = require('perf_hooks');
 const { spawnSync } = require('child_process');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const { RULES, PATTERNS, stripTsxComments, scanSource, scanPrecisionCopy } = require('../src/core/precision-copy-guard');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -114,13 +114,18 @@ describe('GT-F.323 anti-hand-typed precision/recall figure guard', () => {
     }
   });
 
-  it('REDOS RESISTANCE: 100KB adversarial whitespace completes in < 50ms across all patterns', () => {
-    const payload = `<p>precision ${' '.repeat(100000)}99.9% false positive rate ${' '.repeat(100000)}0.0%</p>\n`;
-    const t0 = performance.now();
-    for (const p of PATTERNS) { p.regex.lastIndex = 0; p.regex.exec(payload); }
-    scanSource('website/app/adv.tsx', payload);
-    const ms = performance.now() - t0;
-    assert.ok(ms < 50, `expected < 50ms on 100KB adversarial input, got ${ms.toFixed(2)}ms`);
+  it('REDOS RESISTANCE: 100KB adversarial whitespace scales linearly across all patterns', async () => {
+    const makePayload = (spaces) => `<p>precision ${' '.repeat(spaces)}99.9% false positive rate ${' '.repeat(spaces)}0.0%</p>\n`;
+    const runScan = (payload) => {
+      for (const p of PATTERNS) { p.regex.lastIndex = 0; p.regex.exec(payload); }
+      return scanSource('website/app/adv.tsx', payload);
+    };
+    const res = runScan(makePayload(100000));
+    assert.ok(res.findings.length >= 1, 'expected adversarial payload to still be scanned cleanly');
+    await assertGrowsLinearly(assert, 'precision-copy-guard 100KB whitespace', (spaces) => {
+      const payload = makePayload(spaces);
+      return () => runScan(payload);
+    }, { sizes: [12500, 100000], maxEscalation: 1 });
   });
 
   it('THREE-STATE HONESTY: invalid CLI args, unparseable TSX, missing parser, empty/missing root, EACCES, and symlinks return exit 2 NOT CHECKED', () => {
