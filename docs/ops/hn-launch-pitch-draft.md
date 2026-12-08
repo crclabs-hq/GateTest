@@ -77,7 +77,7 @@ Standard install:
   curl -sSL https://gatetest.io/install.sh | bash   (CI gate today)
   https://gatetest.io                        (paid web scans today)
 
-Repo is open source: https://github.com/crclabs-hq/gatetest
+Free local CLI (proprietary software, not open source): https://gatetest.io
 
 Honest caveats below. I'm here all day to answer questions.
 ```
