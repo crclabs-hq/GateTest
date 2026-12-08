@@ -20,7 +20,7 @@ const DNS = { lookup: async (host) => [{ address: host === 'public-site.com' ? '
 describe('service workers', () => {
   it('a hosted context and page are created with serviceWorkers:block, caller options kept', async () => {
     const seen = [];
-    const ctx = { route: async () => {}, routeWebSocket: async () => {} };
+    const ctx = { route: async () => {}, routeWebSocket: async () => {}, addInitScript: async () => {} };
     const browser = {
       newContext: async (o) => { seen.push(o); return ctx; },
       newPage: async (o) => { seen.push(o); return { context: () => ctx }; },
@@ -50,6 +50,7 @@ describe('WebSockets', () => {
     return {
       route: async () => {},
       routeWebSocket: async (_p, h) => { handler = h; },
+      addInitScript: async () => {},
       async open(url) {
         const out = { connected: false, closed: null };
         await handler({ url: () => url, connectToServer: () => { out.connected = true; }, close: (o) => { out.closed = o; } });
@@ -87,8 +88,9 @@ describe('WebSockets', () => {
   it('without routeWebSocket an init script removes WebSocket; with neither it throws', async () => {
     const scripts = [];
     await guardBrowserContext({ route: async () => {}, addInitScript: async (s) => scripts.push(s) });
-    assert.equal(scripts.length, 1);
+    assert.equal(scripts.length, 2);
     assert.match(scripts[0], /WebSocket/);
+    assert.match(scripts[1], /RTCPeerConnection/);
     await assert.rejects(guardBrowserContext({ route: async () => {} }), /cannot guard WebSockets/);
   });
 
@@ -102,7 +104,7 @@ describe('WebSockets', () => {
 describe('browser helpers guard unless told hosted:false', () => {
   function fakeBrowser(routes) {
     const page = { route: async () => {}, goto: async () => {}, addStyleTag: async () => {}, screenshot: async () => Buffer.from('x'), close: async () => {} };
-    const ctx = { route: async () => routes.push(1), routeWebSocket: async () => {}, newPage: async () => page, close: async () => {} };
+    const ctx = { route: async () => routes.push(1), routeWebSocket: async () => {}, addInitScript: async () => {}, newPage: async () => page, close: async () => {} };
     return { newContext: async () => ctx, close: async () => {} };
   }
 
