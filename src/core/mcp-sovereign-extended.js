@@ -23,6 +23,7 @@ const { auditAgentPolicyDir, verifyAgentPolicyAttestation } = require('./agent-p
 const { auditOciBuildDir, verifyOciAttestation } = require('./oci-hardening-attestor');
 const { generateThirdPartyNotices, generateNoticesFromSbomFile, verifyThirdPartyNoticesDsse } = require('./license-notice-generator');
 const { compareComplianceSnapshots, compareSnapshotFiles, verifyComplianceTrendDsse } = require('./compliance-trend-diff');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -145,25 +146,14 @@ function resolveSafeDir(rawDir, label) {
 function readFileNoFollow(rawPath, label, maxBytes = MAX_FILE_BYTES) {
   const checked = validateRawPath(rawPath, label);
   if (checked.error) return checked;
-  let fd;
-  try {
-    fd = fs.openSync(checked.abs, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { error: `${label} "${checked.abs}" is not a regular file` };
-    if (stat.size > maxBytes) return { error: `${label} "${checked.abs}" exceeds ${maxBytes} byte cap` };
-    const buf = Buffer.alloc(stat.size);
-    let offset = 0;
-    while (offset < stat.size) {
-      const readLen = fs.readSync(fd, buf, offset, stat.size - offset, offset);
-      if (readLen <= 0) break;
-      offset += readLen;
-    }
-    return { text: buf.subarray(0, offset).toString('utf8'), path: checked.abs };
-  } catch (err) {
-    return { error: formatOpenError(err, label, checked.abs, 'Failed to read') };
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
+  const res = readRegularFileNoFollow(checked.abs, maxBytes);
+  if (!res.ok) {
+    if (res.reason === 'symlink-refused') return { error: `${label} symlink refused (O_NOFOLLOW): "${checked.abs}"` };
+    if (res.reason === 'not-regular-file') return { error: `${label} "${checked.abs}" is not a regular file` };
+    if (res.reason === 'file-too-large') return { error: `${label} "${checked.abs}" exceeds ${maxBytes} byte cap` };
+    return { error: `Failed to read ${label} "${checked.abs}": ${res.code || res.reason || 'io_error'}` };
   }
+  return { text: res.content, path: checked.abs };
 }
 
 function readJsonFileNoFollow(rawPath, label, allowArray = false) {
@@ -388,17 +378,22 @@ function openContainedPath(rawPath, label, rootReal, expectDir) {
   const checked = validateRawPath(rawPath, label);
   if (checked.error) return checked;
   const abs = rootReal && !path.isAbsolute(checked.trimmed) ? path.resolve(rootReal, checked.trimmed) : checked.abs;
+  if (!expectDir) {
+    const res = readFileNoFollow(abs, label);
+    if (res.error) return res;
+    let real;
+    try { real = fs.realpathSync(abs); } catch (err) { return { error: formatOpenError(err, label, abs, 'Failed to read') }; }
+    if (rootReal && !isContained(rootReal, real)) return { error: `${label} "${abs}" escapes allowed workspace root` };
+    return { path: real, text: res.text };
+  }
   let fd;
   try {
     fd = fs.openSync(abs, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (expectDir ? !st.isDirectory() : !st.isFile()) return { error: `${label} "${abs}" is not a ${expectDir ? 'directory' : 'regular file'}` };
+    if (!fs.fstatSync(fd).isDirectory()) return { error: `${label} "${abs}" is not a directory` };
     const real = fs.realpathSync(abs);
     if (rootReal && !isContained(rootReal, real)) return { error: `${label} "${abs}" escapes allowed workspace root` };
-    if (expectDir) return { dir: real };
-    if (st.size > MAX_FILE_BYTES) return { error: `${label} "${abs}" exceeds ${MAX_FILE_BYTES} byte cap` };
-    return { path: real, text: fs.readFileSync(fd, 'utf8') };
-  } catch (err) { return { error: formatOpenError(err, label, abs, expectDir ? 'Cannot access' : 'Failed to read') }; }
+    return { dir: real };
+  } catch (err) { return { error: formatOpenError(err, label, abs, 'Cannot access') }; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 function runWithWorkspace(args, opts, verifyFn, handlerFn) {

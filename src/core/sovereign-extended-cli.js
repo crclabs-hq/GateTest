@@ -7,11 +7,10 @@
  * validation (`NOT CHECKED`, exit 2), traversal refusal, and `O_NOFOLLOW` bounded I/O.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { loadOptionalCore } = require('./pack-context');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 const isObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const defCmd = (name, module, summary, usage, valueFlags, boolFlags = ['json', 'help'], multiFlags = []) => Object.freeze({
@@ -79,19 +78,16 @@ function resolveSafePath(rawPath, label, baseDir) {
 
 function readRegularNoFollow(rawPath, label, baseDir, parseJson = false) {
   const fp = resolveSafePath(rawPath, label, baseDir);
-  let fd = null;
-  try {
-    fd = fs.openSync(fp, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    failIf(!st.isFile(), `${label} is not a regular file: ${fp}`);
-    failIf(st.size > MAX_INPUT_BYTES, `${label} exceeds ${MAX_INPUT_BYTES} byte cap`);
-    const content = fs.readFileSync(fd, 'utf8');
-    if (!parseJson) return { path: fp, data: content };
-    try { return { path: fp, data: JSON.parse(content) }; } catch (e) { throw new CliFail(`Invalid JSON in ${label}: ${e.message}`); }
-  } catch (err) {
-    if (err && err.isCliFail) throw err;
-    throw new CliFail(err && err.code === 'ELOOP' ? `${label} symlink refused (O_NOFOLLOW)` : `Failed to read ${label}: ${(err && (err.code || err.message)) || 'io_error'}`);
-  } finally { if (fd !== null) fs.closeSync(fd); }
+  const res = readRegularFileNoFollow(fp, MAX_INPUT_BYTES, baseDir || null);
+  if (!res.ok) {
+    if (res.reason === 'symlink-refused') throw new CliFail(`${label} symlink refused (O_NOFOLLOW)`);
+    if (res.reason === 'path-escape-refused') throw new CliFail(`Path escapes base directory for ${label}: ${rawPath}`);
+    if (res.reason === 'not-regular-file') throw new CliFail(`${label} is not a regular file: ${fp}`);
+    if (res.reason === 'file-too-large') throw new CliFail(`${label} exceeds ${MAX_INPUT_BYTES} byte cap`);
+    throw new CliFail(`Failed to read ${label}: ${res.code || res.reason || 'io_error'}`);
+  }
+  if (!parseJson) return { path: fp, data: res.content };
+  try { return { path: fp, data: JSON.parse(res.content) }; } catch (e) { throw new CliFail(`Invalid JSON in ${label}: ${e.message}`); }
 }
 
 function parseFlags(argv, def) {

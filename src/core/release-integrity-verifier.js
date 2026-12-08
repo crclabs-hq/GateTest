@@ -5,8 +5,10 @@
  * verification, CycloneDX SBOM validation, and unified release bundle checks.
  */
 const crypto = require('crypto');
-const fs = require('fs');
 const path = require('path');
+const { readRegularFileNoFollow } = require('./safe-fs');
+
+const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 const SUM_LINE_RE = /^([0-9a-f]{64}) {2}([^\r\n]+)$/i;
@@ -42,15 +44,10 @@ function decodeStrictBase64(raw) {
   return buf.toString('base64') === s ? buf : null;
 }
 
-function readFileNoFollow(filePath) {
-  let fd;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    if (!fs.fstatSync(fd).isFile()) return { ok: false, reason: 'not a regular file' };
-    return { ok: true, buf: fs.readFileSync(fd) };
-  } catch (err) {
-    return { ok: false, reason: err && err.code ? `${err.code}: ${err.message}` : String(err) };
-  } finally { if (fd !== undefined) fs.closeSync(fd); }
+function readFileNoFollow(filePath, rootDir = null) {
+  const res = readRegularFileNoFollow(filePath, MAX_ARTIFACT_BYTES, rootDir);
+  if (!res.ok) return { ok: false, reason: res.reason === 'not-regular-file' ? 'not a regular file' : `${res.code || 'EIO'}: ${res.reason}` };
+  return { ok: true, buf: res.buffer };
 }
 
 function hashFileSha256(filePath) {
@@ -66,7 +63,7 @@ function resolveActualFile(spec) {
   if (typeof spec === 'object') {
     if (spec.unreadable) return { ok: false, reason: 'artifact is unreadable' };
     if (typeof spec.filePath === 'string') {
-      const read = readFileNoFollow(spec.filePath);
+      const read = readFileNoFollow(spec.filePath, spec.rootDir || null);
       return read.ok ? { ok: true, sha256: sha256Hex(read.buf), raw: read.buf } : { ok: false, reason: read.reason };
     }
     if (spec.content !== undefined) {
@@ -130,7 +127,7 @@ function toActualMap(actualFiles, rootDir, entries) {
   const base = path.resolve(rootDir);
   for (const e of entries) {
     const target = path.resolve(base, e.path);
-    if (target !== base && target.startsWith(`${base}${path.sep}`)) map.set(e.path, { filePath: target });
+    if (target !== base && target.startsWith(`${base}${path.sep}`)) map.set(e.path, { filePath: target, rootDir: base });
   }
   return map;
 }

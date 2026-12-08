@@ -12,6 +12,7 @@ const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } 
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { stripPythonStringsAndComments } = require('./source-strip');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const EDGE_PROXY_PREDICATE_TYPE = 'https://gatetest.io/schemas/edge-proxy-posture/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -35,21 +36,10 @@ function decodeStrictBase64(b64) {
   return buf.toString('base64') === b64 ? buf : null;
 }
 
-function readFileNoFollow(filePath) {
-  let fd;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > MAX_CONFIG_BYTES) return { ok: false, reason: 'file-too-large' };
-    const buf = fs.readFileSync(fd);
-    return { ok: true, bytes: buf.length, sha256: sha256(buf), content: buf.toString('utf8') };
-  } catch (err) {
-    const code = err && err.code;
-    return { ok: false, reason: code === 'ELOOP' ? 'symlink-refused' : (code === 'ENOENT' ? 'missing' : `read-error:${code || 'unknown'}`) };
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
+function readFileNoFollow(filePath, rootDir = null) {
+  const res = readRegularFileNoFollow(filePath, MAX_CONFIG_BYTES, rootDir);
+  if (!res.ok) return { ok: false, reason: res.reason === 'not-found' ? 'missing' : res.reason };
+  return { ok: true, bytes: res.bytes, sha256: sha256(res.buffer), content: res.content };
 }
 
 const writeFileAtomic = (filePath, content, opts = {}) => canonicalWriteFileAtomic(
@@ -256,7 +246,6 @@ function walkProxyDir(rootDir, auditedFiles, findings, notChecked) {
   try { rootSt = fs.lstatSync(resolved); } catch (err) { notChecked.push({ path: resolved, reason: err && err.code === 'ENOENT' ? 'missing' : 'unreadable' }); return; }
   if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) { notChecked.push({ path: resolved, reason: rootSt.isSymbolicLink() ? 'symlink-refused' : 'not-a-directory' }); return; }
   const realRoot = fs.realpathSync(resolved);
-  const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
   const visit = (dir, ancestors) => {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) { notChecked.push({ path: toPosix(path.relative(realRoot, dir) || '.'), reason: `read-error:${err && err.code ? err.code : 'unknown'}` }); return; }
@@ -267,10 +256,8 @@ function walkProxyDir(rootDir, auditedFiles, findings, notChecked) {
       if (ent.isSymbolicLink()) { if (recognizeKindByName(ent.name)) notChecked.push({ path: rel, reason: 'symlink-refused' }); continue; }
       if (ent.isDirectory()) { if (!isExcludedDirAt(ancestors, ent.name) && !isAuditNonProdDir(ancestors, ent.name)) visit(full, [...ancestors, ent.name]); continue; }
       if (!ent.isFile() || !recognizeKindByName(ent.name)) continue;
-      const read = readFileNoFollow(full);
-      if (!read.ok) { notChecked.push({ path: rel, reason: read.reason }); continue; }
-      const realFile = fs.realpathSync(full);
-      if (!realFile.startsWith(rootPrefix) || realFile !== full) { notChecked.push({ path: rel, reason: 'symlink-refused' }); continue; }
+      const read = readFileNoFollow(full, realRoot);
+      if (!read.ok) { notChecked.push({ path: rel, reason: read.reason === 'path-escape-refused' ? 'symlink-refused' : read.reason }); continue; }
       const kind = resolveKind(ent.name, read.content, true);
       if (!kind) continue;
       auditedFiles.push({ path: rel, kind, bytes: read.bytes, sha256: read.sha256 });
