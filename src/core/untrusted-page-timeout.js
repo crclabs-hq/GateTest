@@ -7,6 +7,7 @@
  */
 
 const path = require('path');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const words = (s) => new Set(s.split(' '));
 const JS_EXTS = words('.js .mjs .cjs'), TS_EXTS = words('.ts .mts .cts');
@@ -31,7 +32,7 @@ const BIN_OPS = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a *
 const NUM_PROPS = { POSITIVE_INFINITY: Infinity, NEGATIVE_INFINITY: -Infinity, NaN };
 const ACORN_OPTS = { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true };
 
-let _acorn, _stripTs;
+let _acorn;
 
 function parseWithAcorn(code, ext) {
   if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
@@ -45,14 +46,17 @@ function parseSource(source, filePath) {
   if (typeof source !== 'string') return { ok: false, reason: 'invalid_source' };
   const ext = path.extname(String(filePath || '')).toLowerCase();
   const tryStrip = () => {
-    if (_stripTs === undefined) {
-      try { const m = require('module'); _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null; } catch { _stripTs = null; }
-    }
-    if (!_stripTs) return { ok: false, reason: 'parser_unavailable' };
-    try { return parseWithAcorn(_stripTs(source, { mode: 'strip' }), '.mjs'); } catch { return { ok: false, reason: 'parse_error' }; }
+    const stripped = stripTypeScriptWithSourceMap(source);
+    if (!stripped.ok) return stripped;
+    const parsed = parseWithAcorn(stripped.code, '.mjs');
+    return parsed.ok ? { ...parsed, sourceMap: stripped.sourceMap } : parsed;
   };
   if (TS_EXTS.has(ext)) return tryStrip();
-  if (JS_EXTS.has(ext) || !ext) { const p = parseWithAcorn(source, ext); return (p.ok || ext) ? p : tryStrip(); }
+  if (JS_EXTS.has(ext) || !ext) {
+    const p = parseWithAcorn(source, ext);
+    if (p.ok) return { ...p, sourceMap: null };
+    return ext ? p : tryStrip();
+  }
   return { ok: false, reason: 'unsupported_language' };
 }
 
@@ -263,6 +267,11 @@ function analyzeUntrustedPageTimeouts(source, options = {}) {
   if (!parsed.ok) return { status: 'not_checked', checked: false, unparsed: true, reason: parsed.reason, findings: [] };
   const findings = [];
   walkAst(parsed.ast, createScope(null), [], findings, filePath);
+  for (const f of findings) {
+    const loc = resolveOriginalLocation(parsed.sourceMap, f);
+    f.line = loc.line;
+    f.column = loc.column;
+  }
   return { status: findings.length > 0 ? 'blocked' : 'passed', checked: true, unparsed: false, reason: null, findings };
 }
 
