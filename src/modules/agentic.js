@@ -35,6 +35,7 @@ const https = require('https');
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
+const { recordAiUsage } = require('../core/ai-gateway');
 
 const MODEL = CHEAP_MODEL;
 const MAX_INVESTIGATIONS = 3;
@@ -292,6 +293,7 @@ If the hypothesis is refuted (no bug found), return findings: [] and verdict: "r
                 reject(new Error(`API ${res.statusCode}: ${response.error?.message || raw}`));
                 return;
               }
+              if (response && response.usage) recordAiUsage({ model: response.model || MODEL, usage: response.usage });
               resolve(response.content?.[0]?.text || '');
             } catch (err) {
               reject(new Error(`Parse error: ${err.message}`));

@@ -30,7 +30,7 @@ const { judgeTestIntegrityConfig } = require('../core/test-integrity-config');
 const { TEST_INTEGRITY_RULES } = require('../core/test-integrity-catalog');
 const https = require('https');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
-
+const { recordAiUsage } = require('../core/ai-gateway');
 const MODEL_SONNET = 'claude-sonnet-5';
 // The cheap model the cost ledger downgrades to at 80% of the ceiling. This
 // MUST stay a genuinely different (and cheaper) model from MODEL_SONNET: a
@@ -1244,7 +1244,6 @@ Be ruthless. We are building a product that kills fake fixes.`;
 
       const options = {
         hostname: anthropicEndpoint().hostname,
-
         port: anthropicEndpoint().port,
         path: anthropicApiPath('/v1/messages'),
         method: 'POST',
@@ -1272,7 +1271,7 @@ Be ruthless. We are building a product that kills fake fixes.`;
             const parsed = jsonMatch
               ? JSON.parse(jsonMatch[0])
               : { findings: [], verdict: 'unknown', summary: text };
-            // Attach real usage so the cost ledger can use actual tokens.
+            if (response && response.usage) recordAiUsage({ model: response.model || model || MODEL_SONNET, usage: response.usage });
             parsed._usage = response.usage || null;
             resolve(parsed);
           } catch (err) {

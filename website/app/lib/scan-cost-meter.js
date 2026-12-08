@@ -6,6 +6,7 @@
  */
 
 const { assertSchema } = require('./migrate/require-schema');
+const { TenantScopeError, normalizeTenantId, withTenantQuery } = require('./tenant-rls');
 
 const SCAN_COST_SCHEMA_VERSION = 12;
 const DEFAULT_WINDOW_DAYS = 30;
@@ -171,11 +172,8 @@ function aggregateScanCostRows(rows) {
   return { tiers, byTier };
 }
 
-async function recordScanCost(sql, entry, deps = {}) {
-  if (!sql || typeof sql !== 'function') throw new Error('sql is required');
-  const row = normalizeScanCostEntry(entry, deps);
-  await assertSchema(SCAN_COST_SCHEMA_VERSION);
-  const rows = await sql`INSERT INTO usage_events
+function insertScanCost(q, row) {
+  return q`INSERT INTO usage_events
       (occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
        ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, source_event_id,
        cpu_seconds, wall_ms, bytes_read, ai_cost_usd)
@@ -185,8 +183,43 @@ async function recordScanCost(sql, entry, deps = {}) {
        ${row.tokens_out}, ${row.usd_estimated}, ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier},
        ${row.source_event_id}, ${row.cpu_seconds}, ${row.wall_ms}, ${row.bytes_read}, ${row.ai_cost_usd})
     ON CONFLICT DO NOTHING RETURNING id`;
-  const id = rows && rows[0] ? rows[0].id : null;
+}
+
+async function recordScanCost(sql, entry, opts = {}) {
+  const requireRls = Boolean(opts && opts.requireRls === true);
+  if (!sql || typeof sql !== 'function') {
+    if (requireRls) throw new TenantScopeError('recordScanCost with requireRls requires a SQL client exposing .transaction().');
+    throw new Error('sql is required');
+  }
+  const row = normalizeScanCostEntry(entry, opts);
+  if (Object.prototype.hasOwnProperty.call(entry, 'accountKey')) normalizeTenantId(entry.accountKey);
+  const tenant = normalizeTenantId(row.account_key);
+  const useRls = requireRls || typeof sql.transaction === 'function';
+  if (useRls && typeof sql.transaction !== 'function') {
+    throw new TenantScopeError('recordScanCost with requireRls requires a SQL client exposing .transaction().');
+  }
+  await assertSchema(SCAN_COST_SCHEMA_VERSION);
+  const rows = useRls
+    ? await withTenantQuery(sql, tenant, (tx) => insertScanCost(tx, row))
+    : await insertScanCost(sql, row);
+  const id = Array.isArray(rows) && rows[0] ? rows[0].id : null;
   return { id, duplicate: id === null && row.source_event_id !== null, cost: { scanId: row.scan_id, tier: row.tier, cpuSeconds: row.cpu_seconds, wallMs: row.wall_ms, bytesRead: row.bytes_read, aiCostUsd: row.ai_cost_usd } };
+}
+
+function resolveQueryTenant(options) {
+  const hasTenantId = Object.prototype.hasOwnProperty.call(options, 'tenantId');
+  const hasAccountKey = Object.prototype.hasOwnProperty.call(options, 'accountKey');
+  const requireRls = Boolean(options.requireRls === true);
+  if (hasTenantId && hasAccountKey) {
+    const t = normalizeTenantId(options.tenantId);
+    const a = normalizeTenantId(options.accountKey);
+    if (t !== a) throw new TenantScopeError('Conflicting tenantId and accountKey options.');
+    return { tenant: t, requireRls };
+  }
+  if (hasTenantId) return { tenant: normalizeTenantId(options.tenantId), requireRls };
+  if (hasAccountKey) return { tenant: normalizeTenantId(options.accountKey), requireRls };
+  if (requireRls) throw new TenantScopeError('queryScanCostByTier with requireRls requires tenantId or accountKey.');
+  return { tenant: null, requireRls };
 }
 
 function parseQueryOptions(options = {}) {
@@ -198,17 +231,13 @@ function parseQueryOptions(options = {}) {
   const tierFilter = options.tier === undefined || options.tier === null ? null : normalizeTier(options.tier);
   const now = options.now instanceof Date && !Number.isNaN(options.now.getTime()) ? options.now : new Date();
   const fromIso = new Date(now.getTime() - sinceDays * 86400_000).toISOString();
-  return { sinceDays, tierFilter, fromIso, toIso: now.toISOString() };
+  const { tenant, requireRls } = resolveQueryTenant(options);
+  return { sinceDays, tierFilter, fromIso, toIso: now.toISOString(), tenant, requireRls };
 }
 
-async function queryScanCostByTier(sql, options = {}) {
-  const { sinceDays, tierFilter, fromIso, toIso } = parseQueryOptions(options);
-  if (!sql || typeof sql !== 'function') {
-    return { ok: false, checked: false, status: 'not_checked', reason: 'database_unavailable', tiers: [], byTier: {} };
-  }
-  try {
-    await assertSchema(SCAN_COST_SCHEMA_VERSION);
-    const rows = await sql`SELECT COALESCE(tier, 'unknown') AS tier, COUNT(*)::int AS scan_count,
+function selectTierCosts(q, { fromIso, toIso, tierFilter, tenant }) {
+  if (tenant !== null) {
+    return q`SELECT COALESCE(tier, 'unknown') AS tier, COUNT(*)::int AS scan_count,
         COALESCE(SUM(cpu_seconds), 0)::double precision AS total_cpu_seconds,
         COALESCE(AVG(cpu_seconds), 0)::double precision AS avg_cpu_seconds,
         COALESCE(AVG(wall_ms), 0)::double precision AS avg_wall_ms,
@@ -217,13 +246,46 @@ async function queryScanCostByTier(sql, options = {}) {
         COALESCE(SUM(bytes_read), 0)::bigint AS total_bytes_read,
         COALESCE(SUM(ai_cost_usd), 0)::double precision AS total_ai_cost_usd
       FROM usage_events
-      WHERE (cpu_seconds IS NOT NULL OR wall_ms IS NOT NULL OR bytes_read IS NOT NULL OR ai_cost_usd IS NOT NULL)
+      WHERE LOWER(account_key) = ${tenant}
+        AND (cpu_seconds IS NOT NULL OR wall_ms IS NOT NULL OR bytes_read IS NOT NULL OR ai_cost_usd IS NOT NULL)
         AND occurred_at >= ${fromIso}::timestamptz AND occurred_at <= ${toIso}::timestamptz
         AND (${tierFilter}::text IS NULL OR lower(tier) = ${tierFilter})
       GROUP BY COALESCE(tier, 'unknown') ORDER BY COALESCE(tier, 'unknown') ASC`;
+  }
+  return q`SELECT COALESCE(tier, 'unknown') AS tier, COUNT(*)::int AS scan_count,
+      COALESCE(SUM(cpu_seconds), 0)::double precision AS total_cpu_seconds,
+      COALESCE(AVG(cpu_seconds), 0)::double precision AS avg_cpu_seconds,
+      COALESCE(AVG(wall_ms), 0)::double precision AS avg_wall_ms,
+      COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY wall_ms), 0)::double precision AS p95_wall_ms,
+      COALESCE(MAX(wall_ms), 0)::double precision AS max_wall_ms,
+      COALESCE(SUM(bytes_read), 0)::bigint AS total_bytes_read,
+      COALESCE(SUM(ai_cost_usd), 0)::double precision AS total_ai_cost_usd
+    FROM usage_events
+    WHERE (cpu_seconds IS NOT NULL OR wall_ms IS NOT NULL OR bytes_read IS NOT NULL OR ai_cost_usd IS NOT NULL)
+      AND occurred_at >= ${fromIso}::timestamptz AND occurred_at <= ${toIso}::timestamptz
+      AND (${tierFilter}::text IS NULL OR lower(tier) = ${tierFilter})
+    GROUP BY COALESCE(tier, 'unknown') ORDER BY COALESCE(tier, 'unknown') ASC`;
+}
+
+async function queryScanCostByTier(sql, options = {}) {
+  const { sinceDays, tierFilter, fromIso, toIso, tenant, requireRls } = parseQueryOptions(options);
+  if (requireRls && (!sql || typeof sql.transaction !== 'function')) {
+    throw new TenantScopeError('queryScanCostByTier with requireRls requires a SQL client exposing .transaction().');
+  }
+  if (!sql || typeof sql !== 'function') {
+    return { ok: false, checked: false, status: 'not_checked', reason: 'database_unavailable', tiers: [], byTier: {} };
+  }
+  try {
+    await assertSchema(SCAN_COST_SCHEMA_VERSION);
+    const params = { fromIso, toIso, tierFilter, tenant };
+    const useRls = tenant !== null && (requireRls || typeof sql.transaction === 'function');
+    const rows = useRls
+      ? await withTenantQuery(sql, tenant, (tx) => selectTierCosts(tx, params), { readOnly: true })
+      : await selectTierCosts(sql, params);
     const { tiers, byTier } = aggregateScanCostRows(rows || []);
     return { ok: true, checked: true, status: 'checked', window: { sinceDays, from: fromIso, to: toIso }, tiers, byTier };
   } catch (err) {
+    if (err instanceof TenantScopeError) throw err;
     const reason = err && err.code === 'schema_not_checked'
       ? (err.reason || 'schema_not_checked')
       : `query_failed: ${err && err.message ? err.message : String(err)}`;
@@ -235,7 +297,7 @@ function bindLedger(deps) {
   return {
     SCAN_COST_SCHEMA_VERSION, startScanCostMeter, aggregateScanCostRows, queryScanCostByTier,
     normalizeScanCostEntry: (entry) => normalizeScanCostEntry(entry, deps),
-    recordScanCost: (sql, entry) => recordScanCost(sql, entry, deps),
+    recordScanCost: (sql, entry, opts) => recordScanCost(sql, entry, opts ? { ...deps, ...opts } : deps),
   };
 }
 

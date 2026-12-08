@@ -104,6 +104,7 @@ const HELP = `
                                      subcommand). Useful for unambiguous
                                      scripts.
     gatetest verify-report <file>    Check a report's signature + findings digest
+    gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
     gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
                                      summary comment, check run, AI auto-repair, inline
@@ -283,6 +284,11 @@ const HELP = `
                        enforcement (zero unproven rules may block), air-gapped
                        offline mode (--offline), and telemetry suppression in
                        a single flag.
+    --submit           Sign and POST full-suite report to ADR-027 estate intake
+                       (requires GATETEST_ESTATE_INTAKE_TOKEN & GATETEST_REPORT_SIGNING_KEY; exit 4 on failure)
+    --submit-url <url> Override estate intake endpoint URL (or GATETEST_ESTATE_INTAKE_URL)
+    --submit-repo <slug>
+                       Override owner/repo slug for --submit (or GATETEST_ESTATE_REPO)
     --baseline         Snapshot every CURRENT finding into
                        .gatetest/baseline.json ("clean as you code").
                        Commit the file; later runs only fail on NEW
@@ -610,7 +616,7 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
@@ -654,9 +660,8 @@ async function main() {
     const code = await runSweep(rawArgs.slice(1));
     process.exit(code);
   }
-  // Subcommands that are one module's `main(args)`: report-fp = a prefilled
-  // false-positive issue URL, baseline = the onboarding wizard, audit = the front door over every auditor and pack.
-  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door' };
+  // Subcommands that are one module's `main(args)` (including audit front door and verify-release).
+  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli' };
   if (first === 'usage') { // the customer usage meter (GET /api/v1/usage); no key: one line, exit 2
     process.exit((await require('./gatetest-usage').main(rawArgs.slice(1))) || 0);
   }
@@ -1311,6 +1316,10 @@ async function main() {
   // snapshot. Capturing is setup, not a gate run — exit green so a team
   // can baseline a red repo, which is the entire point.
   if (args.baseline) {
+    if (args.submit === true) {
+      console.error('SUBMIT: NOT SENT — --submit cannot be combined with --baseline');
+      return finish(summary, require('../src/core/estate-daily-intake').SUBMIT_FAILURE_EXIT_CODE);
+    }
     const b = summary.baseline || {};
     if (b.error) {
       console.error(`\n  \x1b[31m[GateTest] Baseline capture failed: ${b.error}\x1b[0m\n`);
@@ -1325,18 +1334,12 @@ async function main() {
     return finish(summary, scanExitCode(summary, { baseline: true }));
   }
 
-  // Feed this run's measured duration back into the ETA history so the
-  // NEXT scan's line has one more real sample. A --module run is not a
-  // sample of a suite, and a --budget run that was cut short is not one of
-  // a full run. Best-effort — recordRun never throws.
+  // Feed duration into ETA history (skip --module / --budget-limited runs; never throws).
   if (!args.module && !summary.budgetLimited) {
     require('../src/core/scan-history').recordRun(projectRoot, { ...etaMode, durationMs: summary.duration });
   }
 
-  // Flywheel: record this scan's anonymized finding signal (module names +
-  // counts only, no code/paths) and kick a best-effort central flush. Both
-  // are no-ops under GATETEST_NO_TELEMETRY / .gatetest.json telemetry:false,
-  // and neither can throw or block the exit. First-run gets a one-line notice.
+  // Best-effort anonymized scan telemetry (no-op under GATETEST_NO_TELEMETRY / telemetry:false).
   try {
     const scanTelemetry = require('../src/core/scan-telemetry');
     const uploader = require('../src/core/telemetry-uploader');
@@ -1351,17 +1354,10 @@ async function main() {
     }
   } catch { /* telemetry is best-effort — never affects the gate */ } // error-ok
 
-  // --auto-pr: when the gate fails AND the customer wants automated fixes,
-  // invoke the AI fix engine for every finding with a file path and open a
-  // pull request. Closes the long-standing "gate finds errors but doesn't
-  // fix them" UX gap.
-  // Same trigger as before the budget states existed (BLOCKED or
-  // REPORT_ONLY): a PARTIAL / NOT_CHECKED run blocked nothing, exactly like
-  // the PASSED it used to be mislabelled as, so it opens no fix PR.
+  // --auto-pr: open fix PR on BLOCKED or REPORT_ONLY (not PARTIAL / NOT_CHECKED).
   if (args.autoPr && (summary.gateStatus === 'BLOCKED' || summary.gateStatus === 'REPORT_ONLY')) {
     const autoPrResult = await runAutoPr(summary, projectRoot, args);
-    // The summary's gate verdict still drives the exit code so the original
-    // PR remains blocked until reviewed — but the fix-PR is now waiting.
+    // Gate verdict still drives exit code while fix-PR waits for review.
     if (autoPrResult.prUrl) {
       console.log(`\n  \x1b[36m[GateTest auto-PR] Fix PR opened: ${autoPrResult.prUrl}\x1b[0m\n`);
     } else if (autoPrResult.error) {
@@ -1369,17 +1365,12 @@ async function main() {
     }
   }
 
-  // Plain-English recap + the single next command — the approachability layer
-  // for entry-level users. Suppressed for machine-readable output modes and
-  // when the developer opted into automation (--auto-pr / --sarif / --junit).
+  // Plain-English recap (suppressed in machine-readable or automated output modes).
   if (!jsonMode && !args.sarif && !args.gitlab && !args.junit && !args.githubAnnotations && !args.reportOnly) {
     printPlainSummary(summary, projectRoot);
   }
 
-  // Complaint C22 first-time hint — after the summary, never in --format
-  // json (stdout is the one JSON document), never under --no-artifacts
-  // (nothing was written), never when --report-dir moved reports outside
-  // the default `.gatetest/` (the hint is specifically about that path).
+  // Complaint C22 first-time hint (suppressed in --format json, --no-artifacts, or --report-dir).
   if (!jsonMode && process.env[ENV_NO_ARTIFACTS] !== '1' && !process.env[ENV_REPORT_DIR]) {
     maybeNoticeGitignore(projectRoot);
   }
@@ -1400,7 +1391,12 @@ async function main() {
       `(exit ${USAGE_EXIT_CODE}).`
     );
   }
-  return finish(summary, exitCode);
+  let finalExitCode = exitCode;
+  if (args.submit === true) {
+    const sub = await require('../src/core/estate-submit-client').submitCliScanReport(summary, { projectRoot, args, exitCode, jsonMode });
+    finalExitCode = sub.exitCode;
+  }
+  return finish(summary, finalExitCode);
 }
 
 /**
