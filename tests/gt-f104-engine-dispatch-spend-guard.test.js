@@ -4,9 +4,9 @@
 
 const { describe, it, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
-const https = require('node:https');
 const Module = require('node:module');
-const { EventEmitter } = require('node:events');
+// Pre-load guarded-fetch before mocking globalThis.fetch so NATIVE_FETCH captures real fetch.
+require('../src/core/guarded-fetch');
 
 const guard = require('../website/app/lib/server-spend-guard');
 const engineGuard = require('../website/app/lib/engine-spend-guard');
@@ -17,7 +17,7 @@ const { loadTsTree } = require('./helpers/load-ts-tree');
 const schemaLedger = require('./helpers/schema-ledger');
 
 const T0 = new Date('2026-12-08T01:00:00Z');
-const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY', 'GATETEST_DISABLE_CLI_ENGINE'];
+const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'GATETEST_DISABLE_CLI_ENGINE'];
 const neutralOf = (text) => GLOBAL_ALLOW.reduce((t, a) => t.split(a).join(' '), String(text || ''));
 const SAMPLE_FILES = [{ path: 'package.json', content: '{"name":"demo","version":"1.0.0"}\n' }, { path: 'src/index.js', content: 'export function add(a, b) { return a + b; }\n' }];
 
@@ -145,22 +145,20 @@ describe('[GT-F.104] REAL runFullEngine + scan-engine-dispatch.ts live proofs', 
     process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
     process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
     process.env.ANTHROPIC_API_KEY = 'sk-ant-test-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
     neonState.sql = makeLedgerSql(1);
     let anthropicCalls = 0;
-    mock.method(https, 'request', (_opts, cb) => {
+    mock.method(globalThis, 'fetch', async () => {
       anthropicCalls += 1;
-      const req = new EventEmitter();
-      req.setTimeout = () => {}; req.write = () => {}; req.destroy = () => {};
-      req.end = () => {
-        const res = new EventEmitter(); res.statusCode = 200; cb(res);
-        res.emit('data', Buffer.from(JSON.stringify({
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
           model: 'claude-haiku-4-5',
           content: [{ type: 'text', text: '{"issues":[],"summary":"clean"}' }],
           usage: { input_tokens: 4000, output_tokens: 1200 },
-        })));
-        res.emit('end');
+        }),
       };
-      return req;
     });
 
     const seenAllow = [];

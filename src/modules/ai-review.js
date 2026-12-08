@@ -16,12 +16,11 @@ const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const https = require('https');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
-const { recordAiUsage } = require('../core/ai-gateway');
+const { callModel, untrusted, recordAiUsage } = require('../core/ai-gateway');
+const { redactText } = require('../core/redact');
 
 const MODEL = CHEAP_MODEL;
 const MAX_FILES_PER_REVIEW = 10;
@@ -44,21 +43,7 @@ const MAX_FILE_SIZE = 50000; // 50KB per file
  * @param {string} raw  response body
  * @returns {{issues: Array, summary?: string, unparsed?: boolean}}
  */
-function interpretAnthropicResponse(statusCode, raw) {
-  let response;
-  try {
-    response = JSON.parse(raw);
-  } catch (err) {
-    throw new Error(`Failed to parse AI response: ${err.message}`);
-  }
-
-  if (statusCode !== 200) {
-    throw new Error(`API returned ${statusCode}: ${response.error?.message || raw}`);
-  }
-  if (response && response.usage) recordAiUsage({ model: response.model || MODEL, usage: response.usage });
-
-  const text = response.content?.[0]?.text || '';
-
+function parseReviewText(text) {
   // A 200 with no content means the review did not happen. Reporting that as
   // a clean review is a false negative the customer cannot detect.
   if (!String(text).trim()) {
@@ -88,6 +73,22 @@ function interpretAnthropicResponse(statusCode, raw) {
     return { issues: [], summary: parsed.summary || text, unparsed: true };
   }
   return parsed;
+}
+
+function interpretAnthropicResponse(statusCode, raw) {
+  let response;
+  try {
+    response = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Failed to parse AI response: ${err.message}`);
+  }
+
+  if (statusCode !== 200) {
+    throw new Error(`API returned ${statusCode}: ${response.error?.message || raw}`);
+  }
+  if (response && response.usage) recordAiUsage({ model: response.model || MODEL, usage: response.usage });
+
+  return parseReviewText(response.content?.[0]?.text || '');
 }
 
 class AiReviewModule extends BaseModule {
@@ -163,7 +164,12 @@ class AiReviewModule extends BaseModule {
     }
 
     try {
-      const review = await this._callClaude(apiKey, fileContents, memory);
+      const rawFetch = config && (config._fetchImpl || config.fetchImpl);
+      const fetchImpl = typeof rawFetch === 'function' ? rawFetch : undefined;
+      const review = await this._callClaude(apiKey, fileContents, memory, {
+        fetchImpl,
+        timeoutMs: config && config._timeoutMs,
+      });
       this._processReview(review, result, memory, fileContents);
     } catch (err) {
       result.addCheck('ai-review:error', false, {
@@ -222,16 +228,17 @@ class AiReviewModule extends BaseModule {
       : '';
   }
 
-  async _callClaude(apiKey, files, memory) {
+  async _callClaude(apiKey, files, memory, opts = {}) {
     const filesText = files.map(f =>
       `--- ${f.path} ---\n${f.content}\n`
     ).join('\n');
 
     const memoryContext = this._buildMemoryContext(memory);
 
-    const prompt = `You are a senior code reviewer for GateTest, the most advanced QA system available. Review the following source files and find REAL bugs, security issues, performance problems, and quality concerns.${memoryContext}
-
-For each issue found, respond in this exact JSON format:
+    const promptParts = [
+      'You are a senior code reviewer for GateTest, the most advanced QA system available. Review the following source files and find REAL bugs, security issues, performance problems, and quality concerns.',
+      ...(memoryContext ? ['\n', untrusted('memory_context', memoryContext)] : []),
+      `\n\nFor each issue found, respond in this exact JSON format:
 {
   "issues": [
     {
@@ -264,50 +271,31 @@ Rules:
 
 Files to review:
 
-${filesText}`;
+`,
+      untrusted('review_files', filesText),
+    ];
 
-    return new Promise((resolve, reject) => {
-      const body = JSON.stringify({
-        model: MODEL,
-        max_tokens: 4096,
-        messages: [{ role: 'user', content: prompt }],
-      });
-
-      const options = {
-        hostname: anthropicEndpoint().hostname,
-        port: anthropicEndpoint().port,
-        path: anthropicApiPath('/v1/messages'),
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'anthropic-version': anthropicVersion(),
-          'x-api-key': apiKey,
-          'Content-Length': Buffer.byteLength(body),
-        },
-      };
-
-      const req = https.request(options, (res) => {
-        const chunks = [];
-        res.on('data', c => chunks.push(c));
-        res.on('end', () => {
-          const raw = Buffer.concat(chunks).toString('utf-8');
-          try {
-            resolve(interpretAnthropicResponse(res.statusCode, raw));
-          } catch (err) {
-            reject(err);
-          }
-        });
-      });
-
-      req.on('error', reject);
-      req.setTimeout(60000, () => {
-        req.destroy();
-        reject(new Error('AI review timed out after 60s'));
-      });
-
-      req.write(body);
-      req.end();
+    const res = await callModel({
+      model: MODEL,
+      apiKey,
+      keySource: 'cli',
+      maxTokens: 4096,
+      timeoutMs: opts.timeoutMs || 60000,
+      messages: [{ role: 'user', content: promptParts }],
+      fetchImpl: typeof opts.fetchImpl === 'function' ? opts.fetchImpl : undefined,
     });
+
+    if (!res.ok) {
+      if (res.code === 'TIMEOUT') throw new Error('AI review timed out after 60s');
+      if (res.code === 'PROVIDER_ERROR') throw new Error(`API returned ${res.httpStatus}: ${res.reason}`);
+      throw new Error(res.reason || res.code || 'AI model call failed');
+    }
+    if (res.data && res.data.error) {
+      let msg = redactText(String(res.data.error.message || res.data.error.type || 'unknown'));
+      if (apiKey && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+      throw new Error(`API returned error: ${msg.slice(0, 240)}`);
+    }
+    return parseReviewText(res.text || '');
   }
 
   _processReview(review, result, memory, fileContents) {

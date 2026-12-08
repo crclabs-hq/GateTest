@@ -22,58 +22,49 @@
 'use strict';
 
 const { gitSync } = require('../core/hosted-mode');
-const https = require('https');
 const BaseModule = require('./base-module');
 const { aiCallError, aiNotCheckedReason } = require('../core/ai-call-errors');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
-const { recordAiUsage } = require('../core/ai-gateway');
+const { callModel, untrusted } = require('../core/ai-gateway');
 
 const MODEL          = CHEAP_MODEL;
 const MAX_DIFF_SIZE  = 80_000; // 80 KB cap
 const TIMEOUT_MS     = 45_000;
 
-function callAnthropic(apiKey, messages, systemPrompt) {
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify({
-      model: MODEL,
-      max_tokens: 1024,
-      system: systemPrompt,
-      messages,
-    });
-
-    const req = https.request({
-      hostname: anthropicEndpoint().hostname,
-      port: anthropicEndpoint().port,
-      path: anthropicApiPath('/v1/messages'),
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': anthropicVersion(),
-        'Content-Length': Buffer.byteLength(body),
-      },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-          if (parsed.error) return reject(aiCallError(String(parsed.error.type || 'api_error'), res.statusCode));
-          if (parsed && parsed.usage) recordAiUsage({ model: parsed.model || MODEL, usage: parsed.usage });
-          if (parsed.stop_reason === 'refusal') return reject(aiCallError('refusal', res.statusCode));
-          resolve(parsed?.content?.[0]?.text || '');
-        } catch (e) { reject(e); }
-      });
-    });
-
-    req.setTimeout(TIMEOUT_MS, () => { req.destroy(); reject(new Error('timeout')); });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
+async function callAnthropic(apiKey, messages, systemPrompt, opts = {}) {
+  const res = await callModel({
+    model: MODEL,
+    apiKey,
+    keySource: 'cli',
+    system: systemPrompt,
+    messages,
+    maxTokens: 1024,
+    timeoutMs: opts.timeoutMs || TIMEOUT_MS,
+    fetchImpl: typeof opts.fetchImpl === 'function' ? opts.fetchImpl : undefined,
   });
+  if (!res.ok) {
+    if (res.code === 'TIMEOUT') throw new Error('timeout');
+    if (res.code === 'PROVIDER_ERROR') {
+      let errType = 'api_error';
+      try {
+        const parsed = JSON.parse(res.reason);
+        if (parsed && parsed.error && parsed.error.type) errType = String(parsed.error.type);
+      } catch {
+        const raw = String(res.reason || '');
+        const nested = /"error"\s*:\s*\{[^}]*"type"\s*:\s*"([A-Za-z0-9_]+)"/.exec(raw);
+        const generic = !nested && /"type"\s*:\s*"(?!error")([A-Za-z0-9_]+)"/.exec(raw);
+        if (nested) errType = nested[1];
+        else if (generic) errType = generic[1];
+      }
+      throw aiCallError(errType, res.httpStatus);
+    }
+    throw aiCallError(String(res.code || 'network_error').toLowerCase());
+  }
+  if (res.data && res.data.error) throw aiCallError(String(res.data.error.type || 'api_error'), 200);
+  if (res.data && res.data.stop_reason === 'refusal') throw aiCallError('refusal', 200);
+  return res.text || '';
 }
 
 // argv through the hosted guard (GT-3.11): a hosted scan holds git to the
@@ -132,13 +123,12 @@ class IntentVerification extends BaseModule {
     try {
       const systemPrompt = `You are a senior code reviewer specialising in intent-vs-implementation audits. You are precise, brief, and honest. You output JSON only.`;
 
-      const userMessage = `Commit message:
-"${commitMsg}"
-
-Git diff (${diff.length} chars):
-\`\`\`diff
-${diff}
-\`\`\`
+      const userContent = [
+        'Commit message:\n',
+        untrusted('commit_message', commitMsg),
+        `\n\nGit diff (${diff.length} chars):\n\`\`\`diff\n`,
+        untrusted('git_diff', diff),
+        `\n\`\`\`
 
 Analyse whether the diff implements what the commit message claims.
 
@@ -155,9 +145,15 @@ Return ONLY valid JSON:
 Rules:
 - Minor style/whitespace changes that the message doesn't mention are OK (don't flag).
 - If the message is vague ("various fixes", "cleanup"), be lenient.
-- Only flag substantive behavioural changes or missing implementations.`;
+- Only flag substantive behavioural changes or missing implementations.`,
+      ];
 
-      const responseText = await callAnthropic(apiKey, [{ role: 'user', content: userMessage }], systemPrompt);
+      const rawFetch = config && (config._fetchImpl || config.fetchImpl);
+      const fetchImpl = typeof rawFetch === 'function' ? rawFetch : undefined;
+      const responseText = await callAnthropic(apiKey, [{ role: 'user', content: userContent }], systemPrompt, {
+        fetchImpl,
+        timeoutMs: config && config._timeoutMs,
+      });
 
       // Extract JSON
       const jsonMatch = responseText.match(/\{[\s\S]*\}/);
