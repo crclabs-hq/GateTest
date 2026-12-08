@@ -11,15 +11,13 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { tokenizePhp } = require('./ast-php-lexer');
 const { findMatchingDelim, splitTopLevelArgs } = require('./ast-php-taint');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/wp-config-hardening/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const PKG_VERSION = require('../../package.json').version;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 512 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const SALT_CONSTANTS = new Set(['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT']);
 const DEBUG_CONSTANTS = new Set(['WP_DEBUG', 'WP_DEBUG_DISPLAY', 'SCRIPT_DEBUG']);
@@ -34,17 +32,9 @@ const RULES = Object.freeze({
   'security:wp-htaccess-unsafe-exposure': { cwe: 'CWE-538', summary: 'Unsafe .htaccess indexing, PHP execution in uploads, or missing sensitive file deny rules', remediation: 'Set Options -Indexes, block .php in uploads/.htaccess, and deny wp-config.php and xmlrpc.php.' },
 });
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosix = (p) => String(p || '').replace(/\\/g, '/');
 const isWpConfigName = (name) => /^wp-config(?:-[A-Za-z0-9._-]+)?\.php$/i.test(name);
 const isUploadsHtaccess = (rel) => rel === 'uploads/.htaccess' || rel.endsWith('/uploads/.htaccess');
-const safeEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
   const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
@@ -234,7 +224,7 @@ function auditWordPressHardening(targetPath, opts = {}) {
   const advisory = findings.filter((f) => f.standing === 'advisory').length;
   const status = filesAudited === 0 ? 'NOT CHECKED' : (blocking > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : (notChecked.length > 0 ? 'NOT CHECKED' : 'PASSED')));
   const summary = { filesAudited, wpConfigFiles, htaccessFiles, blocking, advisory };
-  const digest = sha256(canonicalJson({ status, summary, findings, notChecked }));
+  const digest = sha256Hex(canonicalJson({ status, summary, findings, notChecked }));
   return { tool: 'gatetest-wp-config-hardening-auditor', status, target: path.resolve(String(targetPath || '.')), root, auditedAt: opts.auditedAt || new Date().toISOString(), summary, findings, notChecked, digest };
 }
 
@@ -267,34 +257,15 @@ function formatSarif(report) {
   };
 }
 
-function signDsse(report, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: path.basename(report.target || 'wordpress-target'), digest: { sha256: report.digest } }], predicateType: PREDICATE_TYPE, predicate: { status: report.status, auditedAt: report.auditedAt, summary: report.summary, findings: report.findings, notChecked: report.notChecked } };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
-}
+const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: path.basename(r.target || 'wordpress-target'), digest: { sha256: r.digest } }],
+  buildPredicate: (r) => ({ status: r.status, auditedAt: r.auditedAt, summary: r.summary, findings: r.findings, notChecked: r.notChecked }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, verified: false, reason: 'Invalid DSSE envelope or unsupported payloadType' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, verified: false, reason: 'Missing or malformed DSSE payload/signatures' };
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, verified: false, reason: 'Trusted key must be ed25519' };
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return { ok: false, verified: false, reason: `Invalid public key: ${err.message}` }; }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.some((e) => e && safeEqual(e.keyid, expectedKeyId) && (() => { const sb = decodeStrictBase64(e.sig); return Boolean(sb && sb.length === 64 && crypto.verify(null, pae, pubKey, sb)); })());
-  if (!matched) return { ok: false, verified: false, reason: 'Ed25519 signature verification failed' };
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return { ok: false, verified: false, reason: `Invalid statement JSON: ${err.message}` }; }
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return { ok: false, verified: false, reason: 'Unexpected in-toto statement or predicateType' };
-  return { ok: true, verified: true, keyid: expectedKeyId, status: statement.predicate.status, statement };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, status: res.predicate.status } : res;
+};
 
 module.exports = { PREDICATE_TYPE, RULES, auditWordPressHardening, formatMarkdown, formatSarif, signDsse, verifyDsse, readRegularFileNoFollow, writeTextAtomicNoFollow };

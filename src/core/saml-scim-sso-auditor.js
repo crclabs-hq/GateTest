@@ -8,9 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
 const { standingFor } = require('./rule-standing');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const SSO_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestation/saml-scim-sso-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -18,7 +17,6 @@ const O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SAML_XML_NAME_RE = /(?:saml|idp|sp|metadata).*\.xml$/i;
 const SSO_JSON_NAME_RE = /(?:saml|scim|sso).*\.json$/i;
 const DTD_RE = /<!\s*(?:DOCTYPE|ENTITY)\b/i;
@@ -29,10 +27,7 @@ const ENV_REF_RE = /^(?:\$\{[A-Z0-9_]+\}|env:[A-Z0-9_]+)$/i;
 const WEAK_TOKEN_RE = /(?:changeme|change_me|replace_me|replace|example|dummy|default|your[_-]?token|secret|password|12345|test[_-]?token|sample)/i;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
-const safeStrEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64.length > 0 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? (() => { const b = Buffer.from(b64, 'base64'); return b.toString('base64') === b64 ? b : null; })() : null);
 
 function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES) {
   let fd;
@@ -203,46 +198,28 @@ function processFile(abs, rel, nowMs, state) {
   state.filesAudited += 1;
 }
 
-const computeDigest = (r) => sha256(canonicalJson({ status: r.status, summary: r.summary, findings: r.findings, notChecked: r.notChecked }));
+const computeDigest = (r) => sha256Hex(canonicalJson({ status: r.status, summary: r.summary, findings: r.findings, notChecked: r.notChecked }));
 
-function signDsse(report, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(report.target || 'workspace') || 'workspace', digest: { sha256: report.digestSha256 } }],
-    predicateType: SSO_AUDIT_PREDICATE_TYPE,
-    predicate: { schemaVersion: report.schemaVersion, status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked, digestSha256: report.digestSha256 },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
+  predicateType: SSO_AUDIT_PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: path.basename(r.target || 'workspace') || 'workspace', digest: { sha256: r.digestSha256 } }],
+  buildPredicate: (r) => ({ schemaVersion: r.schemaVersion, status: r.status, summary: r.summary, findings: r.findings, notChecked: r.notChecked, digestSha256: r.digestSha256 }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, verified: false, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || !publicKeyPem) return fail('Invalid DSSE envelope or missing public key');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Invalid DSSE payload or missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const sigOk = envelope.signatures.some((s) => s && typeof s === 'object' && safeStrEqual(s.keyid, expectedKeyId) && (() => { const sb = decodeStrictBase64(s.sig); return Boolean(sb && sb.length === 64 && crypto.verify(null, pae, pubKey, sb)); })());
-  if (!sigOk) return fail('Ed25519 DSSE signature verification failed');
-  let st;
-  try { st = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  const p = st && st.predicate;
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== SSO_AUDIT_PREDICATE_TYPE || !p || !VALID_STATUSES.has(p.status) || !Array.isArray(p.findings) || !Array.isArray(p.notChecked)) return fail('Invalid in-toto statement or predicate structure');
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: SSO_AUDIT_PREDICATE_TYPE });
+  if (!res.ok) return res;
+  const p = res.predicate;
+  if (!VALID_STATUSES.has(p.status) || !Array.isArray(p.findings) || !Array.isArray(p.notChecked)) {
+    return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Invalid in-toto statement or predicate structure' };
+  }
   const recomputed = computeDigest(p);
-  const subjDigest = Array.isArray(st.subject) && st.subject[0] && st.subject[0].digest && st.subject[0].digest.sha256;
-  if (!safeStrEqual(recomputed, p.digestSha256) || !safeStrEqual(recomputed, subjDigest)) return fail('Audit digest mismatch');
-  return { ok: true, verified: true, keyId: expectedKeyId, status: p.status, digestSha256: recomputed, statement: st, reason: `Verified Ed25519 DSSE SAML/SCIM SSO audit attestation (${p.status})` };
-}
+  const subjDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
+  if (!safeHexEqual(recomputed, p.digestSha256) || !safeHexEqual(recomputed, subjDigest)) {
+    return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Audit digest mismatch' };
+  }
+  return { ...res, status: p.status, digestSha256: recomputed, reason: `Verified Ed25519 DSSE SAML/SCIM SSO audit attestation (${p.status})` };
+};
 
 function formatMarkdown(report) {
   const s = report.summary;
