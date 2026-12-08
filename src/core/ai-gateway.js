@@ -9,6 +9,10 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { redactText } = require('./redact');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiUrl: anthropicApiUrl, apiVersion: anthropicVersion, headers: anthropicHeaders } = require('./anthropic-config');
 const { usdFor } = require('./budget-tracker');
+const { guardedFetch } = require('./guarded-fetch');
+
+const NATIVE_FETCH = globalThis.fetch;
+const PROTECTED_HEADERS = new Set(['x-api-key', 'anthropic-version', 'content-type', 'host', 'authorization']);
 
 const aiUsageMeterStore = new AsyncLocalStorage();
 
@@ -141,11 +145,38 @@ async function checkInjectedEndpoint(rawUrl) {
   return { ok: true, hostname: host };
 }
 
+function buildSystem(system) {
+  if (Array.isArray(system) && system.length > 0 && system.every((b) => b && typeof b === 'object' && !isUntrusted(b) && !isTrusted(b) && b.type === 'text' && 'text' in b)) {
+    return system.map((b) => ({
+      type: 'text',
+      text: buildPrompt(b.text),
+      ...(b.cache_control && typeof b.cache_control === 'object' ? { cache_control: b.cache_control } : {}),
+    }));
+  }
+  return buildPrompt(system);
+}
+
+function sanitizeExtraHeaders(extraHeaders) {
+  if (extraHeaders === undefined || extraHeaders === null) return { ok: true, headers: null };
+  if (typeof extraHeaders !== 'object' || Array.isArray(extraHeaders)) {
+    return { ok: false, reason: 'extraHeaders must be a plain object' };
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    if (typeof v !== 'string' || /[\r\n]/.test(k) || /[\r\n]/.test(v) || PROTECTED_HEADERS.has(k.toLowerCase())) {
+      return { ok: false, reason: 'extraHeaders cannot override protected headers' };
+    }
+    out[k] = v;
+  }
+  return { ok: true, headers: out };
+}
+
 /** Execute a model call through the single gateway with fail-closed gates and redaction. */
 async function callModel(opts = {}) {
   const {
     provider = 'anthropic', model, system, messages, apiKey,
-    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS, temperature,
+    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS,
+    temperature, extraHeaders, outputConfig, fallbacks,
   } = opts;
 
   if (process.env.GATETEST_OFFLINE === '1') {
@@ -168,28 +199,40 @@ async function callModel(opts = {}) {
   if (temperature !== undefined && (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 1)) {
     return { ok: false, status: 'not_checked', code: 'INVALID_TEMPERATURE', reason: 'temperature must be a finite number between 0 and 1' };
   }
+  const extraCheck = sanitizeExtraHeaders(extraHeaders);
+  if (!extraCheck.ok) {
+    return { ok: false, status: 'not_checked', code: 'INVALID_HEADERS', reason: extraCheck.reason };
+  }
 
   const payload = {
     model,
     max_tokens: maxTokens,
     messages: messages.map((m) => ({ role: String(m.role || 'user'), content: buildPrompt(m.content) })),
   };
-  if (system !== undefined && system !== null) payload.system = buildPrompt(system);
+  if (system !== undefined && system !== null) payload.system = buildSystem(system);
   if (temperature !== undefined) payload.temperature = temperature;
+  if (outputConfig !== undefined && outputConfig !== null) payload.output_config = outputConfig;
+  if (fallbacks !== undefined && fallbacks !== null) payload.fallbacks = fallbacks;
 
   const url = anthropicApiUrl('/v1/messages');
-  const reqHeaders = anthropicHeaders(trimmedKey);
+  const reqHeaders = extraCheck.headers ? { ...extraCheck.headers, ...anthropicHeaders(trimmedKey) } : anthropicHeaders(trimmedKey);
   const body = JSON.stringify(payload);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const { guardedFetch } = require('./guarded-fetch');
-    const fetchOpts = typeof fetchImpl === 'function' ? { fetchImpl, validate: checkInjectedEndpoint } : {};
+    const useCustomFetch = typeof fetchImpl === 'function' && fetchImpl !== NATIVE_FETCH;
+    const fetchOpts = useCustomFetch ? { fetchImpl, validate: checkInjectedEndpoint } : {};
     const { response } = await guardedFetch(url, { method: 'POST', headers: reqHeaders, body, signal: controller.signal }, fetchOpts);
-    const rawText = typeof response.text === 'function'
-      ? await response.text()
-      : (typeof response.json === 'function' ? JSON.stringify(await response.json()) : '');
+    let rawText = '';
+    let readFailed = false;
+    try {
+      rawText = typeof response.text === 'function'
+        ? await response.text()
+        : (typeof response.json === 'function' ? JSON.stringify(await response.json()) : '');
+    } catch {
+      readFailed = true; // error-ok — non-2xx still classifies by status; 2xx reports INVALID_RESPONSE
+    }
     if (!response.ok) {
       const retryAfter = getHeaderIgnoreCase(response.headers, 'retry-after');
       return {
@@ -198,7 +241,15 @@ async function callModel(opts = {}) {
         reason: scrubError(rawText || `HTTP ${response.status}`, apiKey),
       };
     }
-    const data = rawText ? JSON.parse(rawText) : {};
+    if (readFailed) {
+      return { ok: false, status: 'error', code: 'INVALID_RESPONSE', httpStatus: response.status, reason: 'Provider response body unreadable' };
+    }
+    let data;
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      return { ok: false, status: 'error', code: 'INVALID_RESPONSE', httpStatus: response.status, reason: 'Provider returned unparseable JSON' };
+    }
     if (data && data.error) {
       if (typeof data.error === 'string') data.error = scrubError(data.error, apiKey);
       else if (typeof data.error === 'object' && data.error.message != null) {

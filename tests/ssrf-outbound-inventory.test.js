@@ -179,7 +179,6 @@ const EXEMPT_SITES = [
   ["website/app/lib/ops-app/http.ts", "fetch(", "resolveSiblingUrl(sibling)", 'sibling registry constants (platform-siblings.js)', 1],
   ["website/app/lib/public-status-collect.ts", "fetch(", "siteUrl(\"/api/mcp\")", OWN, 1],
   ["website/app/lib/scan-executor.ts", "https.request(", "options", VENDOR, 1],
-  ["website/app/lib/scan-modules/ai.ts", "https.request(", "{ host: anthropicEndpoint().hostname, port: anthropicEndpoin", VENDOR, 1],
   ["website/app/lib/scan-modules/dependencies.ts", "fetch(", "url", 'package registry hosts (registry.npmjs.org, api.osv.dev) built in the file', 1],
   ["website/app/lib/scan-modules/supply-chain.ts", "fetch(", "url", 'package registry host (registry.npmjs.org) built in the file', 1],
 
