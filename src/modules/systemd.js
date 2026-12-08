@@ -14,6 +14,7 @@ const BaseModule = require('./base-module');
 const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { parseSystemdUnit, auditParsedSystemdUnit } = require('../core/systemd-unit-hardening');
 
 // Binaries that are typically pre-installed system-wide
 const SYSTEM_BINARIES = new Set([
@@ -38,15 +39,78 @@ const HOME_BIN_PATTERNS = [
 // ExecStart binaries that talk TO a port rather than listen on one.
 const CLIENT_BINARIES = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'netcat', 'ssh', 'psql', 'redis-cli', 'mysql', 'pg_isready', 'telnet', 'docker', 'podman']);
 const USER_UNIT_TARGET_RE = /^WantedBy\s*=\s*(?:default|graphical-session|sway-session|hyprland-session|plasma-workspace|gnome-session|pipewire)\.target\s*$/m;
+const USER_UNIT_TARGETS = new Set([
+  'default.target', 'graphical-session.target', 'sway-session.target',
+  'hyprland-session.target', 'plasma-workspace.target', 'gnome-session.target', 'pipewire.target',
+]);
 const USER_UNIT_PATH_RE = /(?:^|\/)systemd\/user\//i;
 
-// The lines of `<unit>.d/*.conf` beside a unit, in file-name order.
-function readDropins(unitFile) {
+// Hardening codes surfaced from src/core/systemd-unit-hardening.js.
+// User= (SYSTEMD_MISSING_USER / SYSTEMD_ROOT_USER) and Restart= (SYSTEMD_RESTART_POLICY)
+// are omitted here because SystemdModule already emits systemd:runs-as-root / systemd:no-restart.
+const HARDENING_CODE_SLUG = {
+  SYSTEMD_INLINE_ENV_SECRET: 'hardening-inline-env-secret',
+  SYSTEMD_UNBOUNDED_CAPABILITIES: 'hardening-unbounded-capabilities',
+  SYSTEMD_NO_NEW_PRIVILEGES: 'hardening-no-new-privileges',
+  SYSTEMD_PRIVATE_TMP: 'hardening-private-tmp',
+  SYSTEMD_PROTECT_SYSTEM: 'hardening-protect-system',
+  SYSTEMD_PROTECT_HOME: 'hardening-protect-home',
+  SYSTEMD_PROTECT_KERNEL_TUNABLES: 'hardening-protect-kernel-tunables',
+  SYSTEMD_CAPABILITY_BOUNDING_SET: 'hardening-capability-bounding-set',
+  SYSTEMD_MEMORY_MAX: 'hardening-memory-max',
+};
+const ALWAYS_SURFACE_HARDENING = new Set([
+  'SYSTEMD_INLINE_ENV_SECRET',
+  'SYSTEMD_UNBOUNDED_CAPABILITIES',
+]);
+
+// Drop-in files (`<unit>.d/*.conf`) beside a unit, in file-name order.
+function readDropinFiles(unitFile) {
   const dir = `${unitFile}.d`;
-  try {
-    return fs.readdirSync(dir).filter((f) => f.endsWith('.conf')).sort()
-      .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/));
-  } catch { return []; /* error-ok — no drop-in directory */ }
+  let entries;
+  try { entries = fs.readdirSync(dir); } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: true, files: [] };
+    return { ok: false, files: [], reason: `dropin-dir-${err.code || 'unreadable'}` };
+  }
+  const files = [];
+  for (const name of entries.filter((f) => f.endsWith('.conf')).sort()) {
+    try { files.push({ name, text: fs.readFileSync(path.join(dir, name), 'utf8') }); } catch (err) {
+      return { ok: false, files: [], reason: `dropin-${name}-${err.code || 'unreadable'}` };
+    }
+  }
+  return { ok: true, files };
+}
+
+function mergeParsedSections(baseText, dropinFiles) {
+  const baseParsed = parseSystemdUnit(baseText);
+  if (!baseParsed.ok) return { ok: false, reason: baseParsed.reason, sections: null };
+  const merged = Object.create(null);
+  const append = (sections) => {
+    for (const [sec, kv] of Object.entries(sections)) {
+      if (!merged[sec]) merged[sec] = Object.create(null);
+      for (const [k, vals] of Object.entries(kv)) {
+        if (!merged[sec][k]) merged[sec][k] = [];
+        merged[sec][k].push(...vals);
+      }
+    }
+  };
+  append(baseParsed.sections);
+  for (const { name, text } of dropinFiles) {
+    const parsed = parseSystemdUnit(text);
+    if (!parsed.ok) return { ok: false, reason: `dropin ${name}: ${parsed.reason}`, sections: null };
+    append(parsed.sections);
+  }
+  return { ok: true, reason: null, sections: merged };
+}
+
+function effectiveWantedBy(sections) {
+  let active = [];
+  for (const raw of (sections.Install && sections.Install.WantedBy) || []) {
+    const t = raw.trim();
+    if (!t) { active = []; continue; }
+    active.push(...t.split(/\s+/).filter(Boolean));
+  }
+  return active;
 }
 
 class SystemdModule extends BaseModule {
@@ -90,7 +154,8 @@ class SystemdModule extends BaseModule {
 
     // A drop-in directory beside the unit (`<unit>.d/*.conf`, read in name order)
     // may set or override User= / DynamicUser=; the last assignment wins.
-    const dropinLines = readDropins(file);
+    const dropinRes = readDropinFiles(file);
+    const dropinLines = dropinRes.ok ? dropinRes.files.flatMap((f) => f.text.split(/\r?\n/)) : [];
     const lastOf = (key, fallback) => {
       const re = new RegExp(`^${key}\\s*=\\s*(.*)$`);
       let value = fallback;
@@ -207,9 +272,12 @@ class SystemdModule extends BaseModule {
       }
     }
 
-    // All checks pass for this unit
+    // 7. Sandbox, capability, memory, and inline-secret hardening
+    const hardeningChecked = this._checkHardening({ rel, file, content, dropinRes }, result);
+
+    // All checks pass for this unit (never emit valid when hardening was NOT CHECKED)
     const hasErrors = result.checks.some(c => !c.passed && c.severity === 'error' && (c.fix || '').includes(rel));
-    if (!hasErrors) {
+    if (!hasErrors && hardeningChecked) {
       result.addCheck(`systemd:valid:${rel}`, true, { severity: 'info', fix: `${rel}: Unit file passes all validation checks` });
     }
   }
@@ -245,6 +313,40 @@ class SystemdModule extends BaseModule {
       file,
       fix: `${rel}: ${explicitRoot ? `User=${user}` : 'no User= (a system unit then runs as root)'} on a service${explicitRoot ? '' : ' that listens on the network'}.\nA single bug in it is then a whole-machine compromise.\nFix: run it as an unprivileged account (User=<service user>) or DynamicUser=yes, with ProtectSystem=strict / NoNewPrivileges=true.`,
     });
+  }
+
+  _checkHardening({ rel, file, content, dropinRes }, result) {
+    const emitNotChecked = (reason) => result.addCheck(`systemd:not-checked:${rel}`, true, {
+      severity: 'info',
+      notChecked: true,
+      file,
+      message: `${rel}: systemd hardening audit not checked (${reason})`,
+    });
+    if (!dropinRes.ok) { emitNotChecked(dropinRes.reason); return false; }
+    const mergedRes = mergeParsedSections(content, dropinRes.files);
+    if (!mergedRes.ok) { emitNotChecked(mergedRes.reason); return false; }
+    const audit = auditParsedSystemdUnit(rel, mergedRes.sections);
+    if (audit.status === 'NOT CHECKED') { emitNotChecked(audit.reason); return false; }
+    const isOneshot = (audit.directives.Type || '').toLowerCase() === 'oneshot';
+    const wantedBy = effectiveWantedBy(mergedRes.sections);
+    const hasUserTarget = wantedBy.some((t) => USER_UNIT_TARGETS.has(t));
+    const isUserUnit = (hasUserTarget || USER_UNIT_PATH_RE.test(rel)) && !wantedBy.includes('multi-user.target');
+    const seen = new Set();
+    for (const v of audit.violations) {
+      const slug = HARDENING_CODE_SLUG[v.code];
+      if (!slug) continue;
+      if ((isOneshot || isUserUnit) && !ALWAYS_SURFACE_HARDENING.has(v.code)) continue;
+      const checkName = `systemd:${slug}:${rel}`;
+      const dedupKey = `${checkName}:${v.message}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      result.addCheck(checkName, false, {
+        severity: 'warning',
+        file,
+        fix: `${rel}: [${v.code}] ${v.directive} — ${v.message}`,
+      });
+    }
+    return true;
   }
 
   _checkBinary(binary, rel, file, root, workingDir, result) {
