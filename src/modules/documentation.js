@@ -141,11 +141,16 @@ class DocumentationModule extends BaseModule {
       const href = match[2];
       if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('//')) continue;
       // The root README is rendered by the git host, never by a docs site: `/x` is `<repo root>/x`.
-      const target = href.startsWith('/') ? this._rootAbsoluteTarget(projectRoot, href) : path.resolve(projectRoot, href);
+      const target = href.startsWith('/') ? this._rootAbsoluteTarget(projectRoot, href) : path.resolve(projectRoot, href.split('#')[0]);
       if (target === null) continue;
       if (!fs.existsSync(target)) {
-        this._absence(result, this._cfg, `docs:readme-link:${href}`, {
+        // Stable rule id (KI #223 / GT-F.50): never mint rule ids from customer link text.
+        // Keep the specific target in finding fields so distinct broken links remain visible.
+        this._absence(result, this._cfg, 'docs:readme-link', {
           file: 'README.md',
+          line: content.slice(0, match.index).split(/\r?\n/).length,
+          href,
+          linkText: match[1],
           severity: 'warning',
           message: `Broken link in README: [${match[1]}](${href})`,
           suggestion: `File not found: ${href}`,
@@ -345,7 +350,11 @@ class DocumentationModule extends BaseModule {
   }
 
   _checkDeadLinks(projectRoot, result) {
-    const mdFiles = this._collectFiles(projectRoot, ['.md']);
+    const mdFiles = this._collectFiles(projectRoot, ['.md']).sort((a, b) => {
+      const ra = repoRelative(projectRoot, a);
+      const rb = repoRelative(projectRoot, b);
+      return ra < rb ? -1 : ra > rb ? 1 : 0;
+    });
     let brokenCount = 0;
 
     for (const file of mdFiles) {
@@ -372,8 +381,11 @@ class DocumentationModule extends BaseModule {
         if (!fs.existsSync(target) && presentButUnread(this._cfg, [repoRelative(projectRoot, target)]).length === 0) {
           brokenCount++;
           if (brokenCount <= 5) {
-            this._absence(result, this._cfg, `docs:dead-link:${relPath}:${match[1]}`, {
+            this._absence(result, this._cfg, 'docs:dead-link', {
               file: relPath,
+              line: content.slice(0, match.index).split(/\r?\n/).length,
+              href,
+              linkText: match[1],
               severity: 'warning',
               message: `Broken link: [${match[1]}](${href})`,
               suggestion: `Target not found: ${href}`,

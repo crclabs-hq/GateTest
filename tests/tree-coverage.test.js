@@ -101,7 +101,7 @@ const CASES = [
   },
   {
     name: 'documentation readme link target', what: 'link-targets',
-    mod: '../src/modules/documentation', re: /^docs:readme-link:/,
+    mod: '../src/modules/documentation', re: /^docs:readme-link$/,
     absent: { 'README.md': '# T\n\nSee [guide](docs/guide.md).\n' },
     present: { 'README.md': '# T\n\nSee [guide](docs/guide.md).\n', 'docs/guide.md': '# g\n' },
   },
