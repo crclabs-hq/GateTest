@@ -21,6 +21,7 @@
  */
 
 const path = require('path');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const CANDIDATE_RE = /createCipheriv|createDecipheriv|createHmac|importKey|CryptoJS|crypto-js|jsonwebtoken|\bjwt\b|\bsign\b|\bverify\b|\bHmac/;
 const TS_EXTS = new Set(['.ts', '.mts', '.cts']);
@@ -36,16 +37,9 @@ const BLOCK_TYPES = new Set(['BlockStatement', 'ForStatement', 'ForInStatement',
 const MAX_AST_DEPTH = 128;
 
 let _acorn;
-let _strip;
 function loadAcorn() {
   if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
   return _acorn;
-}
-function loadStrip() {
-  if (_strip === undefined) {
-    try { const m = require('module'); _strip = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null; } catch { _strip = null; }
-  }
-  return _strip;
 }
 
 function parse(code, filePath) {
@@ -53,16 +47,18 @@ function parse(code, filePath) {
   if (!acorn) return { ok: false, reason: 'parser_unavailable' };
   const ext = path.extname(String(filePath || '')).toLowerCase();
   let src = code;
+  let sourceMap = null;
   if (TS_EXTS.has(ext)) {
-    const strip = loadStrip();
-    if (!strip) return { ok: false, reason: 'parser_unavailable' };
-    try { src = strip(code, { mode: 'strip' }); } catch { return { ok: false, reason: 'parse_error' }; }
+    const stripped = stripTypeScriptWithSourceMap(code);
+    if (!stripped.ok) return { ok: false, reason: stripped.reason };
+    src = stripped.code;
+    sourceMap = stripped.sourceMap;
   } else if (!JS_EXTS.has(ext)) {
     return { ok: false, reason: 'unsupported_language' };
   }
   const opts = { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true };
   for (const sourceType of ext === '.cjs' ? ['script'] : ['module', 'script']) {
-    try { return { ok: true, program: acorn.parse(src, { ...opts, sourceType }) }; } catch { /* error-ok: try the other source type, then report parse_error */ }
+    try { return { ok: true, program: acorn.parse(src, { ...opts, sourceType }), sourceMap }; } catch { /* error-ok: try the other source type, then report parse_error */ }
   }
   return { ok: false, reason: 'parse_error' };
 }
@@ -247,7 +243,8 @@ function analyzeJsCryptoKeys(code, filePath) {
       if (sink && sink.key && isLiteralKey(sink.key, scope)
         && !(sink.verify && isPublicValue(sink.key, scope))
         && !(sink.label === 'createHmac' && isPublicHmacSalt(sink.key))) {
-        findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: n.loc.start.line });
+        const loc = resolveOriginalLocation(parsed.sourceMap, n.loc && n.loc.start);
+        findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: loc.line });
       }
     }
     for (const k of Object.keys(n)) if (k !== 'loc') { const v = n[k]; if (v && typeof v === 'object') walk(v, scope, depth + 1); }
