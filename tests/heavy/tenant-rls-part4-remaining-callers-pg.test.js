@@ -144,6 +144,19 @@ pgSuite('GT-F.124 Part 4: scan-cost-meter, ops-app/spend, support/account on rea
     assert.deepEqual(out.deep, { usd: 3, capUsd: 10 });
     assert.deepEqual(out.byMeter, [{ meter: 'chat', usd: 3 }, { meter: 'watches-tick', usd: 1.25 }]);
     await assertSamePidNoBleed();
+
+    try {
+      for (const cap of ['10', '2']) {
+        process.env.GATETEST_DAILY_API_BUDGET_USD = cap;
+        const capped = await buildSpend({ sql: appSql, env: { GATETEST_SUPPORT_DEEP_DAILY_USD: '10' }, now: NOW, requireRls: true });
+        assert.deepEqual(capped.today, { usd: 4.25, capUsd: Number(cap) });
+        assert.equal(capped.notChecked, undefined);
+        assert.deepEqual(capped.deep, { usd: 3, capUsd: 10 });
+        await assertSamePidNoBleed();
+      }
+    } finally {
+      delete process.env.GATETEST_DAILY_API_BUDGET_USD;
+    }
   });
 
   it('support/account returns only each tenant own scans under strict NOBYPASSRLS on the same PID', async () => {

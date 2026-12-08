@@ -29,6 +29,12 @@ function queryBreakdown(q, tenant, day) {
     GROUP BY 1, 2`;
 }
 
+function scopedReadSql(sql, tenant) {
+  const wrapped = (strings, ...values) => withTenantQuery(sql, tenant, (tx) => tx(strings, ...values), { readOnly: true });
+  if (typeof sql.transaction === 'function') wrapped.transaction = sql.transaction.bind(sql);
+  return wrapped;
+}
+
 async function buildSpend({ sql, env = process.env, now = new Date(), requireRls = false } = {}, opts = {}) {
   const mustUseRls = requireRls === true || Boolean(opts && opts.requireRls === true);
   const tenant = normalizeTenantId(guard.SERVER_ACCOUNT_KEY);
@@ -38,7 +44,7 @@ async function buildSpend({ sql, env = process.env, now = new Date(), requireRls
   }
   const notChecked = [];
   const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
-  const verdict = await guard.checkServerSpend({ sql, now });
+  const verdict = await guard.checkServerSpend({ sql: useRls ? scopedReadSql(sql, tenant) : sql, now });
   const known = ['ok', 'daily-budget-reached', 'not-configured'];
   const today = known.includes(verdict.reason)
     ? { usd: round6(verdict.spentMicros / 1e6), capUsd: verdict.ceilingMicros == null ? null : verdict.ceilingMicros / 1e6 }

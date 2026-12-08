@@ -91,6 +91,11 @@ describe('GT-F.124 Part 4: scan-cost-meter tenant RLS controls', () => {
     const noSrc = await Meter.recordScanCost(emptyTx.sql, { accountKey: 'alice@acme.test', tier: 'pro' }, { requireRls: true });
     assert.deepEqual([noSrc.id, noSrc.duplicate], [null, false]);
 
+    const bothMatch = await Meter.queryScanCostByTier(sql, { tenantId: 'Alice@Acme.Test', accountKey: ' alice@acme.test ', sinceDays: 7, now: NOW, requireRls: true });
+    assert.equal(bothMatch.status, 'checked');
+    const bound = Meter.bindLedger({ redactRepo: () => 'acme/demo' });
+    await assert.rejects(() => bound.recordScanCost(makeBareSql().sql, { accountKey: 'alice@acme.test', tier: 'pro' }, { requireRls: true }), isScopeErr);
+
     // Unscoped admin/global summary path remains intact when no tenantId/accountKey/requireRls is given.
     const admin = makeTxSql(() => []);
     const globalOut = await Meter.queryScanCostByTier(admin.sql, { sinceDays: 7, now: NOW });
