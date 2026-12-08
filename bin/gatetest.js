@@ -104,6 +104,7 @@ const HELP = `
                                      subcommand). Useful for unambiguous
                                      scripts.
     gatetest verify-report <file>    Check a report's signature + findings digest
+    gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
     gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
                                      summary comment, check run, AI auto-repair, inline
@@ -610,7 +611,7 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
@@ -654,9 +655,8 @@ async function main() {
     const code = await runSweep(rawArgs.slice(1));
     process.exit(code);
   }
-  // Subcommands that are one module's `main(args)`: report-fp = a prefilled
-  // false-positive issue URL, baseline = the onboarding wizard, audit = the front door over every auditor and pack.
-  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door' };
+  // Subcommands that are one module's `main(args)` (including audit front door and verify-release).
+  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli' };
   if (first === 'usage') { // the customer usage meter (GET /api/v1/usage); no key: one line, exit 2
     process.exit((await require('./gatetest-usage').main(rawArgs.slice(1))) || 0);
   }
