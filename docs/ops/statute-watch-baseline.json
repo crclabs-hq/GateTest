@@ -1,0 +1,83 @@
+{
+  "note": "Baseline fingerprints for scripts/ops/statute-watch.mjs. Run `node scripts/ops/statute-watch.mjs --write-baseline` when online to populate/refresh official government statute fingerprints.",
+  "updatedAt": "2026-12-08T08:25:57.526Z",
+  "statutes": {
+    "uk-cra-2015": {
+      "jurisdiction": "UK",
+      "title": "Consumer Rights Act 2015 (UK)",
+      "fingerprint": "35dddd3a2a944169bacd5eee",
+      "revisionDate": "2026-12-08T08:24:22.237944Z",
+      "checkedAt": "2026-12-08T08:25:46.299Z"
+    },
+    "uk-dpa-2018": {
+      "jurisdiction": "UK",
+      "title": "Data Protection Act 2018 / UK GDPR (UK)",
+      "fingerprint": "efe0a1e45c470ccdb2bdc6ee",
+      "revisionDate": "2026-12-08T08:24:23.027038Z",
+      "checkedAt": "2026-12-08T08:25:46.366Z"
+    },
+    "au-acl-2010": {
+      "jurisdiction": "AU",
+      "title": "Competition and Consumer Act 2010 — Australian Consumer Law",
+      "fingerprint": "8d617b9f81845069f5662986",
+      "revisionDate": null,
+      "checkedAt": "2026-12-08T08:25:56.693Z"
+    },
+    "nz-cga-1993": {
+      "jurisdiction": "NZ",
+      "title": "Consumer Guarantees Act 1993 (NZ)",
+      "fingerprint": "7a8841eb28740102980d3e7e",
+      "revisionDate": "24 January 2026",
+      "checkedAt": "2026-12-08T08:25:45.353Z"
+    },
+    "nz-fta-1986": {
+      "jurisdiction": "NZ",
+      "title": "Fair Trading Act 1986 (NZ)",
+      "fingerprint": "7301af2c2431417cae77d3ff",
+      "revisionDate": "1 July 2026",
+      "checkedAt": "2026-12-08T08:25:45.570Z"
+    },
+    "nz-privacy-2020": {
+      "jurisdiction": "NZ",
+      "title": "Privacy Act 2020 (NZ)",
+      "fingerprint": "1c130213fec539d42c822116",
+      "revisionDate": "8 October 2026",
+      "checkedAt": "2026-12-08T08:25:45.745Z"
+    },
+    "nz-ccla-2017": {
+      "jurisdiction": "NZ",
+      "title": "Contract and Commercial Law Act 2017 (NZ)",
+      "fingerprint": "b817c67c49e2e81eb40dfc36",
+      "revisionDate": "2 November 2026",
+      "checkedAt": "2026-12-08T08:25:45.964Z"
+    },
+    "nz-crimes-1961": {
+      "jurisdiction": "NZ",
+      "title": "Crimes Act 1961 (NZ) — Computer Access Offences",
+      "fingerprint": "1ccd9297b00a507b57a78d18",
+      "revisionDate": "23 September 2026",
+      "checkedAt": "2026-12-08T08:25:46.185Z"
+    },
+    "eu-gdpr-2016": {
+      "jurisdiction": "EU",
+      "title": "General Data Protection Regulation (EU 2016/679)",
+      "fingerprint": "c35f41a1212bfaf4ed485e70",
+      "revisionDate": "2024-12-31T20:10:26.804+01:00",
+      "checkedAt": "2026-12-08T08:25:52.921Z"
+    },
+    "eu-crd-2011": {
+      "jurisdiction": "EU",
+      "title": "Consumer Rights Directive (2011/83/EU)",
+      "fingerprint": "9db7dc1280ae8ac1b89fa9f4",
+      "revisionDate": "2024-12-31T19:56:27.314+01:00",
+      "checkedAt": "2026-12-08T08:25:55.258Z"
+    },
+    "us-cfaa-1030": {
+      "jurisdiction": "US",
+      "title": "Computer Fraud and Abuse Act (18 U.S.C. § 1030)",
+      "fingerprint": "cdff97e73eab531703e684ff",
+      "revisionDate": "Thu, 23 Apr 2026 11:25:17 GMT",
+      "checkedAt": "2026-12-08T08:25:57.526Z"
+    }
+  }
+}
