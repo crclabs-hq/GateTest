@@ -5,8 +5,7 @@
  * Compliance Readiness Engine (`src/core/compliance-engagement.js`).
  */
 
-const crypto = require('node:crypto');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const ROE_PREDICATE_TYPE = 'https://gatetest.io/attestations/compliance-engagement-roe/v1';
 const SCHEMA_VERSION = '1.0.0';
@@ -162,26 +161,16 @@ function createEngagementScope(input = {}) {
 function signEngagementScope(scopeOrInput, privateKeyPem, opts = {}) {
   if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
   const scope = createEngagementScope(scopeOrInput);
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const issuedAt = opts.issuedAt ? parseIsoUtc(opts.issuedAt, 'issuedAt').iso : scope.validFrom;
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: scopeSubjectName(scope.engagementId), digest: { sha256: sha256Hex(canonicalJson(scope)) } }],
+  return signDsseStatement(scope, privateKeyPem, {
     predicateType: ROE_PREDICATE_TYPE,
-    predicate: { issuedAt, scope },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
+    keyId: opts.keyId,
+    buildSubjects: () => [{ name: scopeSubjectName(scope.engagementId), digest: { sha256: sha256Hex(canonicalJson(scope)) } }],
+    buildPredicate: () => ({ issuedAt, scope }),
+  });
 }
 
 function validateScopeStatement(statement, nowMs) {
-  if (!statement || typeof statement !== 'object' || Array.isArray(statement)) return { err: 'Decoded DSSE payload is not a JSON object' };
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE) return { err: `Invalid in-toto _type "${statement._type}"` };
-  if (statement.predicateType !== ROE_PREDICATE_TYPE) return { err: `Invalid predicateType "${statement.predicateType}"` };
-  if (!Array.isArray(statement.subject) || statement.subject.length === 0) return { err: 'in-toto statement missing subject' };
   const rawScope = statement.predicate && statement.predicate.scope;
   if (!rawScope || typeof rawScope !== 'object') return { err: 'in-toto statement missing predicate.scope' };
   for (const reqForbidden of IMMUTABLE_FORBIDDEN_ACTIONS) {
@@ -204,40 +193,15 @@ function validateScopeStatement(statement, nowMs) {
 /** Verify an Ed25519 DSSE v1 RoE scope envelope fail-closed. */
 function verifyEngagementScope(envelope, publicKeyPem, opts = {}) {
   if (!publicKeyPem) return failVerify('No trusted Ed25519 public key provided', 'NOT CHECKED');
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return failVerify('Envelope must be a valid DSSE object');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return failVerify(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return failVerify('DSSE payload is missing or invalid canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return failVerify('DSSE envelope missing signatures array');
-
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return failVerify(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return failVerify(`Invalid public key PEM: ${err.message}`); }
-
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return failVerify('DSSE signature keyid does not match trusted public key');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let sigOk = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { sigOk = true; break; } } catch (err) { return failVerify(`Ed25519 verification error: ${err.message}`); }
-  }
-  if (!sigOk) return failVerify('DSSE Ed25519 cryptographic signature verification failed');
-
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return failVerify(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: ROE_PREDICATE_TYPE });
+  if (!res.ok) return failVerify(res.reason, res.status === 'not-checked' ? 'NOT CHECKED' : 'BLOCKED');
   let now;
   try { now = parseIsoUtc(opts.nowIso || opts.now || new Date().toISOString(), 'now'); } catch (err) { return failVerify(err.message); }
-  const checked = validateScopeStatement(statement, now.ms);
+  const checked = validateScopeStatement(res.statement, now.ms);
   if (checked.err) return failVerify(checked.err);
   return {
     ok: true, status: 'PASSED', reason: `Signed RoE scope "${checked.scope.engagementId}" verified`,
-    keyId: expectedKeyId, subjectSha256: checked.digest, verifiedAt: now.iso, scope: checked.scope, statement,
+    keyId: res.keyId, subjectSha256: checked.digest, verifiedAt: now.iso, scope: checked.scope, statement: res.statement,
   };
 }
 

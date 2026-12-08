@@ -8,16 +8,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const { canonicalJson, sha256Hex, safeHexEqual, keyIdForPublicKey, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { writeConsoleSnapshot } = require('./sovereign-console-snapshot');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
 const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
 
 const DATAROOM_PREDICATE_TYPE = 'https://gatetest.io/attestations/sovereign-dataroom/v1';
 const MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_LINE_RE = /^([0-9a-f]{64}) {2}([^\0\r\n]+)$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const EXPECTED_ARTIFACTS = Object.freeze([
@@ -31,24 +28,11 @@ const ALLOWED_EXT_RE = /\.(?:json|jsonl|sarif)$/i;
 const META_FILES = new Set(['SHA256SUMS', 'dataroom-manifest.json', 'dataroom-manifest.dsse.json']);
 const RESERVED_OUTPUTS = new Set(['audit-console.html', 'DATA-ROOM-INDEX.md', ...META_FILES]);
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const escMd = (v) => String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
 const isSafeFlatName = (n) => typeof n === 'string' && n.length > 0 && !n.includes('\0')
   && !n.includes('/') && !n.includes('\\') && n !== '.' && n !== '..' && path.basename(n) === n;
-
-function safeEqualText(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8');
-  return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function resolveDirNoFollow(dirPath, label) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) return { ok: false, reason: `${label} must be a valid directory path` };
@@ -128,49 +112,26 @@ function renderDataRoomIndex({ title, client, generatedAt, verdict, entries, mis
   ].join('\n');
 }
 
-function signManifestDsse(manifest, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: 'dataroom-manifest.json', digest: { sha256: sha256Hex(canonicalJson(manifest)) } }],
+function signManifestDsse(manifest, privateKeyPem, keyId) {
+  const envelope = signDsseStatement(manifest, privateKeyPem, {
     predicateType: DATAROOM_PREDICATE_TYPE,
-    predicate: { schemaVersion: manifest.schemaVersion, verdict: manifest.verdict, sha256sumsDigest: manifest.sha256sumsDigest, manifest },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { keyId: keyid, envelope: { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] } };
+    keyId,
+    buildSubjects: () => [{ name: 'dataroom-manifest.json', digest: { sha256: sha256Hex(canonicalJson(manifest)) } }],
+    buildPredicate: () => ({ schemaVersion: manifest.schemaVersion, verdict: manifest.verdict, sha256sumsDigest: manifest.sha256sumsDigest, manifest }),
+  });
+  return { keyId: envelope.signatures[0].keyid, envelope };
 }
 
 function verifyManifestDsse(envelope, manifest, actualSumsDigest, publicKeyPem) {
   const fail = (reason, status = 'INVALID') => ({ verified: false, present: true, status, keyId: null, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope is not a JSON object');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('DSSE envelope missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId));
-  if (!matching.length) return fail(`DSSE keyid mismatch for trusted public key "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((s) => { const b = decodeStrictBase64(s.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) {
-    return fail('DSSE Ed25519 cryptographic signature verification failed');
-  }
-  let stmt;
-  try { stmt = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Decoded DSSE payload invalid JSON: ${err.message}`); }
-  if (!stmt || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== DATAROOM_PREDICATE_TYPE) return fail('DSSE statement _type or predicateType mismatch');
-  const sub = Array.isArray(stmt.subject) ? stmt.subject[0] : null;
-  if (!sub || sub.name !== 'dataroom-manifest.json' || !sub.digest || !safeEqualText(sub.digest.sha256, sha256Hex(canonicalJson(manifest)))) {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: DATAROOM_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'NOT CHECKED' : 'INVALID');
+  const sub = res.statement.subject[0];
+  if (!sub || sub.name !== 'dataroom-manifest.json' || !sub.digest || !safeHexEqual(sub.digest.sha256, sha256Hex(canonicalJson(manifest)))) {
     return fail('Signed DSSE subject digest does not match dataroom-manifest.json');
   }
-  if (!stmt.predicate || !safeEqualText(stmt.predicate.sha256sumsDigest, actualSumsDigest)) return fail('Signed DSSE sha256sumsDigest does not match SHA256SUMS');
-  return { verified: true, present: true, status: 'VERIFIED', keyId: expectedKeyId, reason: `Ed25519 DSSE v1 verified (keyid=${expectedKeyId})` };
+  if (!safeHexEqual(res.predicate.sha256sumsDigest, actualSumsDigest)) return fail('Signed DSSE sha256sumsDigest does not match SHA256SUMS');
+  return { verified: true, present: true, status: 'VERIFIED', keyId: res.keyId, reason: `Ed25519 DSSE v1 verified (keyid=${res.keyId})` };
 }
 
 /** Package verified evidence, static zero-JS HTML console, index, SHA256SUMS, and optional DSSE envelope. */
@@ -224,7 +185,7 @@ function packageDataRoom(evidenceDir, outDir, opts = {}) {
 
   const verdict = (snap.verdict !== 'BLOCKED' && notChecked.length > 0) ? 'NOT CHECKED' : snap.verdict;
   const missingArtifacts = EXPECTED_ARTIFACTS.filter((name) => !copiedMap.has(name) && !notChecked.some((n) => n.file === name));
-  const signerKeyId = privKeyRes.pem ? keyIdForPublicKey(crypto.createPublicKey(crypto.createPrivateKey(privKeyRes.pem))) : null;
+  const signerKeyId = privKeyRes.pem ? (typeof options.keyId === 'string' && options.keyId ? options.keyId : keyIdForPublicKey(privKeyRes.pem)) : null;
   const indexWritten = writeOut('DATA-ROOM-INDEX.md', renderDataRoomIndex({
     title, client, generatedAt, verdict, entries: [...copiedMap.values()].sort((a, b) => cmpStr(a.file, b.file)),
     missingArtifacts, notChecked, signed: Boolean(privKeyRes.pem), keyId: signerKeyId,
@@ -241,7 +202,7 @@ function packageDataRoom(evidenceDir, outDir, opts = {}) {
   const manifestWritten = writeOut('dataroom-manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
   let dssePath = null; let keyId = null;
   if (privKeyRes.pem) {
-    const signed = signManifestDsse(manifest, privKeyRes.pem);
+    const signed = signManifestDsse(manifest, privKeyRes.pem, options.keyId);
     keyId = signed.keyId;
     dssePath = writeOut('dataroom-manifest.dsse.json', `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
   }
@@ -300,13 +261,13 @@ function verifyDataRoom(bundleDir, opts = {}) {
   for (const [fileName, expectedHex] of listed.entries()) {
     const res = readArtifactNoFollow(path.join(dirRes.realPath, fileName), dirRes.realPath);
     if (!res.ok) (res.code === 'ENOENT' ? missingFiles : tamperedFiles).push(fileName);
-    else if (safeEqualText(sha256Hex(res.buf), expectedHex)) verifiedFiles.push(fileName);
+    else if (safeHexEqual(sha256Hex(res.buf), expectedHex)) verifiedFiles.push(fileName);
     else tamperedFiles.push(fileName);
   }
   for (const ent of fs.readdirSync(dirRes.realPath, { withFileTypes: true }).sort((a, b) => cmpStr(a.name, b.name))) {
     if (!listed.has(ent.name) && !META_FILES.has(ent.name)) extraFiles.push(ent.name);
   }
-  if (!manifest || !safeEqualText(manifest.sha256sumsDigest, actualSumsDigest)) tamperedFiles.push('dataroom-manifest.json');
+  if (!manifest || !safeHexEqual(manifest.sha256sumsDigest, actualSumsDigest)) tamperedFiles.push('dataroom-manifest.json');
 
   const dsseRes = readArtifactNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.dsse.json'), dirRes.realPath);
   const requireSig = options.requireSignature === true;

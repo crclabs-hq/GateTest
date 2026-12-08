@@ -7,9 +7,8 @@
  * renders conformity-assessor Markdown, and signs/verifies DSSE v1 in-toto v1 Ed25519 envelopes.
  */
 
-const crypto = require('crypto');
 const fs = require('fs');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { generateAttestationKeypair } = require('./merge-attestation');
 
 const CRA_REGULATION = 'Regulation (EU) 2024/2847';
@@ -298,69 +297,30 @@ function validateCraAnnexStructure(annex) {
 function signCraAnnex(annex, privateKeyPem, opts = {}) {
   const structErr = validateCraAnnexStructure(annex);
   if (structErr) throw new Error(structErr);
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const subjectName = String(opts.subject || (annex.product && annex.product.repo) || (annex.product && annex.product.name ? `${annex.product.name}@${annex.product.version || 'unversioned'}` : 'cra-product'));
   const digest = { sha256: annex.digests.annexSha256 };
   if (annex.product && annex.product.commitSha) digest.gitCommit = annex.product.commitSha;
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: subjectName, digest }], predicateType: CRA_PREDICATE_TYPE, predicate: annex };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
+  return signDsseStatement(annex, privateKeyPem, {
+    predicateType: CRA_PREDICATE_TYPE,
+    keyId: opts.keyId,
+    buildSubjects: () => [{ name: subjectName, digest }],
+  });
 }
 
 /** Offline verification of a DSSE v1 + in-toto v1 Ed25519 EU CRA Technical Annex envelope. */
 function verifyCraAnnex(envelope, publicKeyPem, expected = {}) {
-  if (!isPlainObject(envelope)) return failVerify('CRA attestation is not a valid DSSE envelope object');
-  if (!publicKeyPem) return failVerify('No trusted Ed25519 public key provided for offline verification', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return failVerify(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return failVerify('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return failVerify('DSSE envelope missing signatures array');
-
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return failVerify(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) {
-    return failVerify(`Invalid Ed25519 public key: ${err.message}`);
-  }
-
-  const matching = envelope.signatures.filter((s) => isPlainObject(s) && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return failVerify(`No signature matches trusted public key "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let verifiedSig = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try {
-      if (crypto.verify(null, pae, pubKey, sigBuf)) { verifiedSig = true; break; }
-    } catch (err) {
-      return failVerify(`Signature verification error: ${err.message}`);
-    }
-  }
-  if (!verifiedSig) return failVerify('DSSE Ed25519 signature verification failed');
-
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return failVerify(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-  if (!isPlainObject(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE) return failVerify('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== CRA_PREDICATE_TYPE) return failVerify(`Unexpected predicateType "${statement.predicateType}"; expected "${CRA_PREDICATE_TYPE}"`);
-  if (!Array.isArray(statement.subject) || statement.subject.length === 0) return failVerify('in-toto statement missing subject array');
-  const structErr = validateCraAnnexStructure(statement.predicate);
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: CRA_PREDICATE_TYPE });
+  if (!res.ok) return failVerify(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const structErr = validateCraAnnexStructure(res.predicate);
   if (structErr) return failVerify(structErr);
-
-  const annex = statement.predicate;
+  const annex = res.predicate;
   if (expected.requireVerdict && annex.verdict !== expected.requireVerdict) return failVerify(`Verdict mismatch: required "${expected.requireVerdict}", got "${annex.verdict}"`);
   if (expected.sbomSha256 && !safeHexEqual(annex.digests.sbomSha256, expected.sbomSha256)) return failVerify('SBOM SHA-256 digest mismatch against expected value');
   return {
     ok: true, status: 'verified',
-    reason: `DSSE v1 Ed25519 EU CRA Annex verified (keyid=${expectedKeyId}, verdict=${annex.verdict})`,
-    keyId: expectedKeyId, keyid: expectedKeyId, verdict: annex.verdict,
-    predicateType: statement.predicateType, statement, annex,
+    reason: `DSSE v1 Ed25519 EU CRA Annex verified (keyid=${res.keyId}, verdict=${annex.verdict})`,
+    keyId: res.keyId, keyid: res.keyId, verdict: annex.verdict,
+    predicateType: res.statement.predicateType, statement: res.statement, annex,
   };
 }
 
