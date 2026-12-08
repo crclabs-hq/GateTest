@@ -1,10 +1,7 @@
 'use strict';
 
-const { describe, it, before, after } = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { describe, it, before, after } = require('node:test'); const assert = require('node:assert/strict');
+const fs = require('node:fs'); const path = require('node:path'); const { spawnSync } = require('node:child_process');
 const { makeTempDir } = require('../helpers/tmp-dir');
 const { DRILL_RECORD_FILE, inspectWalArchive } = require('../../src/core/pitr-wal-archive');
 const { findPgBin, runAsPg, sleepSync, makePgSocketDir, runPitrRestoreDrill } = require('../../scripts/ops/pitr-restore-drill');
@@ -80,10 +77,14 @@ describe('real PostgreSQL WAL archiving + PITR restore drill (GT-F.125)', () => 
     assert.equal(byTime.status, 'ok', byTime.reason);
     assert.equal(runPitrRestoreDrill({ archiveDir: walArchiveDir, targetName: 'gt_pitr_t1', user: 'gt', verifySql: "SELECT string_agg(label, ',' ORDER BY id) FROM orders;", expectStdout: 'pre_backup' }).reason, 'verify_sql_mismatch');
     assert.equal(runPitrRestoreDrill({ archiveDir: walArchiveDir, targetName: 'gt_pitr_t1', user: 'gt', verifySql: 'SELECT label FROM orders WHERE 1=0' }).reason, 'verify_sql_empty_output');
-    assert.equal(runPitrRestoreDrill({ archiveDir: walArchiveDir, targetName: 'gt_pitr_t1', user: 'gt', verifySql: 'DELETE FROM orders' }).status, 'failed');
+    for (const bad of ["SELECT U&\"!0070g_read_file\" UESCAPE '!' ('/etc/passwd', 0, 20)", "SELECT query_to_xml('SELECT pg_read_file(''/etc/passwd'', 0, 20)', true, false, '')", 'INSERT INTO orders(label) VALUES (1)', 'DROP TABLE orders']) {
+      assert.equal(runPitrRestoreDrill({ archiveDir: walArchiveDir, targetName: 'gt_pitr_t1', user: 'gt', verifySql: bad }).status, 'failed');
+    }
+    const rbacDenied = runPitrRestoreDrill({ archiveDir: walArchiveDir, targetName: 'gt_pitr_t1', user: 'gt', verifySql: 'SELECT pg_ls_waldir()' });
+    assert.equal(rbacDenied.status, 'failed');
+    assert.match(rbacDenied.reason, /permission denied/i);
     const noSql = runPitrRestoreDrill({ archiveDir: walArchiveDir, targetName: 'gt_pitr_t1', user: 'gt' });
-    assert.equal(noSql.status, 'ok');
-    assert.equal(noSql.verifySqlPassed, null);
+    assert.equal(noSql.status, 'ok'); assert.equal(noSql.verifySqlPassed, null);
   });
 
   it('negative controls: missing archive, corrupt WAL, unsafe verifySql, and missing binaries fail closed', (t) => {

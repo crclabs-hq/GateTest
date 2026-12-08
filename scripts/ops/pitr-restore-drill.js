@@ -5,7 +5,9 @@ const crypto = require('node:crypto'); const fs = require('node:fs'); const os =
 const { spawnSync } = require('node:child_process');
 const { SAFE_ABS_PATH_RE, DRILL_RECORD_FILE, buildPitrRecoveryConf, inspectWalArchive } = require('../../src/core/pitr-wal-archive');
 
-const FORBIDDEN_VERIFY_SQL_RE = /\/\*|\*\/|--|\b(?:set_config|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_reload_conf|pg_rotate_logfile|pg_terminate_backend|pg_cancel_backend|lo_import|lo_export|dblink|pg_execute_server_program|pg_write_file|SET|ALTER|COPY|DO|RESET|INSERT|UPDATE|DELETE|DROP|CREATE|TRUNCATE|GRANT|REVOKE|CALL)\b|\bREAD\s+WRITE\b/i;
+const FORBIDDEN_VERIFY_SQL_RE = /\/\*|\*\/|--|\bU&|\b(?:UESCAPE|set_config|pg_read_file|SET|ALTER|COPY|DO|RESET|INSERT|UPDATE|DELETE|DROP|CREATE|TRUNCATE|GRANT|REVOKE|CALL)\b|_to_xml|\bREAD\s+WRITE\b/i;
+const VERIFY_ROLE = 'gt_pitr_verify';
+const VERIFY_ROLE_SQL = `BEGIN TRANSACTION READ WRITE; DROP ROLE IF EXISTS ${VERIFY_ROLE}; CREATE ROLE ${VERIFY_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT pg_read_all_data TO ${VERIFY_ROLE}; REVOKE CREATE ON SCHEMA public FROM PUBLIC; ALTER ROLE ${VERIFY_ROLE} SET default_transaction_read_only = on; COMMIT;`;
 
 function isExecutable(p) {
   try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch (err) { return !err; }
@@ -71,9 +73,7 @@ function runPitrRestoreDrill(opts = {}) {
   const target = opts.targetName || opts.targetTime || null; const targetType = opts.targetName ? 'name' : 'time';
   const db = opts.db || 'postgres'; const user = opts.user || process.env.PGUSER || 'gt';
   const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 60000;
-  if (opts.expectStdout !== undefined && (opts.verifySql === undefined || opts.verifySql === null || !String(opts.verifySql).trim())) {
-    return { status: 'failed', verified: false, exitCode: 1, reason: 'expectStdout requires verifySql' };
-  }
+  if (opts.expectStdout !== undefined && (opts.verifySql === undefined || opts.verifySql === null || !String(opts.verifySql).trim())) return { status: 'failed', verified: false, exitCode: 1, reason: 'expectStdout requires verifySql' };
   const [pgCtl, psql, postgres] = ['pg_ctl', 'psql', 'postgres'].map(findPgBin);
   if (!pgCtl || !psql || !postgres) return { status: 'not_checked', verified: false, exitCode: 2, reason: 'pg_binaries_missing' };
   if (!archiveDir || !fs.existsSync(archiveDir) || !fs.existsSync(path.join(baseBackupDir, 'PG_VERSION'))) return { status: 'not_checked', verified: false, exitCode: 2, reason: 'missing_archive_or_basebackup' };
@@ -102,6 +102,7 @@ function runPitrRestoreDrill(opts = {}) {
     fs.cpSync(baseBackupDir, dataDir, { recursive: true, preserveTimestamps: true });
     fs.chmodSync(dataDir, 0o700);
     for (const stale of ['postmaster.pid', 'standby.signal']) fs.rmSync(path.join(dataDir, stale), { force: true });
+    fs.writeFileSync(path.join(dataDir, 'pg_hba.conf'), 'local all all trust\n', { mode: 0o600 });
     fs.writeFileSync(path.join(dataDir, 'recovery.signal'), '', { mode: 0o600 });
     fs.appendFileSync(path.join(dataDir, 'postgresql.auto.conf'), `\n${[
       "listen_addresses = ''", `unix_socket_directories = '${sockDir}'`,
@@ -114,20 +115,16 @@ function runPitrRestoreDrill(opts = {}) {
       const fatal = (logTxt.match(/FATAL:[^\n]+/) || [logTxt.slice(-240).trim()])[0];
       return finish('failed', `pg_recovery_start_failed:${(fatal || start.stderr || 'exit').slice(0, 220)}`);
     }
-    const q = (sqlText) => spawnSync(psql, ['-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-h', sockDir, '-U', user, '-d', db, '-c', sqlText], { encoding: 'utf8', timeout: Math.min(15000, timeoutMs) });
+  const q = (sqlText, asUser = user) => spawnSync(psql, ['-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-h', sockDir, '-U', asUser, '-d', db, '-c', sqlText], { encoding: 'utf8', timeout: Math.min(15000, timeoutMs) });
     const deadline = Date.now() + timeoutMs; let promoted = false;
-    while (Date.now() < deadline) {
-      const r = q('SELECT pg_is_in_recovery()');
-      if (r.status === 0 && r.stdout.trim() === 'f') { promoted = true; break; }
-      sleepSync(150);
-    }
+    while (Date.now() < deadline && !promoted) { const r = q('SELECT pg_is_in_recovery()'); if (r.status === 0 && (r.stdout || '').trim() === 'f') promoted = true; else sleepSync(150); }
     if (!promoted) return finish('failed', 'recovery_promotion_timeout');
-    const lsnRes = q('SELECT pg_current_wal_lsn()::text');
-    const recoveredLsn = lsnRes.status === 0 ? lsnRes.stdout.trim() : '';
+    const lsnRes = q('SELECT pg_current_wal_lsn()::text'); const recoveredLsn = lsnRes.status === 0 ? lsnRes.stdout.trim() : '';
     if (!/^[0-9A-F]+\/[0-9A-F]+$/i.test(recoveredLsn)) return finish('failed', 'unable_to_read_recovered_lsn');
     if (cleanVerifySql === null) return finish('ok', 'verified_pitr_drill', { recoveredLsn, verifySqlPassed: null });
-    const vr = q(cleanVerifySql);
-    const verifyStdout = (vr.stdout || '').trim();
+    const roleRes = q(VERIFY_ROLE_SQL);
+    if (roleRes.status !== 0) return finish('failed', `verify_role_setup_failed:${(roleRes.stderr || '').trim().slice(0, 180)}`, { recoveredLsn, verifySqlPassed: false });
+    const vr = q(cleanVerifySql, VERIFY_ROLE); const verifyStdout = (vr.stdout || '').trim();
     if (vr.status !== 0) return finish('failed', `verify_sql_failed:${(vr.stderr || '').trim().slice(0, 180)}`, { recoveredLsn, verifySqlPassed: false });
     if (opts.expectStdout !== undefined) {
       if (verifyStdout !== String(opts.expectStdout).trim()) return finish('failed', 'verify_sql_mismatch', { recoveredLsn, verifySqlPassed: false, verifyStdout });
