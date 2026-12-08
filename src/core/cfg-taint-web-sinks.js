@@ -8,8 +8,8 @@ const {
 } = require('./cfg-taint-domain');
 const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
 const { isLeadingSlashReplaceExpr } = require('./cfg-taint-patterns');
+const { FN_TYPES, walkAst } = require('./ast-walk');
 
-const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const LOOP_TYPES = new Set(['ForStatement', 'ForOfStatement', 'ForInStatement', 'WhileStatement', 'DoWhileStatement', 'LoopStatement']);
 const BYPASS_TRUST = new Set(['bypassSecurityTrustHtml', 'bypassSecurityTrustScript', 'bypassSecurityTrustResourceUrl', 'bypassSecurityTrustUrl', 'bypassSecurityTrustStyle']);
 const PROP_METHODS = new Set(['trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase', 'slice', 'substring', 'substr', 'replace', 'replaceAll', 'concat', 'join', 'toString', 'padStart', 'padEnd', 'get', 'getAll']);
@@ -34,16 +34,6 @@ const EQ_OPS = new Set(['===', '==']);
 const NEQ_OPS = new Set(['!==', '!=']);
 const CFG_WEB_PREFILTER_RE = /\b(?:bypassSecurityTrust(?:Html|Script|ResourceUrl|Url|Style)|(?:route|activatedRoute)\.(?:snapshot|queryParams|params)|location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer)|(?:req|request)\.(?:url|originalUrl|path|cookies)|ctx\.(?:query|params)|(?:isRedirectAllowed|isSafeRedirect|isAllowedRedirect|allowRedirect|isValidRedirect|checkRedirect|validateRedirect|redirectAllowlist))\b|\{[^}\n;]{0,120}\b(?:query|params|body|headers|cookies)\b/;
 const hasCfgWebSinkCandidate = (text) => typeof text === 'string' && CFG_WEB_PREFILTER_RE.test(text);
-
-function walkAst(node, visitor, skipFns = false, isRoot = true) {
-  if (!node || typeof node !== 'object' || (!isRoot && skipFns && FN_TYPES.has(node.type)) || visitor(node) === false) return;
-  for (const k of Object.keys(node)) {
-    if (k === 'loc' || k === 'range') continue;
-    const v = node[k];
-    if (Array.isArray(v)) for (const item of v) walkAst(item, visitor, skipFns, false);
-    else if (v && typeof v === 'object' && v.type) walkAst(v, visitor, skipFns, false);
-  }
-}
 
 const logicalParts = (n, op, out = []) => (!n ? out
   : (n.type === 'LogicalExpression' && n.operator === op ? (logicalParts(n.left, op, out), logicalParts(n.right, op, out), out) : (out.push(n), out)));
