@@ -141,6 +141,7 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
     if (base.protocol !== 'https:') {
       return { status: 'NOT_CHECKED', ok: false, reason: 'insecure_host_protocol', pullRequests: [] };
     }
+    if (base.username || base.password) return { status: 'NOT_CHECKED', ok: false, reason: 'credentials_in_url', pullRequests: [] };
     const u = new URL(`/api/hooks/gatetest/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/open-pr-heads`, base);
     u.searchParams.set('per_page', String(boundedPerPage));
     if (Number.isInteger(before) && before > 0) u.searchParams.set('before', String(before));

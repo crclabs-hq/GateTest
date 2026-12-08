@@ -10,11 +10,11 @@ const { resolveAndValidateUrl } = require('../../../src/core/ssrf-guard');
 
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const LINK_NEXT_RE = /<[^>]*[?&]page=(\d+)[^>]*>;\s*rel="next"/i;
 const FETCH_TIMEOUT_MS = 8000;
 const DEFAULT_API_BASE = 'https://api.github.com';
 
 const notChecked = (reason) => ({ status: 'NOT_CHECKED', ok: false, reason, pullRequests: [] });
+const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const normSha = (v) => (typeof v === 'string' && FULL_SHA_RE.test(v.trim().toLowerCase()) ? v.trim().toLowerCase() : null);
 const toFullRef = (ref) => (typeof ref === 'string' && ref.trim() ? (ref.trim().startsWith('refs/') ? ref.trim() : `refs/heads/${ref.trim()}`) : null);
 
@@ -27,16 +27,24 @@ function classifyHttpStatus(httpStatus) {
 
 function parseNextPage(linkHeader, itemCount, page, perPage) {
   if (typeof linkHeader === 'string' && linkHeader.trim()) {
-    const m = LINK_NEXT_RE.exec(linkHeader);
-    const parsed = m ? Number.parseInt(m[1], 10) : NaN;
-    return Number.isInteger(parsed) && parsed > 0 ? { nextPage: parsed, hasMore: true } : { nextPage: null, hasMore: false };
+    for (const part of linkHeader.split(',')) {
+      if (!/;\s*rel="next"/i.test(part)) continue;
+      const lt = part.indexOf('<');
+      const gt = lt >= 0 ? part.indexOf('>', lt + 1) : -1;
+      if (gt <= lt) continue;
+      try {
+        const parsed = Number.parseInt(new URL(part.slice(lt + 1, gt)).searchParams.get('page') || '', 10);
+        return Number.isInteger(parsed) && parsed > page ? { nextPage: parsed, hasMore: true } : { nextPage: null, hasMore: false };
+      } catch { return { nextPage: null, hasMore: false }; }
+    }
+    return { nextPage: null, hasMore: false };
   }
   return itemCount >= perPage ? { nextPage: page + 1, hasMore: true } : { nextPage: null, hasMore: false };
 }
 
 function mapGithubPr(pr, repository) {
-  if (!pr || typeof pr !== 'object' || (pr.state && String(pr.state).toLowerCase() !== 'open')) return null;
-  const number = Number.isInteger(pr.number) ? pr.number : null;
+  if (!isPlainObj(pr) || (pr.state && String(pr.state).toLowerCase() !== 'open')) return null;
+  const number = Number.isInteger(pr.number) && pr.number > 0 ? pr.number : null;
   const headSha = normSha(pr.head && pr.head.sha);
   if (number === null || !headSha) return null;
   const rawHeadRef = pr.head && typeof pr.head.ref === 'string' ? pr.head.ref.trim() : null;
@@ -55,8 +63,10 @@ function parseGithubOpenPrsResponse(payload, { httpStatus, repository = '', link
   const statusErr = httpStatus != null ? classifyHttpStatus(httpStatus) : null;
   if (statusErr) return notChecked(statusErr);
   if (!Array.isArray(payload)) return notChecked('invalid_response');
+  const safePage = Number.isInteger(page) && page > 0 ? page : 1;
+  const safePerPage = Math.max(1, Math.min(100, Number.isInteger(perPage) && perPage > 0 ? perPage : 50));
   const pullRequests = payload.map((pr) => mapGithubPr(pr, repository)).filter(Boolean);
-  const { nextPage, hasMore } = parseNextPage(linkHeader, payload.length, page, perPage);
+  const { nextPage, hasMore } = parseNextPage(linkHeader, payload.length, safePage, safePerPage);
   return { status: 'OK', ok: true, repository, complete: !hasMore, hasMore, nextPage, pullRequests };
 }
 
@@ -68,23 +78,20 @@ function buildGithubPullsUrl(apiBaseUrl, repository, perPage, page) {
     if (base.protocol !== 'https:') return { error: 'insecure_host_protocol' };
     if (base.username || base.password) return { error: 'credentials_in_url' };
     const prefix = base.pathname.replace(/\/+$/, '');
-    const u = new URL(`${prefix}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, base.origin);
+    const urlPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`;
+    const u = new URL(`${prefix}${urlPath}`, base.origin);
     u.search = new URLSearchParams({ state: 'open', sort: 'updated', direction: 'desc', per_page: String(perPage), page: String(page) }).toString();
     return { url: u.toString() };
   } catch { return { error: 'invalid_host_url' }; }
 }
 
-async function dispatchGuarded(url, init, { fetchImpl, dnsAdapter }) {
+async function dispatchGuarded(url, init, { fetchImpl, dnsAdapter } = {}) {
   let gf = null;
   try { gf = require('../../../src/core/guarded-fetch'); } catch (err) {
     // Allow ssrf-guard + injected fetchImpl when optional local undici is absent in tests.
     if (!err || err.code !== 'MODULE_NOT_FOUND' || typeof fetchImpl !== 'function') throw err;
   }
-  if (gf) {
-    return gf.guardedFetch(url, init, {
-      follow: false, ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}), ...(dnsAdapter ? { dnsAdapter } : {}),
-    });
-  }
+  if (gf) return gf.guardedFetch(url, init, { follow: false, ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}), ...(dnsAdapter ? { dnsAdapter } : {}) });
   const verdict = await resolveAndValidateUrl(url, dnsAdapter ? { _dnsAdapter: dnsAdapter } : {});
   if (!verdict || verdict.ok !== true) {
     const err = new Error(`refused to fetch (${(verdict && verdict.reason) || 'blocked'})`);
@@ -95,13 +102,10 @@ async function dispatchGuarded(url, init, { fetchImpl, dnsAdapter }) {
   return { response: await fetchImpl(url, { ...init, redirect: 'manual' }), url, hops: 0 };
 }
 
-async function fetchGithubOpenPrHeads({
-  token, repository, apiBaseUrl = DEFAULT_API_BASE, perPage = 50, page = 1,
-  fetchImpl, dnsAdapter, lookupLatestByRepoSha,
-} = {}) {
+async function fetchGithubOpenPrHeads({ token, repository, apiBaseUrl = DEFAULT_API_BASE, perPage = 50, page = 1, fetchImpl, dnsAdapter, lookupLatestByRepoSha } = {}) {
   if (typeof token !== 'string' || !token.trim()) return notChecked('missing_discovery_config');
   if (typeof repository !== 'string' || !REPO_SLUG_RE.test(repository)) return notChecked('invalid_repository');
-  const boundedPerPage = Math.max(1, Math.min(100, Number.isInteger(perPage) ? perPage : 50));
+  const boundedPerPage = Math.max(1, Math.min(100, Number.isInteger(perPage) && perPage > 0 ? perPage : 50));
   const boundedPage = Number.isInteger(page) && page > 0 ? page : 1;
   const built = buildGithubPullsUrl(apiBaseUrl, repository, boundedPerPage, boundedPage);
   if (built.error) return notChecked(built.error);
@@ -110,10 +114,7 @@ async function fetchGithubOpenPrHeads({
   try {
     const { response: res } = await dispatchGuarded(built.url, {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token.trim()}`, Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'gatetest-engine-fix-rescan',
-      },
+      headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'gatetest-engine-fix-rescan' },
       signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(FETCH_TIMEOUT_MS) : undefined,
     }, { fetchImpl, dnsAdapter });
     const httpStatus = res && typeof res.status === 'number' ? res.status : 0;
@@ -132,10 +133,11 @@ async function fetchGithubOpenPrHeads({
     try {
       for (const entry of parsed.pullRequests) {
         const h = await lookupLatestByRepoSha(entry.repository, entry.headSha, entry);
-        if (h && typeof h === 'object') {
-          if ('gatetest' in h || 'gatetest_request' in h) { entry.gatetest = h.gatetest ?? null; entry.gatetest_request = h.gatetest_request ?? null; }
-          else entry.gatetest = h;
-        }
+        if (!isPlainObj(h)) continue;
+        if ('gatetest' in h || 'gatetest_request' in h) {
+          entry.gatetest = isPlainObj(h.gatetest) ? h.gatetest : null;
+          entry.gatetest_request = isPlainObj(h.gatetest_request) ? h.gatetest_request : null;
+        } else entry.gatetest = h;
       }
     } catch { return notChecked('lookup_error'); }
   }

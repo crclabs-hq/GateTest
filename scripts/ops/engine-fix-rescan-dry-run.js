@@ -15,13 +15,12 @@ const { BUDGET_POOL, parseOpenPrHeadsResponse, fetchOpenPrHeads, fetchGithubOpen
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MAX_PAGES = 10;
-const SCALAR_FLAGS = { '--engine-version': 'engineVersion', '--stored-rows': 'storedRows', '--prior-rescans': 'priorRescans', '--provider': 'provider', '--host-url': 'hostUrl' };
+const SCALAR_FLAGS = Object.assign(Object.create(null), { '--engine-version': 'engineVersion', '--stored-rows': 'storedRows', '--prior-rescans': 'priorRescans', '--provider': 'provider', '--host-url': 'hostUrl' });
 
 const notCheckedReport = (reason, error) => ({
-  mode: 'dry', status: 'NOT_CHECKED', reason, error, engineVersion: null,
-  eligibleCount: 0, skippedCount: 0, wouldLaunch: 0, launched: 0, estimatedScanBoxMinutes: 0,
-  budgetPool: BUDGET_POOL, countsAgainstCustomerCap: false, notCheckedRepos: [],
-  scheduled: [], deferredByRateLimit: [], reasons: { [reason]: 1 },
+  mode: 'dry', status: 'NOT_CHECKED', reason, error, engineVersion: null, eligibleCount: 0, skippedCount: 0,
+  wouldLaunch: 0, launched: 0, estimatedScanBoxMinutes: 0, budgetPool: BUDGET_POOL, countsAgainstCustomerCap: false,
+  notCheckedRepos: [], scheduled: [], deferredByRateLimit: [], reasons: { [reason]: 1 },
 });
 
 function parseArgs(argv) {
@@ -30,14 +29,15 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--json') { opts.json = true; continue; }
     const val = argv[i + 1];
-    if (arg === '--fixture' || arg === '--repo' || SCALAR_FLAGS[arg]) {
-      if (val === undefined || val.startsWith('--')) throw new Error(`missing value for ${arg}`);
-      if (arg === '--fixture') opts.fixtures.push(val);
-      else if (arg === '--repo') opts.repos.push(val);
-      else opts[SCALAR_FLAGS[arg]] = arg === '--provider' ? val.toLowerCase() : val;
-      i += 1;
-    } else throw new Error(`unknown argument: ${arg}`);
+    const isValid = arg === '--fixture' || arg === '--repo' || Object.prototype.hasOwnProperty.call(SCALAR_FLAGS, arg);
+    if (!isValid) throw new Error(`unknown argument: ${arg}`);
+    if (val === undefined || val.startsWith('--')) throw new Error(`missing value for ${arg}`);
+    if (arg === '--fixture') opts.fixtures.push(val);
+    else if (arg === '--repo') opts.repos.push(val);
+    else opts[SCALAR_FLAGS[arg]] = arg === '--provider' ? val.toLowerCase() : val;
+    i += 1;
   }
+  if (opts.fixtures.length > 0 && (opts.provider || opts.repos.length > 0 || opts.hostUrl !== null)) throw new Error('cannot combine --fixture with --provider, --repo, or --host-url');
   return opts;
 }
 
@@ -50,8 +50,7 @@ function readJsonFile(filePath, label) {
 function resolveEngineVersion(rawVersion) {
   let candidate = rawVersion;
   if (!candidate) {
-    try { candidate = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
-    catch { throw new Error('missing --engine-version and unable to resolve git HEAD'); }
+    try { candidate = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { throw new Error('missing --engine-version and unable to resolve git HEAD'); }
   }
   const norm = typeof candidate === 'string' ? candidate.trim().toLowerCase() : '';
   if (!FULL_SHA_RE.test(norm)) throw new Error('engine-version must be a 40-character hex SHA');
@@ -60,21 +59,26 @@ function resolveEngineVersion(rawVersion) {
 
 function loadFixtures(fixturePaths) {
   const byRepo = new Map();
+  const completeByRepo = new Map();
   for (const fp of fixturePaths) {
     const raw = readJsonFile(fp, 'fixture');
     const items = Array.isArray(raw) ? raw : [raw && raw.contract === 'open-pr-heads.v1' && raw.example ? raw.example : raw];
+    if (items.length === 0) throw new Error(`empty fixture (${fp})`);
     for (const item of items) {
       const parsed = parseOpenPrHeadsResponse(item, { httpStatus: 200 });
       if (!parsed.ok) throw new Error(`invalid open-pr-heads.v1 fixture (${fp}): ${parsed.reason}`);
       byRepo.set(parsed.repository, [...(byRepo.get(parsed.repository) || []), ...parsed.pullRequests]);
+      completeByRepo.set(parsed.repository, parsed.complete === true);
     }
   }
+  if (byRepo.size === 0) throw new Error('fixture contains no repositories');
+  for (const [repo, done] of completeByRepo.entries()) if (!done) throw new Error(`incomplete fixture for ${repo}: next_cursor is not null`);
   return byRepo;
 }
 
 function loadStoredRows(filePath) {
   const raw = readJsonFile(filePath, 'stored-rows');
-  const map = {};
+  const map = Object.create(null);
   if (Array.isArray(raw)) {
     for (const row of raw) { const id = row && (row.event_id ?? row.eventId); if (typeof id === 'string' && id.trim()) map[id.trim().toLowerCase()] = row; }
     return map;
@@ -84,25 +88,32 @@ function loadStoredRows(filePath) {
   return map;
 }
 
-function makeLiveFetcher(provider, { hostUrl, env }) {
+function makeLiveFetcher(provider, { hostUrl, env = process.env, fetchMerjax = fetchOpenPrHeads, fetchGithub = fetchGithubOpenPrHeads } = {}) {
   if (provider !== 'merjax' && provider !== 'github') throw new Error(`unsupported --provider: ${provider}`);
   const token = provider === 'merjax' ? env.GATETEST_MERJAX_CALLBACK_SECRET : env.GITHUB_TOKEN;
   if (typeof token !== 'string' || !token.trim()) throw new Error(`missing ${provider === 'merjax' ? 'GATETEST_MERJAX_CALLBACK_SECRET' : 'GITHUB_TOKEN'} in environment`);
   const baseUrl = hostUrl || (provider === 'merjax' ? env.GATETEST_MERJAX_HOST_URL : 'https://api.github.com');
   if (provider === 'merjax' && (!baseUrl || !baseUrl.trim())) throw new Error('missing --host-url for merjax provider');
+  const limitErr = () => ({ status: 'NOT_CHECKED', ok: false, reason: 'pagination_limit_exceeded', pullRequests: [] });
   return async (repo) => {
     const pullRequests = [];
     let cursor = provider === 'merjax' ? null : 1;
+    let complete = false;
     for (let p = 0; p < MAX_PAGES; p += 1) {
-      const pageRes = provider === 'merjax'
-        ? await fetchOpenPrHeads({ hostUrl: baseUrl, token, repository: repo, before: cursor })
-        : await fetchGithubOpenPrHeads({ token, repository: repo, apiBaseUrl: baseUrl, page: cursor });
+      const pageRes = provider === 'merjax' ? await fetchMerjax({ hostUrl: baseUrl, token, repository: repo, before: cursor }) : await fetchGithub({ token, repository: repo, apiBaseUrl: baseUrl, page: cursor });
       if (!pageRes.ok) return pageRes;
       pullRequests.push(...pageRes.pullRequests);
-      if (provider === 'merjax') { if (!pageRes.nextCursor) break; cursor = pageRes.nextCursor; }
-      else { if (!pageRes.hasMore || !pageRes.nextPage) break; cursor = pageRes.nextPage; }
+      if (provider === 'merjax') {
+        if (!pageRes.nextCursor) { complete = true; break; }
+        if (cursor !== null && pageRes.nextCursor >= cursor) return limitErr();
+        cursor = pageRes.nextCursor;
+      } else {
+        if (!pageRes.hasMore || !pageRes.nextPage) { complete = true; break; }
+        if (pageRes.nextPage <= cursor) return limitErr();
+        cursor = pageRes.nextPage;
+      }
     }
-    return { status: 'OK', ok: true, repository: repo, complete: true, pullRequests };
+    return complete ? { status: 'OK', ok: true, repository: repo, complete: true, pullRequests } : limitErr();
   };
 }
 
@@ -119,12 +130,9 @@ function formatText(report) {
 
 async function runCli(argv = process.argv.slice(2), env = process.env) {
   let opts;
-  try { opts = parseArgs(argv); } catch (err) {
-    return { exitCode: 2, json: argv.includes('--json'), report: notCheckedReport('invalid_args', err.message) };
-  }
+  try { opts = parseArgs(argv); } catch (err) { return { exitCode: 2, json: argv.includes('--json'), report: notCheckedReport('invalid_args', err.message) }; }
   try {
     const engineVersion = resolveEngineVersion(opts.engineVersion);
-    if (opts.fixtures.length > 0 && opts.provider) throw new Error('cannot combine --fixture with --provider');
     if (opts.fixtures.length === 0 && !opts.provider) throw new Error('provide --fixture <path> or --provider merjax|github --repo <owner/name>');
     const storedRowsMap = opts.storedRows ? loadStoredRows(opts.storedRows) : undefined;
     const priorRescans = opts.priorRescans ? readJsonFile(opts.priorRescans, 'prior-rescans') : [];
@@ -155,16 +163,9 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       scheduled: sweep.scheduled, deferredByRateLimit: sweep.deferredByRateLimit, reasons: sweep.reasons,
     };
     return { exitCode: hasNotChecked ? 2 : 0, json: opts.json, report };
-  } catch (err) {
-    return { exitCode: 2, json: opts.json, report: notCheckedReport('not_checked', err.message) };
-  }
+  } catch (err) { return { exitCode: 2, json: opts.json, report: notCheckedReport('not_checked', err.message) }; }
 }
 
-if (require.main === module) {
-  runCli().then(({ exitCode, json, report }) => {
-    (exitCode === 0 || json ? process.stdout : process.stderr).write(json ? `${JSON.stringify(report, null, 2)}\n` : formatText(report));
-    process.exitCode = exitCode;
-  });
-}
+if (require.main === module) runCli().then(({ exitCode, json, report }) => { (exitCode === 0 || json ? process.stdout : process.stderr).write(json ? `${JSON.stringify(report, null, 2)}\n` : formatText(report)); process.exitCode = exitCode; });
 
-module.exports = { parseArgs, runCli };
+module.exports = { parseArgs, makeLiveFetcher, runCli };
