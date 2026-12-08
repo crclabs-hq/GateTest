@@ -805,9 +805,10 @@ async function anthropicCall(body: string): Promise<{ status: number; data: Reco
   if (tracker) tracker.preflight();
 
   const req = JSON.parse(body) as { model: string; max_tokens?: number; system?: unknown; messages: Array<{ role: string; content: string }>; output_config?: unknown };
-  const apiKeyOverride = (tracker as unknown as Record<string, unknown>)?.apiKeyOverride as string | undefined;
+  const rawOverride = (tracker as unknown as Record<string, unknown>)?.apiKeyOverride;
+  const apiKeyOverride = typeof rawOverride === "string" ? rawOverride.trim() : "";
   const isByok = Boolean(apiKeyOverride || tracker?.byok);
-  const apiKey = (apiKeyOverride || process.env.ANTHROPIC_API_KEY || ANTHROPIC_API_KEY).trim();
+  const apiKey = isByok ? apiKeyOverride : (process.env.ANTHROPIC_API_KEY || ANTHROPIC_API_KEY).trim();
   const meter = isByok ? undefined : {
     check: () => {
       if (!tracker) return { allowed: false, reason: "server-key fix calls require an active budget tracker" };

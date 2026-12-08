@@ -259,7 +259,7 @@ describe('GT-S.17 Wave 5 Control Pair 4: /api/watches/tick diagnosis routes thro
         scanRepo: async () => ({ totalIssues: 0, status: 'healthy', cut: false, modules: [] }),
         requestAutoFix: async () => ({ status: 200, data: {} }),
       },
-      '@/app/lib/gluecron-client': { gluecronWebBase: () => 'https://git.example' },
+      '@/app/lib/gluecron-client': { gluecronWebBase: () => 'https://git.example' }, // retired-ok — route import compatibility specifier
       '@/app/lib/medic/run': { runMedicSweep: async () => ({ ran: true }) },
       '@/app/lib/adoption-retention-job': { runAdoptionRetention: async () => ({ ran: true }) },
       '@/app/lib/mail-transport': { deliver: async () => ({}) },
@@ -293,6 +293,20 @@ describe('GT-S.17 Wave 5 Control Pair 4: /api/watches/tick diagnosis routes thro
     await deniedGET(req);
     assert.equal(captured.length, 0);
     assert.ok(deniedWrites.some((w) => w.text.includes("'diagnosis', 'skipped'")));
+
+    // HTTP 200 error payload carrying SERVER_KEY -> fails closed, scrubs key, records 0 spend
+    const err200Recorded = [];
+    const err200Writes = [];
+    globalThis.fetch = async () => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify({ error: { type: 'overloaded', message: `provider fail ${SERVER_KEY}` } }),
+    });
+    const err200GET = loadTick(async () => ({ allowed: true, reason: 'ok' }), err200Recorded, err200Writes);
+    await err200GET(req);
+    assert.equal(err200Recorded.length, 0);
+    const failRow = err200Writes.find((w) => w.text.includes("'diagnosis',") && w.vals.includes('failed'));
+    assert.ok(failRow, 'HTTP 200 error payload must record failed diagnosis');
+    assertNoLeak(JSON.stringify(failRow));
   });
 });
 
@@ -373,5 +387,28 @@ describe('GT-S.17 Wave 5 Control Pair 5: /api/scan/fix server-key BudgetTracker 
     const byokErr = await runWithTracker(byokTracker, () => anthropicCall(payload));
     assert.equal(byokErr.status, 401);
     assertNoLeak(JSON.stringify(byokErr.data));
+
+    // 5. Fail-closed BYOK-to-server-key guard: byok:true with missing or whitespace-only apiKeyOverride
+    // MUST fail closed with NO_API_KEY and 0 fetch calls (NEVER fall back to SERVER_KEY!).
+    process.env.ANTHROPIC_API_KEY = SERVER_KEY;
+    delete process.env.GATETEST_DAILY_API_BUDGET_USD;
+    captured.length = 0;
+    globalThis.fetch = async (url, init) => {
+      captured.push({ url: String(url), headers: init.headers, body: String(init.body || '') });
+      return okResp('should_never_happen', 10, 5);
+    };
+    const byokMissing = createTrackerForTier('full', { byok: true });
+    await assert.rejects(() => runWithTracker(byokMissing, () => anthropicCall(payload)), /NO_API_KEY/);
+    const byokBlank = createTrackerForTier('full', { byok: true });
+    byokBlank.apiKeyOverride = '   \t\n  ';
+    await assert.rejects(() => runWithTracker(byokBlank, () => anthropicCall(payload)), /NO_API_KEY/);
+    assert.equal(captured.length, 0, 'BYOK with missing/blank override must never fall back to server key');
+
+    // Whitespace-only apiKeyOverride on a non-BYOK tracker must NOT bypass server-key metering
+    const blankNonByok = createTrackerForTier('quick', { maxUsd: 0.0001 });
+    blankNonByok.apiKeyOverride = '   ';
+    blankNonByok.record('x'.repeat(10000), { data: { usage: { input_tokens: 5000, output_tokens: 5000 } } });
+    await assert.rejects(() => runWithTracker(blankNonByok, () => anthropicCall(payload)), (e) => e && e.code === 'BUDGET_EXCEEDED');
+    assert.equal(captured.length, 0);
   });
 });

@@ -108,7 +108,7 @@ const { diagnoseFindings, renderDiagnosesReport } = require("@/app/lib/nuclear-d
   ) => string;
 };
 
-const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
+const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
 const MAX_BODY_BYTES = 1024 * 1024; // full multi-module forensic finding payloads (1 MiB)
 
 type ServerFixBody = { hostname?: string; modules?: ModResult[]; tier?: string; scanContext?: { platform?: string; stack?: string[] }; scanStats?: { modulesPassed?: number; modulesTotal?: number; errors?: number; warnings?: number; checksPerformed?: number; durationMs?: number } };
@@ -377,7 +377,7 @@ RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]`,
  * 6 attempts) without duplicating the full helper.
  */
 async function askClaudeForDiagnosis(prompt: string, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<string> {
-  const apiKey = (process.env.ANTHROPIC_API_KEY || ANTHROPIC_API_KEY).trim();
+  const apiKey = ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY not set");
   const meter = { check: () => checkServerSpend({}) };
   for (let attempt = 0; attempt < 4; attempt++) {

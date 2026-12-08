@@ -113,6 +113,7 @@ async function askClaudeBounded(prompt: string, onUsage?: (u: { inputTokens: num
     if (gw.code === "PROVIDER_ERROR") throw new Error(`AI provider error ${gw.httpStatus ?? 0}`);
     throw new Error(scrubError(gw.reason || gw.code, apiKey));
   }
+  if (gw.data && gw.data.error) throw new Error(`AI provider error: ${scrubError(JSON.stringify(gw.data.error), apiKey)}`);
   const usage = gw.data?.usage as { input_tokens?: number; output_tokens?: number } | undefined;
   if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
   return gw.text || "";
