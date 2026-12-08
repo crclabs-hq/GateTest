@@ -93,9 +93,14 @@ describe('GT-F.146 Part 3 — runtime hung-page timeout controls across all 6 br
     assert.equal(hungContent.ctx.errors.length, 0);
     assert.equal(hungContent.browserClosed, true);
 
-    const hungEval = await runCase({ contentFn: async () => '<html><body>ok</body></html>', evaluateFn: never });
+    const hungEval = await runCase({
+      contentFn: async () => '<html><body>ok</body></html>',
+      evaluateFn: (fn) => (String(fn).includes('canonical') ? Promise.resolve(null) : never()),
+    });
     assert.ok(hungEval.elapsed < 500, `hung evaluate took ${hungEval.elapsed}ms`);
+    assert.equal(hungEval.ctx.pages.length, 0, 'hung post-canonical evaluate must not double-count url in pages');
     assert.equal(hungEval.ctx.timedOutPages.length, 1);
+    assert.match(hungEval.ctx.timedOutPages[0].message, /budget 40ms/);
     assert.equal(hungEval.ctx.errors.length, 0);
     assert.equal(hungEval.browserClosed, true);
   });
@@ -121,6 +126,7 @@ describe('GT-F.146 Part 3 — runtime hung-page timeout controls across all 6 br
     await mod._testSlowNetwork(makeBrowser(), 'http://127.0.0.1:4123/', { addCheck: (n, p, m) => slowChecks.push({ n, p, m }) }, { timeoutMs: 40 });
     assert.ok(Date.now() - t0 < 500);
     assert.equal(slowChecks.some((c) => c.n === 'chaos:slow-network' && c.p === false), true);
+    assert.equal(slowChecks.some((c) => c.n === 'chaos:slow-network' && c.p === true), false);
 
     const cssChecks = [];
     const t1 = Date.now();
@@ -130,26 +136,57 @@ describe('GT-F.146 Part 3 — runtime hung-page timeout controls across all 6 br
     assert.equal(closedCount, 2);
   });
 
-  it('form-testing: _discoverForms rejects PAGE_CALL_TIMEOUT in <500ms and _checkForm bounds hung evaluate()', async () => {
+  it('form-testing: bounds pre/post-submit hangs without false pass and handles _discoverForms timeout in _crawl', async () => {
     const mod = new FormTestingModule();
     const start = Date.now();
-    await assert.rejects(
-      () => mod._discoverForms({ evaluate: never }, 40),
-      (err) => err && err.code === 'PAGE_CALL_TIMEOUT',
-    );
+    await assert.rejects(() => mod._discoverForms({ evaluate: never }, 40), (e) => e && e.code === 'PAGE_CALL_TIMEOUT');
     assert.ok(Date.now() - start < 500);
 
     const loc = () => ({ nth: loc, locator: loc, first: loc, fill: async () => {}, check: async () => {}, selectOption: async () => {}, click: async () => {} });
-    const hungPage = {
-      locator: loc, url: () => 'https://example.com/contact', goto: async () => {},
-      on: () => {}, removeListener: () => {}, waitForTimeout: async () => {}, evaluate: never,
-    };
-    const stats = { formsChecked: 0, silentFailures: [], submitErrors: [], possibleErrors: [], successes: [], skippedPayment: [], skippedAuth: [], skippedCaptcha: [], skippedDestructive: [] };
+    const makeStats = () => ({ formsChecked: 0, silentFailures: [], submitErrors: [], possibleErrors: [], successes: [], skippedPayment: [], skippedAuth: [], skippedCaptcha: [], skippedDestructive: [] });
     const form = { index: 0, fields: [{ type: 'email', name: 'email', id: '', placeholder: '', autocomplete: '' }], hasPassword: false, paymentShaped: false, captchaPresent: false, submitText: 'Send', hasSubmit: true };
+
+    const preStats = makeStats();
     const t1 = Date.now();
-    await mod._checkForm({ page: hungPage, pageUrl: 'https://example.com/contact', form, waitMs: 0, timeout: 30, stats });
+    await mod._checkForm({
+      page: { locator: loc, url: () => 'https://example.com/c', goto: async () => {}, on: () => {}, removeListener: () => {}, waitForTimeout: async () => {}, evaluate: never },
+      pageUrl: 'https://example.com/c', form, waitMs: 0, timeout: 30, stats: preStats,
+    });
     assert.ok(Date.now() - t1 < 500);
-    assert.equal(stats.formsChecked, 1);
+    assert.equal(preStats.successes.length, 0);
+    assert.equal(preStats.silentFailures.length, 0);
+    assert.equal(preStats.submitErrors.length, 1);
+
+    let evalCalls = 0;
+    const postStats = makeStats();
+    const t2 = Date.now();
+    await mod._checkForm({
+      page: { locator: loc, url: () => 'https://example.com/c', goto: async () => {}, on: () => {}, removeListener: () => {}, waitForTimeout: async () => {}, evaluate: () => (++evalCalls === 1 ? Promise.resolve(5000) : never()) },
+      pageUrl: 'https://example.com/c', form, waitMs: 0, timeout: 30, stats: postStats,
+    });
+    assert.ok(Date.now() - t2 < 500);
+    assert.equal(postStats.successes.length, 0, 'post-submit timeout must never record a false pass');
+    assert.equal(postStats.silentFailures.length, 0);
+    assert.equal(postStats.submitErrors.length, 1);
+
+    let currentUrl = 'https://example.com/';
+    const crawlBrowser = {
+      newContext: async () => ({
+        newPage: async () => ({
+          goto: async (u) => { currentUrl = u; return { status: () => 200, headers: () => ({}) }; },
+          title: async () => 'OK',
+          $$eval: async () => (currentUrl === 'https://example.com/' ? ['https://example.com/ok'] : []),
+          evaluate: () => (currentUrl === 'https://example.com/' ? never() : Promise.resolve([])),
+        }),
+        close: async () => {},
+      }),
+    };
+    const t3 = Date.now();
+    const crawlStats = await mod._crawl(crawlBrowser, 'https://example.com/', { maxPages: 3, waitMs: 0, timeout: 40 });
+    assert.ok(Date.now() - t3 < 500);
+    assert.equal(crawlStats.pagesLoaded, 1, 'hung start page must not inflate pagesLoaded; queued /ok still completes');
+    assert.equal(crawlStats.submitErrors.length, 1);
+    assert.match(crawlStats.start?.error || '', /timed out/i);
   });
 
   it('mobile-rendering: hanging page.evaluate() records pageErrors in <500ms without falsely incrementing pagesChecked', async () => {

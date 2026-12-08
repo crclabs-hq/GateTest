@@ -223,18 +223,20 @@ class FormTestingModule extends BaseModule {
           }
           continue;
         }
-        stats.pagesLoaded++;
-
         const links = await withPageTimeout(
-          () => page.$$eval('a[href]', (anchors, base) =>
-            anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl),
+          () => page.$$eval('a[href]', (anchors, base) => anchors.map((a) => a.href).filter((h) => h.startsWith(base) && !h.includes('#')), baseUrl),
           evalTimeout, 'form-testing:discover-links',
-        ).catch(() => []);
-        for (const link of links) {
-          if (!visited.has(link) && !queue.includes(link)) queue.push(link);
-        }
+        ).catch(() => []); // error-ok: best-effort link discovery; page forms are still checked below
+        for (const link of links) if (!visited.has(link) && !queue.includes(link)) queue.push(link);
 
-        const forms = await this._discoverForms(page, evalTimeout);
+        let forms;
+        try { forms = await this._discoverForms(page, evalTimeout); } catch (err) {
+          const error = diagnosticText(err);
+          if (url === baseUrl && !stats.start) stats.start = { error };
+          stats.submitErrors.push({ label: `form discovery on ${url}`, pageUrl: url, error });
+          continue;
+        }
+        stats.pagesLoaded++;
         for (const form of forms.slice(0, maxFormsPerPage)) {
           await this._checkForm({ page, pageUrl: url, form, waitMs, timeout, stats });
         }
@@ -331,8 +333,12 @@ class FormTestingModule extends BaseModule {
     }
 
     const evalTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS) : DEFAULT_PAGE_CALL_TIMEOUT_MS;
+    const nonTimeout = (fallback) => (err) => { if (err && err.code === 'PAGE_CALL_TIMEOUT') throw err; return fallback; };
     const beforeUrl = page.url();
-    const beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing:before-html-len').catch(() => 0);
+    let beforeHtmlLen;
+    try {
+      beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing:before-html-len').catch(nonTimeout(0));
+    } catch (err) { stats.submitErrors.push({ label, pageUrl, error: diagnosticText(err) }); return; }
 
     const consoleErrors = [];
     const onPageError = (err) => consoleErrors.push(err.message || String(err));
@@ -358,8 +364,11 @@ class FormTestingModule extends BaseModule {
       stats.submitErrors.push({ label, pageUrl, message: consoleErrors[0] });
     } else {
       const afterUrl = page.url();
-      const afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing:after-html-len').catch(() => 0);
-      const bodyText = await withPageTimeout(() => page.evaluate(() => document.body.innerText || ''), evalTimeout, 'form-testing:body-text').catch(() => '');
+      let afterHtmlLen, bodyText;
+      try {
+        afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing:after-html-len').catch(nonTimeout(0));
+        bodyText = await withPageTimeout(() => page.evaluate(() => document.body.innerText || ''), evalTimeout, 'form-testing:body-text').catch(nonTimeout(''));
+      } catch (err) { stats.submitErrors.push({ label, pageUrl, error: diagnosticText(err) }); return; }
 
       const urlChanged = beforeUrl !== afterUrl;
       const domChanged = Math.abs(afterHtmlLen - beforeHtmlLen) > 30;
@@ -418,7 +427,7 @@ class FormTestingModule extends BaseModule {
         } else if (field.type === 'radio') {
           await locator.check({ timeout: 2000 }).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
         } else if (field.type === 'select') {
-          await locator.selectOption({ index: 1 }).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
+          await locator.selectOption({ index: 1 }, { timeout: 2000 }).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
         } else {
           await locator.fill(String(inferFieldValue(field)), { timeout: 2000 }).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
         }

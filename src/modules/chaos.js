@@ -152,6 +152,14 @@ class ChaosModule extends BaseModule {
       });
       const loadTime = Date.now() - start;
 
+      // Check for blank page on slow network before recording pass/fail so a
+      // hung evaluate() never emits contradictory pass + fail checks.
+      const bodyText = await withPageTimeout(
+        () => page.evaluate(() => document.body?.textContent?.trim().length || 0),
+        evalTimeoutMs,
+        'chaos:slow-network:body-text',
+      );
+
       // Check if page loaded at all
       if (!response || response.status() >= 500) {
         result.addCheck('chaos:slow-network', false, {
@@ -169,12 +177,6 @@ class ChaosModule extends BaseModule {
         });
       }
 
-      // Check for blank page on slow network
-      const bodyText = await withPageTimeout(
-        () => page.evaluate(() => document.body?.textContent?.trim().length || 0),
-        evalTimeoutMs,
-        'chaos:slow-network:body-text',
-      );
       if (bodyText < 10) {
         result.addCheck('chaos:slow-network-blank', false, {
           message: 'Site renders blank on slow network',

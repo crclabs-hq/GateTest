@@ -160,8 +160,6 @@ async function crawlWithBrowser(playwright, ctx) {
           }
         }
 
-        pages.push({ url, status, body });
-
         const finalUrl = page.url();
         if (redirects && finalUrl && finalUrl !== url) {
           redirects.push({ from: url, to: finalUrl, status });
@@ -171,6 +169,7 @@ async function crawlWithBrowser(playwright, ctx) {
         // record it as not checked and skip the page checks below, which
         // would otherwise judge the limiter's reply as an empty page.
         if (status === 429) {
+          pages.push({ url, status, body });
           rateLimited.push({ url, status, kind: 'page' });
           continue;
         }
@@ -281,11 +280,13 @@ async function crawlWithBrowser(playwright, ctx) {
           }
         }
 
+        pages.push({ url, status, body });
+
       } catch (err) {
         const isTimeout = err && (err.code === 'PAGE_CALL_TIMEOUT' || err.name === 'TimeoutError' || /timeout.*exceeded/i.test(err.message || ''));
         if (isTimeout && timedOutPages) {
           const elapsedMs = Date.now() - pageStartedAt;
-          timedOutPages.push({ url, elapsedMs, message: `Page load timed out after ${elapsedMs}ms (budget ${pageTimeout}ms)` });
+          timedOutPages.push({ url, elapsedMs, message: `Page load timed out after ${elapsedMs}ms (budget ${evalTimeoutMs}ms)` });
         } else {
           errors.push({ url, type: 'fetch-error', message: 'Failed to load the page', diagnostic: diagnosticText(err) });
         }
