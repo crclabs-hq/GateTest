@@ -19,11 +19,11 @@ const isIdent = (c) => isWord(c) || c === 36;
 const isSpace = (c) => c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11
   || (c >= 160 && /\s/.test(String.fromCharCode(c)));
 
-function hasTopLevelAlt(src) {
+function hasTopLevelAlt(tailBody) {
   let depth = 0;
   let inClass = false;
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
+  for (let i = 0; i < tailBody.length; i += 1) {
+    const ch = tailBody[i];
     if (ch === '\\') { i += 1; continue; }
     if (inClass) { if (ch === ']') inClass = false; continue; }
     if (ch === '[') inClass = true;
@@ -35,14 +35,16 @@ function hasTopLevelAlt(src) {
 }
 
 function compiledTail(tail) {
+  if (!(tail instanceof RegExp)) throw new TypeError('execIdentBefore: tail must be a RegExp');
   let entry = compiledCache.get(tail);
   if (!entry) {
-    const src = tail.source;
-    const stripWs = src.startsWith('\\s*') && src[3] !== '?' && !hasTopLevelAlt(src);
+    const tailBody = tail.source;
+    const baseMods = tail.flags.replace(/[gy]/g, '');
+    const stripWs = tailBody.startsWith('\\s*') && tailBody[3] !== '?' && !hasTopLevelAlt(tailBody);
     entry = {
-      core: new RegExp(stripWs ? src.slice(3) : src, 'g'),
+      core: new RegExp(stripWs ? tailBody.slice(3) : tailBody, `${baseMods}g`),
       stripWs,
-      sticky: new RegExp(src, 'y'),
+      sticky: new RegExp(tailBody, `${baseMods}y`),
     };
     compiledCache.set(tail, entry);
   }
@@ -50,9 +52,9 @@ function compiledTail(tail) {
 }
 
 function execIdentBefore(text, tail, from = 0) {
+  const { core, stripWs, sticky } = compiledTail(tail);
   const startFrom = from > 0 ? from : 0;
   if (startFrom >= text.length) return null;
-  const { core, stripWs, sticky } = compiledTail(tail);
   core.lastIndex = startFrom + 1;
   let t;
   while ((t = core.exec(text)) !== null) {
