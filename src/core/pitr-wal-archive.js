@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const WAL_SEGMENT_RE = /^[0-9A-F]{24}$/;
 const META_WAL_RE = /^(?:[0-9A-F]{24}\.[0-9A-F]{8}\.backup|[0-9A-F]{8}\.history)$/;
-const SAFE_ABS_PATH_RE = /^\/[A-Za-z0-9._/@:+-]+(?:\/[A-Za-z0-9._/@:+-]+)*$/;
+const SAFE_ABS_PATH_RE = /^\/[A-Za-z0-9._/@:+-]+$/;
 const SAFE_TARGET_NAME_RE = /^[A-Za-z0-9_.-]{1,63}$/;
 const SAFE_TARGET_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(Z|z|[+-]\d{2}:?\d{2})$/;
 const LSN_RE = /^[0-9A-F]+\/[0-9A-F]+$/i;

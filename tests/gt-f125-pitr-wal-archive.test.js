@@ -64,7 +64,7 @@ describe('pitr-wal-archive unit controls (GT-F.125)', () => {
     assert.ok(byName.includes("recovery_target_name = 'gt_pitr_t1'"));
     assert.ok(buildPitrRecoveryConf({ archiveDir: '/var/backups/gatetest/wal', targetTime: '2026-12-08T01:00:00Z' }).includes("recovery_target_time = '2026-12-08T01:00:00+00:00'"));
     for (const badTime of ['2026-02-31T00:00:00Z', '2026-13-01T00:00:00Z', '2026-12-08T25:00:00Z']) assert.throws(() => buildPitrRecoveryConf({ archiveDir: '/tmp/wal', targetTime: badTime }));
-    for (const badDir of ['relative/wal', '/tmp/wal;rm -rf /', "/tmp/wal'$(id)", '/tmp/a/../b', '/tmp/with space']) assert.throws(() => buildPitrRecoveryConf({ archiveDir: badDir, targetName: 't1' }));
+    for (const badDir of ['/', 'relative/wal', '/tmp/wal;rm -rf /', "/tmp/wal'$(id)", '/tmp/a/../b', '/tmp/with space', `/${'a/'.repeat(500)}!`]) assert.throws(() => buildPitrRecoveryConf({ archiveDir: badDir, targetName: 't1' }));
     for (const badTarget of ["t1'; DROP TABLE x; --", 't1\nrestore_command=evil', '$(whoami)', 'bad space']) assert.throws(() => buildPitrRecoveryConf({ archiveDir: '/tmp/wal', targetName: badTarget }));
     assert.throws(() => buildPitrRecoveryConf({ archiveDir: '/tmp/wal' }));
     assert.throws(() => buildPitrRecoveryConf({ archiveDir: '/tmp/wal', targetName: 't1', targetTime: '2026-12-08T01:00:00Z' }));
