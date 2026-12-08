@@ -8,7 +8,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey, signDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
 
 const EVIDENCE_CHAIN_SCHEMA = 'gatetest.evidence-chain-verification.v1';
@@ -79,11 +79,13 @@ function resolveContainedPath(rootReal, rawRelPath) {
 
 function parseSingleKeyEntry(entry, index, revokedSet) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { ok: false, reason: `Trusted key[${index}] must be an object` };
-  if (typeof entry.publicKeyPem !== 'string' || !entry.publicKeyPem.trim()) return { ok: false, reason: `Trusted key[${index}] missing publicKeyPem` };
+  const rawPem = Buffer.isBuffer(entry.publicKeyPem) ? entry.publicKeyPem.toString('utf8') : entry.publicKeyPem;
+  const isKeyObj = Boolean(rawPem && typeof rawPem === 'object' && rawPem.type === 'public');
+  if (!isKeyObj && (typeof rawPem !== 'string' || !rawPem.trim())) return { ok: false, reason: `Trusted key[${index}] missing publicKeyPem` };
   let publicKeyObj;
   let derivedKeyId;
   try {
-    publicKeyObj = crypto.createPublicKey(entry.publicKeyPem);
+    publicKeyObj = isKeyObj ? rawPem : crypto.createPublicKey(rawPem);
     if (publicKeyObj.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Key[${index}] type "${publicKeyObj.asymmetricKeyType}" is not ed25519` };
     derivedKeyId = keyIdForPublicKey(publicKeyObj);
   } catch (err) {
@@ -437,22 +439,15 @@ function verifyEvidenceDirectory(opts = {}) {
 /** Wrap and sign a verification report as an Ed25519 DSSE v1 in-toto Statement. */
 function signVerificationReport(report, privateKeyPem, keyId) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError('Verification report must be a JSON object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const derivedKeyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
+  const envelope = signDsseStatement(report, privateKeyPem, {
+    predicateType: REPORT_PREDICATE_TYPE,
+    buildSubjects: (r) => [{ name: 'evidence-chain-verification-report.json', digest: { sha256: sha256Hex(canonicalJson(r)) } }],
+  });
+  const derivedKeyId = envelope.signatures[0].keyid;
   if (keyId != null && !safeHexEqual(String(keyId), derivedKeyId)) {
     throw new Error(`Provided keyId "${keyId}" does not match signing key fingerprint "${derivedKeyId}"`);
   }
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: 'evidence-chain-verification-report.json', digest: { sha256: sha256Hex(Buffer.from(canonicalJson(report), 'utf8')) } }],
-    predicateType: REPORT_PREDICATE_TYPE,
-    predicate: report,
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: derivedKeyId, sig }] };
+  return envelope;
 }
 
 module.exports = {

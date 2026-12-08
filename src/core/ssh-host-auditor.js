@@ -2,15 +2,15 @@
 
 /** Offline SSH Daemon (sshd_config), Cloud-Init & Linux Sysctl Host Hardening Auditor. */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/ssh-host-hardening/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 1024 * 1024;
+const HEX64_RE = /^[0-9a-f]{64}$/i;
 
 const WEAK_SSH_ALGOS = new Set([
   'arcfour', 'arcfour128', 'arcfour256', '3des-cbc', 'aes128-cbc', 'aes192-cbc', 'aes256-cbc', 'blowfish-cbc',
@@ -227,41 +227,26 @@ const formatSarif = (report) => ({
 
 function signHostAuditReport(report, privateKeyPem, keyId) {
   if (!report || typeof report !== 'object' || !privateKeyPem) throw new TypeError('report and Ed25519 privateKeyPem are required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
   const cleanReport = { ...report };
   delete cleanReport.dsse;
-  const subjects = (cleanReport.files || []).length
-    ? cleanReport.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } }))
-    : [{ name: cleanReport.target || 'host-audit', digest: { sha256: sha256Hex(canonicalJson(cleanReport)) } }];
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: PREDICATE_TYPE, predicate: cleanReport }), 'utf8');
-  return {
-    payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'),
-    signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }],
-  };
+  return signDsseStatement(cleanReport, privateKeyPem, {
+    predicateType: PREDICATE_TYPE,
+    keyId: typeof keyId === 'string' && keyId ? keyId : undefined,
+    buildSubjects: (r) => ((r.files || []).length
+      ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } }))
+      : [{ name: r.target || 'host-audit', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+  });
 }
 
 function verifyHostAuditDsse(envelope, publicKeyPem) {
   const fail = (reason, status = 'invalid') => ({ ok: false, verified: false, status, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('Invalid DSSE envelope');
-  if (!publicKeyPem) return fail('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Malformed DSSE payload or missing signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); }
-  catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => {
-    const sigBuf = e && decodeStrictBase64(e.sig);
-    if (!sigBuf || sigBuf.length !== 64) return false;
-    try { return crypto.verify(null, pae, pubKey, sigBuf); } catch (err) { void err; return false; /* error-ok: signature rejected */ }
-  });
-  if (!matched) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return fail('Statement type or predicateType mismatch');
-  return { ok: true, verified: true, status: 'verified', keyId: matched.keyid || keyIdForPublicKey(pubKey), report: statement.predicate, statement };
+  let res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  if (!res.ok && res.reason === 'DSSE Ed25519 signature verification failed') {
+    const nonHex = envelope.signatures.filter((e) => e && typeof e === 'object' && !Array.isArray(e) && !(typeof e.keyid === 'string' && HEX64_RE.test(e.keyid.trim())));
+    if (nonHex.length) res = verifyDsseStatement({ ...envelope, signatures: nonHex }, publicKeyPem, { predicateType: PREDICATE_TYPE, requireKeyIdMatch: false });
+  }
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  return { ok: true, verified: true, status: 'verified', keyId: res.keyId, report: res.predicate, statement: res.statement };
 }
 
 module.exports = {

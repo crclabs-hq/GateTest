@@ -13,8 +13,7 @@ const { analyzePhpWordPress } = require('./ast-php');
 const { tokenizePhp } = require('./ast-php-lexer');
 const { auditWordPressPluginDiff } = require('./wp-diff-auditor');
 const { classifySpdxLicense } = require('./license-graph');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { readRegularFileNoFollow } = require('./safe-fs');
 const { hasBlockingStanding } = require('./rule-standing-gate');
@@ -24,7 +23,6 @@ const { collectPluginAuthContext } = require('./ast-php-wp-authz');
 const CERTIFICATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/wp-release-certification/v1';
 const WP_CERT_MAX_FILES = 100000;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MANIFEST_NAMES = new Set(['readme.txt', 'composer.json']);
 const LICENSE_URI_MAP = [
@@ -41,23 +39,12 @@ const ABSPATH_GUARDS = new Set(['abspath', 'wpinc', 'wp_uninstall_plugin']);
 const DEBUG_DEFINE_CONSTS = new Set(['wp_debug_display', 'wp_debug', 'wp_debug_log']);
 const GPL_COMPAT_IDS = new Set('GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only LGPL-3.0-or-later AGPL-3.0-only AGPL-3.0-or-later MIT MIT-0 ISC 0BSD BSD-2-Clause BSD-3-Clause Apache-2.0 MPL-2.0 Unlicense CC0-1.0 Zlib'.split(' '));
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const errCode = (err, fallback) => (err && err.code ? err.code : fallback);
 const isSafeRelPath = (rel) => typeof rel === 'string' && rel.length > 0 && !rel.includes('\0')
   && !/^(?:[/\\]|[a-zA-Z]:)/.test(rel) && !rel.split(/[\\/]/).some((s) => s === '..' || s === '');
 const isContainedInRoot = (root, target) => {
   const rel = path.relative(root, target);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-};
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
-const safeHexEqual = (a, b) => {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8'); const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 };
 
 function assertNotSymlink(targetPath, label) {
@@ -111,7 +98,7 @@ function collectPluginFiles(pluginDir, opts = {}) {
         const res = readRegularFileNoFollow(full, maxBytes, realRoot);
         if (!res.ok) { notChecked.push({ path: rel, reason: res.reason === 'symlink-refused' ? 'symlink-rejected' : res.reason }); continue; }
         totalRead += 1;
-        const rec = { path: rel, content: res.content, bytes: res.bytes, sha256: sha256(res.content) };
+        const rec = { path: rel, content: res.content, bytes: res.bytes, sha256: sha256Hex(res.content) };
         if (isPhp) phpFiles.push(rec); else manifestFiles.push(rec);
       }
     }
@@ -228,44 +215,14 @@ function analyzePhpHygiene(fileRec, advisoryFindings, shipScope) {
   }
 }
 
-function signCertificationStatement(statement, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
 function verifyWordPressCertification(dsseEnvelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, reason });
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope)) return fail('DSSE envelope must be an object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(dsseEnvelope.signatures) || dsseEnvelope.signatures.length === 0) return fail('DSSE envelope missing signatures array');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = typeof publicKeyPem === 'object' && publicKeyPem.type === 'public' ? publicKeyPem : crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Public key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const matching = dsseEnvelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No DSSE signature matches keyId "${expectedKeyId}"`);
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  const sigOk = matching.some((entry) => {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) return false;
-    try { return crypto.verify(null, pae, pubKey, sigBuf); } catch { return false; /* error-ok: fail closed */ }
-  });
-  if (!sigOk) return fail('Ed25519 DSSE cryptographic signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid DSSE JSON payload: ${err.message}`); }
-  if (!statement || typeof statement !== 'object' || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== CERTIFICATION_PREDICATE_TYPE) return fail(`Unexpected predicateType "${statement.predicateType}"`);
-  const verdict = statement.predicate && statement.predicate.verdict;
+  const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: CERTIFICATION_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const { statement, predicate, keyId } = res;
+  const verdict = predicate.verdict;
   if (!VALID_VERDICTS.has(verdict)) return fail(`Invalid certification verdict "${verdict}"`);
-  return { verified: true, ok: true, keyId: expectedKeyId, verdict, predicateType: statement.predicateType, statement, reason: `Verified Ed25519 DSSE v1 WordPress certification (verdict=${verdict})` };
+  return { verified: true, ok: true, status: 'verified', keyId, verdict, predicateType: statement.predicateType, statement, reason: `Verified Ed25519 DSSE v1 WordPress certification (verdict=${verdict})` };
 }
 
 function buildRemediationMarkdown(result) {
@@ -325,7 +282,7 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
 
   const allInspected = [...collected.phpFiles, ...collected.manifestFiles].sort((a, b) => a.path.localeCompare(b.path));
   const inventory = allInspected.map((f) => ({ path: f.path, sha256: f.sha256, bytes: f.bytes }));
-  const inventoryDigest = sha256(inventory.map((f) => `${f.path}\0${f.sha256}`).join('\n'));
+  const inventoryDigest = sha256Hex(inventory.map((f) => `${f.path}\0${f.sha256}`).join('\n'));
   const headers = parsePluginHeaders(collected.phpFiles, collected.manifestFiles);
   const licenseCheck = checkLicenseCompatibility(headers.license);
   const headerFile = headers.mainFile || collected.phpFiles[0].path;
@@ -355,15 +312,15 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
   const diffAudit = opts.previousDir ? runOptionalDiffAudit(opts.previousDir, pluginDir, { maxFiles: WP_CERT_MAX_FILES, ...opts }, notChecked, blockingFindings, advisoryFindings) : null;
   const verdict = blockingFindings.length > 0 ? 'BLOCKED' : (advisoryFindings.length > 0 || notChecked.length > 0 ? 'ADVISORY' : 'PASSED');
   const pluginName = headers.pluginName || path.basename(collected.realRoot);
-  const dsse = opts.privateKeyPem ? signCertificationStatement({
-    _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: pluginName, digest: { sha256: inventoryDigest } }], predicateType: CERTIFICATION_PREDICATE_TYPE,
-    predicate: {
-      verdict, issuedAt: opts.issuedAt || new Date().toISOString(),
-      plugin: { name: pluginName, version: headers.version, requiresPhp: headers.requiresPhp, license: headers.license, gplCompatible: licenseCheck.compatible },
-      inventoryDigest, filesInspected: inventory.length, phpFilesInspected: collected.phpFiles.length,
-      summary: { blocking: blockingFindings.length, advisory: advisoryFindings.length, notChecked: notChecked.length }, diffVerdict: diffAudit ? diffAudit.verdict : null,
-    },
-  }, opts.privateKeyPem) : null;
+  const dsse = opts.privateKeyPem ? signDsseStatement({
+    verdict, issuedAt: opts.issuedAt || new Date().toISOString(),
+    plugin: { name: pluginName, version: headers.version, requiresPhp: headers.requiresPhp, license: headers.license, gplCompatible: licenseCheck.compatible },
+    inventoryDigest, filesInspected: inventory.length, phpFilesInspected: collected.phpFiles.length,
+    summary: { blocking: blockingFindings.length, advisory: advisoryFindings.length, notChecked: notChecked.length }, diffVerdict: diffAudit ? diffAudit.verdict : null,
+  }, opts.privateKeyPem, {
+    predicateType: CERTIFICATION_PREDICATE_TYPE,
+    subjects: [{ name: pluginName, digest: { sha256: inventoryDigest } }],
+  }) : null;
 
   const coverage = {
     phpFilesRead: collected.phpFiles.length,

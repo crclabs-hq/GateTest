@@ -2,7 +2,6 @@
 
 /** Offline Polyglot Lockfile & Install-Script Supply-Chain Auditor + Ed25519 DSSE v1 Attestation. */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const PKG_VERSION = require('../../package.json').version;
@@ -14,35 +13,20 @@ const { parseJsonText } = require('./json-text');
 const { isUnreadLockfile, requirementsLock, unlockedReason } = require('./supply-chain/lock-presence');
 const { parsePnpmLock } = require('./lockfiles/pnpm-lock');
 const { parseYarnLock } = require('./lockfiles/yarn-lock');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
 
 const SUPPLY_CHAIN_PREDICATE_TYPE = 'https://gatetest.io/attestations/supply-chain-lock-audit/v1';
 const TARGET_MANIFESTS = new Set(['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'requirements.txt', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'composer.json', 'Gemfile', 'pom.xml']);
 const LOCKFILE_NAMES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'composer.lock', 'Cargo.lock', 'go.mod', 'go.sum', 'poetry.lock', 'requirements.txt']);
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH = 12;
 const DEFAULT_MAX_FILES = 500;
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isInsideRoot = (root, target) => target === root || target.startsWith(root + path.sep);
 const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const findLine = (raw, needle) => { const i = String(raw || '').split(/\r?\n/).findIndex((l) => l.includes(needle)); return i === -1 ? 1 : i + 1; };
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeEqualText(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8'); const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function readFileNoFollow(filePath, realRoot, maxBytes) {
   const res = readRegularFileNoFollow(filePath, maxBytes, realRoot);
@@ -216,38 +200,16 @@ function buildMarkdownReport(r) {
   return `${lines.join('\n')}\n`;
 }
 
-function signSupplyChainStatement(statement, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got "${privKey.asymmetricKeyType}"`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
 function verifySupplyChainDsse(dsseEnvelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, status: 'invalid', reason });
-  if (!isPlainObj(dsseEnvelope) || !publicKeyPem) return fail('DSSE envelope and Ed25519 public key PEM are required');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf || !Array.isArray(dsseEnvelope.signatures) || dsseEnvelope.signatures.length === 0) return fail('Invalid DSSE payload or missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = typeof publicKeyPem === 'object' && publicKeyPem.type === 'public' ? publicKeyPem : crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const matching = dsseEnvelope.signatures.filter((s) => isPlainObj(s) && safeEqualText(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail('No signature matches trusted public keyId');
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  if (!matching.some((s) => { const b = decodeStrictBase64(s.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) return fail('Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  if (!isPlainObj(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== SUPPLY_CHAIN_PREDICATE_TYPE) return fail('Invalid in-toto Statement type or predicateType');
-  const subj = Array.isArray(statement.subject) && statement.subject[0]; const pred = statement.predicate;
-  if (!isPlainObj(subj) || !isPlainObj(subj.digest) || !isPlainObj(pred) || !VALID_VERDICTS.has(pred.verdict)) return fail('Malformed attestation subject or predicate');
-  if (!SHA256_HEX_RE.test(String(pred.supplyChainDigestSha256 || '')) || !safeEqualText(subj.digest.sha256, pred.supplyChainDigestSha256)) return fail('Subject digest does not match predicate supplyChainDigestSha256');
+  const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: SUPPLY_CHAIN_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const { statement, predicate: pred, keyId } = res;
+  const subj = statement.subject[0];
+  if (!isPlainObj(subj) || !isPlainObj(subj.digest) || !VALID_VERDICTS.has(pred.verdict)) return fail('Malformed attestation subject or predicate');
+  if (!SHA256_HEX_RE.test(String(pred.supplyChainDigestSha256 || '')) || !safeHexEqual(subj.digest.sha256, pred.supplyChainDigestSha256)) return fail('Subject digest does not match predicate supplyChainDigestSha256');
   if (pred.verdict === 'PASSED' && (!Array.isArray(pred.scannedFiles) || pred.scannedFiles.length === 0 || (pred.summary && pred.summary.blocked > 0))) return fail('Honesty violation: PASSED verdict inconsistent with scanned files or findings');
-  return { verified: true, ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, supplyChainDigestSha256: pred.supplyChainDigestSha256, statement, reason: `DSSE v1 Ed25519 supply-chain attestation verified (verdict=${pred.verdict})` };
+  return { verified: true, ok: true, status: 'verified', keyId, verdict: pred.verdict, supplyChainDigestSha256: pred.supplyChainDigestSha256, statement, reason: `DSSE v1 Ed25519 supply-chain attestation verified (verdict=${pred.verdict})` };
 }
 
 function collectWorkspacePkgNames(files, realRoot) {
@@ -331,7 +293,7 @@ function auditSupplyChainDir(targetDir, opts = {}) {
   const verdict = (!walked.ok || scannedFiles.length === 0 || noLockfileRead || unjudgedOnly) ? 'NOT CHECKED' : (blocked > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
   const summary = { total: findings.length, blocked, advisory, manifestsScanned, lockfilesScanned, notCheckedCount: notChecked.length };
-  const supplyChainDigestSha256 = sha256(canonicalJson({ verdict, strictIntegrity, scannedFiles, notChecked, summary, licenseSummary, findings }));
+  const supplyChainDigestSha256 = sha256Hex(canonicalJson({ verdict, strictIntegrity, scannedFiles, notChecked, summary, licenseSummary, findings }));
   const report = {
     verdict, status: verdict, ok: verdict === 'PASSED', exitCode, strictIntegrity,
     ...(verdict === 'NOT CHECKED' ? { reason: walked.reason || (noLockfileRead ? unlocked.reason : (unjudgedOnly ? `Resolved host not judged for ${hostNotJudged.join(', ')}` : 'No supported manifests or lockfiles found')) } : {}),
@@ -339,11 +301,11 @@ function auditSupplyChainDir(targetDir, opts = {}) {
   };
   if (opts.privateKeyPem) {
     const subjectName = opts.subjectName || (walked.realRoot ? path.basename(walked.realRoot) : 'supply-chain');
-    report.dsse = signSupplyChainStatement({
-      _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: subjectName, digest: { sha256: supplyChainDigestSha256 } }],
+    const predicate = { timestamp: opts.timestamp || new Date().toISOString(), verdict, strictIntegrity, supplyChainDigestSha256, scannedFiles, notChecked, summary, licenseSummary, findings, engine: { name: 'gatetest', version: PKG_VERSION } };
+    report.dsse = signDsseStatement(predicate, opts.privateKeyPem, {
       predicateType: SUPPLY_CHAIN_PREDICATE_TYPE,
-      predicate: { timestamp: opts.timestamp || new Date().toISOString(), verdict, strictIntegrity, supplyChainDigestSha256, scannedFiles, notChecked, summary, licenseSummary, findings, engine: { name: 'gatetest', version: PKG_VERSION } },
-    }, opts.privateKeyPem);
+      subjects: [{ name: subjectName, digest: { sha256: supplyChainDigestSha256 } }],
+    });
   }
   report.markdownReport = buildMarkdownReport(report);
   return report;
