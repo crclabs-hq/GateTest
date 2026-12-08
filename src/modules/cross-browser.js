@@ -248,11 +248,25 @@ class CrossBrowserModule extends BaseModule {
       return;
     }
 
+    const refusedSecondary = launched.filter((e) => e !== REFERENCE_ENGINE && engineResults[e].refused);
+    const testedEngines = launched.filter((e) => !engineResults[e].refused);
+    if (refusedSecondary.length > 0 && testedEngines.length < 2) {
+      const reasons = refusedSecondary.map((e) => `${e}: ${engineResults[e].refused}`).join('; ');
+      this._notChecked(result, `${baseUrl}: secondary engine(s) refused (${reasons}) — no cross-browser comparison was performed`);
+      return;
+    }
+    if (refusedSecondary.length > 0) {
+      result.addCheck('cross-browser:engines-refused', false, {
+        severity: 'warning',
+        message: `${refusedSecondary.length} secondary engine(s) refused at ${baseUrl} (${refusedSecondary.map((e) => `${e}: ${engineResults[e].refused}`).join('; ')})`,
+        details: refusedSecondary.map((e) => ({ engine: e, reason: engineResults[e].refused })),
+      });
+    }
+
     // Navigation-failure diffs: an engine that fails where Chromium succeeded.
-    // Only ever drawn from `launched` — an engine whose binary never started
-    // can't reach here (that's the not-checked/skipped path above), so this
-    // is always a real navigation failure on an engine that actually ran.
-    const brokenEngines = launched.filter((e) => e !== REFERENCE_ENGINE && !engineResults[e].refused && !reference.navigationFailure && engineResults[e].navigationFailure);
+    // Only ever drawn from `testedEngines` — an engine whose binary never started
+    // or was refused by bot protection can't reach here.
+    const brokenEngines = testedEngines.filter((e) => e !== REFERENCE_ENGINE && engineResults[e].navigationFailure);
     if (brokenEngines.length > 0) {
       // Issue #658 item 3: attach the runtime error text and engine version
       // to the finding itself (`message`, what the customer-facing report
@@ -271,10 +285,10 @@ class CrossBrowserModule extends BaseModule {
 
     // Engine-specific runtime errors: fired in one engine, not in Chromium.
     const engineSpecificErrors = [];
-    for (const engine of launched) {
+    for (const engine of testedEngines) {
       if (engine === REFERENCE_ENGINE) continue;
       const er = engineResults[engine];
-      if (er.navigationFailure || er.refused) continue;
+      if (er.navigationFailure) continue;
       const referenceMessages = new Set([...(reference.pageErrors || []), ...(reference.consoleErrors || [])]);
       const unique = [...(er.pageErrors || []), ...(er.consoleErrors || [])].filter((msg) => !referenceMessages.has(msg));
       if (unique.length > 0) {
@@ -294,12 +308,27 @@ class CrossBrowserModule extends BaseModule {
       });
     }
 
+    const timedOutScreenshots = testedEngines.filter((e) => engineResults[e].screenshotTimedOut);
+    const comparableEngines = testedEngines.filter((e) => e !== REFERENCE_ENGINE && !engineResults[e].navigationFailure && !engineResults[e].screenshotTimedOut);
+    if (timedOutScreenshots.length > 0) {
+      const evidence = timedOutScreenshots.map((e) => `${e} v${engineResults[e].version || 'unknown'}`).join(', ');
+      result.addCheck('cross-browser:screenshot-timeout', false, {
+        severity: 'warning',
+        message: `Screenshot capture timed out on ${timedOutScreenshots.length} engine(s) (${evidence}) at ${baseUrl} — visual diff skipped for timed-out engine(s)`,
+        details: timedOutScreenshots.map((e) => ({ engine: e, engineVersion: engineResults[e].version || null })),
+        suggestion: 'Investigate slow paint/animation or increase modules.crossBrowser.timeout.',
+      });
+      if (reference.screenshotTimedOut || comparableEngines.length === 0) {
+        this._notChecked(result, `${baseUrl}: screenshot capture timed out on ${timedOutScreenshots.join(', ')} — visual comparison was not performed`);
+        return;
+      }
+    }
+
     // Rendering diffs: pixel-diff each non-reference engine's screenshot vs Chromium's.
     const renderDiffs = [];
-    for (const engine of launched) {
-      if (engine === REFERENCE_ENGINE) continue;
+    for (const engine of comparableEngines) {
       const er = engineResults[engine];
-      if (er.refused || !er.screenshotBuffer || !reference.screenshotBuffer) continue;
+      if (!er.screenshotBuffer || !reference.screenshotBuffer) continue;
       let diff;
       try {
         diff = compareScreenshots(reference.screenshotBuffer, er.screenshotBuffer);
@@ -322,9 +351,11 @@ class CrossBrowserModule extends BaseModule {
       });
     }
 
+    const fullyTested = testedEngines.filter((e) => !engineResults[e].screenshotTimedOut);
+    const timeoutNote = timedOutScreenshots.length > 0 ? `, ${timedOutScreenshots.length} screenshot timeout(s)` : '';
     result.addCheck('cross-browser:summary', true, {
       severity: 'info',
-      message: `${baseUrl}: ${launched.length}/${ENGINES.length} engine(s) tested (${launched.join(', ')}), ${brokenEngines.length} navigation break(s), ${engineSpecificErrors.length} engine-specific error set(s), ${renderDiffs.length} rendering diff(s) above threshold`,
+      message: `${baseUrl}: ${fullyTested.length}/${ENGINES.length} engine(s) tested (${fullyTested.join(', ')}), ${brokenEngines.length} navigation break(s), ${engineSpecificErrors.length} engine-specific error set(s), ${renderDiffs.length} rendering diff(s) above threshold${timeoutNote}`,
     });
   }
 }

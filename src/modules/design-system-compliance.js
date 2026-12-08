@@ -154,6 +154,7 @@ class DesignSystemComplianceModule extends BaseModule {
     const fontFamilies = new Map();
     const radii = new Map();
     const spacingValues = new Map();
+    const styleCollectionErrors = [];
     let pagesVisited = 0;
     let start = null;
 
@@ -200,8 +201,10 @@ class DesignSystemComplianceModule extends BaseModule {
         try {
           styles = await this._collectStyles(page, maxElementsPerPage, evalTimeoutMs);
         } catch (err) {
+          const message = err && err.message ? err.message : String(err);
+          styleCollectionErrors.push({ url, error: message });
           if (url === baseUrl && pagesVisited === 0) {
-            start = { error: err && err.message ? err.message : String(err) };
+            start = { error: message };
           }
           continue;
         }
@@ -213,8 +216,8 @@ class DesignSystemComplianceModule extends BaseModule {
         this._merge(spacingValues, styles.spacingValues);
 
         const links = await withPageTimeout(
-          () => page.$$eval('a[href]', (anchors, base) =>
-            anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
+          () => page.evaluate((base) =>
+            Array.from(document.querySelectorAll('a[href]')).map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
           ),
           evalTimeoutMs,
           'design-system-compliance.links',
@@ -231,7 +234,7 @@ class DesignSystemComplianceModule extends BaseModule {
       }
     }
 
-    return { colors, fontSizes, fontFamilies, radii, spacingValues, pagesVisited, start };
+    return { colors, fontSizes, fontFamilies, radii, spacingValues, pagesVisited, start, styleCollectionErrors };
   }
 
   _merge(target, source) {
@@ -331,6 +334,16 @@ class DesignSystemComplianceModule extends BaseModule {
     if (stats.pagesVisited === 0) {
       this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — the design system was not checked`, stats.start && stats.start.error);
       return;
+    }
+
+    const styleErrors = Array.isArray(stats.styleCollectionErrors) ? stats.styleCollectionErrors : [];
+    if (styleErrors.length > 0) {
+      result.addCheck('design-system-compliance:style-collection-errors', false, {
+        severity: 'warning',
+        message: `Style collection failed or timed out on ${styleErrors.length} page(s) crawled at ${baseUrl}`,
+        details: styleErrors.slice(0, 20),
+        suggestion: 'Inspect pages that stalled during computed-style evaluation or increase modules.designSystemCompliance.timeout.',
+      });
     }
 
     const colorClusters = this._findColorDuplicateClusters(stats.colors);

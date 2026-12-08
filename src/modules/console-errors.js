@@ -155,7 +155,9 @@ class ConsoleErrorsModule extends BaseModule {
 
   async _crawl(browser, baseUrl, moduleCfg = {}) {
     const maxPages = moduleCfg.maxPages || DEFAULT_MAX_PAGES;
-    const waitMs = typeof moduleCfg.waitMs === 'number' ? moduleCfg.waitMs : DEFAULT_WAIT_MS;
+    const waitMs = typeof moduleCfg.waitMs === 'number' && Number.isFinite(moduleCfg.waitMs) && moduleCfg.waitMs >= 0
+      ? moduleCfg.waitMs
+      : DEFAULT_WAIT_MS;
     const rawTimeout = moduleCfg.timeout ?? moduleCfg.timeoutMs;
     const timeout = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
       ? rawTimeout
@@ -269,8 +271,8 @@ class ConsoleErrorsModule extends BaseModule {
             }
 
             const links = await withPageTimeout(
-              () => page.$$eval('a[href]', (anchors, base) =>
-                anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
+              () => page.evaluate((base) =>
+                Array.from(globalThis.document.querySelectorAll('a[href]')).map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
               ),
               evalTimeoutMs,
               'console-errors.links',
