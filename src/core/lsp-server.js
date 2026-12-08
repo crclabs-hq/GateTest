@@ -19,6 +19,7 @@
  */
 
 const { ParseIndex } = require('./parse-index');
+const { loadAcorn } = require('./js-parser-loader');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { analyzeSsrfAst } = require('./ast-ssrf');
 const { notCheckedMessage } = require('./ast-ssrf-checks');
@@ -336,6 +337,7 @@ class GateTestLspSession {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.method === 'initialize') {
+      loadAcorn();
       this.send({
         jsonrpc: '2.0',
         id: msg.id,

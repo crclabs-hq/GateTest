@@ -114,13 +114,25 @@ function parseWithAcorn(code, ext) {
 }
 
 function parseProgram(code, filePath, options = {}) {
+  const opts = options || {};
   const ext = path.extname(String(filePath || '')).toLowerCase();
+  const hasCustomTs = TS_EXTS.has(ext) && opts.ts !== undefined && (opts.ts === null || opts.ts !== (opts.parseIndex && opts.parseIndex._ts));
+  if (!hasCustomTs && opts.parseIndex && typeof opts.parseIndex.parse === 'function') {
+    const entry = opts.parseIndex.parse(filePath, code);
+    if (entry && entry.ok && entry.ast) {
+      if (entry.dialect === 'estree') return { ok: true, program: entry.ast, sourceMap: null };
+      if (entry.dialect === 'typescript') {
+        const ts = opts.parseIndex._ts || loadTypeScript();
+        if (ts) return { ok: true, program: normalizeTs(entry.ast, entry.ast, ts), sourceMap: null };
+      }
+    }
+  }
   if (JS_EXTS.has(ext) || !ext) {
     const parsed = parseWithAcorn(code, ext);
     return parsed.ok ? { ...parsed, sourceMap: null } : parsed;
   }
   if (TS_EXTS.has(ext)) {
-    const ts = options.ts === null ? null : (options.ts || loadTypeScript());
+    const ts = opts.ts === null ? null : (opts.ts || loadTypeScript());
     if (ts) {
       const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
       const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);

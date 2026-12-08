@@ -433,14 +433,15 @@ function analyzeJsTaint(code, filePath, options = {}) {
   const split = splitMinified(code);
   if (split.reason) return { status: 'not_checked_minified', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: split.reason };
   code = split.code; // over-long lines are blanked, the rest is analysed
-  const ts = options.ts || (options.parseIndex && options.parseIndex._ts) || loadTypeScript();
-  const parsed = parseJsAst(code, filePath, options.parseIndex, ts);
+  const tsOpt = options.ts || (options.parseIndex && options.parseIndex._ts) || null;
+  const parsed = parseJsAst(code, filePath, options.parseIndex, tsOpt);
   if (parsed.status !== 'ok') {
     return { status: parsed.status, findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: parsed.error || null };
   }
 
   let program = parsed.ast;
   if (parsed.dialect === 'typescript') {
+    const ts = tsOpt || loadTypeScript();
     if (!ts) return { status: 'parser_unavailable', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: TYPESCRIPT_MISSING_REASON };
     program = tsToEstree(parsed.ast, parsed.ast, ts);
   }
