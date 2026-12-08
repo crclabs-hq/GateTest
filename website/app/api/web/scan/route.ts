@@ -34,6 +34,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
+import { readBoundedFormData } from "@/app/lib/bounded-form-body";
 import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
@@ -111,6 +113,8 @@ const _webScanLimiter = dbLimiter({ namespace: "web-scan", preset: "webScan", fa
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
+const MAX_JSON_BYTES = 128 * 1024; // up to 10x4 KiB JSON-escaped auth headers + 4 KiB cookie + URL/sessionId
+const MAX_FORM_BYTES = 16 * 1024; // form submission carries only `url`
 
 interface WebScanRequest {
   url?: string;
@@ -187,24 +191,27 @@ export async function POST(req: NextRequest) {
 
   const contentType = req.headers.get("content-type") || "";
   if (contentType.includes("application/json")) {
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json({ error: "Invalid JSON body", code: "invalid_request" }, { status: 400 });
+    const parsedBody = await readJsonBody(req, { maxBytes: MAX_JSON_BYTES });
+    if (!parsedBody.ok) {
+      return NextResponse.json(
+        { error: parsedBody.status === 413 ? "Request body too large" : "Invalid JSON body", code: "invalid_request" },
+        { status: parsedBody.status }
+      );
     }
-    url = body.url;
+    body = parsedBody.body as WebScanRequest;
+    url = typeof body.url === "string" ? body.url : undefined;
   } else {
-    const form = await req.formData();
-    url = String(form.get("url") || "");
+    const parsedForm = await readBoundedFormData(req, { maxBytes: MAX_FORM_BYTES });
+    if (!parsedForm.ok) {
+      return NextResponse.json(
+        { error: parsedForm.status === 413 ? "Request body too large" : "Invalid form body", code: "invalid_request" },
+        { status: parsedForm.status }
+      );
+    }
+    url = String(parsedForm.formData.get("url") || "");
   }
 
-  // Server-side authority on fullReport — NEVER trust body.fullReport.
-  // Grants the unpaywalled report only for (a) an admin request or (b) a
-  // Stripe Checkout Session verified server-side as payment_status=paid.
-  // See full-report-auth.ts for why this replaced the old
-  // `fullReport = Boolean(body.fullReport)` + admin-only-upgrades logic —
-  // that let any anonymous caller send {fullReport:true} and get the paid
-  // report for free.
+  // Server-side authority on fullReport — NEVER trust body.fullReport (full-report-auth.ts).
   const access = await checkFullReportAccessState(req, body);
   // A payment lookup that could not be made is NOT "unpaid": answer 503 (never the
   // preview, never 402/403), with nothing paid in the body, and let the client retry.
@@ -244,17 +251,8 @@ export async function POST(req: NextRequest) {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const pathMod = require("path") as typeof import("path");
 
-  // turbopackIgnore: the CLI engine eventually loads src/core/registry.js
-  // which does dynamic require()s of every module file. Turbopack tries
-  // to enumerate all possible targets at build time and crashes.
-  //
-  // Resolved via engine-entry-resolver.js, NOT a hardcoded relative path —
-  // a relative require here resolves against the BUNDLED chunk's location,
-  // not this source file's, so a fixed `../../../../../src/index.js`
-  // 404s everywhere (confirmed live 2026-07-01: gatetest.ai/api/web/scan
-  // 500'd on every request). outputFileTracingIncludes in next.config.ts
-  // is what makes src/** actually present in the deployed bundle
-  // (turbopackIgnore hides this require from the automatic tracer).
+  // Resolved via engine-entry-resolver.js (not a hardcoded relative path that breaks in bundled chunks);
+  // turbopackIgnore hides the dynamic require while outputFileTracingIncludes ships src/**.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { resolveEngineEntry } = require("@/app/lib/engine-entry-resolver.js") as {
     resolveEngineEntry: () => string;
@@ -287,19 +285,8 @@ export async function POST(req: NextRequest) {
   // beside the suite and adds no wall-clock of its own. It never rejects.
   const tlsProbePromise = probeTls(targetUrl, { timeoutMs: Math.min(6_000, perPageMs) });
 
-  // Start the live HTTP header probe concurrently with the static suite scan.
-  // probeUrl() makes a real GET to the target URL and inspects the actual
-  // response headers — HSTS, CSP, cookie flags, info-disclosure, CORS misconfig.
-  // This catches what static config-file analysis (webHeaders module) cannot:
-  // the gap between what the config says and what the server actually returns.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  // Live HTTP header probe run concurrently with the static suite; marks webHeaders/cookieSecurity/tlsSecurity covered when a response arrives.
   let liveProbePromise: Promise<Array<{ module: string; severity: string; rule: string; message: string }>> = Promise.resolve([]);
-  // Whether url-prober actually got a response (regardless of whether it
-  // found anything) — url-prober already covers webHeaders/cookieSecurity/
-  // tlsSecurity live checks for THIS route (module tags in
-  // src/core/reliability/url-prober.js), so those three must not also be
-  // reported `notChecked` in the coverage summary below just because zero
-  // findings came back from it.
   let liveProbeOk = false;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
