@@ -77,23 +77,28 @@ describe('GT-F.124 Part 2: api-key.ts tenant-RLS controls', () => {
     assert.equal((await apiKey.revokeApiKey({ sql, customerEmail: 'alice@acme.test', keyId: 'key_1' })).revoked, true);
     await apiKey.recordApiCall({ sql, apiKeyId: 'key_1', customerEmail: 'alice@acme.test', statusCode: 200 });
     assert.equal(stats().txCount, 4);
+    assert.ok(recorded.some((q) => /INSERT INTO api_calls[\s\S]*FROM api_keys/i.test(q.text)), 'api_calls insert must be gated on RLS-owned api_keys');
     const setQueries = recorded.filter((q) => q.text.includes('set_config'));
     assert.equal(setQueries.length, 4);
     for (const q of setQueries) { assert.deepEqual(q.values, ['alice@acme.test', 'strict']); assert.equal(verifyTransactionTenantScoping(q.text).status, 'passed'); }
   });
 
-  it('negative control: empty/invalid email or sql without .transaction() fails closed with zero queries', async () => {
+  it('negative control: empty/invalid email, empty RETURNING, or non-tx sql fails closed with zero queries', async () => {
     const raw = makeRawSqlOnly();
     const apiKey = loadApiKeyStore(raw.sql);
     for (const bad of ['', '   ', null, 'bad\nid@acme.test']) {
       await assert.rejects(() => apiKey.issueApiKey({ sql: raw.sql, customerEmail: bad, name: 'k' }), isScopeErr);
       await assert.rejects(() => apiKey.listApiKeysForEmail(bad, { sql: raw.sql }), isScopeErr);
       await assert.rejects(() => apiKey.revokeApiKey({ sql: raw.sql, customerEmail: bad, keyId: 'k1' }), isScopeErr);
+      if (bad !== null) await assert.rejects(() => apiKey.recordApiCall({ sql: raw.sql, apiKeyId: 'k1', customerEmail: bad, statusCode: 200 }), isScopeErr);
     }
     await assert.rejects(() => apiKey.issueApiKey({ sql: raw.sql, customerEmail: 'a@b.test', name: 'k' }), isScopeErr);
     await assert.rejects(() => apiKey.listApiKeysForEmail('a@b.test', { sql: raw.sql }), isScopeErr);
     await assert.rejects(() => apiKey.revokeApiKey({ sql: raw.sql, customerEmail: 'a@b.test', keyId: 'k1' }), isScopeErr);
+    await assert.rejects(() => apiKey.recordApiCall({ sql: raw.sql, apiKeyId: 'k1', customerEmail: 'a@b.test', statusCode: 200 }), isScopeErr);
     assert.equal(raw.calls(), 0);
+    const emptyTx = makeTxSql(() => []);
+    await assert.rejects(() => loadApiKeyStore(emptyTx.sql).issueApiKey({ sql: emptyTx.sql, customerEmail: 'a@b.test', name: 'k' }), /insert returned no row/);
   });
 });
 
@@ -120,13 +125,15 @@ describe('GT-F.124 Part 2: fix-recipe-store.js & scan-history-store.js tenant-RL
     for (const q of recorded.filter((x) => x.text.includes('set_config'))) assert.deepEqual(q.values, ['alice@acme.test', 'strict']);
   });
 
-  it('negative control: invalid tenantId or sql without .transaction() fails closed with zero queries', async () => {
+  it('negative control: invalid/explicit-undefined tenantId or non-tx sql fails closed with zero queries', async () => {
     const raw = makeRawSqlOnly();
-    for (const bad of ['', '   ', null, 'a\nb']) {
+    for (const bad of ['', '   ', null, undefined, 'a\nb']) {
       await assert.rejects(() => recipeStore.recordRecipe({ sql: raw.sql, module: 'sec', issue: 'x', filePath: 'a.js', beforeContent: 'a', afterContent: 'b', tenantId: bad }), isScopeErr);
       await assert.rejects(() => recipeStore.lookupRecipe({ sql: raw.sql, module: 'sec', issue: 'x', filePath: 'a.js', tenantId: bad }), isScopeErr);
       await assert.rejects(() => recipeStore.listRecipesForTenant(raw.sql, bad), isScopeErr);
       await assert.rejects(() => recipeStore.tryRecipeFix({ sql: raw.sql, content: 'a', filePath: 'a.js', issueObjects: [{ module: 'sec', issue: 'x' }], tenantId: bad }), isScopeErr);
+      await assert.rejects(() => recipeStore.recordSuccessfulFixes(raw.sql, [{ file: 'a.js', original: 'a', fixed: 'b', issues: ['x'] }], 'sec', bad), isScopeErr);
+      await assert.rejects(() => recipeStore.getRecipeStats(raw.sql, { tenantId: bad }), isScopeErr);
       await assert.rejects(() => historyStore.saveScanResult({ sql: raw.sql, repoUrl: 'https://github.com/o/r', tier: 'quick', totalIssues: 0, totalModules: 1, tenantId: bad }), isScopeErr);
       await assert.rejects(() => historyStore.getRepoHistory(raw.sql, 'https://github.com/o/r', 5, { tenantId: bad }), isScopeErr);
       await assert.rejects(() => historyStore.listScanHistoryForTenant(raw.sql, bad), isScopeErr);

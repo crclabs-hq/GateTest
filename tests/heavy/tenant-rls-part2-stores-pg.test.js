@@ -99,7 +99,7 @@ pgSuite('GT-F.124 Part 2: api_keys, fix_recipes & scan_history RLS on real Postg
     const createdA = await apiKey.issueApiKey({ sql: appSql, customerEmail: ' Tenant-A@Acme.Test ', name: 'ci-a', tierAllowed: 'full' });
     assert.equal(createdA.customer_email, TENANT_A);
     assert.match(createdA.plaintext, /^gt_live_/);
-    await apiKey.recordApiCall({ sql: appSql, apiKeyId: createdA.id, customerEmail: TENANT_A, statusCode: 200 });
+    await apiKey.recordApiCall({ sql: appSql, apiKeyId: createdA.id, customerEmail: TENANT_A, statusCode: 200, idempotencyKey: 'idem-a' });
     const listA1 = await apiKey.listApiKeysForEmail(TENANT_A, { sql: appSql });
     assert.equal(listA1.length, 1);
     assert.equal(listA1[0].total_calls, 1);
@@ -108,8 +108,12 @@ pgSuite('GT-F.124 Part 2: api_keys, fix_recipes & scan_history RLS on real Postg
     assert.equal(pidA.pid, pidB.pid, 'poolMax=1 must reuse one PG backend PID');
     assert.deepEqual(await apiKey.listApiKeysForEmail(TENANT_B, { sql: appSql }), []);
     assert.equal((await apiKey.revokeApiKey({ sql: appSql, customerEmail: TENANT_B, keyId: createdA.id })).revoked, false);
-    await apiKey.recordApiCall({ sql: appSql, apiKeyId: createdA.id, customerEmail: TENANT_B, statusCode: 200 });
+    await apiKey.recordApiCall({ sql: appSql, apiKeyId: createdA.id, customerEmail: TENANT_B, statusCode: 200, idempotencyKey: 'idem-poison' });
 
+    const [callCount] = await appSql`SELECT COUNT(*)::int AS n FROM public.api_calls WHERE api_key_id = ${createdA.id}`;
+    assert.equal(callCount.n, 1, 'Tenant B must not insert api_calls rows for Tenant A key');
+    assert.equal(await apiKey.findIdempotentCall(createdA.id, 'idem-poison'), null, 'Tenant B must not poison Tenant A idempotency');
+    assert.ok(await apiKey.findIdempotentCall(createdA.id, 'idem-a'), 'Tenant A idempotent call must remain recorded');
     const listA2 = await apiKey.listApiKeysForEmail(TENANT_A, { sql: appSql });
     assert.equal(listA2[0].active, true);
     assert.equal(listA2[0].total_calls, 1, 'Tenant B must not increment Tenant A total_calls');

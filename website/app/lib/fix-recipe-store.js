@@ -36,6 +36,7 @@ const { assertSchema } = require('./migrate/require-schema');
 const { TENANT_SCOPE_REQUIRED, normalizeTenantId, withTenantQuery } = require('./tenant-rls');
 
 const TENANT_RLS_SCHEMA_VERSION = 16;
+const hasTenantArg = (o) => Boolean(o && Object.prototype.hasOwnProperty.call(o, 'tenantId'));
 
 // ---------------------------------------------------------------------------
 // Schema: owned by website/migrations/schema (ADR-003). A database behind it
@@ -145,9 +146,10 @@ function applyRecipe(content, recipe) {
  * @param {string} opts.afterContent
  * @param {number} [opts.confidenceDelta=0]
  */
-async function recordRecipe({ sql, module: mod, issue, filePath, beforeContent, afterContent, confidenceDelta = 0, tenantId }) {
+async function recordRecipe(opts) {
+  const { sql, module: mod, issue, filePath, beforeContent, afterContent, confidenceDelta = 0, tenantId } = opts;
   if (typeof sql !== 'function') throw new Error('recordRecipe: sql is required');
-  const tenant = tenantId !== undefined ? normalizeTenantId(tenantId) : null;
+  const tenant = hasTenantArg(opts) ? normalizeTenantId(tenantId) : null;
   await ensureRecipeTable(sql);
 
   const findingType = extractFindingType(issue);
@@ -197,9 +199,10 @@ async function recordRecipe({ sql, module: mod, issue, filePath, beforeContent, 
  * @param {string} [opts.tenantId]
  * @returns {Promise<{before_snippet:string, after_snippet:string, confidence:number}|null>}
  */
-async function lookupRecipe({ sql, module: mod, issue, filePath, tenantId }) {
+async function lookupRecipe(opts) {
+  const { sql, module: mod, issue, filePath, tenantId } = opts;
   if (typeof sql !== 'function') throw new Error('lookupRecipe: sql is required');
-  const tenant = tenantId !== undefined ? normalizeTenantId(tenantId) : null;
+  const tenant = hasTenantArg(opts) ? normalizeTenantId(tenantId) : null;
   await ensureRecipeTable(sql);
 
   const findingType = extractFindingType(issue);
@@ -263,8 +266,10 @@ async function listRecipesForTenant(sql, tenantId, opts = {}) {
  * @param {string} [opts.tenantId]
  * @returns {Promise<string|null>}
  */
-async function tryRecipeFix({ sql, content, filePath, issueObjects, tenantId }) {
-  if (tenantId !== undefined) normalizeTenantId(tenantId);
+async function tryRecipeFix(opts) {
+  const { sql, content, filePath, issueObjects, tenantId } = opts;
+  const scoped = hasTenantArg(opts);
+  if (scoped) normalizeTenantId(tenantId);
   if (!issueObjects || issueObjects.length === 0) return null;
   if (typeof sql !== 'function') return null;
 
@@ -273,7 +278,7 @@ async function tryRecipeFix({ sql, content, filePath, issueObjects, tenantId }) 
 
   for (const { module: mod, issue } of issueObjects) {
     try {
-      const recipe = await lookupRecipe({ sql, module: mod, issue, filePath, ...(tenantId !== undefined ? { tenantId } : {}) });
+      const recipe = await lookupRecipe({ sql, module: mod, issue, filePath, ...(scoped ? { tenantId } : {}) });
       if (!recipe) { unhandled.push(issue); continue; }
       const fixed = applyRecipe(current, recipe);
       if (fixed === null) { unhandled.push(issue); continue; }
@@ -298,13 +303,14 @@ async function tryRecipeFix({ sql, content, filePath, issueObjects, tenantId }) 
  * @param {string} [tenantId]
  */
 async function recordSuccessfulFixes(sql, fixes, moduleHint = 'unknown', tenantId) {
-  if (tenantId !== undefined) normalizeTenantId(tenantId);
+  const scoped = arguments.length >= 4;
+  if (scoped) normalizeTenantId(tenantId);
   if (typeof sql !== 'function') return { recorded: 0, failed: 0, errors: [] };
   const results = await Promise.allSettled(fixes.flatMap(({ file, original, fixed, issues }) =>
     issues.map(issue =>
       recordRecipe({
         sql, module: moduleHint, issue, filePath: file, beforeContent: original, afterContent: fixed,
-        ...(tenantId !== undefined ? { tenantId } : {}),
+        ...(scoped ? { tenantId } : {}),
       })
     )
   ));
@@ -320,7 +326,7 @@ async function recordSuccessfulFixes(sql, fixes, moduleHint = 'unknown', tenantI
  */
 async function getRecipeStats(sql, opts = {}) {
   if (typeof sql !== 'function') throw new Error('getRecipeStats: sql is required');
-  const tenant = opts && opts.tenantId !== undefined ? normalizeTenantId(opts.tenantId) : null;
+  const tenant = hasTenantArg(opts) ? normalizeTenantId(opts.tenantId) : null;
   await ensureRecipeTable(sql);
   if (tenant !== null) {
     await assertSchema(TENANT_RLS_SCHEMA_VERSION);

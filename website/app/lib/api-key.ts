@@ -14,7 +14,7 @@ import crypto from "crypto";
 import type { NextRequest } from "next/server";
 import { getDb } from "./db";
 import { hashCredential } from "./credential-hash";
-import { normalizeTenantId, withTenantQuery, withTenantTransaction } from "./tenant-rls";
+import { TENANT_SCOPE_REQUIRED, normalizeTenantId, withTenantQuery, withTenantTransaction } from "./tenant-rls";
 
 type SqlClient = ReturnType<typeof getDb>;
 type PublicApiKeyRecord = Omit<ApiKeyRecord, "key_hash">;
@@ -225,13 +225,16 @@ export async function recordApiCall(params: {
   durationMs?: number;
   idempotencyKey?: string;
 }): Promise<void> {
+  const tenant = params.customerEmail !== undefined && params.customerEmail !== null
+    ? normalizeTenantId(params.customerEmail)
+    : null;
   const sql = params.sql ?? getDb();
   try {
-    if (typeof params.customerEmail === "string" && params.customerEmail.trim().length > 0) {
-      const tenant = normalizeTenantId(params.customerEmail);
+    if (tenant !== null) {
       await withTenantTransaction(sql, tenant, (tx) => [
         tx`INSERT INTO api_calls (api_key_id, repo_url, tier, status_code, issues_found, duration_ms, idempotency_key)
-           VALUES (${params.apiKeyId}, ${params.repoUrl ?? null}, ${params.tier ?? null}, ${params.statusCode}, ${params.issuesFound ?? null}, ${params.durationMs ?? null}, ${params.idempotencyKey ?? null})`,
+           SELECT id, ${params.repoUrl ?? null}, ${params.tier ?? null}, ${params.statusCode}, ${params.issuesFound ?? null}, ${params.durationMs ?? null}, ${params.idempotencyKey ?? null}
+           FROM api_keys WHERE id = ${params.apiKeyId} AND LOWER(customer_email) = ${tenant}`,
         tx`UPDATE api_keys SET last_used_at = NOW(), total_calls = total_calls + 1
            WHERE id = ${params.apiKeyId} AND LOWER(customer_email) = ${tenant}`,
       ]);
@@ -257,6 +260,7 @@ export async function recordApiCall(params: {
       WHERE id = ${params.apiKeyId}
     `;
   } catch (err) { // error-ok — usage tracking is best-effort; never block the API response
+    if ((err as { code?: string })?.code === TENANT_SCOPE_REQUIRED) throw err;
     console.error("[GateTest] recordApiCall failed:", err);
   }
 }
@@ -278,12 +282,8 @@ export async function issueApiKey(params: {
     VALUES (${id}, ${hash}, ${prefix}, ${name}, ${tenant}, ${tierAllowed}, ${rateLimit}, TRUE)
     RETURNING id, key_prefix, name, customer_email, tier_allowed, rate_limit_per_hour, active, created_at, last_used_at, revoked_at, total_calls
   `)) as PublicApiKeyRecord[];
-  const created = rows[0] ?? {
-    id, key_prefix: prefix, name, customer_email: tenant, tier_allowed: tierAllowed,
-    rate_limit_per_hour: rateLimit, active: true, created_at: new Date().toISOString(),
-    last_used_at: null, revoked_at: null, total_calls: 0,
-  };
-  return { ...created, plaintext };
+  if (!Array.isArray(rows) || !rows[0]) throw new Error("issueApiKey: insert returned no row");
+  return { ...rows[0], plaintext };
 }
 
 /** List API keys belonging to one tenant email (RLS-enforced, never returns key_hash). */
@@ -311,7 +311,8 @@ export async function revokeApiKey(params: {
     WHERE id = ${keyId} AND LOWER(customer_email) = ${tenant} AND active = TRUE
     RETURNING id, revoked_at
   `)) as Array<{ id: string; revoked_at: string | null }>;
-  return { revoked: rows.length > 0, id: rows[0]?.id ?? null, revoked_at: rows[0]?.revoked_at ?? null };
+  const updated = Array.isArray(rows) ? rows : [];
+  return { revoked: updated.length > 0, id: updated[0]?.id ?? null, revoked_at: updated[0]?.revoked_at ?? null };
 }
 
 /**

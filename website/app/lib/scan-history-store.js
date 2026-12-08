@@ -28,6 +28,7 @@ const { normalizeTenantId, withTenantQuery } = require('./tenant-rls');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 const TENANT_RLS_SCHEMA_VERSION = 16;
+const hasTenantArg = (o) => Boolean(o && Object.prototype.hasOwnProperty.call(o, 'tenantId'));
 
 /**
  * Migration 0008 added scan_history.visibility; 0009 added repo_visibility_marks (a repository the host said went
@@ -134,7 +135,7 @@ async function saveScanResult(opts) {
   if (!tier) throw new Error('saveScanResult: tier is required');
   if (typeof totalIssues !== 'number') throw new Error('saveScanResult: totalIssues must be a number');
   if (typeof totalModules !== 'number') throw new Error('saveScanResult: totalModules must be a number');
-  const tenant = tenantId !== undefined ? normalizeTenantId(tenantId) : null;
+  const tenant = hasTenantArg(opts) ? normalizeTenantId(tenantId) : null;
 
   const repoHash = hashRepoUrl(repoUrl);
 
@@ -187,7 +188,8 @@ async function saveScanResult(opts) {
  * swallowed. A scan with no module list is not recorded (a row with no
  * summary could not be told from a full scan by the digest).
  */
-async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, visibilityObservedAt, tenantId, log = console }) {
+async function recordCompletedScan(opts) {
+  const { sql, repoUrl, tier, scanResult, visibility, visibilityObservedAt, tenantId, log = console } = opts;
   try {
     if (!scanResult || !Array.isArray(scanResult.modules) || scanResult.modules.length === 0) {
       log.warn('[scan-history] not recorded: scan result carries no module list');
@@ -199,7 +201,7 @@ async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility,
       totalModules: Number(scanResult.totalModules) || scanResult.modules.length,
       durationMs: Number.isFinite(Number(scanResult.duration)) ? Math.round(Number(scanResult.duration)) : null,
       modules: scanResult.modules, visibility, visibilityObservedAt,
-      ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(hasTenantArg(opts) ? { tenantId } : {}),
     });
     return { recorded: true, id };
   } catch (err) { // error-ok: history is a read model; the scan already finished and is reported regardless
@@ -221,7 +223,7 @@ async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility,
 async function getRepoHistory(sql, repoUrl, limit = 20, opts) {
   if (typeof sql !== 'function') throw new Error('getRepoHistory: sql is required');
   if (!repoUrl) throw new Error('getRepoHistory: repoUrl is required');
-  const tenant = opts && opts.tenantId !== undefined ? normalizeTenantId(opts.tenantId) : null;
+  const tenant = hasTenantArg(opts) ? normalizeTenantId(opts.tenantId) : null;
   const repoHash = hashRepoUrl(repoUrl);
   await ensureScanHistoryTable(sql);
   if (tenant !== null) {
