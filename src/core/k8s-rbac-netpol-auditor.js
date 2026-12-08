@@ -6,17 +6,14 @@
  * via `walk-excludes.js`, four-state verdicts, SARIF 2.1.0, and Ed25519 DSSE v1 signing.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/k8s-rbac-netpol/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const ESCALATION_VERBS = new Set(['escalate', 'bind', 'impersonate']);
 const SECRET_READ_VERBS = new Set(['get', 'list', 'watch', '*']);
@@ -47,7 +44,6 @@ const asStr = (n) => (n && n.type === 'scalar' && n.value !== null ? String(n.va
 const asList = (n) => (n && n.type === 'seq' ? n.items : []);
 const asStrList = (n) => asList(n).map(asStr).filter((v) => v !== null);
 const cmpAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const sha256 = (d) => crypto.createHash('sha256').update(d).digest('hex');
 
 const makeFinding = (k, file, line, message, remediation) => {
   const m = RULES[k];
@@ -225,7 +221,7 @@ function auditK8sRbacNetpol(targetPath, opts = {}) {
   const { sources, notChecked } = collectYamlFiles(targetPath, opts);
   for (const s of sources) for (const doc of parseYamlDocuments(s.content)) collectResources(doc, s.file, state);
   const res = analyzeGraph(state);
-  const auditDigestSha256 = sha256(canonicalJson({ status: res.status, graphSummary: res.graphSummary, findings: res.findings }));
+  const auditDigestSha256 = sha256Hex(canonicalJson({ status: res.status, graphSummary: res.graphSummary, findings: res.findings }));
   const report = { target: targetPath, filesScanned: sources.length, notChecked, auditDigestSha256, ...res };
   if (opts.privateKeyPem) report.dsse = signDsse(report, opts.privateKeyPem, opts);
   return report;
@@ -254,42 +250,19 @@ function formatSarif(report) {
   };
 }
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(String(opts.subjectName || report.target || 'k8s-target')), digest: { sha256: report.auditDigestSha256 } }],
-    predicateType: PREDICATE_TYPE,
-    predicate: { status: report.status, auditDigestSha256: report.auditDigestSha256, graphSummary: report.graphSummary, manifestsAnalyzed: report.manifestsAnalyzed, findings: report.findings },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: path.basename(String(opts.subjectName || r.target || 'k8s-target')), digest: { sha256: r.auditDigestSha256 } }],
+  buildPredicate: (r) => ({ status: r.status, auditDigestSha256: r.auditDigestSha256, graphSummary: r.graphSummary, manifestsAnalyzed: r.manifestsAnalyzed, findings: r.findings }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, reason });
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail('Invalid DSSE envelope');
-  if (typeof envelope.payload !== 'string' || envelope.payload.length % 4 !== 0 || !STRICT_B64_RE.test(envelope.payload)) return fail('Invalid base64 payload');
-  const payloadBuf = Buffer.from(envelope.payload, 'base64');
-  if (payloadBuf.toString('base64') !== envelope.payload) return fail('Non-canonical base64 payload');
-  const pubKey = crypto.createPublicKey(publicKeyPem);
-  if (pubKey.asymmetricKeyType !== 'ed25519') return fail('Expected ed25519 public key');
-  const keyId = keyIdForPublicKey(pubKey);
-  const sigEntry = (Array.isArray(envelope.signatures) ? envelope.signatures : []).find((s) => {
-    if (!s || typeof s.keyid !== 'string' || typeof s.sig !== 'string') return false;
-    const a = Buffer.from(s.keyid, 'utf8'); const b = Buffer.from(keyId, 'utf8');
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  });
-  if (!sigEntry) return fail('No signature matching trusted Ed25519 public key');
-  const sigBuf = Buffer.from(sigEntry.sig, 'base64');
-  if (sigBuf.length !== 64 || !crypto.verify(null, dssePae(envelope.payloadType, payloadBuf), pubKey, sigBuf)) return fail('Ed25519 DSSE signature verification failed');
-  const statement = JSON.parse(payloadBuf.toString('utf8'));
-  const pred = statement && statement.predicate;
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE || !pred || !VALID_STATUSES.has(pred.status)) return fail('Invalid in-toto statement');
-  if (pred.status === 'PASSED' && pred.manifestsAnalyzed === 0) return fail('Honesty violation: PASSED requires analyzed manifests');
-  return { verified: true, ok: true, keyId, status: pred.status, statement };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  if (!res.ok) return res;
+  const pred = res.predicate;
+  if (!VALID_STATUSES.has(pred.status)) return { verified: false, ok: false, valid: false, status: 'tampered', reason: 'Invalid in-toto statement' };
+  if (pred.status === 'PASSED' && pred.manifestsAnalyzed === 0) return { verified: false, ok: false, valid: false, status: 'tampered', reason: 'Honesty violation: PASSED requires analyzed manifests' };
+  return { ...res, status: pred.status };
+};
 
 module.exports = { RULES, auditK8sRbacNetpol, formatMarkdown, formatSarif, signDsse, verifyDsse };

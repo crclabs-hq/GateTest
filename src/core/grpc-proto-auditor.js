@@ -5,12 +5,10 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { stripStringsAndComments } = require('./source-strip');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/grpc-proto-posture/v1';
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -19,7 +17,6 @@ const MAX_MESSAGE_BYTES = 67108864; // 64 MiB
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SENSITIVE_RPC_RE = /^(?:Admin|Delete|Reset|Grant|Rotate|Export|SetRole|Impersonate)/i;
 const AUTH_OPT_RE = /\boption\s*\(\s*(?:[\w.]*\.)?(?:auth|requires_role|required_role|permission|security|rbac|acl)\b/i;
 const STREAM_LIMIT_OPT_RE = /\boption\s*\(\s*(?:[\w.]*\.)?(?:max_message_bytes|rate_limit|max_receive_message_length)\b/i;
@@ -36,18 +33,11 @@ const RULE_META = Object.freeze({
   'data-integrity:grpc-unbounded-message-size': { severity: 'warning', blocking: false, cwe: 'CWE-770', help: 'Bound receive message lengths (<= 64 MiB) and streaming RPCs with max_message_bytes or rate_limit.' },
 });
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
 const isProdOrUnset = (envVal) => !envVal || /^prod(?:uction)?$/i.test(String(envVal).trim());
-const safeStrEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const lineAt = (text, idx) => text.slice(0, idx).split('\n').length;
 const toSnake = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 const classifyFileName = (name) => (/\.proto$/i.test(name) ? 'proto' : (/grpc/i.test(name) && /\.(?:json|ya?ml)$/i.test(name) ? 'config' : null));
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
 
 function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES) {
   let fd;
@@ -196,7 +186,7 @@ function collectFiles(resolved, state) {
   visit(rootOpen.realPath, []);
 }
 
-const computeDigest = (p) => sha256(canonicalJson({ status: p.status, summary: p.summary, findings: p.findings, notChecked: p.notChecked }));
+const computeDigest = (p) => sha256Hex(canonicalJson({ status: p.status, summary: p.summary, findings: p.findings, notChecked: p.notChecked }));
 
 function auditGrpcTarget(targetPath, opts = {}) {
   const findings = []; const notChecked = [];
@@ -248,43 +238,21 @@ function formatSarif(report) {
   return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest gRPC & Protobuf Auditor', rules } }, results }] };
 }
 
-function signDsse(report, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 key, got ${privKey.asymmetricKeyType}`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: report.target ? path.basename(report.target) : 'grpc-audit', digest: { sha256: report.digestSha256 } }],
-    predicateType: PREDICATE_TYPE,
-    predicate: { status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked, digestSha256: report.digestSha256 },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig }] };
-}
+const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: r.target ? path.basename(r.target) : 'grpc-audit', digest: { sha256: r.digestSha256 } }],
+  buildPredicate: (r) => ({ status: r.status, summary: r.summary, findings: r.findings, notChecked: r.notChecked, digestSha256: r.digestSha256 }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, verified: false, reason });
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Invalid DSSE envelope');
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('Invalid DSSE base64 payload');
-  let pubKey; let keyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`);
-    keyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!envelope.signatures.some((s) => s && safeStrEqual(s.keyid, keyId) && (() => { const b = decodeStrictBase64(s.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })())) {
-    return fail('Ed25519 signature verification failed');
-  }
-  let st;
-  try { st = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  const p = st && st.predicate;
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== PREDICATE_TYPE || !p || !VALID_STATUSES.has(p.status)) return fail('Invalid in-toto statement');
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  if (!res.ok) return res;
+  const p = res.predicate;
+  if (!VALID_STATUSES.has(p.status)) return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Invalid in-toto statement' };
   const digest = computeDigest(p);
-  const subjDigest = Array.isArray(st.subject) && st.subject[0] && st.subject[0].digest && st.subject[0].digest.sha256;
-  if (!safeStrEqual(digest, p.digestSha256) || !safeStrEqual(digest, subjDigest)) return fail('Attestation digest mismatch');
-  return { ok: true, verified: true, keyId, status: p.status, digestSha256: digest, statement: st };
-}
+  const subjDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
+  if (!safeHexEqual(digest, p.digestSha256) || !safeHexEqual(digest, subjDigest)) return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Attestation digest mismatch' };
+  return { ...res, status: p.status, digestSha256: digest };
+};
 
 module.exports = { PREDICATE_TYPE, MAX_MESSAGE_BYTES, MAX_KEY_BYTES, auditGrpcTarget, formatMarkdown, formatSarif, signDsse, verifyDsse, readRegularFileNoFollow };

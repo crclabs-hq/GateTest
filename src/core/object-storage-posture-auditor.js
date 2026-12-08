@@ -2,14 +2,12 @@
 
 /** Offline Cloud Object-Storage & Data-Lake Security Posture Auditor (AWS S3 / GCS / Azure / MinIO). */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { parseTerraformAst, getAttrValue } = require('./ast-hcl');
 const { evalHclExpr } = require('./ast-hcl-lexer');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/object-storage-posture/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -22,7 +20,6 @@ const PUBLIC_GCS = new Set(['allusers', 'allauthenticatedusers']);
 const WEAK_TLS = new Set(['tls1_0', 'tls1_1', 'tls1.0', 'tls1.1', '1.0', '1.1', 'sslv3']);
 const MINIO_PUBLIC = new Set(['download', 'public', 'readwrite', 'readonly']);
 const S3_PAB_KEYS = ['block_public_acls', 'block_public_policy', 'ignore_public_acls', 'restrict_public_buckets'];
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 
 const RULES = Object.freeze({
@@ -32,20 +29,9 @@ const RULES = Object.freeze({
   resilience: Object.freeze({ id: 'security:storage-versioning-or-logging-disabled', cwe: 'CWE-778', severity: 'warning', verdict: 'ADVISORY', title: 'Bucket versioning, access logging, or object lock disabled', remediation: 'Enable object versioning, access logging, and object lock for auditability and ransomware resilience.' }),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const low = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 const hasPublicGcs = (val) => (typeof val === 'string' ? PUBLIC_GCS.has(low(val)) : Array.isArray(val) && val.some((v) => PUBLIC_GCS.has(low(v))));
-const safeHexEqual = (a, b) => {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8');
-  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-};
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
 const isInsideRoot = (root, cand) => cand === root || (!path.relative(root, cand).startsWith('..') && !path.isAbsolute(path.relative(root, cand)) && path.relative(root, cand) !== '');
 
 function readRegularNoFollow(absPath, canonicalRoot, maxBytes = MAX_FILE_BYTES) {
@@ -275,41 +261,20 @@ function formatSarif(report) {
   return { version: '2.1.0', $schema: 'https://json.schemastore.org/sarif-2.1.0.json', runs: [{ tool: { driver: { name: 'GateTest Object Storage Posture Auditor', rules } }, results }] };
 }
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: String(opts.subjectName || (report.target ? path.basename(report.target) : 'object-storage-target')), digest: { sha256: report.digestSha256 } }], predicateType: PREDICATE_TYPE, predicate: { status: report.status, digestSha256: report.digestSha256, summary: report.summary, auditedFiles: report.auditedFiles, findings: report.findings } };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: String(opts.subjectName || (r.target ? path.basename(r.target) : 'object-storage-target')), digest: { sha256: r.digestSha256 } }],
+  buildPredicate: (r) => ({ status: r.status, digestSha256: r.digestSha256, summary: r.summary, auditedFiles: r.auditedFiles, findings: r.findings }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, verified: false, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be an object');
-  if (!publicKeyPem) return fail('Trusted Ed25519 public key PEM is required');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is not valid canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No signature matches keyid "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((entry) => { const b = decodeStrictBase64(entry.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  const pred = statement && statement.predicate; const sub = Array.isArray(statement && statement.subject) ? statement.subject[0] : null;
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE || !pred || !sub || !sub.digest) return fail('Invalid in-toto statement structure');
-  if (!VALID_STATUSES.has(pred.status) || !safeHexEqual(sub.digest.sha256, pred.digestSha256)) return fail('Status or digest mismatch');
-  return { ok: true, verified: true, keyId: expectedKeyId, status: pred.status, statement };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  if (!res.ok) return res;
+  const pred = res.predicate;
+  const sub = res.statement.subject[0];
+  if (!sub || !sub.digest) return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Invalid in-toto statement structure' };
+  if (!VALID_STATUSES.has(pred.status) || !safeHexEqual(sub.digest.sha256, pred.digestSha256)) return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Status or digest mismatch' };
+  return { ...res, status: pred.status };
+};
 
 module.exports = { PREDICATE_TYPE, RULES, readRegularNoFollow, auditObjectStoragePosture, formatMarkdown, formatSarif, signDsse, verifyDsse };

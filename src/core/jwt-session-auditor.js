@@ -2,14 +2,13 @@
 
 /** Sovereign Offline JWT, Cookie-Flag & Session-Hardening Auditor (zero-egress, DSSE v1). */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const JWT_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/jwt-session-audit/v1';
 const MAX_FILE_BYTES = 2 * 1024 * 1024, MAX_TTL_SECONDS = 86400, MIN_HMAC_SECRET_BYTES = 32;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/, B64URL_RE = /^[A-Za-z0-9_-]*$/, HMAC_ALG_RE = /^HS(?:256|384|512)$/i;
+const B64URL_RE = /^[A-Za-z0-9_-]*$/, HMAC_ALG_RE = /^HS(?:256|384|512)$/i;
 const WEAK_SECRET_RE = /(?:^|[-_.\s:])(?:changeme|change[-_]?me|secret|test|dev|password|passwd|default)(?:$|[-_.\s:0-9])/i;
 const AUTH_COOKIE_RE = /(?:sess|sid|auth|token|jwt|login|identity|credential|oauth|sso|bearer|refresh|access|csrf|xsrf)/i;
 const AUDIT_JSON_NAME_RE = /(?:jwt|session|auth|cookie|token|oauth|oidc)/i;
@@ -29,10 +28,7 @@ const RULES = Object.freeze({
   'web-headers:cookie-samesite-none-insecure': defRule('web-headers:cookie-samesite-none-insecure', 'CookieSameSiteNoneInsecure', 'BLOCKING', 'Cookie sets SameSite=None without the Secure attribute', 'Always pair SameSite=None with Secure so the cookie is restricted to HTTPS.'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const failVerify = (reason, status = 'invalid') => ({ ok: false, status, reason });
 const makeFinding = (rule, file, line, message, sev) => ({ rule, severity: sev || RULES[rule].severity, file, line: Math.max(1, line || 1), message, remediation: RULES[rule].remediation });
-const decodeStrictBase64 = (b64) => { if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null; const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null; };
 
 function decodeBase64UrlJson(seg) {
   if (typeof seg !== 'string' || !seg || !B64URL_RE.test(seg)) return null;
@@ -237,29 +233,14 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object' || !privateKeyPem) throw new TypeError('report object and Ed25519 private key PEM are required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subject = (report.files || []).length ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: report.target || 'jwt-session-audit', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject, predicateType: JWT_AUDIT_PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return failVerify('Invalid DSSE envelope');
-  if (!publicKeyPem) return failVerify('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return failVerify(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return failVerify('Malformed DSSE payload or missing signatures');
-  let pubKey, statement;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return failVerify(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); } catch (err) { return failVerify(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => { const sb = e && decodeStrictBase64(e.sig); if (!sb || sb.length !== 64) return false; try { return crypto.verify(null, pae, pubKey, sb); } catch { return false; /* error-ok: signature rejected */ } });
-  if (!matched) return failVerify('DSSE Ed25519 signature verification failed');
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return failVerify(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== JWT_AUDIT_PREDICATE_TYPE || !statement.predicate || typeof statement.predicate.status !== 'string') return failVerify('Statement type, predicateType, or status invalid');
-  return { ok: true, status: 'verified', reportStatus: statement.predicate.status, keyId: matched.keyid || keyIdForPublicKey(pubKey), statement, report: statement.predicate };
-}
+const signDsse = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: JWT_AUDIT_PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => ((r.files || []).length ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: r.target || 'jwt-session-audit', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: JWT_AUDIT_PREDICATE_TYPE, requireKeyIdMatch: false, requireStatus: true });
+  return res.ok ? { ...res, reportStatus: res.report.status } : res;
+};
 
 module.exports = { JWT_AUDIT_PREDICATE_TYPE, RULES, parseJwtToken, auditTarget, formatMarkdown, formatSarif, signDsse, verifyDsse };
