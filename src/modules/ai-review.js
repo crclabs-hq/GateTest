@@ -21,6 +21,7 @@ const https = require('https');
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
+const { recordAiUsage } = require('../core/ai-gateway');
 
 const MODEL = CHEAP_MODEL;
 const MAX_FILES_PER_REVIEW = 10;
@@ -54,6 +55,7 @@ function interpretAnthropicResponse(statusCode, raw) {
   if (statusCode !== 200) {
     throw new Error(`API returned ${statusCode}: ${response.error?.message || raw}`);
   }
+  if (response && response.usage) recordAiUsage({ model: response.model || MODEL, usage: response.usage });
 
   const text = response.content?.[0]?.text || '';
 

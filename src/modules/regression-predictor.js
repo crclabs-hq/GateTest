@@ -31,6 +31,7 @@ const { aiCallError, aiNotCheckedReason } = require('../core/ai-call-errors');
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
+const { recordAiUsage } = require('../core/ai-gateway');
 
 const MODEL          = CHEAP_MODEL;
 const TIMEOUT_MS     = 45_000;
@@ -62,6 +63,7 @@ function callAnthropic(apiKey, systemPrompt, userMessage) {
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
           if (parsed.error) return reject(aiCallError(String(parsed.error.type || 'api_error'), res.statusCode));
+          if (parsed && parsed.usage) recordAiUsage({ model: parsed.model || MODEL, usage: parsed.usage });
           if (parsed.stop_reason === 'refusal') return reject(aiCallError('refusal', res.statusCode));
           resolve(parsed?.content?.[0]?.text || '');
         } catch (e) { reject(e); }

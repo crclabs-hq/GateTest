@@ -63,10 +63,12 @@ type EngineSpendDecision = {
   spentMicros: number; ceilingMicros: number | null; reservation: Record<string, unknown> | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { decideEngineAiKeyAccess, settleEngineAiSpend, annotateBudgetBlockedModules } = require("./engine-spend-guard") as {
-  decideEngineAiKeyAccess: (opts: { tier: string; paidRun?: boolean; repo?: string }) => Promise<EngineSpendDecision>;
+const { decideEngineAiKeyAccess, settleEngineAiSpend, annotateBudgetBlockedModule, annotateBudgetBlockedModules, annotateBudgetBlockedFindings } = require("./engine-spend-guard") as {
+  decideEngineAiKeyAccess: (opts: { tier: string; modules?: string[]; paidRun?: boolean; repo?: string }) => Promise<EngineSpendDecision>;
   settleEngineAiSpend: (opts: { guardDecision: EngineSpendDecision; cliResult: Record<string, unknown> | null; owner: string; repo: string; tier: string; releaseReason?: string }) => Promise<Record<string, unknown>>;
+  annotateBudgetBlockedModule: (m: ModuleResultEnvelope, guardDecision: EngineSpendDecision) => ModuleResultEnvelope;
   annotateBudgetBlockedModules: (modules: ModuleResultEnvelope[], guardDecision: EngineSpendDecision) => ModuleResultEnvelope[];
+  annotateBudgetBlockedFindings: (findings: RankedFinding[], guardDecision: EngineSpendDecision) => RankedFinding[];
 };
 
 export const CLI_ENGINE_TIERS: ReadonlySet<string> = new Set(["quick", "deterministic", "full", "scan_fix", "nuclear"]);
@@ -291,7 +293,8 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
   if (cliEnabled) {
     // GT-F.104: gate server-key AI access under the daily ceiling before spawning the engine child,
     // and settle actual AI spend (or release any held reservation) in `finally`.
-    const spendDecision = await decideEngineAiKeyAccess({ tier, paidRun: isPaidRun(), repo: `${owner}/${repo}` });
+    const spendDecision = await decideEngineAiKeyAccess({ tier, modules, paidRun: isPaidRun(), repo: `${owner}/${repo}` });
+    const streamNotify = notify ? (m: ModuleResultEnvelope) => notify(annotateBudgetBlockedModule(m, spendDecision)) : undefined;
     let cliResultForSettlement: Record<string, unknown> | null = null;
     let releaseReason = "no-ai-spend";
     try {
@@ -308,7 +311,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
         deadlineMs,
         skipModules: skipModulesForTier(tier),
         interactive: input.interactive === true,
-        onModuleEnd: notify,
+        onModuleEnd: streamNotify,
         trust,
         licensedModules,
         ...(input.coverage
@@ -329,6 +332,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
       }
       if (cliResult.modules.length > 0 || budgetNotChecked || modules) {
         const resultModules = annotateBudgetBlockedModules(cliResult.modules, spendDecision);
+        const resultFindings = annotateBudgetBlockedFindings(cliResult.findings || [], spendDecision);
         const aiSpendMeta = spendDecision.blockedByCeiling
           ? { aiSpendGuard: { allowed: false, reason: spendDecision.reason, code: spendDecision.notCheckedCode, notCheckedReason: spendDecision.notCheckedReason } }
           : {};
@@ -337,7 +341,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
           totalIssues: cliResult.totalIssues,
           engineUsed: "cli",
           engineMeta: { ...(cliResult.engineMeta || {}), ...entitlementMeta(tier, licensedModules), ...aiSpendMeta, tier },
-          findings: cliResult.findings || [],
+          findings: resultFindings,
           findingSummary: cliResult.findingSummary || null,
           rootCause: cliResult.rootCause || null,
         };
