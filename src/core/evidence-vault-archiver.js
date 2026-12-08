@@ -9,12 +9,13 @@ const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } 
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
 const { writeFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const VAULT_SCHEMA_VERSION = '1.0.0';
 const VAULT_PREDICATE_TYPE = 'https://gatetest.io/attestation/evidence-vault/v1';
 const DEFAULT_RETENTION_YEARS = 7;
 const ARTIFACTS_DIR = 'artifacts'; const INDEX_FILE = 'vault-index.json'; const DSSE_FILE = 'vault-index.dsse.json';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0; const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/; const HEX64_RE = /^[0-9a-f]{64}$/;
 const ROOT_ALLOWED = new Set([ARTIFACTS_DIR, INDEX_FILE, DSSE_FILE]);
 
@@ -49,21 +50,18 @@ function resolveDirNoFollow(dirPath, label, { create = false } = {}) {
   return { ok: true, realPath: fs.realpathSync(resolved), resolved };
 }
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
+
 function readRegularNoFollow(filePath, realRoot = null, maxBytes = MAX_FILE_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
-    const realFile = fs.realpathSync(filePath);
-    if (realRoot && !isContained(realRoot, realFile)) return { ok: false, code: 'ESCAPE', reason: 'path escapes root directory' };
-    return { ok: true, buf: fs.readFileSync(fd), bytes: st.size, realPath: realFile };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
-    if (err && err.code === 'ENOENT') return { ok: false, code: 'ENOENT', reason: 'file not present' };
-    return { ok: false, code: (err && err.code) || 'READ_ERR', reason: err ? (err.code || err.message) : 'read error' };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } } }
+  const target = normDarwin(filePath);
+  const r = readRegularFileNoFollow(target, maxBytes, realRoot === null || realRoot === undefined ? null : normDarwin(realRoot));
+  if (r.ok) return { ok: true, buf: r.buffer, bytes: r.bytes, realPath: fs.realpathSync(target) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'ESCAPE', reason: 'path escapes root directory' };
+  if (r.reason === 'not-found') return { ok: false, code: 'ENOENT', reason: 'file not present' };
+  return { ok: false, code: r.code || 'READ_ERR', reason: r.reason || 'read error' };
 }
 
 const writeVaultFile = (targetPath, realRoot, content) => {
