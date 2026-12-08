@@ -9,6 +9,12 @@ const {
   planHotRowArchivalBatch,
   isValidPgIdentifier,
 } = require('../src/core/queue-vacuum-health');
+const {
+  MIN_ARCHIVE_AGE_HOURS,
+  DEFAULT_ARCHIVE_BATCH_LIMIT,
+  MAX_ARCHIVE_BATCH_LIMIT,
+  archiveFinishedScanQueueRows,
+} = require('../website/app/lib/scan-queue-health');
 
 const NOW = Date.parse('2026-12-01T12:00:00.000Z');
 const HOUR_MS = 60 * 60 * 1000;
@@ -219,5 +225,64 @@ describe('GT-F.121 planHotRowArchivalBatch', () => {
       assert.equal(res.sql, null);
       assert.equal(res.requiresArchival, false);
     }
+  });
+});
+
+describe('GT-F.121 archiveFinishedScanQueueRows (unit control pairs)', () => {
+  it('fails closed: null sql -> NOT CHECKED, below 192h floor or invalid batchLimit -> BLOCKED, DB error -> NOT CHECKED', async () => {
+    assert.equal(MIN_ARCHIVE_AGE_HOURS, 192);
+    assert.equal(DEFAULT_ARCHIVE_BATCH_LIMIT, 500);
+    assert.equal(MAX_ARCHIVE_BATCH_LIMIT, 5000);
+
+    const noDb = await archiveFinishedScanQueueRows(null);
+    assert.deepEqual([noDb.status, noDb.moved, noDb.hasMore], ['NOT CHECKED', 0, false]);
+
+    let touched = 0;
+    const guardSql = async () => { touched += 1; return []; };
+    for (const badOpts of [
+      null,
+      [],
+      { olderThanHours: 191 },
+      { olderThanHours: 0 },
+      { olderThanHours: 192.5 },
+      { olderThanHours: Number.NaN },
+      { olderThanHours: Infinity },
+      { olderThanHours: '192' },
+      { batchLimit: 0 },
+      { batchLimit: -5 },
+      { batchLimit: 5001 },
+      { batchLimit: 10.5 },
+      { batchLimit: Number.NaN },
+    ]) {
+      const res = await archiveFinishedScanQueueRows(guardSql, badOpts);
+      assert.equal(res.status, 'BLOCKED', `expected BLOCKED for ${JSON.stringify(badOpts)}`);
+      assert.deepEqual([res.moved, res.hasMore], [0, false]);
+    }
+    assert.equal(touched, 0, 'invalid bounds must never hit the database');
+
+    const dbErr = await archiveFinishedScanQueueRows(async () => { throw new Error('secret-db-host 10.0.0.5 down'); });
+    assert.deepEqual([dbErr.status, dbErr.moved, dbErr.hasMore], ['NOT CHECKED', 0, false]);
+    assert.doesNotMatch(dbErr.reason, /10\.0\.0\.5/);
+
+    const badShape = await archiveFinishedScanQueueRows(async () => null);
+    assert.deepEqual([badShape.status, badShape.moved, badShape.hasMore], ['NOT CHECKED', 0, false]);
+  });
+
+  it('control: valid mocked move returns PASSED with accurate moved count and hasMore flag', async () => {
+    const calls = [];
+    const fakeSql = async (strings, ...values) => {
+      calls.push({ sql: strings.join('?'), values });
+      return calls.length === 1 ? [{ id: 1 }, { id: 2 }] : [{ id: 3 }];
+    };
+
+    const first = await archiveFinishedScanQueueRows(fakeSql, { olderThanHours: 192, batchLimit: 2 });
+    assert.deepEqual(first, { status: 'PASSED', moved: 2, hasMore: true, olderThanHours: 192, batchLimit: 2 });
+    assert.deepEqual(calls[0].values, [192, 2]);
+    assert.match(calls[0].sql, /FOR UPDATE SKIP LOCKED/);
+    assert.match(calls[0].sql, /ON CONFLICT \(id\) DO NOTHING/);
+
+    const second = await archiveFinishedScanQueueRows(fakeSql, { olderThanHours: 240, batchLimit: 2 });
+    assert.deepEqual(second, { status: 'PASSED', moved: 1, hasMore: false, olderThanHours: 240, batchLimit: 2 });
+    assert.deepEqual(calls[1].values, [240, 2]);
   });
 });
