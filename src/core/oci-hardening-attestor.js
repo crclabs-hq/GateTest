@@ -6,7 +6,6 @@
  * `dsse-envelope` for deterministic four-state verdicts and Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
@@ -14,7 +13,7 @@ const { readRegularFileNoFollow } = require('./safe-fs');
 const { parseDockerfileAst } = require('./ast-dockerfile');
 const { scanDockerfile, scanK8sManifest } = require('./k8s-iac-prover');
 const { classifyOciFileName, perDockerfileIgnoreName, testOnlyDockerfiles } = require('./oci-image-role');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const OCI_ATTESTATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/oci-hardening-provenance/v1';
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
@@ -105,15 +104,6 @@ function renderMarkdownReport({ targetDir, verdict, inventoryDigest, inventory, 
   return `${lines.join('\n')}\n`;
 }
 
-function signOciStatement(statement, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { keyId: keyid, envelope: { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] } };
-}
-
 function auditOciBuildDir(targetDir, opts = {}) {
   const maxFileBytes = typeof opts.maxFileBytes === 'number' ? opts.maxFileBytes : 2 * 1024 * 1024;
   const maxFiles = typeof opts.maxFiles === 'number' ? opts.maxFiles : 5000;
@@ -199,13 +189,16 @@ function auditOciBuildDir(targetDir, opts = {}) {
   let dsse = null; let keyId = null;
   const signingKey = opts.privateKeyPem || opts.signingKeyPem || null;
   if (signingKey) {
-    const signed = signOciStatement({
-      _type: IN_TOTO_STATEMENT_TYPE,
-      subject: [{ name: opts.subjectName || path.basename(realRoot) || 'oci-build', digest: { sha256: inventoryDigest } }],
-      predicateType: OCI_ATTESTATION_PREDICATE_TYPE,
-      predicate: { timestamp: opts.issuedAt || new Date().toISOString(), verdict, inventoryDigest, files: inventory, summary, findings, notChecked },
-    }, signingKey);
-    dsse = signed.envelope; keyId = signed.keyId;
+    dsse = signDsseStatement(
+      { timestamp: opts.issuedAt || new Date().toISOString(), verdict, inventoryDigest, files: inventory, summary, findings, notChecked },
+      signingKey,
+      {
+        predicateType: OCI_ATTESTATION_PREDICATE_TYPE,
+        subjects: [{ name: opts.subjectName || path.basename(realRoot) || 'oci-build', digest: { sha256: inventoryDigest } }],
+        keyId: opts.keyId,
+      },
+    );
+    keyId = dsse.signatures[0].keyid;
   }
   return {
     verdict, exitCode: verdict === 'BLOCKED' ? 1 : 0, targetDir: realRoot, inventoryDigest,
@@ -214,44 +207,12 @@ function auditOciBuildDir(targetDir, opts = {}) {
   };
 }
 
-function verifyOciAttestation(dsseEnvelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, status: 'invalid', reason });
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope)) return fail('DSSE envelope must be an object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(dsseEnvelope.signatures) || dsseEnvelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-
-  const matching = dsseEnvelope.signatures.filter((e) => e && safeHexEqual(e.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No DSSE signature matches trusted keyId "${expectedKeyId}"`);
-
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  let sigValid = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { sigValid = true; break; } }
-    catch (err) { return fail(`Ed25519 verification error: ${err.message}`); }
-  }
-  if (!sigValid) return fail('Ed25519 DSSE signature verification failed');
-
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); }
-  catch (err) { return fail(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-  if (!statement || typeof statement !== 'object' || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto statement _type');
-  if (statement.predicateType !== OCI_ATTESTATION_PREDICATE_TYPE) return fail(`Unexpected predicateType "${statement.predicateType}"`);
-  if (!Array.isArray(statement.subject) || statement.subject.length === 0) return fail('Statement missing non-empty subject');
-  const pred = statement.predicate;
-  if (!pred || typeof pred !== 'object' || !VALID_VERDICTS.has(pred.verdict)) return fail('Statement missing valid predicate verdict');
-  if (pred.verdict === 'PASSED' && (!pred.summary || pred.summary.filesInspected < 1 || pred.summary.blocked > 0)) return fail('Honesty violation: PASSED verdict inconsistent with predicate summary');
-  return { verified: true, ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, predicateType: statement.predicateType, statement, reason: `Verified OCI attestation (keyid=${expectedKeyId}, verdict=${pred.verdict})` };
+function verifyOciAttestation(dsseEnvelope, publicKeyPem, opts = {}) {
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: OCI_ATTESTATION_PREDICATE_TYPE, requireKeyIdMatch: opts.requireKeyIdMatch });
+  if (!res.ok) return { verified: false, ok: false, status: res.status === 'not-checked' ? 'not-checked' : 'invalid', reason: res.reason };
+  const st = res.statement; const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return { verified: false, ok: false, status: 'invalid', reason: 'Statement missing valid predicate verdict' };
+  if (pred.verdict === 'PASSED' && (!pred.summary || pred.summary.filesInspected < 1 || pred.summary.blocked > 0)) return { verified: false, ok: false, status: 'invalid', reason: 'Honesty violation: PASSED verdict inconsistent with predicate summary' };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, predicateType: st.predicateType, statement: st, reason: `Verified OCI attestation (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 module.exports = { OCI_ATTESTATION_PREDICATE_TYPE, OCI_RULES, auditOciBuildDir, verifyOciAttestation };
