@@ -6,15 +6,13 @@
  * Markdown reporting, and Ed25519 DSSE v1 / in-toto Statement v1 attestation.
  */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/schemas/broker-cache-posture/v1';
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const MIN_CRED_LEN = 12;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const ENV_PLACEHOLDER_RE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
 const WEAK_SECRETS = new Set(['guest', 'admin', 'password', 'changeme', 'secret', 'default', 'root', 'redis', 'rabbitmq', 'kafka', 'nats']);
 
@@ -26,17 +24,9 @@ const RULES = Object.freeze({
   'security:broker-weak-credential': defRule('security:broker-weak-credential', 'Broker configuration embeds a weak or default credential', 'Replace default or short (< 12 char) credentials with high-entropy secrets injected via a secrets manager.'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const stripQuotes = (s) => { const t = String(s || '').trim(); return t.length >= 2 && ((t[0] === '"' && t[t.length - 1] === '"') || (t[0] === "'" && t[t.length - 1] === "'")) ? t.slice(1, -1) : t; };
 const isWeakSecret = (raw) => { const v = stripQuotes(raw); return !ENV_PLACEHOLDER_RE.test(v) && (v.length < MIN_CRED_LEN || WEAK_SECRETS.has(v.toLowerCase())); };
 const makeFinding = (rule, broker, file, line, message) => ({ rule, severity: RULES[rule].severity, broker, file, line: Math.max(1, line || 1), message, remediation: RULES[rule].remediation });
-const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function detectBrokerType(filePath) {
   const base = path.basename(filePath).toLowerCase();
@@ -236,38 +226,10 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subjects = (report.files || []).length ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: report.target || 'broker-cache-posture', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: PREDICATE_TYPE, predicate: report };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: opts.keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('Invalid DSSE envelope');
-  if (!publicKeyPem) return fail('No Ed25519 public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('Malformed base64 DSSE payload');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Missing DSSE signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); }
-  catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((s) => {
-    const sigBuf = s && decodeStrictBase64(s.sig);
-    if (!sigBuf || sigBuf.length !== 64) return false;
-    try { return crypto.verify(null, pae, pubKey, sigBuf); } catch { return false; /* error-ok: signature rejected */ }
-  });
-  if (!matched) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE || !statement.predicate || typeof statement.predicate.status !== 'string') return fail('Statement type, predicateType, or status mismatch');
-  return { ok: true, status: 'verified', keyId: matched.keyid || keyIdForPublicKey(pubKey), reportStatus: statement.predicate.status, statement, report: statement.predicate };
-}
+const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, { predicateType: PREDICATE_TYPE, defaultSubjectName: 'broker-cache-posture', keyId: opts.keyId });
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE, requireKeyIdMatch: false, requireStatus: true });
+  return res.ok ? { ...res, reportStatus: res.report.status } : res;
+};
 
 module.exports = { PREDICATE_TYPE, RULES, detectBrokerType, readRegularNoFollow, auditBrokerCachePosture, formatMarkdown, formatSarif, signDsse, verifyDsse };

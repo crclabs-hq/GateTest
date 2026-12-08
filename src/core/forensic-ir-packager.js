@@ -6,8 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const BUNDLE_SCHEMA = 'https://gatetest.io/schemas/forensic-custody-bundle/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -16,7 +15,6 @@ const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const EU_CRA_MAX_HOURS = 24;
 const GDPR_MAX_HOURS = 72;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const DEFAULT_CONTAINMENT = Object.freeze([
   'Isolate affected workloads and preserve volatile forensic state offline',
   'Revoke compromised credentials, sessions, and signing keys',
@@ -24,23 +22,9 @@ const DEFAULT_CONTAINMENT = Object.freeze([
 ]);
 
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const codedErr = (msg, code) => Object.assign(new Error(msg), { code });
 const cmpAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const isWithinRoot = (rootReal, cand) => cand === rootReal || cand.startsWith(rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`);
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeEq(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const x = Buffer.from(a, 'utf8');
-  const y = Buffer.from(b, 'utf8');
-  return x.length === y.length && crypto.timingSafeEqual(x, y);
-}
 
 function openNoFollow(filePath, flags, mode, label) {
   const resolved = path.resolve(String(filePath));
@@ -113,59 +97,23 @@ function walkEvidenceDir(evidenceDir) {
   return { rootReal, artifacts };
 }
 
-const computeRootDigest = (arts) => sha256(canonicalJson(
+const computeRootDigest = (arts) => sha256Hex(canonicalJson(
   arts.map((a) => ({ path: String(a.path), sha256: String(a.sha256), bytes: Number(a.bytes) })).sort((a, b) => cmpAscii(a.path, b.path))
 ));
 
-function signDsse(manifest, privateKeyPem, opts = {}) {
-  if (!isObj(manifest) || !privateKeyPem) throw new TypeError('Manifest object and Ed25519 private key PEM are required');
-  const priv = crypto.createPrivateKey(privateKeyPem);
-  if (priv.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${priv.asymmetricKeyType}"; expected ed25519`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(manifest.incidentId || 'forensic-bundle'), digest: { sha256: manifest.bundleRootDigest || sha256(canonicalJson(manifest)) } }],
+const signDsse = (manifest, privateKeyPem, opts = {}) => ({
+  ...signDsseStatement(manifest, privateKeyPem, {
     predicateType: BUNDLE_SCHEMA,
-    predicate: manifest,
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(priv));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), priv).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }], issuedAt: opts.issuedAt || manifest.collectedAt || null };
-}
+    buildSubjects: (m) => [{ name: String(m.incidentId || 'forensic-bundle'), digest: { sha256: m.bundleRootDigest || sha256Hex(canonicalJson(m)) } }],
+  }),
+  issuedAt: opts.issuedAt || manifest.collectedAt || null,
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, verified: false, keyId: null, statement: null, manifest: null, reason });
-  if (!isObj(envelope) || !publicKeyPem) return fail('DSSE envelope object and Ed25519 public key PEM are required');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-
-  let pub;
-  let expectedKeyId;
-  try {
-    pub = crypto.createPublicKey(publicKeyPem);
-    if (pub.asymmetricKeyType !== 'ed25519') return fail(`Public key must be ed25519, got "${pub.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pub);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-
-  const matching = envelope.signatures.filter((s) => isObj(s) && safeEq(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No DSSE signature matches trusted keyid "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let validSig = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pub, sigBuf)) { validSig = true; break; } } catch (err) { return fail(`Signature error: ${err.message}`); }
-  }
-  if (!validSig) return fail('DSSE Ed25519 cryptographic signature verification failed');
-
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid DSSE statement JSON: ${err.message}`); }
-  if (!isObj(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== BUNDLE_SCHEMA || !isObj(statement.predicate)) return fail(`Unexpected predicateType "${statement.predicateType}"`);
-  return { ok: true, verified: true, keyId: expectedKeyId, statement, manifest: statement.predicate, reason: `Verified Ed25519 DSSE forensic custody bundle (keyid=${expectedKeyId})` };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: BUNDLE_SCHEMA });
+  if (!res.ok) return { ...res, keyId: null, statement: null, manifest: null };
+  return { ...res, manifest: res.predicate, reason: `Verified Ed25519 DSSE forensic custody bundle (keyid=${res.keyId})` };
+};
 
 function buildForensicBundle(evidenceDir, opts = {}) {
   const walked = walkEvidenceDir(evidenceDir);
@@ -249,7 +197,7 @@ function verifyForensicBundle(bundleOrEnvelope, evidenceDir, opts = {}) {
   let checkedArtifacts = 0;
   if (Array.isArray(manifest.artifacts) && manifest.artifacts.length > 0) {
     const expectedRoot = computeRootDigest(manifest.artifacts);
-    if (!safeEq(manifest.bundleRootDigest, expectedRoot)) findings.push({ rule: 'data-integrity:forensic-digest-mismatch', severity: 'BLOCKED', location: 'manifest:bundleRootDigest', message: `Bundle root digest mismatch (expected ${expectedRoot}).` });
+    if (!safeHexEqual(manifest.bundleRootDigest, expectedRoot)) findings.push({ rule: 'data-integrity:forensic-digest-mismatch', severity: 'BLOCKED', location: 'manifest:bundleRootDigest', message: `Bundle root digest mismatch (expected ${expectedRoot}).` });
     for (const art of manifest.artifacts) {
       const rel = isObj(art) && typeof art.path === 'string' ? art.path : '';
       const targetAbs = rel && !path.isAbsolute(rel) && !rel.split('/').includes('..') ? path.resolve(rootReal, rel) : null;
@@ -263,7 +211,7 @@ function verifyForensicBundle(bundleOrEnvelope, evidenceDir, opts = {}) {
         findings.push({ rule: 'data-integrity:forensic-digest-mismatch', severity: 'BLOCKED', location: rel, message: `Evidence artifact missing or unreadable (${err.code || err.message}): "${rel}".` });
         continue;
       }
-      if (!safeEq(actual.sha256, art.sha256) || actual.bytes !== art.bytes) {
+      if (!safeHexEqual(actual.sha256, art.sha256) || actual.bytes !== art.bytes) {
         findings.push({ rule: 'data-integrity:forensic-digest-mismatch', severity: 'BLOCKED', location: rel, message: `SHA-256/size tamper detected for "${rel}" (expected ${art.sha256} [${art.bytes}B], got ${actual.sha256} [${actual.bytes}B]).` });
       }
     }

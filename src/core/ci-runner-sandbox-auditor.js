@@ -5,16 +5,14 @@
  * and Buildkite agent configs with O_NOFOLLOW bounded reads, four-state honesty,
  * SARIF 2.1.0 + Markdown reports, and Ed25519 DSSE v1 attestations.
  */
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const SCHEMA = 'https://gatetest.io/schemas/ci-runner-sandbox-audit/v1';
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/ci-runner-sandbox/v1';
 const MAX_CONFIG_BYTES = 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TOKEN_KEYS = new Set(['token', 'registration_token', 'runner_token', 'auth_token', 'agent_token', 'access_token']);
 const URL_KEYS = new Set(['url', 'endpoint', 'server', 'instance', 'coordinator', 'forge_url', 'gitlab_url', 'github_url']);
 const MOUNT_KEYS = new Set(['volumes', 'mounts', 'binds', 'docker_volumes']);
@@ -29,14 +27,8 @@ const RULES = Object.freeze({
   'tls-security:runner-tls-disabled': defRule('tls-security:runner-tls-disabled', 'RunnerTlsDisabled', 'BLOCKING', 'CI runner disables TLS verification or uses a plaintext HTTP coordinator endpoint', 'Enable TLS certificate verification and use an https:// coordinator endpoint.'),
 });
 
-const sha256Hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const normKey = (k) => String(k || '').trim().toLowerCase().replace(/-/g, '_');
 const addFinding = (out, rule, file, line, message) => out.push({ rule, severity: RULES[rule].severity, file, line: Number(line) || 1, message, remediation: RULES[rule].remediation });
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
 
 function readTextSafe(filePath, opts = {}) {
   const maxBytes = opts.maxBytes || MAX_CONFIG_BYTES;
@@ -270,33 +262,13 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem) {
-  if (!report || typeof report !== 'object' || !privateKeyPem) throw new TypeError('Report object and Ed25519 private key PEM are required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const subjects = (report.files || []).length > 0 ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: path.basename(report.target || 'target'), digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, status: 'invalid', reason: 'Invalid DSSE v1 envelope' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return { ok: false, status: 'invalid', reason: 'Invalid DSSE payload or signatures' };
-  let pubKey, expectedKeyId;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, status: 'invalid', reason: 'Public key must be ed25519' }; expectedKeyId = keyIdForPublicKey(pubKey); }
-  catch (err) { return { ok: false, status: 'invalid', reason: `Invalid public key: ${err.message}` }; }
-  const pae = dssePae(envelope.payloadType, payloadBuf), expBuf = Buffer.from(expectedKeyId, 'utf8');
-  const validSig = envelope.signatures.some((e) => {
-    if (!e || typeof e.keyid !== 'string') return false;
-    const gotBuf = Buffer.from(e.keyid, 'utf8'), sigBuf = decodeStrictBase64(e.sig);
-    return gotBuf.length === expBuf.length && crypto.timingSafeEqual(gotBuf, expBuf) && sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf);
-  });
-  if (!validSig) return { ok: false, status: 'invalid', reason: 'Ed25519 DSSE signature verification failed' };
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return { ok: false, status: 'invalid', reason: `Invalid JSON payload: ${err.message}` }; }
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return { ok: false, status: 'invalid', reason: 'Unexpected in-toto statement type or predicateType' };
-  return { ok: true, status: 'verified', keyid: expectedKeyId, verdict: statement.predicate && statement.predicate.status, statement };
-}
+const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => ((r.files || []).length > 0 ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: path.basename(r.target || 'target'), digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, verdict: res.predicate.status } : res;
+};
 
 module.exports = { SCHEMA, PREDICATE_TYPE, RULES, readTextSafe, discoverRunnerConfigs, auditCiRunnerConfigs, formatMarkdown, formatSarif, signDsse, verifyDsse };
