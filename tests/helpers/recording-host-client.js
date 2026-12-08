@@ -8,10 +8,10 @@
  * with one source file); GitHub answers 200 with a one-file tree. Nothing
  * touches the network and nothing reads a wall clock (NO_SLEEP for retries).
  */
-const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
+const { transpileFileCached } = require('./ts-transpile-cache');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_PATH = path.join(ROOT, 'website/app/lib/gluecron-client.ts');
@@ -57,9 +57,8 @@ function loadRecordingClient({ glcAnswer = () => 200, glcBody = defaultGlcBody }
       : { default_branch: 'main', object: { sha: 'c'.repeat(40) }, content: Buffer.from(FILE_TEXT).toString('base64'), encoding: 'base64' };
     return { ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => FILE_TEXT };
   };
-  const { outputText } = ts.transpileModule(fs.readFileSync(SRC_PATH, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-    fileName: SRC_PATH,
+  const outputText = transpileFileCached(ts, SRC_PATH, {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true,
   });
   const patched = outputText.replace('require("https")', 'global.__GT_T__').replace('require("http")', 'global.__GT_T__').replace('require("./repo-snapshot")', 'global.__GT_S__');
   const mod = new Module(SRC_PATH, module);

@@ -24,6 +24,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
+const { transpileCached } = require('./ts-transpile-cache');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const WEBSITE = path.join(ROOT, 'website');
@@ -34,13 +35,12 @@ function compiler() {
   if (!fs.existsSync(TS_COMPILER_PATH)) {
     throw new Error(`typescript compiler not found at ${TS_COMPILER_PATH} — recreate the website/node_modules junction first`);
   }
-  // eslint-disable-next-line global-require
   return require(TS_COMPILER_PATH);
 }
 
 function transpile(source, fileName) {
   const ts = compiler();
-  return ts.transpileModule(source, {
+  return transpileCached(ts, source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2020,
@@ -48,7 +48,7 @@ function transpile(source, fileName) {
       jsx: ts.JsxEmit.ReactJSX,
     },
     fileName,
-  }).outputText;
+  });
 }
 
 /** A file for `base` the way the bundler resolves it, or null. */
@@ -90,13 +90,10 @@ function installTsRequire() {
   const loadTs = (mod, filename) => {
     mod._compile(transpile(fs.readFileSync(filename, 'utf8'), filename), filename);
   };
-  // eslint-disable-next-line node/no-deprecated-api
   Module._extensions['.ts'] = loadTs;
-  // eslint-disable-next-line node/no-deprecated-api
   Module._extensions['.tsx'] = loadTs;
   // A stylesheet import is a side effect for the bundler (Next injects it) and
   // means nothing to a test that renders to a string: loading it is a no-op.
-  // eslint-disable-next-line node/no-deprecated-api
   Module._extensions['.css'] = () => {};
 }
 
