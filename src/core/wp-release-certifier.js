@@ -16,6 +16,7 @@ const { classifySpdxLicense } = require('./license-graph');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const { hasBlockingStanding } = require('./rule-standing-gate');
 const { createShipScope, isSideEffectFreeAtLoad, hasHostLoadGuard } = require('./wp-ship-scope');
 const { collectPluginAuthContext } = require('./ast-php-wp-authz');
@@ -65,21 +66,6 @@ function assertNotSymlink(targetPath, label) {
   } catch (err) { if (err && err.code !== 'ENOENT') throw err; }
 }
 
-function readRegularFileNoFollow(filePath, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: 'file-too-large' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8'), bytes: st.size };
-  } catch (err) {
-    return { ok: false, reason: err && err.code === 'ELOOP' ? 'symlink-rejected' : errCode(err, 'read-error') };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: fd close cleanup */ } }
-  }
-}
-
 function collectPluginFiles(pluginDir, opts = {}) {
   const maxBytes = typeof opts.maxFileBytes === 'number' ? opts.maxFileBytes : 2 * 1024 * 1024;
   const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : WP_CERT_MAX_FILES;
@@ -122,8 +108,8 @@ function collectPluginFiles(pluginDir, opts = {}) {
         const isPhp = low.endsWith('.php');
         if (!isPhp && !(depth === 0 && MANIFEST_NAMES.has(low))) continue;
         if (truncated || totalRead >= maxFiles) { truncated = true; notRead += 1; continue; }
-        const res = readRegularFileNoFollow(full, maxBytes);
-        if (!res.ok) { notChecked.push({ path: rel, reason: res.reason }); continue; }
+        const res = readRegularFileNoFollow(full, maxBytes, realRoot);
+        if (!res.ok) { notChecked.push({ path: rel, reason: res.reason === 'symlink-refused' ? 'symlink-rejected' : res.reason }); continue; }
         totalRead += 1;
         const rec = { path: rel, content: res.content, bytes: res.bytes, sha256: sha256(res.content) };
         if (isPhp) phpFiles.push(rec); else manifestFiles.push(rec);
@@ -135,7 +121,7 @@ function collectPluginFiles(pluginDir, opts = {}) {
 }
 
 function readRootText(root, name) {
-  const res = readRegularFileNoFollow(path.join(root, name), 256 * 1024);
+  const res = readRegularFileNoFollow(path.join(root, name), 256 * 1024, root);
   return res.ok ? res.content : '';
 }
 

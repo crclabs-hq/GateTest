@@ -7,6 +7,7 @@ const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 
 const FRAMEWORKS = Object.freeze(['SOC2', 'ISO27001', 'DORA', 'NIS2', 'HIPAA', 'PCI_DSS_4', 'NIST_SSDF', 'NIST_800_53', 'EU_AI_ACT', 'EU_CRA']);
 const FRAMEWORK_SET = new Set(FRAMEWORKS);
@@ -47,19 +48,11 @@ const buildCore = (p) => ({ schemaVersion: p.schemaVersion, verdict: p.verdict, 
 const mergeControls = (dest, src) => { for (const [fw, list] of Object.entries(src)) { if (!dest[fw]) dest[fw] = new Set(); for (const c of list) dest[fw].add(c); } };
 const finalizeControls = (map) => Object.fromEntries(FRAMEWORKS.filter((fw) => map[fw] && map[fw].size > 0).map((fw) => [fw, [...map[fw]].sort()]));
 
-function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'invalid-path', reason: 'Empty or invalid path' };
-  const abs = path.resolve(filePath); let fd;
-  try { fd = fs.openSync(abs, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    return { ok: false, code: err && err.code === 'ENOENT' ? 'file-not-found' : (err && (err.code === 'ELOOP' || err.code === 'EMLINK') ? 'symlink-refused' : 'file-unreadable'), reason: `${err.code || err.message}: ${filePath}` };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'not-regular-file', reason: `Not a regular file: ${filePath}` };
-    if (st.size > maxBytes) return { ok: false, code: 'file-too-large', reason: `Exceeds ${maxBytes} bytes: ${filePath}` };
-    return { ok: true, abs, buffer: fs.readFileSync(fd), bytes: st.size };
-  } catch (err) { return { ok: false, code: 'file-unreadable', reason: `${err.code || err.message}: ${filePath}` }; } finally { closeQuiet(fd); }
-}
+const CW_ERR_CODES = Object.freeze({ 'invalid-path': 'invalid-path', 'not-found': 'file-not-found', 'symlink-refused': 'symlink-refused', 'not-regular-file': 'not-regular-file', 'file-too-large': 'file-too-large', 'path-escape-refused': 'symlink-refused' });
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  return r.ok ? { ok: true, abs: path.resolve(filePath), buffer: r.buffer, bytes: r.bytes } : { ok: false, code: CW_ERR_CODES[r.reason] || 'file-unreadable', reason: `${r.code || r.reason}: ${filePath}` };
+};
 
 function writeFileAtomic(outPath, text) {
   const abs = path.resolve(outPath);

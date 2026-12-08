@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { tokenizePhp } = require('./ast-php-lexer');
 const { findMatchingDelim, splitTopLevelArgs } = require('./ast-php-taint');
 const { canonicalJson } = require('./report-provenance');
@@ -45,19 +46,10 @@ function decodeStrictBase64(b64) {
   return buf.toString('base64') === b64 ? buf : null;
 }
 
-function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const code = (err && err.code) || 'ERR_OPEN';
-    return { ok: false, code, reason: (code === 'ELOOP' || code === 'EMLINK') ? 'symlink refused by O_NOFOLLOW' : `open failed (${code})` };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `exceeds ${maxBytes}-byte ceiling` };
-    return { ok: true, text: fs.readFileSync(fd, 'utf8'), size: st.size };
-  } finally { fs.closeSync(fd); }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  return r.ok ? { ok: true, text: r.content, size: r.size } : { ok: false, code: r.code || 'ERR_OPEN', reason: r.reason === 'symlink-refused' ? 'symlink refused by O_NOFOLLOW' : r.reason };
+};
 
 function writeTextAtomicNoFollow(destPath, content) {
   const resolved = path.resolve(String(destPath));

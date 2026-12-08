@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const { parseDockerfileAst } = require('./ast-dockerfile');
 const { scanDockerfile, scanK8sManifest } = require('./k8s-iac-prover');
 const { classifyOciFileName, perDockerfileIgnoreName, testOnlyDockerfiles } = require('./oci-image-role');
@@ -29,23 +30,6 @@ const OCI_RULES = Object.freeze({
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const byAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const isContainedInRoot = (root, target) => { const r = path.relative(root, target); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); };
-
-function readRegularFileNoFollow(filePath, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: 'file-too-large' };
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: st.size, sha256: sha256(buf) };
-  } catch (err) {
-    const code = err && err.code ? err.code : 'read-error';
-    return { ok: false, reason: code === 'ELOOP' ? 'symlink-rejected' : code };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-  }
-}
 
 const classifyOciFile = classifyOciFileName;
 
@@ -185,10 +169,10 @@ function auditOciBuildDir(targetDir, opts = {}) {
       } else if (entry.isFile()) {
         const kind = classifyOciFile(entry.name);
         if (!kind) continue;
-        const read = readRegularFileNoFollow(full, maxFileBytes);
-        if (!read.ok) { notChecked.push({ path: rel, reason: read.reason }); continue; }
+        const read = readRegularFileNoFollow(full, maxFileBytes, realRoot);
+        if (!read.ok) { notChecked.push({ path: rel, reason: read.reason === 'symlink-refused' ? 'symlink-rejected' : read.reason }); continue; }
         if (kind === 'dockerignore') dockerignoreDirs.add(`${relDir}/${entry.name.toLowerCase()}`);
-        collected.push({ path: rel, dir: relDir, kind, bytes: read.bytes, sha256: read.sha256, content: read.content });
+        collected.push({ path: rel, dir: relDir, kind, bytes: read.bytes, sha256: sha256(read.buffer), content: read.content });
       }
     }
   }

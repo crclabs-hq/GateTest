@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 
@@ -40,20 +41,10 @@ const safeStrEqual = (a, b) => {
   const x = Buffer.from(a, 'utf8'); const y = Buffer.from(b, 'utf8'); return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
-/** Atomically read a regular file via O_RDONLY | O_NOFOLLOW + fstatSync (zero TOCTOU). */
-function readRegularFileNoFollow(filePath, maxBytes = 4 * 1024 * 1024) {
-  if (typeof filePath !== 'string' || filePath.trim() === '' || filePath.includes('\0')) return { ok: false, reason: 'invalid-path' };
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: 'file-too-large' };
-    const buf = fs.readFileSync(fd); return { ok: true, content: buf.toString('utf8'), bytes: st.size, sha256: sha256(buf) };
-  } catch (err) {
-    const code = (err && err.code) || 'EIO'; return { ok: false, reason: code === 'ELOOP' ? 'symlink-rejected' : code };
-  } finally { closeQuiet(fd); }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = 4 * 1024 * 1024, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256(r.buffer) } : { ok: false, reason: r.reason === 'symlink-refused' ? 'symlink-rejected' : r.reason };
+};
 
 /** Atomically write a regular file using O_CREAT | O_EXCL | O_NOFOLLOW + rename. */
 function atomicWriteNoFollow(targetPath, content) {
@@ -170,7 +161,7 @@ function collectDirConfigs(targetDir, notChecked, maxFiles, maxDepth, maxFileByt
         catch (err) { notChecked.push({ path: rel, reason: (err && err.code) || 'dir-realpath-error' }); }
       } else if (entry.isFile()) {
         const kind = classifyFileName(entry.name); if (!kind) continue;
-        const read = readRegularFileNoFollow(full, maxFileBytes);
+        const read = readRegularFileNoFollow(full, maxFileBytes, realRoot);
         if (!read.ok) { notChecked.push({ path: rel, reason: read.reason }); continue; }
         collected.push({ path: rel, kind, bytes: read.bytes, sha256: read.sha256, content: read.content });
       }
