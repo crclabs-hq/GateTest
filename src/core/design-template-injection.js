@@ -22,6 +22,13 @@ const ITER_METHODS = setOf('map forEach filter flatMap reduce reduceRight some e
 const NUMERIC_BIN_OPS = setOf('- * / % ** << >> >>> & | ^ === !== == != < <= > >='), NUMERIC_ASSIGN_OPS = setOf('-= *= /= %= **= &= |= ^= <<= >>= >>>=');
 const EXIT_STMTS = setOf('ReturnStatement ThrowStatement BreakStatement ContinueStatement'), GUARD_METHODS = setOf('has includes test');
 const VALIDATOR_FN_RE = /^(?:validate|isValid|isSafe|isAllowed)[A-Z_]/, INLINE_STYLE_RE = /\bstyle\s*=\s*(?:"[^"]*|'[^']*)$/i, CSS_IMPORT_RE = /@import\s/i;
+const HTML_ESCAPER_RE = /^(?:(?:escape|esc|sanitize|encode)(?:Html|HTML)(?:Attr|Attribute|AttrString|AttributeString|String|Text|Entities)?|(?:html|HTML)(?:Escape|Esc|Sanitize|Encode)(?:Attr|Attribute|AttrString|AttributeString|String|Text|Entities)?|(?:escape|esc)(?:Attr|Attribute)(?:String|Value)?)$/;
+const CSS_ESCAPER_RE = /^(?:(?:escape|esc|sanitize)(?:Css|CSS)(?:Value|String|Ident|Identifier|Prop|Property)?|(?:css|CSS)(?:Escape|Esc|Sanitize)(?:Value|String|Ident|Identifier)?)$/;
+const URL_SANITIZER_RE = /^(?:sanitize|validateSafe)(?:Url|URL|Href|Uri|URI)$/;
+const SCRIPT_ESCAPER_RE = /^(?:(?:escape|esc)(?:Js|JS|Script)(?:String)?|(?:js|JS)(?:Escape|Esc)(?:String)?)$/;
+const DIAG_FUNCS = setOf('warnOnce errorOnce logOnce deprecate invariant Error TypeError RangeError SyntaxError ReferenceError URIError EvalError AggregateError');
+const DIAG_RECEIVERS = setOf('console logger log'), DIAG_METHODS = setOf('log warn error info debug trace assert fatal');
+const ERROR_CTOR_RE = /^(?:[A-Z][A-Za-z0-9]*)?Error$/;
 const CSS_PROP_RE = /(?:^|[\s;{])(?:--[a-zA-Z0-9_-]+|font-family|font-size|background(?:-image|-color)?|color|content|src|cursor|animation|transition)\s*:[^;{}]*$/i;
 const CSS_DISTINCT_PROP_RE = /(?:^|[\s;{])(?:--[a-zA-Z0-9_-]+|font-family|font-size|background-image|background-color)\s*:/i;
 const STYLE_OPEN_RE = /<style(?=[\s>])[^>]*>/gi, STYLE_CLOSE_RE = /<\/style(?=[\s>])/gi, SCRIPT_OPEN_RE = /<script(?=[\s>])[^>]*>/gi, SCRIPT_CLOSE_RE = /<\/script(?=[\s>])/gi;
@@ -40,6 +47,13 @@ function parseWithAcorn(code, ext) {
   try { return { ok: true, code, program: acorn.parse(code, { ...o, sourceType: ext === '.cjs' ? 'script' : 'module' }) }; }
   catch { try { return { ok: true, code, program: acorn.parse(code, { ...o, sourceType: 'script' }) }; } catch { return { ok: false, reason: 'parse_error' }; } }
 }
+function stripTypeScript(stripTs, source) {
+  try { return stripTs(source, { mode: 'strip' }); }
+  catch (err) {
+    if (err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') return stripTs(source, { mode: 'transform' });
+    throw err;
+  }
+}
 function parseSource(source, opts) {
   const filePath = String(opts.filePath || opts.filename || ''), ext = path.extname(filePath).toLowerCase();
   if (typeof opts.parseIndex?.parse === 'function') {
@@ -49,10 +63,10 @@ function parseSource(source, opts) {
   }
   if (Buffer.byteLength(source, 'utf8') > MAX_SOURCE_BYTES) return { ok: false, reason: 'file_too_large' };
   const { stripTs } = getParsers();
-  if (TS_EXTS.has(ext)) { if (!stripTs) return { ok: false, reason: 'parser_unavailable' }; try { return parseWithAcorn(stripTs(source, { mode: 'strip' }), ext); } catch { return { ok: false, reason: 'parse_error' }; } }
+  if (TS_EXTS.has(ext)) { if (!stripTs) return { ok: false, reason: 'parser_unavailable' }; try { return parseWithAcorn(stripTypeScript(stripTs, source), ext); } catch { return { ok: false, reason: 'parse_error' }; } }
   const direct = parseWithAcorn(source, ext);
   if (direct.ok || ext || !stripTs) return direct;
-  try { return parseWithAcorn(stripTs(source, { mode: 'strip' }), '.ts'); } catch { return direct; }
+  try { return parseWithAcorn(stripTypeScript(stripTs, source), '.ts'); } catch { return direct; }
 }
 const unwrap = (n) => { let c = n; while (c && (c.type === 'ChainExpression' || c.type === 'AwaitExpression')) c = c.expression || c.argument; return c; };
 const propKeyName = (p) => (!p.computed && p.key?.type === 'Identifier' ? p.key.name : (p.key?.type === 'Literal' ? String(p.key.value) : null));
@@ -71,7 +85,54 @@ const clearBinding = (s, k) => { s.tainted.delete(k); s.safe.delete(k); s.saniti
 const clearProps = (s, n) => { const p = `${n}.`; for (const k of [...s.tainted, ...s.safe]) if (k.startsWith(p)) clearBinding(s, k); };
 const applyMutation = (s, k, allSafe, anyTainted) => { if (!allSafe) clearProps(s, k); if (anyTainted) markTainted(s, k); else if (!allSafe) { clearBinding(s, k); invalidateAncestors(s, k, false); } };
 const domainAccepts = (dom, ctx) => Boolean(dom && ctx && CONTEXT_DOMAINS[ctx]?.has(dom));
-const getCallSanitizerDomain = (callee) => { const c = unwrap(callee); return !c ? null : (c.type === 'Identifier' ? (FUNC_DOMAINS.get(c.name) || null) : (MEMBER_DOMAINS.get(exprKey(c)) || null)); };
+function unwrapCallee(node) {
+  let c = unwrap(node);
+  while (c?.type === 'SequenceExpression' && c.expressions?.length >= 2 && c.expressions.slice(0, -1).every((e) => e.type === 'Literal')) {
+    c = unwrap(c.expressions[c.expressions.length - 1]);
+  }
+  return c;
+}
+function classifySanitizerName(name) {
+  if (!name) return null;
+  const direct = FUNC_DOMAINS.get(name);
+  if (direct) return direct;
+  if (HTML_ESCAPER_RE.test(name)) return 'html-attr';
+  if (CSS_ESCAPER_RE.test(name)) return 'css';
+  if (URL_SANITIZER_RE.test(name)) return 'url';
+  if (SCRIPT_ESCAPER_RE.test(name)) return 'script';
+  return null;
+}
+function getCallSanitizerDomain(callee) {
+  const c = unwrapCallee(callee);
+  if (!c) return null;
+  if (c.type === 'Identifier') return classifySanitizerName(c.name);
+  if (c.type === 'MemberExpression') {
+    const exact = MEMBER_DOMAINS.get(exprKey(c));
+    if (exact) return exact;
+    if (!c.computed && c.property?.type === 'Identifier') {
+      const dom = classifySanitizerName(c.property.name);
+      if (dom && dom !== '*') return dom;
+      if (dom === '*' && VALIDATOR_FN_RE.test(c.property.name)) return '*';
+    }
+  }
+  return null;
+}
+function isDiagnosticSink(node) {
+  const c = unwrapCallee(node.callee);
+  if (!c) return false;
+  if (node.type === 'NewExpression') {
+    const name = c.type === 'Identifier' ? c.name : (!c.computed && c.property?.type === 'Identifier' ? c.property.name : '');
+    return ERROR_CTOR_RE.test(name);
+  }
+  if (c.type === 'Identifier') return DIAG_FUNCS.has(c.name) || ERROR_CTOR_RE.test(c.name);
+  if (c.type === 'MemberExpression' && !c.computed && c.property?.type === 'Identifier') {
+    const prop = c.property.name, objKey = exprKey(c.object);
+    if (exprKey(c) === 'process.emitWarning') return true;
+    if (objKey && DIAG_RECEIVERS.has(objKey.split('.').pop()) && DIAG_METHODS.has(prop)) return true;
+    if (DIAG_FUNCS.has(prop)) return true;
+  }
+  return false;
+}
 function mergeBranchTaint(branch, parent) {
   for (const name of branch.tainted) {
     if (isLocalKey(branch, name)) continue;
@@ -301,8 +362,13 @@ function inspectTemplate(node, scope, ctx) {
     before += quasis[i];
     const expr = node.expressions[i], context = detectTemplateContext(before, quasis.slice(i + 1).join('__EXPR__'));
     if (context && isTaintedExpr(expr, scope, context)) {
+      const line = expr.loc?.start?.line || 1;
       const raw = typeof expr.start === 'number' && typeof expr.end === 'number' ? ctx.code.slice(expr.start, expr.end).trim().slice(0, 80) : (exprKey(expr) || expr.type);
-      ctx.findings.push({ ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line: expr.loc?.start?.line || 1, column: expr.loc?.start?.column || 0, context, expression: raw, message: `Unvalidated/unescaped value "${raw}" interpolated into ${context} template string` });
+      const dedupKey = `${RULE_ID}\0${line}\0${context}\0${raw}`;
+      if (!ctx.seen.has(dedupKey)) {
+        ctx.seen.add(dedupKey);
+        ctx.findings.push({ ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line, column: expr.loc?.start?.column || 0, context, expression: raw, message: `Unvalidated/unescaped value "${raw}" interpolated into ${context} template string` });
+      }
     }
     walkNode(expr, scope, ctx);
     before += '__EXPR__';
@@ -323,6 +389,15 @@ function walkFunction(node, scope, ctx, safeParams) {
   const child = makeScope(scope);
   for (const p of node.params || []) bindPattern(p, null, child, ctx, true, { kind: safeParams ? 'safe-param' : 'param' });
   walkNode(node.body, child, ctx);
+}
+function walkDiagnosticArg(arg, scope, ctx) {
+  const cur = unwrap(arg);
+  if (!cur) return;
+  if (cur.type === 'TemplateLiteral') { for (const e of cur.expressions || []) walkDiagnosticArg(e, scope, ctx); return; }
+  if (cur.type === 'BinaryExpression' && cur.operator === '+') { walkDiagnosticArg(cur.left, scope, ctx); walkDiagnosticArg(cur.right, scope, ctx); return; }
+  if (cur.type === 'ConditionalExpression') { walkNode(cur.test, scope, ctx); walkDiagnosticArg(cur.consequent, scope, ctx); walkDiagnosticArg(cur.alternate, scope, ctx); return; }
+  if (cur.type === 'LogicalExpression') { (cur.operator === '&&' ? walkNode : walkDiagnosticArg)(cur.left, scope, ctx); walkDiagnosticArg(cur.right, scope, ctx); return; }
+  walkNode(arg, scope, ctx);
 }
 function walkNode(node, scope, ctx) {
   if (!node || typeof node !== 'object') return;
@@ -350,9 +425,16 @@ function walkNode(node, scope, ctx) {
     }
     if (node.operator === '=') bindTarget(key, node.right, scope); else if (NUMERIC_ASSIGN_OPS.has(node.operator)) markSafe(scope, key); else if (isTaintedExpr(node.right, scope)) markTainted(scope, key); return;
   }
+  if (node.type === 'NewExpression') {
+    walkNode(node.callee, scope, ctx);
+    const diag = isDiagnosticSink(node);
+    for (const arg of node.arguments || []) (diag ? walkDiagnosticArg : walkNode)(arg, scope, ctx);
+    return;
+  }
   if (node.type === 'CallExpression') {
     walkNode(node.callee, scope, ctx);
     const c = unwrap(node.callee), isMem = c?.type === 'MemberExpression' && !c.computed, args = node.arguments || [];
+    if (isDiagnosticSink(node)) { args.forEach((arg) => walkDiagnosticArg(arg, scope, ctx)); return; }
     const isSafeIter = Boolean(isMem && ITER_METHODS.has(c.property?.name) && isSafeExpr(c.object, scope) && (!['reduce', 'reduceRight'].includes(c.property.name) || args.length < 2 || isSafeExpr(args[1], scope)));
     args.forEach((arg, idx) => (isSafeIter && idx === 0 && (arg?.type === 'ArrowFunctionExpression' || arg?.type === 'FunctionExpression') ? walkFunction(arg, scope, ctx, true) : walkNode(arg, scope, ctx)));
     if (isMem && MUTATING_ARRAY_METHODS.has(c.property?.name)) { const k = exprKey(c.object); if (k && args.some((a) => isTaintedExpr(a, scope))) markTainted(scope, k); }
@@ -368,7 +450,7 @@ function analyzeDesignTemplateInjection(source, options) {
   if (typeof source !== 'string') return { status: 'not_checked', checked: false, unparsed: true, reason: 'invalid_source', findings: [] };
   const parsed = parseSource(source, options && typeof options === 'object' ? options : {});
   if (!parsed.ok) return { status: 'not_checked', checked: false, unparsed: true, reason: parsed.reason, findings: [] };
-  const ctx = { code: parsed.code, findings: [] }; walkNode(parsed.program, makeScope(null), ctx);
+  const ctx = { code: parsed.code, findings: [], seen: new Set() }; walkNode(parsed.program, makeScope(null), ctx);
   return { status: ctx.findings.length > 0 ? 'found' : 'clean', checked: true, unparsed: false, reason: null, findings: ctx.findings };
 }
 module.exports = { analyzeDesignTemplateInjection, RULE_ID, MAX_SOURCE_BYTES };
