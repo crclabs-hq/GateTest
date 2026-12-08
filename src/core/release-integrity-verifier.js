@@ -63,7 +63,7 @@ function resolveActualFile(spec) {
   if (typeof spec === 'object') {
     if (spec.unreadable) return { ok: false, reason: 'artifact is unreadable' };
     if (typeof spec.filePath === 'string') {
-      const read = readFileNoFollow(spec.filePath, spec.rootDir || null);
+      const read = readFileNoFollow(spec.filePath, spec.rootDir === undefined ? null : spec.rootDir);
       return read.ok ? { ok: true, sha256: sha256Hex(read.buf), raw: read.buf } : { ok: false, reason: read.reason };
     }
     if (spec.content !== undefined) {

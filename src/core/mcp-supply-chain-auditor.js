@@ -305,7 +305,7 @@ function auditMcpTargets(rootReal, tree, findings, notChecked, mcpStats, opts) {
   const candidateSources = [];
   for (const src of tree.mcpSources) {
     const read = readRegularNoFollow(rootReal, src.full, MAX_JSON_BYTES, 'utf8');
-    if (read.error) { if (read.error === 'symlink_refused') tree.symlinksRefused += 1; notChecked.push({ path: src.rel, engine: 'mcp', reason: read.error }); continue; }
+    if (read.error) { if (read.error === 'symlink_refused' || read.error === 'path_escape_refused') tree.symlinksRefused += 1; notChecked.push({ path: src.rel, engine: 'mcp', reason: read.error }); continue; }
     if (opts.scanAllJsSources || /(?:^|\/|[-_.])mcp(?:[-_.]|\/|$)/i.test(src.rel) || MCP_SOURCE_HINT_RE.test(read.data)) candidateSources.push({ filePath: src.rel, code: read.data });
   }
   if (candidateSources.length > 0) {

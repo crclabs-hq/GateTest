@@ -71,14 +71,17 @@ function resolveSafePath(rawPath, label, baseDir) {
   failIf(typeof rawPath !== 'string' || !rawPath.trim(), `Missing required path for ${label}`);
   failIf(rawPath.includes('\0') || rawPath.includes('\r') || rawPath.includes('\n'), `Unsafe control character in ${label} path`);
   failIf(rawPath.split(/[\\/]/).includes('..'), `Path traversal ("..") rejected in ${label}: ${rawPath}`);
+  if (baseDir !== null && baseDir !== undefined) {
+    failIf(typeof baseDir !== 'string' || !baseDir.trim() || baseDir.includes('\0'), `Invalid base directory for ${label}`);
+  }
   const resolved = path.resolve(baseDir || process.cwd(), rawPath.trim());
-  if (baseDir) { const rel = path.relative(path.resolve(baseDir), resolved); failIf(rel.startsWith('..') || path.isAbsolute(rel), `Path escapes base directory for ${label}: ${rawPath}`); }
+  if (baseDir !== null && baseDir !== undefined) { const rel = path.relative(path.resolve(baseDir), resolved); failIf(rel.startsWith('..') || path.isAbsolute(rel), `Path escapes base directory for ${label}: ${rawPath}`); }
   return resolved;
 }
 
 function readRegularNoFollow(rawPath, label, baseDir, parseJson = false) {
   const fp = resolveSafePath(rawPath, label, baseDir);
-  const res = readRegularFileNoFollow(fp, MAX_INPUT_BYTES, baseDir || null);
+  const res = readRegularFileNoFollow(fp, MAX_INPUT_BYTES, baseDir === undefined ? null : baseDir);
   if (!res.ok) {
     if (res.reason === 'symlink-refused') throw new CliFail(`${label} symlink refused (O_NOFOLLOW)`);
     if (res.reason === 'path-escape-refused') throw new CliFail(`Path escapes base directory for ${label}: ${rawPath}`);
@@ -166,7 +169,8 @@ function dispatchExtendedCommand(cmd, argv = [], io = {}) {
     if (flags.help) return { ok: true, command: cmd, verdict: 'PASSED', exitCode: 0, result: { help: true }, stdout: formatExtendedHelp(cmd), stderr: '' };
     const mod = io && typeof io.loader === 'function' ? io.loader(def.module) : loadOptionalCore(def.module);
     failIf(!isObj(mod), `Engine "${def.module}" is not available`);
-    const out = executeCommand(cmd, flags, positional, mod, io && io.baseDir ? io.baseDir : null);
+    const baseDir = io && Object.prototype.hasOwnProperty.call(io, 'baseDir') && io.baseDir !== undefined ? io.baseDir : null;
+    const out = executeCommand(cmd, flags, positional, mod, baseDir);
     const { verdict, exitCode } = exitForVerdict(out.verdict, out.result && out.result.ok);
     const payload = { ok: exitCode === 0, command: cmd, verdict, exitCode, result: out.result };
     return { ...payload, stdout: flags.json ? `${JSON.stringify(payload, null, 2)}\n` : `[${cmd}] verdict=${verdict} exit=${exitCode}\n`, stderr: exitCode === 2 ? `[${cmd}] NOT CHECKED\n` : '' };

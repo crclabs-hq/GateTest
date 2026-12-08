@@ -150,4 +150,48 @@ describe('[GT-S.0] Wave 4 canonical safe-fs.readRegularFileNoFollow migration', 
     const mcpRes = mcpSc.auditMcpAndIdeSupplyChain(scDir);
     assert.ok(mcpRes.notChecked.some((n) => n.path === 'mcp.json' && n.reason === 'symlink_refused'));
   }));
+
+  it('prevents >8MB out-of-workspace size oracle in mcp-sovereign-extended and fails closed on falsy rootDir/baseDir', () => withTmp((base) => {
+    const ws = path.join(base, 'ws');
+    const wsEvil = path.join(base, 'ws-evil');
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(wsEvil, { recursive: true });
+    const bigOut = path.join(wsEvil, 'big9mb.json');
+    fs.writeFileSync(bigOut, '');
+    fs.truncateSync(bigOut, 9 * 1024 * 1024);
+    fs.symlinkSync(wsEvil, path.join(ws, 'esc-parent'));
+    const validSbom = path.join(ws, 'sbom.json');
+    fs.writeFileSync(validSbom, JSON.stringify({ bomFormat: 'CycloneDX', specVersion: '1.6', components: [{ name: 'pkg-a', version: '1.0.0', licenses: [{ license: { id: 'MIT' } }] }] }), 'utf8');
+
+    // Direct sibling >8MB file and ancestor-symlink >8MB file must fail closed on containment BEFORE size cap (zero size oracle)
+    for (const target of [bigOut, path.join(ws, 'esc-parent', 'big9mb.json')]) {
+      const res = mcpExt.handleSovereignLicenseNotices({ sbomPath: target, workspaceRoot: ws });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /escapes allowed workspace root/);
+      assert.doesNotMatch(res.content[0].text, /exceeds.*byte cap/i);
+    }
+
+    // Positive controls: relative, canonical, and OS-alias paths inside workspaceRoot all succeed
+    const wsReal = fs.realpathSync(ws);
+    for (const [sbomPath, workspaceRoot] of [['sbom.json', ws], [validSbom, ws], [validSbom, wsReal], [path.join(wsReal, 'sbom.json'), wsReal]]) {
+      const okRes = mcpExt.handleSovereignLicenseNotices({ sbomPath, workspaceRoot });
+      assert.notEqual(okRes.isError, true, `expected ok for sbomPath=${sbomPath} workspaceRoot=${workspaceRoot}`);
+      assert.equal(JSON.parse(okRes.content[0].text).verdict, 'PASSED');
+    }
+
+    // release-integrity-verifier: non-nullish falsy spec.rootDir must fail closed (never silently disable containment)
+    const binPath = path.join(ws, 'a.bin');
+    fs.writeFileSync(binPath, RAW_BIN);
+    for (const badRoot of ['', '   ', false, 0]) {
+      assert.throws(() => relVer.buildSha256SumsManifest({ 'a.bin': { filePath: binPath, rootDir: badRoot } }), /EACCES|path-escape-refused/);
+    }
+
+    // sovereign-extended-cli: explicit falsy baseDir must fail closed (never coerce to null)
+    for (const badBase of ['', '   ', false, 0]) {
+      const res = sovCli.dispatchExtendedCommand('cra-notify', ['--input', validSbom, '--json'], { baseDir: badBase });
+      assert.equal(res.exitCode, 2);
+      assert.equal(res.verdict, 'NOT CHECKED');
+      assert.match(res.error, /Invalid base directory/i);
+    }
+  }));
 });
