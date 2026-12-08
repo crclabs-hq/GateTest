@@ -50,7 +50,8 @@ const {
 } = require('./scan-queue-pause');
 const {
   resolveTenantDailyQuota, quotaRefusalResponse, checkTenantQueueQuota, selectFairQueueCandidate,
-  assignTenantShard, claimNextJobInShards, selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
+  assignTenantShard, parseWorkerShardsConfig, resolveQueueShardCount, claimNextJobInShards, withShardScopedClaim,
+  selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
 } = require('./scan-queue-fairness');
 
 const MAX_ATTEMPTS = 5;
@@ -469,9 +470,13 @@ async function enqueueScan({
   }
   if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metaObj = { ...(metaObj || {}), supersedable: true };
   metaObj = applyDiffFilesMetadata(metaObj, diffFiles, { truncated: diffFilesTruncated === true });
-  if (shardCount !== null && shardCount !== undefined) {
-    const shard = assignTenantShard(repository, { shardCount });
+  const shardCfg = resolveQueueShardCount({ shardCount, env });
+  if (shardCfg.configured && !shardCfg.ok) throw new Error(`enqueueScan: invalid shard count (${shardCfg.reason})`);
+  let shardKey = null;
+  if (shardCfg.configured) {
+    const shard = assignTenantShard(repository, { shardCount: shardCfg.shardCount });
     if (shard.status !== 'ok') throw new Error(`enqueueScan: unable to assign tenant shard (${shard.reason})`);
+    shardKey = shard.shardId;
     metaObj = { ...(metaObj || {}), shardKey: shard.shardId, shardCount: shard.shardCount };
   }
   const metadataJson = metaObj === null ? null : jsonbSafeStringify(metaObj);
@@ -505,39 +510,31 @@ async function enqueueScan({
   }
   const namedTarget = typeof supersedesEventId === 'string' ? supersedesEventId : null;
   const supersededJson = jsonbSafeStringify({ notChecked: true, reason: 'superseded', supersededBy: sha, findings: [] });
-  const rows = await sql`
-    WITH ins AS (
-      INSERT INTO scan_queue
-        (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata)
-      VALUES
-        (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb)
-      ON CONFLICT (event_id) DO NOTHING
-      RETURNING id
-    ), sup AS (
-      UPDATE scan_queue q
-      SET status = 'not_checked',
-          result_json = ${supersededJson}::jsonb,
-          completed_at = NOW(),
-          last_error = 'superseded by ' || ${sha}::text,
-          metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
-      WHERE ${supersede}::boolean
-        AND EXISTS (SELECT 1 FROM ins)
-        AND q.status = 'queued'
-        AND q.host = ${safeHost}
-        AND q.metadata->>'supersedable' = 'true'
-        AND lower(q.repository) = lower(${repository})
-        AND q.sha <> ${sha}
-        AND (${namedTarget}::text IS NULL OR q.event_id = ${namedTarget}::text)
-        AND ((${prNum}::int IS NOT NULL AND q.pull_request_number = ${prNum}::int)
-          OR (${prNum}::int IS NULL AND ${ref}::text IS NOT NULL
-              AND q.pull_request_number IS NULL AND q.ref = ${ref}::text))
-      RETURNING q.id
-    )
-    SELECT ins.id AS id,
-           (SELECT COUNT(*)::int FROM sup) AS superseded,
-           (SELECT COALESCE(json_agg(sup.id), '[]'::json) FROM sup) AS superseded_ids
-    FROM ins
-  `;
+  const rows = await (shardKey !== null
+    ? sql`
+      WITH ins AS (
+        INSERT INTO scan_queue (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata, shard_key)
+        VALUES (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb, ${shardKey}::smallint)
+        ON CONFLICT (event_id) DO NOTHING RETURNING id
+      ), sup AS (
+        UPDATE scan_queue q SET status = 'not_checked', result_json = ${supersededJson}::jsonb, completed_at = NOW(), last_error = 'superseded by ' || ${sha}::text, metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
+        WHERE ${supersede}::boolean AND EXISTS (SELECT 1 FROM ins) AND q.status = 'queued' AND q.host = ${safeHost} AND q.metadata->>'supersedable' = 'true' AND lower(q.repository) = lower(${repository}) AND q.sha <> ${sha} AND (${namedTarget}::text IS NULL OR q.event_id = ${namedTarget}::text)
+          AND ((${prNum}::int IS NOT NULL AND q.pull_request_number = ${prNum}::int) OR (${prNum}::int IS NULL AND ${ref}::text IS NOT NULL AND q.pull_request_number IS NULL AND q.ref = ${ref}::text))
+        RETURNING q.id
+      )
+      SELECT ins.id AS id, (SELECT COUNT(*)::int FROM sup) AS superseded, (SELECT COALESCE(json_agg(sup.id), '[]'::json) FROM sup) AS superseded_ids FROM ins`
+    : sql`
+      WITH ins AS (
+        INSERT INTO scan_queue (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata)
+        VALUES (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb)
+        ON CONFLICT (event_id) DO NOTHING RETURNING id
+      ), sup AS (
+        UPDATE scan_queue q SET status = 'not_checked', result_json = ${supersededJson}::jsonb, completed_at = NOW(), last_error = 'superseded by ' || ${sha}::text, metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
+        WHERE ${supersede}::boolean AND EXISTS (SELECT 1 FROM ins) AND q.status = 'queued' AND q.host = ${safeHost} AND q.metadata->>'supersedable' = 'true' AND lower(q.repository) = lower(${repository}) AND q.sha <> ${sha} AND (${namedTarget}::text IS NULL OR q.event_id = ${namedTarget}::text)
+          AND ((${prNum}::int IS NOT NULL AND q.pull_request_number = ${prNum}::int) OR (${prNum}::int IS NULL AND ${ref}::text IS NOT NULL AND q.pull_request_number IS NULL AND q.ref = ${ref}::text))
+        RETURNING q.id
+      )
+      SELECT ins.id AS id, (SELECT COUNT(*)::int FROM sup) AS superseded, (SELECT COALESCE(json_agg(sup.id), '[]'::json) FROM sup) AS superseded_ids FROM ins`);
 
   if (Array.isArray(rows) && rows.length > 0) {
     const supersededIds = parseIdList(rows[0].superseded_ids);
@@ -1869,7 +1866,7 @@ module.exports = {
   SCAN_CONCURRENCY_DEFAULT, SCAN_CONCURRENCY_MAX, SLOT_HEARTBEAT_SECONDS, SLOT_STALE_SECONDS,
   DEFERRED_CONCURRENCY_CAP, DEFERRED_PAUSED, QUEUE_PAUSED_REASON, QUEUE_PAUSED_CONTROL_KEY,
   readScanQueuePauseState, setScanQueuePaused, isQueuePausedByEnv,
-  resolveTenantDailyQuota, quotaRefusalResponse, checkTenantQueueQuota, selectFairQueueCandidate, assignTenantShard, claimNextJobInShards,
+  resolveTenantDailyQuota, quotaRefusalResponse, checkTenantQueueQuota, selectFairQueueCandidate, assignTenantShard, parseWorkerShardsConfig, resolveQueueShardCount, claimNextJobInShards, withShardScopedClaim,
   selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
   WORKER_LOST_PREFIX, WORKER_LOST_SUFFIX, STUCK_RUNNING_MINUTES, countRunning,
   STUCK_MARGIN_MINUTES, STUCK_GRACE_MS, HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS,
