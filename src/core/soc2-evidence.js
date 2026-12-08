@@ -20,8 +20,10 @@ const { gitSync } = require('./hosted-mode');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { getComplianceMapping, hasExplicitMapping } = require('./compliance-mappings');
 const { TSC_CRITERIA, criterionById } = require('./soc2-tsc-catalog');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_HASH_BYTES = 64 * 1024 * 1024;
 const MAX_WALK_DEPTH = 6;
 const MAX_WALK_FILES = 15000;
 const DEFAULT_LIVE_AUDIT_PATH = '/var/lib/gatetest/audit/latest.json';
@@ -71,66 +73,15 @@ function safeEqualText(a, b) {
   return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 }
 
-function openRegularNoFollow(filePath, rootPrefix) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
-    return { ok: false, code: 'EINVAL', reason: 'invalid-path' };
-  }
-  const resolved = path.resolve(filePath);
-  let fd = null;
-  try {
-    fd = fs.openSync(resolved, RDONLY_NF);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) { closeQuiet(fd); return { ok: false, code: 'NOTFILE', reason: 'not-regular-file' }; }
-    if (rootPrefix !== null && rootPrefix !== undefined) {
-      if (typeof rootPrefix !== 'string' || !rootPrefix.trim() || rootPrefix.includes('\0')) { closeQuiet(fd); return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
-      const resolvedRoot = path.resolve(rootPrefix);
-      let realRoot;
-      try { realRoot = fs.realpathSync(resolvedRoot); } catch { closeQuiet(fd); return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
-      const sepRoot = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-      const real = fs.realpathSync(resolved);
-      if (!real.startsWith(sepRoot)) { closeQuiet(fd); return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
-      const rel = path.relative(resolvedRoot, resolved);
-      const expected = (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) ? path.join(realRoot, rel) : resolved;
-      if (real !== expected) { closeQuiet(fd); return { ok: false, code: 'ELOOP', reason: 'symlink-refused' }; }
-    }
-    return { ok: true, fd, st };
-  } catch (err) {
-    closeQuiet(fd);
-    const code = (err && err.code) || 'EIO';
-    return { ok: false, code, reason: code === 'ELOOP' ? 'symlink-refused' : `read-error:${code}` };
-  }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : r;
+};
 
-function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) {
-  const opened = openRegularNoFollow(filePath, rootPrefix);
-  if (!opened.ok) return opened;
-  try {
-    if (opened.st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: 'file-too-large' };
-    const buf = fs.readFileSync(opened.fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) {
-    const code = (err && err.code) || 'EIO';
-    return { ok: false, code, reason: `read-error:${code}` };
-  } finally { closeQuiet(opened.fd); }
-}
-
-function hashRegularFileNoFollow(filePath, rootPrefix = null) {
-  const opened = openRegularNoFollow(filePath, rootPrefix);
-  if (!opened.ok) return opened;
-  try {
-    const hash = crypto.createHash('sha256');
-    const chunk = Buffer.allocUnsafe(64 * 1024);
-    let bytesRead = 0; let total = 0;
-    while ((bytesRead = fs.readSync(opened.fd, chunk, 0, chunk.length, null)) > 0) {
-      hash.update(chunk.subarray(0, bytesRead));
-      total += bytesRead;
-    }
-    return { ok: true, bytes: total, sha256: hash.digest('hex') };
-  } catch (err) {
-    const code = (err && err.code) || 'EIO';
-    return { ok: false, code, reason: `read-error:${code}` };
-  } finally { closeQuiet(opened.fd); }
-}
+const hashRegularFileNoFollow = (filePath, rootPrefix = null, maxBytes = MAX_HASH_BYTES) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  return r.ok ? { ok: true, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : r;
+};
 
 function atomicWriteNoFollow(targetPath, content) {
   if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) return { ok: false, reason: 'Invalid output path' };

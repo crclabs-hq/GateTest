@@ -7,6 +7,7 @@ const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 
 const DRIFT_PREDICATE_TYPE = 'https://gatetest.io/attestation/posture-drift/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -21,33 +22,19 @@ const closeQuiet = (fd) => { try { fs.closeSync(fd); } catch (e) { void e; } };
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
 const escMd = (v) => String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const normPath = (p) => String(p || '').trim().replace(/^file:\/\//i, '').replace(/\\/g, '/').replace(/^(\.\/)+/, '') || '<unknown>';
-const isContained = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const parseIsoMs = (v) => (typeof v === 'string' && v.trim() && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
 const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length > 0 && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
 const decodeStrictB64 = (b64) => { if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null; const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null; };
 const normSev = (raw) => (['BLOCKED', 'ERROR', 'CRITICAL', 'HIGH'].includes(String(raw || '').trim().toUpperCase()) ? 'BLOCKED' : 'ADVISORY');
 
-function readRegularFileNoFollow(filePath, maxBytes = MAX_SNAPSHOT_BYTES, rootReal = null) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'invalid-path', reason: 'Invalid file path' };
-  const resolved = path.resolve(filePath.trim());
-  if (rootReal) {
-    let parentReal;
-    try { parentReal = fs.realpathSync(path.dirname(resolved)); } catch (err) { return { ok: false, code: 'unreadable', reason: `Parent unavailable: ${err.code || err.message}` }; }
-    if (!isContained(rootReal, parentReal)) return { ok: false, code: 'symlink-refused', reason: `Path escapes root: ${filePath}` };
-  }
-  let fd = null;
-  try {
-    fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'not-regular-file', reason: `Not a regular file: ${filePath}` };
-    if (st.size > maxBytes) return { ok: false, code: 'file-too-large', reason: `Exceeds ${maxBytes} byte cap: ${filePath}` };
-    return { ok: true, buf: fs.readFileSync(fd), path: resolved };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'symlink-refused', reason: `Symlink refused via O_NOFOLLOW: ${filePath}` };
-    if (err && err.code === 'ENOENT') return { ok: false, code: 'file-not-found', reason: `File not found: ${filePath}` };
-    return { ok: false, code: 'unreadable', reason: `Cannot read ${filePath}: ${(err && (err.code || err.message)) || 'io-error'}` };
-  } finally { if (fd !== null) closeQuiet(fd); }
-}
+const DRIFT_ERR_CODES = Object.freeze({ 'invalid-path': 'invalid-path', 'not-regular-file': 'not-regular-file', 'file-too-large': 'file-too-large', 'symlink-refused': 'symlink-refused', 'path-escape-refused': 'path-escape-refused', 'not-found': 'file-not-found' });
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_SNAPSHOT_BYTES, rootReal = null) => {
+  const trimmed = typeof filePath === 'string' ? filePath.trim() : filePath;
+  const r = readFileNoFollowCore(trimmed, maxBytes, rootReal);
+  if (r.ok) return { ok: true, buf: r.buffer, path: path.resolve(trimmed) };
+  const reason = r.reason === 'symlink-refused' ? `Symlink refused via O_NOFOLLOW: ${filePath}` : (r.reason === 'path-escape-refused' ? `Path escapes root: ${filePath}` : `${r.reason}: ${filePath}`);
+  return { ok: false, code: DRIFT_ERR_CODES[r.reason] || 'unreadable', reason };
+};
 
 function writeFileAtomicNoFollow(outPath, content) {
   if (typeof outPath !== 'string' || !outPath.trim() || outPath.includes('\0')) throw new Error('Invalid output file path');

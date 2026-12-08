@@ -7,6 +7,7 @@ const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const PKG_VERSION = require('../../package.json').version;
 
 const ISO27001_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/iso27001-annex-a-audit/v1';
@@ -72,33 +73,10 @@ const isAuditableFilename = (n) => {
   return !SKIP_FILES.has(l) && (l.startsWith('.env') || l === 'codeowners' || l === 'dockerfile' || AUDITABLE_EXTS.has(path.extname(l)));
 };
 
-function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'EINVAL', reason: 'invalid-path' };
-  const resolved = path.resolve(filePath); let fd = null;
-  try {
-    fd = fs.openSync(resolved, RDONLY_NF);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOTFILE', reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: 'file-too-large' };
-    if (rootPrefix !== null && rootPrefix !== undefined) {
-      if (typeof rootPrefix !== 'string' || !rootPrefix.trim() || rootPrefix.includes('\0')) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
-      const resolvedRoot = path.resolve(rootPrefix);
-      let realRoot;
-      try { realRoot = fs.realpathSync(resolvedRoot); } catch { return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
-      const sepRoot = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-      const real = fs.realpathSync(resolved);
-      if (!real.startsWith(sepRoot)) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
-      const rel = path.relative(resolvedRoot, resolved);
-      const expected = (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) ? path.join(realRoot, rel) : resolved;
-      if (real !== expected) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) {
-    const code = (err && err.code) || 'EIO';
-    return { ok: false, code, reason: code === 'ELOOP' ? 'symlink-refused' : `read-error:${code}` };
-  } finally { closeQuiet(fd); }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : r;
+};
 
 function atomicWriteNoFollow(targetPath, content) {
   if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) return { ok: false, reason: 'Invalid output path' };
