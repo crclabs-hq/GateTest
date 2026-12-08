@@ -168,7 +168,10 @@ function collectFiles(resolved, state) {
   if (lstat.isSymbolicLink()) { state.notChecked.push({ file: path.basename(resolved), reason: 'symlink refused by O_NOFOLLOW' }); return; }
   if (lstat.isFile()) {
     const kind = classifyFileName(path.basename(resolved));
-    if (kind) { const realFile = fs.realpathSync(resolved); state.targets.push({ abs: realFile, rel: path.basename(resolved), kind, realRoot: path.dirname(realFile) }); }
+    if (kind) {
+      const realFile = fs.realpathSync(resolved);
+      state.targets.push({ abs: realFile, rel: path.basename(resolved), kind, realRoot: path.dirname(realFile) });
+    }
     return;
   }
   const rootOpen = openNoFollow(resolved, true);
