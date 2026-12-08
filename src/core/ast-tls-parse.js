@@ -126,11 +126,15 @@ function parseWithAcorn(code, ext) {
 
 function remapAstLocations(root, sourceMap) {
   if (!root || !sourceMap) return root;
+  const visitedNodes = new WeakSet();
+  const visitedLocs = new WeakSet();
   const stack = [root];
   while (stack.length > 0) {
     const node = stack.pop();
-    if (!node || typeof node !== 'object') continue;
-    if (node.loc) {
+    if (!node || typeof node !== 'object' || visitedNodes.has(node)) continue;
+    visitedNodes.add(node);
+    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
+      visitedLocs.add(node.loc);
       if (node.loc.start) node.loc.start = resolveOriginalLocation(sourceMap, node.loc.start);
       if (node.loc.end) node.loc.end = resolveOriginalLocation(sourceMap, node.loc.end);
     }
@@ -139,9 +143,9 @@ function remapAstLocations(root, sourceMap) {
       const val = node[key];
       if (Array.isArray(val)) {
         for (let i = val.length - 1; i >= 0; i -= 1) {
-          if (val[i] && typeof val[i] === 'object') stack.push(val[i]);
+          if (val[i] && typeof val[i] === 'object' && !visitedNodes.has(val[i])) stack.push(val[i]);
         }
-      } else if (val && typeof val === 'object' && val.type) {
+      } else if (val && typeof val === 'object' && val.type && !visitedNodes.has(val)) {
         stack.push(val);
       }
     }

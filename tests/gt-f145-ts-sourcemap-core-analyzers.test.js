@@ -207,6 +207,82 @@ describe('[GT-F.145 Wave B] ts-strip-sourcemap across 4 core AST security analyz
     assert.deepEqual(safe.findings, []);
   });
 
+  it('ast-tls-parse SHARED NODE/LOC REGRESSION: shorthand, destructuring, import/export never double-remap loc', () => {
+    const lines = [
+      ...TS_PRELUDE,
+      'import { foo } from "./bar";',
+      'const { env } = process;',
+      'const rejectUnauthorized = false;',
+      'const agent = new https.Agent({ rejectUnauthorized });',
+      'env.NODE_TLS_REJECT_UNAUTHORIZED = "0";',
+      'export { foo };',
+    ];
+    const lineOf = (needle) => lines.findIndex((l) => l.includes(needle)) + 1;
+    const src = lines.join('\n');
+    const parsed = parseTlsProgram(src, 'src/shared-locs.ts', { ts: null });
+    assert.equal(parsed.ok, true);
+
+    const impSpec = parsed.program.body.find((s) => s.type === 'ImportDeclaration').specifiers[0];
+    assert.equal(impSpec.imported.loc.start.line, lineOf('import { foo }'));
+    assert.equal(impSpec.local.loc.start.line, lineOf('import { foo }'));
+
+    const envDecl = parsed.program.body.find((s) => s.type === 'VariableDeclaration' && s.declarations[0].id.type === 'ObjectPattern');
+    const envProp = envDecl.declarations[0].id.properties[0];
+    assert.equal(envProp.key.loc.start.line, lineOf('const { env }'));
+    assert.equal(envProp.value.loc.start.line, lineOf('const { env }'));
+
+    const agentDecl = parsed.program.body.find((s) => s.type === 'VariableDeclaration' && s.declarations[0].id.name === 'agent');
+    const shorthandProp = agentDecl.declarations[0].init.arguments[0].properties[0];
+    assert.equal(shorthandProp.key.loc.start.line, lineOf('{ rejectUnauthorized }'));
+    assert.equal(shorthandProp.value.loc.start.line, lineOf('{ rejectUnauthorized }'));
+
+    const expSpec = parsed.program.body.find((s) => s.type === 'ExportNamedDeclaration').specifiers[0];
+    assert.equal(expSpec.local.loc.start.line, lineOf('export { foo }'));
+    assert.equal(expSpec.exported.loc.start.line, lineOf('export { foo }'));
+
+    const tlsRes = analyzeJsTlsBypasses(src, 'src/shared-locs.ts', { ts: null });
+    assert.equal(tlsRes.ok, true);
+    assert.deepEqual(
+      tlsRes.findings.map((f) => [f.id, f.line]),
+      [['js-reject-unauthorized', lineOf('{ rejectUnauthorized }')], ['js-env-bypass', lineOf('NODE_TLS_REJECT_UNAUTHORIZED')]],
+    );
+  });
+
+  it('ast-secret-literals BOM + DUPLICATE/STRING REGRESSION: UTF-8 BOM handles duplicate regexes and never masks string literals', async () => {
+    const dupSrc = '\uFEFFconst r1: RegExp = /-----BEGIN PRIVATE KEY-----/g; const r2: RegExp = /-----BEGIN PRIVATE KEY-----/g;\nenum E { A = 1 }\n';
+    const dupCtx = extractAstSecretContext(dupSrc, 'src/dup.ts');
+    assert.equal(dupCtx.ok, true);
+    assert.equal(dupCtx.regexSpans.length, 2);
+    assert.notEqual(dupCtx.regexSpans[0][0], dupCtx.regexSpans[1][0]);
+    for (const [s, e] of dupCtx.regexSpans) assert.equal(dupSrc.slice(s, e), '/-----BEGIN PRIVATE KEY-----/g');
+
+    const mixedSrc = '\uFEFFconst leaked = "/-----BEGIN PRIVATE KEY-----/g"; const r1: RegExp = /-----BEGIN PRIVATE KEY-----/g;\nenum E { A = 1 }\n';
+    const mixedCtx = extractAstSecretContext(mixedSrc, 'src/mixed.ts');
+    assert.equal(mixedCtx.ok, true);
+    assert.equal(mixedCtx.regexSpans.length, 1);
+    const regexPos = mixedSrc.lastIndexOf('/-----BEGIN PRIVATE KEY-----/g');
+    assert.deepEqual(mixedCtx.regexSpans[0], [regexPos, regexPos + '/-----BEGIN PRIVATE KEY-----/g'.length]);
+
+    const root = makeTempDir('gt-f145-bom-');
+    const past = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+    for (const [rel, body] of [['src/dup.ts', dupSrc], ['src/mixed.ts', mixedSrc]]) {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, body, 'utf8');
+      fs.utimesSync(full, past, past);
+    }
+    const checks = [];
+    await new SecretRotationModule().run(
+      { addCheck: (name, passed, meta = {}) => checks.push({ name, passed, ...meta }) },
+      { projectRoot: root },
+    );
+    const fails = checks.filter((c) => c.passed === false && c.name.startsWith('secret-rotation:'));
+    assert.equal(fails.length, 1);
+    assert.equal(fails[0].file, 'src/mixed.ts');
+    assert.equal(fails[0].kind, 'private-key');
+    assert.equal(fails[0].line, 1);
+  });
+
   it('PURE JS FAST PATH: parses .js files directly without TS transform overhead and preserves exact lines', () => {
     const tlsParsed = parseTlsProgram('const a = { rejectUnauthorized: false };\n', 'src/client.js');
     assert.equal(tlsParsed.ok, true);
