@@ -64,6 +64,29 @@ const { parseWorkerShardsConfig, withShardScopedClaim } = require("@/app/lib/sca
 const continuousStore = require("@/app/lib/continuous-subscription-store");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const usageStore = require("@/app/lib/usage-ledger");
+const { resolveIsPaidScan } = require("@/app/lib/callback-resend") as {
+  resolveIsPaidScan: (input: { isPaidScan?: unknown; row?: unknown; scanResult?: unknown }) => boolean;
+};
+
+type PaidGithubCallbackOpts = Parameters<typeof sendGithubCallback>[0] & { isPaidScan?: boolean };
+type PaidHookCallbackOpts = {
+  repository: string;
+  sha: string;
+  ref?: string;
+  pullRequestNumber?: number | null;
+  scanResult: object;
+  readRetrying?: boolean;
+  isPaidScan?: boolean;
+  eventId?: string;
+};
+type PaidCommentOpts = NonNullable<Parameters<typeof buildMarkdownComment>[5]> & { isPaidScan?: boolean };
+
+interface ClaimedJobMeta {
+  host?: string;
+  repository?: string;
+  sha?: string;
+  metadata?: unknown;
+}
 
 interface CallbackArgs {
   repository: string;
@@ -80,6 +103,8 @@ interface CallbackArgs {
   readRetrying?: boolean;
   /** The id Merjax sent with the event this job was queued from (validated at intake); echoed to Merjax only. */
   eventId?: string;
+  /** ADR-029 (GT-F.266): fail-closed paid-scan flag propagated into verdict & callbacks. */
+  isPaidScan?: boolean;
 }
 
 interface ChannelState {
@@ -94,7 +119,19 @@ interface Delivery {
   channels?: { hook: ChannelState; commitStatus: ChannelState; prComment: ChannelState };
 }
 
-async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
+function matchingClaimedJob(job: ClaimedJobMeta | null, args: CallbackArgs): ClaimedJobMeta | null {
+  if (!job) return null;
+  const sameHost = (job.host || queueStore.DEFAULT_HOST) === (args.host || queueStore.DEFAULT_HOST);
+  const sameRepo = String(job.repository || "").toLowerCase() === String(args.repository || "").toLowerCase();
+  return sameHost && sameRepo && job.sha === args.sha ? job : null;
+}
+
+async function dispatchCallback(args: CallbackArgs, claimedJob: ClaimedJobMeta | null = null): Promise<Delivery | void> {
+  const isPaidScan = resolveIsPaidScan({
+    isPaidScan: args.isPaidScan,
+    row: claimedJob,
+    scanResult: args.scanResult,
+  });
   if (args.host === "github") {
     // Pre-fetch admin orgs from the platform registry (fail-open).
     const dbAdminOrgs = await getAdminOrgs().catch(() => [] as string[]);
@@ -124,29 +161,33 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       }
     }
     // KI 196: the worker records this three-state outcome on the scan row.
-    return githubDeliveryOf(await sendGithubCallback({
+    const githubOpts: PaidGithubCallbackOpts = {
       repository: args.repository,
       sha: args.sha,
       pullRequestNumber: args.pullRequestNumber ?? null,
       repoVisibility: args.repoVisibility,
       scanResult: args.scanResult as object,
       readRetrying: args.readRetrying === true,
+      isPaidScan,
       dbAdminOrgs,
       ...(appToken ? { token: appToken } : {}),
-    }));
+    };
+    return githubDeliveryOf(await sendGithubCallback(githubOpts));
   } else {
     // JSDoc types the .js helpers' scanResult as `object`; a null result is
     // handled inside (it becomes status 'error'), so hand it an empty object.
     const scanResult = (args.scanResult ?? {}) as object;
-    const hook = await sendGluecronCallback({
+    const hookOpts: PaidHookCallbackOpts = {
       repository: args.repository,
       sha: args.sha,
       ref: args.ref ?? undefined,
       pullRequestNumber: args.pullRequestNumber ?? null,
       scanResult,
       readRetrying: args.readRetrying === true,
+      isPaidScan,
       ...(args.eventId ? { eventId: args.eventId } : {}),
-    });
+    };
+    const hook = await sendGluecronCallback(hookOpts); // retired-ok: existing import
     let delivery: Delivery["delivery"] = hook.sent
       ? "delivered"
       : hook.reason === "missing-config" ? "not_configured" : "undelivered";
@@ -159,7 +200,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
     const parts = args.repository.split("/");
     if (parts.length === 2) {
       try {
-        const verdict = computeGateVerdict(scanResult, "strict", { readRetrying: args.readRetrying === true });
+        const verdict = computeGateVerdict(scanResult, "strict", { readRetrying: args.readRetrying === true, isPaidScan });
         const res = await retryTransient(() => postGluecronStatus( // retired-ok: existing client import
           parts[0], parts[1], args.sha, commitStateOf(scanResult, verdict), "gatetest / scan",
           `${diffScopeLead(verdict)}${verdict.reason || ""}`.slice(0, 140), "", `${siteUrl()}/scan/status`,
@@ -178,7 +219,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
         console.warn("[worker-tick] Host commit status failed:", err instanceof Error ? err.message : String(err));
       }
       if (args.readRetrying !== true && typeof args.pullRequestNumber === "number" && args.pullRequestNumber > 0) {
-        const prRes = await postGluecronPrComment(parts[0], parts[1], args.pullRequestNumber, args.repository, args.sha, scanResult); // retired-ok: existing helper
+        const prRes = await postGluecronPrComment(parts[0], parts[1], args.pullRequestNumber, args.repository, args.sha, scanResult, isPaidScan); // retired-ok: existing helper
         channels.prComment = { state: prRes.ok ? "delivered" : "undelivered", status: prRes.status };
         if (!prRes.ok) {
           if (delivery === "delivered") delivery = "undelivered";
@@ -197,13 +238,16 @@ async function postGluecronPrComment( // retired-ok: existing helper name
   prNumber: number,
   repository: string,
   sha: string,
-  scanResult: object
+  scanResult: object,
+  isPaidScan = false,
 ): Promise<{ ok: boolean; status: number }> {
   try {
-    const body = buildMarkdownComment(repository, sha, scanResult, `${siteUrl()}/scan/status`, "strict", {
+    const commentOpts: PaidCommentOpts = {
       webBase: gluecronWebBase(), // retired-ok: existing client export
       host: "gluecron", // retired-ok: existing host identifier
-    });
+      isPaidScan,
+    };
+    const body = buildMarkdownComment(repository, sha, scanResult, `${siteUrl()}/scan/status`, "strict", commentOpts);
     const result = await upsertGluecronPrComment(owner, repo, prNumber, body, "", PR_COMMENT_MARKER, "gluecron"); // retired-ok: existing client export
     const line = `[worker-tick] Host PR comment ${repository}#${prNumber}: ${describeCommentUpsert(result)}`;
     if (result.ok) console.log(line);
@@ -290,9 +334,28 @@ export async function POST(req: NextRequest) {
     const baseQueueStore = workerShards.configured && workerShards.ok
       ? withShardScopedClaim(queueStore, { assignedShards: workerShards.assignedShards, env: process.env })
       : queueStore;
+    const eventQueueStore = consoleOk ? queueStore.withQueueEvents(baseQueueStore, eventsReport) : baseQueueStore;
+    let claimedJob: ClaimedJobMeta | null = null;
+    const trackedQueueStore = {
+      ...eventQueueStore,
+      claimNextJob: async (...a: unknown[]) => {
+        const job = await eventQueueStore.claimNextJob(...a);
+        claimedJob = job || null;
+        return job;
+      },
+      ...(typeof eventQueueStore.claimNextJobOutcome === "function"
+        ? {
+            claimNextJobOutcome: async (...a: unknown[]) => {
+              const out = await eventQueueStore.claimNextJobOutcome(...a);
+              claimedJob = (out && out.job) || null;
+              return out;
+            },
+          }
+        : {}),
+    };
     const guarded = guardSweepCallbacks({
-      queueStore: consoleOk ? queueStore.withQueueEvents(baseQueueStore, eventsReport) : baseQueueStore,
-      sendCallback: (args: CallbackArgs) => dispatchCallback(args),
+      queueStore: trackedQueueStore,
+      sendCallback: (args: CallbackArgs) => dispatchCallback(args, matchingClaimedJob(claimedJob, args)),
     });
     const result = await scanWorker.runWorkerTick({
       sql,

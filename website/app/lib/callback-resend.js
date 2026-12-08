@@ -11,6 +11,7 @@ const prCommentLib = require('../../../lib/pr-comment');
 
 const CALLBACK_CHANNELS = Object.freeze(['hook', 'commitStatus', 'prComment']);
 const CHANNEL_STATES = Object.freeze(['delivered', 'undelivered', 'not_configured', 'skipped']);
+const PAID_SCAN_TIERS = new Set(['quick', 'full', 'scan_fix', 'forensic', 'continuous']);
 const REASON_TOKEN_RE = /^[a-z0-9:_-]{1,64}$/i;
 const CREDENTIAL_URL_RE = /(https?:\/\/)[^/\s@]+@/gi;
 const SIG_QUERY_RE = /([?&]sig=)[^&\s]+/gi;
@@ -52,7 +53,49 @@ function sanitizeErrorScanResult(scanResult, fallbackError) {
   return out;
 }
 
-const callbackOf = (row) => (row && row.metadata && typeof row.metadata === 'object' ? row.metadata.callback : null);
+function parseRowMetadata(row) {
+  const raw = row && row.metadata;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch (err) {
+      console.warn('[callback-resend] invalid row metadata JSON:', err && err.message ? err.message : 'Error');
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Canonical fail-closed paid-scan resolver (ADR-029, GT-F.266).
+ * Missing or non-boolean `isPaidScan` values always fail closed to `false`.
+ */
+function resolveIsPaidScan({ isPaidScan, row, metadata, scanResult } = {}) {
+  if (isPaidScan !== undefined) return isPaidScan === true;
+  const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+    ? metadata
+    : parseRowMetadata(row);
+  if (meta) {
+    if (meta.isPaidScan !== undefined) return meta.isPaidScan === true;
+    if (meta.paid === true && typeof meta.tier === 'string') {
+      return PAID_SCAN_TIERS.has(meta.tier.trim().toLowerCase());
+    }
+  }
+  if (scanResult && typeof scanResult === 'object') {
+    if (scanResult.isPaidScan !== undefined) return scanResult.isPaidScan === true;
+    if (scanResult.paid === true && typeof scanResult.tier === 'string') {
+      return PAID_SCAN_TIERS.has(scanResult.tier.trim().toLowerCase());
+    }
+  }
+  return false;
+}
+
+const callbackOf = (row) => {
+  const meta = parseRowMetadata(row);
+  return meta ? meta.callback : null;
+};
 const parseOwnerRepo = (repo) => {
   const parts = typeof repo === 'string' ? repo.split('/') : [];
   return parts.length === 2 && parts[0] && parts[1] ? { owner: parts[0], repo: parts[1] } : null;
@@ -90,15 +133,16 @@ function makeHostApiRequest({ env, fetchImpl, retryTransient, sleepImpl, timeout
   };
 }
 
-async function sendCommitStatusChannel({ owner, repo, sha, scanResult, env, fetchImpl, sleepImpl, postStatusImpl, retryTransient, timeoutMs }) {
-  const verdict = computeGateVerdict(scanResult, 'strict');
+async function sendCommitStatusChannel({ owner, repo, sha, scanResult, isPaidScan, env, fetchImpl, sleepImpl, postStatusImpl, retryTransient, timeoutMs }) {
+  const paid = resolveIsPaidScan({ isPaidScan, scanResult });
+  const verdict = computeGateVerdict(scanResult, 'strict', { isPaidScan: paid });
   const state = commitStateOf(scanResult, verdict);
   const description = `${diffScopeLead(verdict)}${verdict.reason || ''}`.slice(0, 140);
   const targetUrl = `${siteUrl()}/scan/status`;
   try {
     let res;
     if (typeof postStatusImpl === 'function') {
-      res = await retryTransient(() => postStatusImpl({ owner, repo, sha, state, context: 'gatetest / scan', description, targetUrl, scanResult, env }), { sleepImpl });
+      res = await retryTransient(() => postStatusImpl({ owner, repo, sha, state, context: 'gatetest / scan', description, targetUrl, scanResult, verdict, isPaidScan: paid, env }), { sleepImpl });
     } else {
       const request = makeHostApiRequest({ env, fetchImpl, retryTransient, sleepImpl, timeoutMs });
       if (!request) return { sent: false, reason: 'missing-config', status: 0 };
@@ -113,14 +157,15 @@ async function sendCommitStatusChannel({ owner, repo, sha, scanResult, env, fetc
   }
 }
 
-async function sendPrCommentChannel({ owner, repo, prNumber, repository, sha, scanResult, env, fetchImpl, sleepImpl, upsertPrCommentImpl, retryTransient, timeoutMs }) {
+async function sendPrCommentChannel({ owner, repo, prNumber, repository, sha, scanResult, isPaidScan, env, fetchImpl, sleepImpl, upsertPrCommentImpl, retryTransient, timeoutMs }) {
+  const paid = resolveIsPaidScan({ isPaidScan, scanResult });
   const body = buildMarkdownComment(repository, sha, scanResult, `${siteUrl()}/scan/status`, 'strict', {
-    webBase: gitHostBaseUrl(env), host: 'gluecron', // retired-ok: existing host identifier for comment template
+    webBase: gitHostBaseUrl(env), host: 'gluecron', isPaidScan: paid, // retired-ok: existing host identifier for comment template
   });
   try {
     let res;
     if (typeof upsertPrCommentImpl === 'function') {
-      res = await upsertPrCommentImpl({ owner, repo, prNumber, body, marker: prCommentLib.PR_COMMENT_MARKER, repository, sha, scanResult, env });
+      res = await upsertPrCommentImpl({ owner, repo, prNumber, body, marker: prCommentLib.PR_COMMENT_MARKER, repository, sha, scanResult, isPaidScan: paid, env });
     } else {
       const request = makeHostApiRequest({ env, fetchImpl, retryTransient, sleepImpl, timeoutMs });
       if (!request) return { sent: false, reason: 'missing-config', status: 0 };
@@ -185,15 +230,16 @@ async function resendRow(row, deps) {
   const resends = Number(cb.resends) || 0;
   if (resends >= maxResends) return { resent: false, reason: 'resend-cap' };
 
+  const isPaidScan = resolveIsPaidScan({ isPaidScan: deps.isPaidScan, row, scanResult });
   const nextChannels = { ...plan.nextChannels };
   let lastFailReason = null;
   let lastOkStatus = 200;
   for (const ch of plan.toRetry) {
     const out = ch === 'hook'
-      ? await sendHook({ repository: row.repository, sha: row.sha, ref: row.ref || undefined, scanResult, pullRequestNumber: row.pull_request_number, ...eventIdArgOf(row), env, fetchImpl, sleepImpl })
+      ? await sendHook({ repository: row.repository, sha: row.sha, ref: row.ref || undefined, scanResult, pullRequestNumber: row.pull_request_number, isPaidScan, ...eventIdArgOf(row), env, fetchImpl, sleepImpl })
       : ch === 'commitStatus'
-        ? await sendCommitStatusChannel({ owner: plan.ownerRepo.owner, repo: plan.ownerRepo.repo, sha: row.sha, scanResult, env, fetchImpl, sleepImpl, postStatusImpl, retryTransient, timeoutMs })
-        : await sendPrCommentChannel({ owner: plan.ownerRepo.owner, repo: plan.ownerRepo.repo, prNumber: plan.prNumber, repository: row.repository, sha: row.sha, scanResult, env, fetchImpl, sleepImpl, upsertPrCommentImpl, retryTransient, timeoutMs });
+        ? await sendCommitStatusChannel({ owner: plan.ownerRepo.owner, repo: plan.ownerRepo.repo, sha: row.sha, scanResult, isPaidScan, env, fetchImpl, sleepImpl, postStatusImpl, retryTransient, timeoutMs })
+        : await sendPrCommentChannel({ owner: plan.ownerRepo.owner, repo: plan.ownerRepo.repo, prNumber: plan.prNumber, repository: row.repository, sha: row.sha, scanResult, isPaidScan, env, fetchImpl, sleepImpl, upsertPrCommentImpl, retryTransient, timeoutMs });
     if (out.sent) { nextChannels[ch] = { state: 'delivered', status: out.status || 200 }; lastOkStatus = out.status || 200; }
     else { nextChannels[ch] = { state: 'undelivered', status: out.status || 0 }; lastFailReason = out.reason || 'non-ok'; }
   }
@@ -211,13 +257,13 @@ async function resendRow(row, deps) {
 
 async function resendUndeliveredVerdict(args, deps) {
   try {
-    const { eventId, repository, sha, sql, queueStore, env, fetchImpl, sleepImpl, postStatusImpl, upsertPrCommentImpl } = args || {};
+    const { eventId, repository, sha, sql, queueStore, env, fetchImpl, sleepImpl, postStatusImpl, upsertPrCommentImpl, isPaidScan } = args || {};
     if (!queueStore || typeof queueStore.getScanByEventId !== 'function' || typeof queueStore.recordCallbackDelivery !== 'function') return { resent: false, reason: 'not-checked' };
     const row = await queueStore.getScanByEventId(eventId, sql);
     if (!row || row.repository !== repository || row.sha !== sha) return { resent: false, reason: 'identity-mismatch' };
     const chosen = await answeringRow(row, queueStore, sql);
     if (chosen.reason) return { resent: false, reason: chosen.reason };
-    return await resendRow(chosen.row, { ...deps, sql, queueStore, env: env || process.env, fetchImpl, sleepImpl, postStatusImpl, upsertPrCommentImpl });
+    return await resendRow(chosen.row, { ...deps, sql, queueStore, env: env || process.env, fetchImpl, sleepImpl, postStatusImpl, upsertPrCommentImpl, ...(isPaidScan !== undefined ? { isPaidScan } : {}) });
   } catch (err) { // error-ok: the duplicate response must not depend on the re-send
     console.error('[callback-resend] re-send failed:', err && err.message ? err.message : err);
     return { resent: false, reason: 'resend-error' };
@@ -228,8 +274,11 @@ async function deliverDeadLetterCallback({ job, scanResult, fallbackError, sendC
   const startedAt = Date.now();
   let callback;
   let threw = false;
+  const resolvedArgs = callbackArgs && typeof callbackArgs === 'object'
+    ? { ...callbackArgs, isPaidScan: resolveIsPaidScan({ isPaidScan: callbackArgs.isPaidScan, row: job, scanResult }) }
+    : callbackArgs;
   try {
-    if (sendCallback) callback = await callWithRetry(() => sendCallback(callbackArgs));
+    if (sendCallback) callback = await callWithRetry(() => sendCallback(resolvedArgs));
   } catch (err) {
     threw = true;
     console.error(`[scan-worker] ${logLabel} failed after retries:`, err && err.message ? err.message : err);
@@ -241,4 +290,4 @@ async function deliverDeadLetterCallback({ job, scanResult, fallbackError, sendC
   return { delivery, callback, failed: threw || d === 'undelivered', skipped: d === 'not_configured' };
 }
 
-module.exports = { CALLBACK_CHANNELS, CHANNEL_STATES, sanitizeCallbackChannels, sanitizeErrorScanResult, resendUndeliveredVerdict, deliverDeadLetterCallback };
+module.exports = { CALLBACK_CHANNELS, CHANNEL_STATES, PAID_SCAN_TIERS, resolveIsPaidScan, sanitizeCallbackChannels, sanitizeErrorScanResult, resendUndeliveredVerdict, deliverDeadLetterCallback };
