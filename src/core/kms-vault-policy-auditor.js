@@ -9,9 +9,9 @@ const { isExcludedDirAt } = require('./walk-excludes'), { parseYamlDocuments } =
 const { maskHcl, skipString, matchDelim, lineIndex, evalHclExpr } = require('./ast-hcl-lexer');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance'), { buildSovereignSarif } = require('./sovereign-sarif');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/kms-vault-policy/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 1024 * 1024, MAX_FILES = 4000, MAX_DEPTH = 25;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -30,20 +30,13 @@ const addFinding = (findings, rule, standing, file, line, message, suggestion) =
   findings.push({ rule, ruleId: rule, prover: 'kms-vault-policy-auditor', standing: blk ? 'blocking' : 'advisory', verdict: blk ? 'BLOCKED' : 'ADVISORY', severity: blk ? 'error' : 'warning', file, line: Number.isInteger(line) && line > 0 ? line : 1, message, suggestion });
 };
 
-function readRegularFileNoFollow(absPath, canonicalRoot, maxBytes = MAX_FILE_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (stat.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes` };
-    if (canonicalRoot && !isInsideRoot(canonicalRoot, fs.realpathSync(absPath))) return { ok: false, reason: 'realpath-escape' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    const code = (err && err.code) || 'read-error';
-    return { ok: false, reason: code === 'ELOOP' || code === 'EMLINK' ? 'symlink-refused' : code };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } } }
-}
+const readRegularFileNoFollow = (absPath, canonicalRoot = null, maxBytes = MAX_FILE_BYTES) => {
+  const res = readFileNoFollow(absPath, maxBytes, canonicalRoot);
+  if (res.ok) return { ok: true, content: res.content };
+  const reason = res.reason === 'file-too-large' ? `exceeds-${maxBytes}-bytes`
+    : (res.reason === 'path-escape-refused' ? 'realpath-escape' : (res.reason === 'symlink-refused' || res.reason === 'not-regular-file' ? res.reason : (res.code || res.reason)));
+  return { ok: false, reason };
+};
 
 function auditVaultPolicyRules(relPath, entries, findings) {
   for (const { pattern, caps, line } of entries) {

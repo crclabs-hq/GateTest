@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const { writeConsoleSnapshot } = require('./sovereign-console-snapshot');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 
 const DATAROOM_PREDICATE_TYPE = 'https://gatetest.io/attestations/sovereign-dataroom/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -69,23 +70,15 @@ function resolveDirNoFollow(dirPath, label, { create = false } = {}) {
   return { ok: true, realPath: fs.realpathSync(resolved), resolved };
 }
 
-function readRegularFileNoFollow(filePath, realRoot, maxBytes = MAX_ARTIFACT_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
-    const realFile = fs.realpathSync(filePath);
-    if (realRoot && !isContainedPath(realRoot, realFile)) return { ok: false, code: 'ESCAPE', reason: 'resolved path escapes root directory' };
-    return { ok: true, buf: fs.readFileSync(fd), bytes: st.size, realPath: realFile };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
-    if (err && err.code === 'ENOENT') return { ok: false, code: 'ENOENT', reason: 'file not present' };
-    return { ok: false, code: (err && err.code) || 'READ_ERR', reason: err ? (err.code || err.message) : 'read error' };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-  }
+function readArtifactNoFollow(filePath, realRoot, maxBytes = MAX_ARTIFACT_BYTES) {
+  const res = readFileNoFollow(filePath, maxBytes, realRoot);
+  if (res.ok) return { ok: true, buf: res.buffer, bytes: res.bytes };
+  if (res.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
+  if (res.code === 'ENOENT') return { ok: false, code: 'ENOENT', reason: 'file not present' };
+  if (res.reason === 'file-too-large') return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
+  if (res.reason === 'path-escape-refused') return { ok: false, code: 'ESCAPE', reason: 'resolved path escapes root directory' };
+  if (res.reason === 'not-regular-file') return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
+  return { ok: false, code: res.code, reason: res.reason };
 }
 
 function readKeyPemNoFollow(pemOpt, pathOpt, label) {
@@ -93,7 +86,7 @@ function readKeyPemNoFollow(pemOpt, pathOpt, label) {
   if (typeof pathOpt !== 'string' || !pathOpt.trim()) return { ok: true, pem: null };
   if (pathOpt.includes('\0')) return { ok: false, reason: `Invalid ${label} path` };
   const resolved = path.resolve(pathOpt.trim());
-  const res = readRegularFileNoFollow(resolved, null, 256 * 1024);
+  const res = readArtifactNoFollow(resolved, null, 256 * 1024);
   return res.ok ? { ok: true, pem: res.buf.toString('utf8') } : { ok: false, reason: `Unable to read ${label} "${resolved}": ${res.reason}` };
 }
 
@@ -209,7 +202,7 @@ function packageDataRoom(evidenceDir, outDir, opts = {}) {
     if (!isSafeFlatName(ent.name) || RESERVED_OUTPUTS.has(ent.name)) continue;
     if (ent.isSymbolicLink()) { notChecked.push({ file: ent.name, reason: 'symlink refused via O_NOFOLLOW' }); continue; }
     if (!ent.isFile() || (!EXPECTED_SET.has(ent.name) && !ALLOWED_EXT_RE.test(ent.name))) continue;
-    const readRes = readRegularFileNoFollow(path.join(evDir.realPath, ent.name), evDir.realPath);
+    const readRes = readArtifactNoFollow(path.join(evDir.realPath, ent.name), evDir.realPath);
     if (!readRes.ok) { notChecked.push({ file: ent.name, reason: readRes.reason }); continue; }
     candidateFiles.push({ name: ent.name, buf: readRes.buf });
   }
@@ -277,14 +270,14 @@ function verifyDataRoom(bundleDir, opts = {}) {
   const pubRes = readKeyPemNoFollow(options.publicKeyPem, options.publicKeyPath, 'publicKey');
   if (!pubRes.ok) return makeRes('NOT CHECKED', pubRes.reason, noSig('NOT CHECKED', pubRes.reason));
 
-  const sumsRes = readRegularFileNoFollow(path.join(dirRes.realPath, 'SHA256SUMS'), dirRes.realPath);
+  const sumsRes = readArtifactNoFollow(path.join(dirRes.realPath, 'SHA256SUMS'), dirRes.realPath);
   if (!sumsRes.ok) {
     const blocked = sumsRes.code !== 'ENOENT'; (blocked ? tamperedFiles : missingFiles).push('SHA256SUMS');
     return makeRes(blocked ? 'BLOCKED' : 'NOT CHECKED', `SHA256SUMS ${sumsRes.reason}`, noSig('NOT CHECKED', 'SHA256SUMS unavailable'));
   }
   const actualSumsDigest = sha256Hex(sumsRes.buf);
 
-  const manifestRes = readRegularFileNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.json'), dirRes.realPath);
+  const manifestRes = readArtifactNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.json'), dirRes.realPath);
   if (!manifestRes.ok) {
     const blocked = manifestRes.code !== 'ENOENT'; (blocked ? tamperedFiles : missingFiles).push('dataroom-manifest.json');
     return makeRes(blocked ? 'BLOCKED' : 'NOT CHECKED', `dataroom-manifest.json ${manifestRes.reason}`, noSig('NOT CHECKED', 'manifest unavailable'));
@@ -307,7 +300,7 @@ function verifyDataRoom(bundleDir, opts = {}) {
     listed.set(m[2], m[1]);
   }
   for (const [fileName, expectedHex] of listed.entries()) {
-    const res = readRegularFileNoFollow(path.join(dirRes.realPath, fileName), dirRes.realPath);
+    const res = readArtifactNoFollow(path.join(dirRes.realPath, fileName), dirRes.realPath);
     if (!res.ok) (res.code === 'ENOENT' ? missingFiles : tamperedFiles).push(fileName);
     else if (safeEqualText(sha256Hex(res.buf), expectedHex)) verifiedFiles.push(fileName);
     else tamperedFiles.push(fileName);
@@ -317,7 +310,7 @@ function verifyDataRoom(bundleDir, opts = {}) {
   }
   if (!manifest || !safeEqualText(manifest.sha256sumsDigest, actualSumsDigest)) tamperedFiles.push('dataroom-manifest.json');
 
-  const dsseRes = readRegularFileNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.dsse.json'), dirRes.realPath);
+  const dsseRes = readArtifactNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.dsse.json'), dirRes.realPath);
   const requireSig = options.requireSignature === true;
   let signature = noSig('UNSIGNED', 'No dataroom-manifest.dsse.json present');
   let sigBlocked = false;

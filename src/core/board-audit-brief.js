@@ -15,6 +15,7 @@ const { escapeHtml } = require('./sovereign-console');
 const { sanitizeColor } = require('./template-escape');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 
 const BOARD_BRIEF_PREDICATE_TYPE = 'https://gatetest.io/attestations/sovereign-board-brief/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -39,19 +40,14 @@ function assertNotSymlink(targetPath, label) {
   return st;
 }
 
-function readRegularFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
+function readKeyFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
   const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw makeSymlinkError(label, resolved);
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) { const e = new Error(`${label} must be a regular file: ${resolved}`); e.code = 'EINVAL'; throw e; }
-    if (stat.size > maxBytes) { const e = new Error(`${label} exceeds size ceiling (${stat.size} > ${maxBytes} bytes)`); e.code = 'EFBIG'; throw e; }
-    return fs.readFileSync(fd, 'utf8');
-  } finally { fs.closeSync(fd); }
+  const res = readFileNoFollow(resolved, maxBytes);
+  if (res.ok) return res.content;
+  if (res.reason === 'symlink-refused') throw makeSymlinkError(label, resolved);
+  const msg = res.reason === 'not-regular-file' ? `${label} must be a regular file: ${resolved}`
+    : (res.reason === 'file-too-large' ? `${label} exceeds size ceiling (${res.size} > ${maxBytes} bytes)` : `${label} unreadable (${res.reason}): ${resolved}`);
+  throw Object.assign(new Error(msg), { code: res.reason === 'not-regular-file' ? 'EINVAL' : res.code });
 }
 
 const decodeStrictBase64 = (b64) => {
@@ -190,7 +186,7 @@ function renderHtmlBrief(brief) {
 function resolvePrivateKeyPem(opts) {
   if (typeof opts.privateKeyPem === 'string' && opts.privateKeyPem.trim()) return opts.privateKeyPem.trim();
   if (typeof opts.privateKeyPath === 'string' && opts.privateKeyPath.trim()) {
-    return readRegularFileNoFollow(opts.privateKeyPath.trim(), 'privateKeyPath', MAX_KEY_BYTES).trim();
+    return readKeyFileNoFollow(opts.privateKeyPath.trim(), 'privateKeyPath', MAX_KEY_BYTES).trim();
   }
   return null;
 }

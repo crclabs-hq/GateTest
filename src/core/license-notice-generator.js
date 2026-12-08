@@ -12,6 +12,7 @@ const path = require('node:path');
 const { classifySpdxLicense } = require('./license-graph');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 
 const NOTICE_PREDICATE_TYPE = 'https://gatetest.io/attestations/third-party-notices/v1';
 const MAX_SBOM_BYTES = 16 * 1024 * 1024;
@@ -151,21 +152,17 @@ function generateThirdPartyNotices(sbomDoc, opts = {}) {
   return { verdict, exitCode, noticesMarkdown, attributionJson, dsse };
 }
 
-/** Atomically read a regular file with O_RDONLY | O_NOFOLLOW + fstatSync (zero TOCTOU). */
-function readRegularFileNoFollow(filePath, maxBytes = MAX_SBOM_BYTES) {
-  if (typeof filePath !== 'string' || filePath.trim() === '' || filePath.includes('\0')) return { ok: false, code: 'EINVAL', reason: 'Invalid file path' };
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOTFILE', reason: `Refused non-regular file: ${filePath}` };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `File exceeds ${maxBytes} byte cap (${st.size} bytes)` };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    const code = (err && err.code) || 'EIO';
-    return { ok: false, code, reason: code === 'ELOOP' ? `Refused symlinked path: ${filePath}` : `Unable to read file (${code}): ${filePath}` };
-  } finally { closeQuiet(fd); }
-}
+/** Atomically read a regular file with O_RDONLY | O_NOFOLLOW + fstatSync via canonical safe-fs. */
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_SBOM_BYTES, rootPrefix = null) => {
+  const res = readFileNoFollow(filePath, maxBytes, rootPrefix);
+  if (res.ok) return { ok: true, content: res.content };
+  if (res.reason === 'invalid-path') return { ok: false, code: 'EINVAL', reason: 'Invalid file path' };
+  if (res.reason === 'not-regular-file') return { ok: false, code: 'NOTFILE', reason: `Refused non-regular file: ${filePath}` };
+  if (res.reason === 'file-too-large') return { ok: false, code: 'EFBIG', reason: `File exceeds ${maxBytes} byte cap (${res.size} bytes)` };
+  if (res.reason === 'symlink-refused') return { ok: false, code: 'ELOOP', reason: `Refused symlinked path: ${filePath}` };
+  if (res.reason === 'path-escape-refused') return { ok: false, code: 'EACCES', reason: `Path escapes root directory: ${filePath}` };
+  return { ok: false, code: res.code, reason: `Unable to read file (${res.code}): ${filePath}` };
+};
 
 /** Read a CycloneDX 1.6 SBOM file safely with O_NOFOLLOW and generate third-party notices. */
 function generateNoticesFromSbomFile(sbomPath, opts = {}) {
