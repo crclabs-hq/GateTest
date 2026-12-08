@@ -108,7 +108,7 @@ describe('[GT-F.148 Part 4] Runtime 413 & valid-payload controls on all 4 routes
       '@/app/lib/free-suite-limit': { createFreeSuiteGuard: () => async () => ({ allowed: true }) },
       '@/app/lib/password-auth-http': { csrfOk: () => true },
       '@/app/lib/scan-engine-dispatch': { runEngineForTier: async () => ({}), hostedModulesForTier: () => [] },
-      '@/app/lib/gluecron-client': { loadRepoFiles: async () => ({}), resolveBaseBranchSha: async () => ({}), withoutServerCredential: (_h, _t, fn) => fn(), gatePublicMerjaxRepo: async () => ({ state: 'private' }) },
+      '@/app/lib/gluecron-client': { loadRepoFiles: async () => ({}), resolveBaseBranchSha: async () => ({}), withoutServerCredential: (_h, _t, fn) => fn(), gatePublicMerjaxRepo: async () => ({ state: 'private' }) }, // retired-ok: literal compatibility module specifier
     });
     await assertTriple413(POST, { capBytes: 16 * 1024 });
 
@@ -128,10 +128,10 @@ describe('[GT-F.148 Part 4] Runtime 413 & valid-payload controls on all 4 routes
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
       '@/app/lib/paid-run-http': { bindPaidSession: () => ({ ok: false }), claimPaidRun: async () => ({ ok: false }), settlePaidRun: async () => {} },
       '@/app/lib/customer-repo-credential': { readCredentialOrAnonymous: async () => ({ token: '', source: 'anonymous' }) },
-      '@/app/lib/gluecron-client': { loadRepoFiles: async () => ({}), resolveRepoAuth: async () => ({ token: '', source: 'none' }), isRepoNotFound: () => false, withoutServerCredential: (_h, _t, fn) => fn() },
+      '@/app/lib/gluecron-client': { loadRepoFiles: async () => ({}), resolveRepoAuth: async () => ({ token: '', source: 'none' }), isRepoNotFound: () => false, withoutServerCredential: (_h, _t, fn) => fn() }, // retired-ok: literal compatibility module specifier
       '@/app/lib/scan-engine-dispatch': { runEngineForTier: async () => ({}), CLI_ENGINE_TIERS: new Set() },
       '@/app/lib/scan-modules': { TIERS: { quick: [] } },
-      '@/app/lib/gluecron-callback': { sendGluecronCallback: async () => {}, validEventId: () => null },
+      '@/app/lib/gluecron-callback': { sendGluecronCallback: async () => {}, validEventId: () => null }, // retired-ok: literal compatibility module specifier and export name
       '@/app/lib/issue-extractor': { extractIssuesFromModules: () => ({ fixable: [] }) },
       '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => {} },
     });
