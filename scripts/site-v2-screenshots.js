@@ -23,9 +23,12 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn, spawnSync } = require('node:child_process');
 const http = require('node:http');
+const { withCallTimeout } = require('./lib/playwright-call-timeout');
 
 const ROOT = path.join(__dirname, '..');
 const WEBSITE = path.join(ROOT, 'website');
+const NAV_TIMEOUT_MS = 30000;
+const ACTION_TIMEOUT_MS = 15000;
 
 const PORT = Number((process.argv.find((a) => a.startsWith('--port=')) || '').split('=')[1]) || 4173;
 const OUT_DIR = process.argv[2] && !process.argv[2].startsWith('--')
@@ -134,23 +137,32 @@ async function main() {
               viewport: { width: vp.width, height: vp.height },
               colorScheme: theme,
             });
-            const page = await context.newPage();
-            const url = `http://127.0.0.1:${PORT}${pagePath}`;
-            const errors = [];
-            page.on('pageerror', (e) => errors.push(String(e)));
-            page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
             try {
-              await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
+              const page = await context.newPage();
+              page.setDefaultTimeout(ACTION_TIMEOUT_MS);
+              const url = `http://127.0.0.1:${PORT}${pagePath}`;
+              const errors = [];
+              page.on('pageerror', (e) => errors.push(String(e)));
+              page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
+              await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS });
               // Let any reveal-on-scroll / count-up animation settle so the
               // screenshot shows the resting state, not a mid-transition frame.
               await page.waitForTimeout(500);
               const safeName = pagePath === '/' ? 'home' : pagePath.replace(/^\//, '').replace(/\//g, '-');
               const fileName = `${safeName}.${theme}.${vp.name}.png`;
               const filePath = path.join(OUT_DIR, fileName);
-              await page.screenshot({ path: filePath, fullPage: true });
+              await page.screenshot({ path: filePath, fullPage: true, timeout: ACTION_TIMEOUT_MS });
               // Horizontal-scroll check at 375px — issue #686/#690's hard rule.
-              const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
-              const clientWidth = await page.evaluate(() => document.documentElement.clientWidth);
+              const scrollWidth = await withCallTimeout(
+                page.evaluate(() => document.documentElement.scrollWidth),
+                ACTION_TIMEOUT_MS,
+                `scrollWidth on ${pagePath}`,
+              );
+              const clientWidth = await withCallTimeout(
+                page.evaluate(() => document.documentElement.clientWidth),
+                ACTION_TIMEOUT_MS,
+                `clientWidth on ${pagePath}`,
+              );
               const overflow = vp.name === '375' && scrollWidth > clientWidth + 1;
               manifest.push({
                 page: pagePath, theme, viewport: vp.name, file: fileName,
