@@ -7,22 +7,11 @@
  */
 
 const path = require('path');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
-
-let _acorn;
-let _ts;
-
-function loadAcorn() {
-  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
-  return _acorn;
-}
-function loadTypeScript() {
-  if (_ts === undefined) { try { _ts = require('typescript'); } catch { _ts = null; } }
-  return _ts;
-}
 
 function tsLoc(sf, node) {
   const pos = typeof node.getStart === 'function' ? node.getStart(sf) : node.pos;

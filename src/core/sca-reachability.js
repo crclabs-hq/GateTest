@@ -27,6 +27,7 @@ const path = require('path');
 const { repoRelative } = require('./repo-path');
 const { isTestPath } = require('./test-paths');
 const { collectSourceFiles } = require('./import-graph');
+const { loadAcorn, loadTs } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const NOT_SHIPPED_RE = /(^|\/)(cypress|scripts?|tools?|bench(marks?)?|docs?)\/|\.bench\.[a-z]+$|\.config(?:\.[\w-]+)*\.[cm]?[jt]s$/i;
@@ -40,20 +41,6 @@ const ACORN_OPTS = {
   allowAwaitOutsideFunction: true,
   allowImportExportEverywhere: true,
 };
-
-let _acorn;
-function loadAcorn() {
-  if (_acorn !== undefined) return _acorn;
-  try { _acorn = require('acorn'); } catch { _acorn = null; }
-  return _acorn;
-}
-
-let _ts;
-function loadTs() {
-  if (_ts !== undefined) return _ts;
-  try { _ts = require('typescript'); } catch { _ts = null; }
-  return _ts;
-}
 
 function parseEstreeWithAcorn(acorn, code, isCjs) {
   try {

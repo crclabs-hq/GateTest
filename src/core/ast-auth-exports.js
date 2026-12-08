@@ -7,34 +7,13 @@
  */
 
 const path = require('path');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { tsToEstree } = require('./ts-estree-adapter');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
 const NEXT_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ALL']);
-
-let _acorn;
-function loadAcorn() {
-  if (_acorn !== undefined) return _acorn;
-  try {
-    _acorn = require('acorn');
-  } catch (err) {
-    _acorn = err ? null : null;
-  }
-  return _acorn;
-}
-
-let _ts;
-function loadTypeScript() {
-  if (_ts !== undefined) return _ts;
-  try {
-    _ts = require('typescript');
-  } catch (err) {
-    _ts = err ? null : null;
-  }
-  return _ts;
-}
 
 function tryAcornParse(acorn, source, opts) {
   try {

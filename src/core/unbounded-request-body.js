@@ -3,6 +3,7 @@
  * AST security analyzer for unbounded request body reads on route handlers.
  * Advisory standing until proven on real third-party code (Doctrine 16).
  */
+const { loadAcorn } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const RULE_ID = 'security:unbounded-request-body';
@@ -24,13 +25,6 @@ const CAP_NAME_RE = /(?:max|limit|cap|quota|threshold|budget)/i;
 const SKIP_KEYS = new Set(['loc', 'range', 'start', 'end', 'parent']);
 const ACORN_OPTS = { ecmaVersion: 'latest', locations: true, ranges: true, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true };
 const SUGGESTION = 'Enforce a finite byte cap (e.g. 64 KB) returning HTTP 413 both with Content-Length and for chunked requests without Content-Length.';
-
-let _acorn;
-
-function loadAcorn() {
-  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch (err) { _acorn = err ? null : null; } }
-  return _acorn;
-}
 
 function tryAcorn(acorn, code) {
   try { return { ok: true, ast: acorn.parse(code, { ...ACORN_OPTS, sourceType: 'module' }) }; } catch (modErr) {
