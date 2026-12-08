@@ -191,8 +191,25 @@ describe('GT-3.1 SystemdModule hardening integration', () => {
       'infra/sys-override.service.d/10-sys.conf': '[Install]\nWantedBy=\nWantedBy=multi-user.target\n',
     });
     assert.ok(checks.some((c) => c.name === 'systemd:not-checked:infra/hdrless.service' && c.notChecked === true));
+    assert.ok(!checks.some((c) => c.name === 'systemd:valid:infra/hdrless.service'), 'NOT CHECKED unit must not emit systemd:valid');
     assert.deepEqual(checks.filter((c) => !c.passed && c.name.endsWith(':infra/slash.service') && c.name.startsWith('systemd:hardening-')), []);
     assert.ok(checks.some((c) => !c.passed && c.name === 'systemd:hardening-no-new-privileges:infra/promoted.service'));
     assert.ok(checks.some((c) => !c.passed && c.name === 'systemd:hardening-no-new-privileges:infra/sys-override.service'));
+  });
+
+  it('never swallows directives after backslash-space values (no re-serialization round-trip)', async () => {
+    const secretAfterBs = `${HARDENED_UNIT.replace('Environment=NODE_ENV=production', 'Environment=FOO=bar\\ \nEnvironment=API_KEY=super-secret-leaked-999')}`;
+    const capAfterBs = '[Unit]\nDescription=Job\n[Service]\nType=oneshot\nUser=app\nExecStart=/usr/bin/node /opt/j.js\nEnvironment=FOO=bar\\ \nCapabilityBoundingSet=CAP_SYS_ADMIN\n';
+    const secAfterBs = HARDENED_UNIT.replace('Description=Hardened Web App', 'Description=App\\ ');
+    const checks = await runSystemdModule({
+      'infra/bs-secret.service': secretAfterBs,
+      'infra/bs-cap.service': capAfterBs,
+      'infra/bs-sec.service': secAfterBs,
+    });
+    assert.ok(checks.some((c) => !c.passed && c.name === 'systemd:hardening-inline-env-secret:infra/bs-secret.service'));
+    assert.ok(!JSON.stringify(checks).includes('super-secret-leaked-999'), 'must not echo secret value');
+    assert.ok(checks.some((c) => !c.passed && c.name === 'systemd:hardening-unbounded-capabilities:infra/bs-cap.service'));
+    assert.ok(!checks.some((c) => c.name === 'systemd:not-checked:infra/bs-sec.service'));
+    assert.deepEqual(checks.filter((c) => !c.passed && c.name.endsWith(':infra/bs-sec.service') && c.name.startsWith('systemd:hardening-')), []);
   });
 });

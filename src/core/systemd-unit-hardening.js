@@ -186,12 +186,10 @@ function checkRuntimeAndSecrets(svc, directives, violations, options) {
   }
 }
 
-function auditSystemdUnitHardening(unitName, unitText, options = {}) {
+function auditParsedSystemdUnit(unitName, sections, options = {}) {
   const safeName = typeof unitName === 'string' && unitName.trim() ? unitName.trim() : 'unknown.service';
-  if (typeof unitText !== 'string' || !unitText.trim()) return notCheckedUnit(safeName, 'empty-or-missing-unit');
-  const parsed = parseSystemdUnit(unitText);
-  if (!parsed.ok) return notCheckedUnit(safeName, parsed.reason);
-  const svc = parsed.sections.Service;
+  if (!sections || typeof sections !== 'object') return notCheckedUnit(safeName, 'invalid-parsed-sections');
+  const svc = sections.Service;
   if (!svc) return notCheckedUnit(safeName, 'no-service-section');
   const user = lastVal(svc, 'User');
   const directives = {
@@ -220,6 +218,14 @@ function auditSystemdUnitHardening(unitName, unitText, options = {}) {
   return { status: violations.length > 0 ? 'BLOCKED' : 'PASSED', unitName: safeName, user: user || null, directives, violations };
 }
 
+function auditSystemdUnitHardening(unitName, unitText, options = {}) {
+  const safeName = typeof unitName === 'string' && unitName.trim() ? unitName.trim() : 'unknown.service';
+  if (typeof unitText !== 'string' || !unitText.trim()) return notCheckedUnit(safeName, 'empty-or-missing-unit');
+  const parsed = parseSystemdUnit(unitText);
+  if (!parsed.ok) return notCheckedUnit(safeName, parsed.reason);
+  return auditParsedSystemdUnit(safeName, parsed.sections, options);
+}
+
 function auditRepoSystemdUnits(unitsDir, options = {}) {
   if (typeof unitsDir !== 'string' || !unitsDir.trim()) return notCheckedRepo(null, 'invalid-units-dir');
   const resolved = path.resolve(unitsDir);
@@ -242,4 +248,4 @@ function auditRepoSystemdUnits(unitsDir, options = {}) {
   return { status, unitsDir: resolved, total: units.length, passed, blocked, notChecked, units };
 }
 
-module.exports = { parseSystemdUnit, auditSystemdUnitHardening, auditRepoSystemdUnits };
+module.exports = { parseSystemdUnit, auditParsedSystemdUnit, auditSystemdUnitHardening, auditRepoSystemdUnits };

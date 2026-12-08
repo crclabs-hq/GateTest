@@ -14,7 +14,7 @@ const BaseModule = require('./base-module');
 const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { parseSystemdUnit, auditSystemdUnitHardening } = require('../core/systemd-unit-hardening');
+const { parseSystemdUnit, auditParsedSystemdUnit } = require('../core/systemd-unit-hardening');
 
 // Binaries that are typically pre-installed system-wide
 const SYSTEM_BINARIES = new Set([
@@ -101,17 +101,6 @@ function mergeParsedSections(baseText, dropinFiles) {
     append(parsed.sections);
   }
   return { ok: true, reason: null, sections: merged };
-}
-
-function renderMergedUnit(sections) {
-  const out = [];
-  for (const [sec, kv] of Object.entries(sections)) {
-    out.push(`[${sec}]`);
-    for (const [k, vals] of Object.entries(kv)) {
-      for (const v of vals) out.push(`${k}=${v}`);
-    }
-  }
-  return out.join('\n');
 }
 
 function effectiveWantedBy(sections) {
@@ -284,11 +273,11 @@ class SystemdModule extends BaseModule {
     }
 
     // 7. Sandbox, capability, memory, and inline-secret hardening
-    this._checkHardening({ rel, file, content, dropinRes }, result);
+    const hardeningChecked = this._checkHardening({ rel, file, content, dropinRes }, result);
 
-    // All checks pass for this unit
+    // All checks pass for this unit (never emit valid when hardening was NOT CHECKED)
     const hasErrors = result.checks.some(c => !c.passed && c.severity === 'error' && (c.fix || '').includes(rel));
-    if (!hasErrors) {
+    if (!hasErrors && hardeningChecked) {
       result.addCheck(`systemd:valid:${rel}`, true, { severity: 'info', fix: `${rel}: Unit file passes all validation checks` });
     }
   }
@@ -333,11 +322,11 @@ class SystemdModule extends BaseModule {
       file,
       message: `${rel}: systemd hardening audit not checked (${reason})`,
     });
-    if (!dropinRes.ok) { emitNotChecked(dropinRes.reason); return; }
+    if (!dropinRes.ok) { emitNotChecked(dropinRes.reason); return false; }
     const mergedRes = mergeParsedSections(content, dropinRes.files);
-    if (!mergedRes.ok) { emitNotChecked(mergedRes.reason); return; }
-    const audit = auditSystemdUnitHardening(rel, renderMergedUnit(mergedRes.sections));
-    if (audit.status === 'NOT CHECKED') { emitNotChecked(audit.reason); return; }
+    if (!mergedRes.ok) { emitNotChecked(mergedRes.reason); return false; }
+    const audit = auditParsedSystemdUnit(rel, mergedRes.sections);
+    if (audit.status === 'NOT CHECKED') { emitNotChecked(audit.reason); return false; }
     const isOneshot = (audit.directives.Type || '').toLowerCase() === 'oneshot';
     const wantedBy = effectiveWantedBy(mergedRes.sections);
     const hasUserTarget = wantedBy.some((t) => USER_UNIT_TARGETS.has(t));
@@ -357,6 +346,7 @@ class SystemdModule extends BaseModule {
         fix: `${rel}: [${v.code}] ${v.directive} — ${v.message}`,
       });
     }
+    return true;
   }
 
   _checkBinary(binary, rel, file, root, workingDir, result) {
