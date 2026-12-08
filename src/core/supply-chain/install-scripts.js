@@ -31,12 +31,12 @@ const MAX_PACKAGES = 5000;
 const MAX_FILE = 256 * 1024;
 const NODE_REF_RE = /(?:^|&&|\|\||;)\s*node\s+(?:--[\w=-]+\s+)*['"]?(\.?\/?[\w@./-]+\.(?:c|m)?js)['"]?(?=\s|$|&&|\|\||;)/g;
 
-const PIPE_TO_SHELL = /\b(?:curl|wget)\b[^\n|;]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:iwr|Invoke-WebRequest|irm|Invoke-RestMethod)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b/i;
-const FETCH_AND_RUN = /\b(?:curl|wget)\b[^\n]*(?:&&|;)\s*(?:chmod\s+\+x|sh|bash|\.\/)/i;
-const EVAL_DECODED = /\b(?:eval|new\s+Function|vm\.runIn\w+)\s*\([^)]*(?:atob|base64|fromCharCode)|(?:atob|Buffer\.from)\s*\([^)]*(?:base64)[^)]*\)\s*[^;\n]*\b(?:eval|Function)\b|base64\s+(?:-d|--decode)[^\n]*\|\s*(?:ba)?sh\b/i;
+const PIPE_TO_SHELL = /\b(?:curl|wget)\b[^\n|;]*\|\s*(?:sudo\s+)?(?:(?:\/[\w.-]+)+\/|env\s+)?(?:(?:ba|z|da|k)?sh|node|python3?|perl|ruby)\b|\b(?:iwr|Invoke-WebRequest|irm|Invoke-RestMethod)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b/i;
+const FETCH_AND_RUN = /\b(?:curl|wget)\b[^\n]*(?:&&|;)\s*(?:chmod\s+(?:[augo]*\+x|[0-7]*[1357][0-7]*)|(?:(?:\/[\w.-]+)+\/)?(?:(?:ba|z|da|k)?sh|node|python3?|perl|ruby)\b|\.\/)/i;
+const EVAL_DECODED = /\b(?:eval|new\s+Function|vm\.runIn\w+|exec(?:Sync)?|spawn(?:Sync)?)\s*\([^)]*(?:atob|base64|fromCharCode)|(?:atob|Buffer\.from)\s*\([^)]*(?:base64|hex)[^)]*\)\s*[^;\n]*\b(?:eval|Function|exec(?:Sync)?)\b|base64\s+(?:-d|--decode)[^\n]*\|\s*(?:sudo\s+)?(?:(?:\/[\w.-]+)+\/|env\s+)?(?:(?:ba|z|da|k)?sh|node|python3?|perl|ruby)\b/i;
 const BIG_BLOB = /[A-Za-z0-9+/]{200,}={0,2}/;
-const NET_CLIENT = /\b(?:require\(\s*['"](?:node:)?https?['"]\s*\)|fetch\(|XMLHttpRequest|\bcurl\b|\bwget\b|net\.connect|dns\.resolve)/;
-const CREDENTIAL_READ = /(?:\.npmrc|NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|\.ssh\/id_|\.aws\/credentials)/;
+const NET_CLIENT = /\b(?:require\(\s*['"](?:node:)?(?:https?|net|dns|axios|got|undici|node-fetch)['"]\s*\)|fetch\(|XMLHttpRequest|\bcurl\b|\bwget\b|net\.connect|dns\.(?:resolve|lookup)|(?:axios|got|undici)\.(?:post|get|put|request)\()/;
+const CREDENTIAL_READ = /(?:\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.kube\/config|\.docker\/config\.json|NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AWS_SESSION_TOKEN|ANTHROPIC_API_KEY|\.ssh\/id_|\.aws\/credentials|\$\(\s*env\s*\)|\bprintenv\b)/;
 
 const BINARY_DOWNLOADERS = new Set([
   'esbuild', 'puppeteer', 'puppeteer-core', 'electron', 'sharp', 'playwright', 'playwright-core', 'cypress',
