@@ -108,7 +108,17 @@ function safeReadFile(filePath, allowedRootPrefix = null) {
     if (st.size > MAX_BUNDLE_FILE_BYTES) return { ok: false, reason: 'file-too-large' };
     const realFile = fs.realpathSync(resolved);
     if (realFile !== path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved))) return { ok: false, reason: 'symlink-refused' };
-    if (allowedRootPrefix && !realFile.startsWith(allowedRootPrefix)) return { ok: false, reason: 'path-escape-refused' };
+    if (allowedRootPrefix !== null && allowedRootPrefix !== undefined) {
+      if (typeof allowedRootPrefix !== 'string' || !allowedRootPrefix.trim() || allowedRootPrefix.includes('\0')) return { ok: false, reason: 'path-escape-refused' };
+      const resolvedRoot = path.resolve(allowedRootPrefix);
+      let realRoot;
+      try { realRoot = fs.realpathSync(resolvedRoot); } catch { return { ok: false, reason: 'path-escape-refused' }; }
+      const sepRoot = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+      if (!realFile.startsWith(sepRoot)) return { ok: false, reason: 'path-escape-refused' };
+      const rel = path.relative(resolvedRoot, resolved);
+      const expected = (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) ? path.join(realRoot, rel) : resolved;
+      if (realFile !== expected) return { ok: false, reason: 'symlink-refused' };
+    }
     const buf = fs.readFileSync(fd);
     if (buf.includes(0)) return { ok: false, reason: 'binary-file-skipped' };
     return { ok: true, buf, text: buf.toString('utf8'), bytes: buf.length, sha256: sha256(buf) };
