@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 
@@ -28,7 +29,6 @@ const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const byAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const toStrList = (v) => (Array.isArray(v) ? v : (typeof v === 'string' ? [v] : [])).filter((x) => typeof x === 'string' && x.trim() !== '').map((x) => x.trim());
-const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* error-ok: best-effort close */ void e; } } };
 const isContainedInRoot = (root, target) => { const r = path.relative(root, target); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); };
 const classifyFileName = (name) => (OAUTH_FILE_RE.test(name) ? 'oauth' : (WEBHOOK_FILE_RE.test(name) ? 'webhook' : null));
 const makeFinding = (ruleId, file, message) => ({ ruleId, standing: RULES[ruleId].standing, severity: RULES[ruleId].severity, cwe: RULES[ruleId].cwe, file, message });
@@ -46,29 +46,21 @@ const readRegularFileNoFollow = (filePath, maxBytes = 4 * 1024 * 1024, rootPrefi
   return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256(r.buffer) } : { ok: false, reason: r.reason === 'symlink-refused' ? 'symlink-rejected' : r.reason };
 };
 
-/** Atomically write a regular file using O_CREAT | O_EXCL | O_NOFOLLOW + rename. */
-function atomicWriteNoFollow(targetPath, content) {
+/** Atomically write a regular file via canonical atomic-write (O_CREAT | O_EXCL | O_NOFOLLOW + rename). */
+const atomicWriteNoFollow = (targetPath, content, opts) => {
   if (typeof targetPath !== 'string' || targetPath.trim() === '' || targetPath.includes('\0')) return { ok: false, reason: 'invalid-output-path' };
-  let probeFd = null;
+  const extra = opts && typeof opts === 'object' ? opts : {};
   try {
-    probeFd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    if (!fs.fstatSync(probeFd).isFile()) return { ok: false, reason: `Refused non-regular output path: ${targetPath}` };
+    writeFileAtomic(targetPath, content, { mode: 0o644, dirMode: 0o755, ensureDir: true, label: 'output', ...extra });
+    return { ok: true };
   } catch (err) {
-    if (err && err.code === 'ELOOP') return { ok: false, reason: `Refused symlinked output path: ${targetPath}` };
-    if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Cannot inspect output path (${err && err.code}): ${targetPath}` };
-  } finally { closeQuiet(probeFd); }
-  try { fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o755 }); } catch (err) { return { ok: false, reason: `Cannot create output directory: ${err.message}` }; }
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o644);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, targetPath); return { ok: true };
-  } catch (err) {
-    closeQuiet(fd); try { fs.unlinkSync(tmpPath); } catch (e) { /* error-ok: best-effort tmp unlink */ void e; }
+    const code = err && err.code;
+    if (code === 'ELOOP') return { ok: false, reason: `Refused symlinked output path: ${targetPath}` };
+    if (code === 'EISDIR' || code === 'ERR_NON_REGULAR_FILE') return { ok: false, reason: `Refused non-regular output path: ${targetPath}` };
+    if (code === 'ENOTDIR') return { ok: false, reason: `Cannot create output directory: ${err.message}` };
     return { ok: false, reason: `Atomic write failed for ${targetPath}: ${err.message}` };
   }
-}
+};
 
 function isLoopbackHttpUri(uri) {
   try { const h = new URL(uri).hostname.toLowerCase(); return h === '::1' || h === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(h); }

@@ -16,28 +16,16 @@ const { sanitizeColor } = require('./template-escape');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const BOARD_BRIEF_PREDICATE_TYPE = 'https://gatetest.io/attestations/sovereign-board-brief/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_KEY_BYTES = 64 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-
-const isContainedPath = (realRoot, realTarget) => {
-  const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-  return realTarget === realRoot || realTarget.startsWith(prefix);
-};
 
 function makeSymlinkError(label, targetPath) {
   const err = new Error(`Symlink refused by O_NOFOLLOW for ${label}: ${targetPath}`);
   err.code = 'ELOOP';
   return err;
-}
-
-function assertNotSymlink(targetPath, label) {
-  let st;
-  try { st = fs.lstatSync(targetPath); } catch (err) { if (err && err.code === 'ENOENT') return null; throw err; }
-  if (st.isSymbolicLink()) throw makeSymlinkError(label, targetPath);
-  return st;
 }
 
 function readKeyFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
@@ -280,47 +268,22 @@ function buildBoardAuditBrief(reposDir, opts = {}) {
   return brief;
 }
 
-function ensureDirNoFollow(dirPath, label) {
-  const existing = assertNotSymlink(dirPath, label);
-  if (existing && !existing.isDirectory()) throw new Error(`${label} exists and is not a directory: ${dirPath}`);
-  if (!existing) fs.mkdirSync(dirPath, { recursive: true, mode: 0o755 });
-  const verified = assertNotSymlink(dirPath, label);
-  if (!verified || !verified.isDirectory()) throw new Error(`${label} could not be verified as a regular directory: ${dirPath}`);
-  return fs.realpathSync(dirPath);
-}
-
-function writeFileAtomicNoFollow(realRoot, destPath, content, label) {
-  assertNotSymlink(destPath, label);
-  const realParent = fs.realpathSync(path.dirname(destPath));
-  if (!isContainedPath(realRoot, realParent)) throw new Error(`Destination escapes outDir containment for ${label}: ${destPath}`);
-  const tmpPath = path.join(realParent, `.board-brief-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-  try {
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-  } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmpPath); } catch (unlinkErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${unlinkErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  assertNotSymlink(destPath, label);
-  fs.renameSync(tmpPath, destPath);
-  return destPath;
-}
-
 /** Atomically write board-brief.html, .md, .json, and optional .dsse.json, refusing all symlinks. */
 function writeBoardAuditBrief(brief, outDir) {
   if (!brief || typeof brief !== 'object' || typeof brief.htmlBrief !== 'string' || typeof brief.markdownBrief !== 'string') {
     throw new TypeError('A built board audit brief object is required');
   }
-  if (typeof outDir !== 'string' || !outDir.trim()) throw new Error('outDir is required');
+  if (typeof outDir !== 'string' || !outDir.trim() || outDir.includes('\0')) throw Object.assign(new Error('outDir is required'), { code: 'EINVAL' });
   const resolvedOut = path.resolve(outDir.trim());
-  assertNotSymlink(resolvedOut, 'outDir');
-  const realOutDir = ensureDirNoFollow(resolvedOut, 'outDir');
-  const write = (name, body) => writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, name), body, name);
+  const writeAtom = (destPath, body, label, opts) => {
+    try { return writeFileAtomic(destPath, body, { mode: 0o644, dirMode: 0o755, label, ...opts }); }
+    catch (err) { if (err && err.code === 'ELOOP') throw makeSymlinkError(label, destPath); throw err; }
+  };
   const { htmlBrief: _h, markdownBrief: _m, dsse, ...jsonPayload } = brief;
-  const htmlPath = write('board-brief.html', brief.htmlBrief);
+  writeAtom(path.join(resolvedOut, 'board-brief.html'), brief.htmlBrief, 'board-brief.html', { ensureDir: true });
+  const realOutDir = fs.realpathSync(resolvedOut);
+  const htmlPath = path.join(realOutDir, 'board-brief.html');
+  const write = (name, body) => { const dest = path.join(realOutDir, name); writeAtom(dest, body, name, { realRoot: realOutDir }); return dest; };
   const markdownPath = write('board-brief.md', brief.markdownBrief);
   const jsonPath = write('board-brief.json', `${JSON.stringify(jsonPayload, null, 2)}\n`);
   const dssePath = dsse ? write('board-brief.dsse.json', `${JSON.stringify(dsse, null, 2)}\n`) : null;
