@@ -68,6 +68,28 @@ async function listFindingLabels(sql, { host, repository, findingId } = {}) {
 }
 
 const assertPositiveDays = (d) => { if (!Number.isInteger(d) || d < 1) throw new RangeError('prune days must be a positive integer'); };
+const MAX_AGG_WINDOW_DAYS = 365;
+const MAX_AGG_LIMIT = 100000;
+const assertIntRange = (v, min, max, name) => {
+  if (!Number.isInteger(v) || v < min || v > max) throw new RangeError(`${name} must be an integer between ${min} and ${max}`);
+};
+
+async function listLabelsForShadowAggregation(sql, { windowDays = 90, limit = 50000 } = {}) {
+  assertIntRange(windowDays, 1, MAX_AGG_WINDOW_DAYS, 'windowDays');
+  assertIntRange(limit, 1, MAX_AGG_LIMIT, 'limit');
+  await requireSql(sql, 'listLabelsForShadowAggregation');
+  return (await sql`
+    SELECT fl.finding_id AS "findingId", sf.rule AS "ruleId", sf.module AS "moduleId",
+           fl.tenant, fl.host, fl.repository, fl.merge_sha AS "mergeSha",
+           fl.label, fl.evidence, fl.nearby, fl.reason, fl.weight,
+           fl.received_at AS "receivedAt", fl.emitted_at AS "emittedAt",
+           fl.check_state AS "checkState", sf.trusted
+    FROM finding_labels fl
+    INNER JOIN scan_finding_ids sf ON sf.finding_id = fl.finding_id
+    WHERE fl.received_at >= NOW() - (${windowDays} * INTERVAL '1 day')
+    ORDER BY fl.received_at ASC, fl.id ASC
+    LIMIT ${limit}`) || [];
+}
 
 async function pruneFindingLabels(sql, days = RETENTION_DAYS) {
   assertPositiveDays(days);
@@ -84,6 +106,7 @@ async function pruneLabelRejects(sql, days = REJECT_RETENTION_DAYS) {
 }
 
 module.exports = {
-  recordFindingLabels, recordLabelReject, listFindingLabels, pruneFindingLabels, pruneLabelRejects,
-  scopeOf, SCHEMA_VERSION, RETENTION_DAYS, REJECT_RETENTION_DAYS, REJECT_REASONS,
+  recordFindingLabels, recordLabelReject, listFindingLabels, listLabelsForShadowAggregation,
+  pruneFindingLabels, pruneLabelRejects, scopeOf,
+  SCHEMA_VERSION, RETENTION_DAYS, REJECT_RETENTION_DAYS, REJECT_REASONS, MAX_AGG_WINDOW_DAYS, MAX_AGG_LIMIT,
 };
