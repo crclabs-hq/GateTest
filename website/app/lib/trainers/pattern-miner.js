@@ -1,51 +1,20 @@
 /**
- * Pattern-miner trainer.
- *
- * The first of N flywheel trainers. Reads the unified corpus (fix-attempts
- * + session-fixes) and surfaces actionable patterns:
- *
- *   - Modules with the highest fix-frequency (signal: heavy traffic OR
- *     persistent design issue; either way they need attention).
- *   - Recurring bug-pattern strings across multiple commits (signal:
- *     candidate for a deterministic recipe → skip Claude next time).
- *   - Modules with high fix-frequency but low tests-added ratio (signal:
- *     we keep patching without locking the fix down — a regression-test
- *     gap).
- *   - Rule keys that produce the most fix attempts (signal: top of the
- *     rule-improvement queue).
- *
- * Output: structured JSON report PLUS a markdown summary suitable for a
- * PR comment or admin-dashboard render. The trainer NEVER modifies
- * source code — it only reports. A separate downstream agent (the
- * "recipe-promoter") decides whether to act on recommendations.
- *
- * RESILIENCE CONTRACT: never throws. Missing inputs → empty report.
- *
- * SCHEDULING: invoked nightly via .github/workflows/trainer-nightly.yml
- * (see same-day commit), or on-demand via:
- *   node website/app/lib/trainers/pattern-miner.js
+ * Pattern-miner trainer — reads the unified corpus (session-fixes, fix-attempts,
+ * mcp-telemetry) and emits structured JSON + markdown reports of high-touch modules,
+ * recurring fix signatures, under-tested modules, and flywheel maturity.
+ * Resilience contract: never throws; missing or polluted inputs surface as NOT CHECKED.
  */
-
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const readline = require('readline');
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
 const { telemetryDir } = require('../../../../src/core/telemetry-home.js');
-const {
-  KNOWN_FIXTURE_RULE_KEYS,
-  splitFixtureAttempts,
-} = require('../../../../src/core/fix-attempts-cleanup.js');
-const { notCheckedLines } = require('./not-checked.js');
+const { KNOWN_FIXTURE_RULE_KEYS, splitFixtureAttempts } = require('../../../../src/core/fix-attempts-cleanup.js');
+const { notCheckedLines, createWarnOnce, runTrainerCli } = require('./not-checked.js');
+const { mdTable } = require('./trainer-io.js');
 
-// The stores the writers append to, resolved the same way they are
-// (src/core/telemetry-home.js): ~/.gatetest in production.
 const defaultSessionFixPath = () => path.join(telemetryDir(), 'session-fixes.jsonl');
 const defaultFixAttemptPath = () => path.join(telemetryDir(), 'telemetry', 'fix-attempts.jsonl');
 const defaultMcpTelemetryPath = () => path.join(telemetryDir(), 'mcp-telemetry.jsonl');
@@ -54,29 +23,22 @@ const TOP_MODULES_LIMIT = 10;
 const TOP_RULES_LIMIT = 10;
 const RECURRING_PATTERN_MIN_HITS = 3;
 const UNDER_TESTED_MIN_FIXES = 3;
-const UNDER_TESTED_RATIO_THRESHOLD = 1.0; // < 1 test per fix on average
+const UNDER_TESTED_RATIO_THRESHOLD = 1.0;
+const KNOWN_FREE_TOOLS = ['scan_local', 'scan_url', 'check_health', 'list_modules', 'get_badge'];
 
-let _warnedOnce = false;
-function warnOnce(msg) {
-  if (_warnedOnce) return;
-  _warnedOnce = true;
-  // eslint-disable-next-line no-console
-  console.warn(`[pattern-miner] ${msg}`);
+const warnOnce = createWarnOnce('pattern-miner');
+
+function isReadable(filePath) {
+  try {
+    fs.accessSync(filePath, fs.constants.R_OK);
+    return true;
+  } catch { /* error-ok — missing → empty, and readInput() reports it NOT CHECKED */ }
+  return false;
 }
-
-// ---------------------------------------------------------------------------
-// JSONL reader
-// ---------------------------------------------------------------------------
 
 async function readJsonl(filePath) {
   const records = [];
-  let exists = false;
-  try {
-    fs.accessSync(filePath, fs.constants.R_OK);
-    exists = true;
-  } catch { /* error-ok — missing → empty, and readInput() reports it NOT CHECKED */ }
-  if (!exists) return records;
-
+  if (!isReadable(filePath)) return records;
   return await new Promise((resolve) => {
     let stream;
     try {
@@ -94,23 +56,13 @@ async function readJsonl(filePath) {
         if (rec && typeof rec === 'object') records.push(rec);
       } catch { /* error-ok — skip malformed */ }
     });
-    rl.on('error', (err) => {
-      warnOnce(`stream error on ${filePath}: ${err.message}`);
-      resolve(records);
-    });
+    rl.on('error', (err) => { warnOnce(`stream error on ${filePath}: ${err.message}`); resolve(records); });
     rl.on('close', () => resolve(records));
   });
 }
 
-/**
- * Read one input store and say what was read: the records plus, when the
- * store is missing or empty, a NOT CHECKED entry naming it. An absent file
- * and an empty one are both "no data", never "no problems".
- */
 async function readInput(input, filePath) {
-  let exists = false;
-  try { fs.accessSync(filePath, fs.constants.R_OK); exists = true; } catch { /* error-ok — reported below */ }
-  if (!exists) {
+  if (!isReadable(filePath)) {
     return { records: [], notChecked: { input, reason: `${filePath} does not exist, so nothing was read from it` } };
   }
   const records = await readJsonl(filePath);
@@ -120,45 +72,28 @@ async function readInput(input, filePath) {
   return { records, notChecked: null };
 }
 
-// ---------------------------------------------------------------------------
-// Analysers
-// ---------------------------------------------------------------------------
-
-function topModulesByFixCount(sessionFixes) {
+function topCounts(records, keyFn, limit, mapFn) {
   const counts = new Map();
-  for (const rec of sessionFixes) {
-    const m = rec.module || '(unattributed)';
-    counts.set(m, (counts.get(m) || 0) + 1);
-  }
-  return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, TOP_MODULES_LIMIT)
-    .map(([module, count]) => ({ module, count }));
-}
-
-function topRuleKeysByAttempts(fixAttempts) {
-  const counts = new Map();
-  for (const rec of fixAttempts) {
-    const k = rec.issueRuleKey || '(unspecified)';
+  for (const rec of records) {
+    const k = keyFn(rec);
     counts.set(k, (counts.get(k) || 0) + 1);
   }
-  return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, TOP_RULES_LIMIT)
-    .map(([ruleKey, attempts]) => ({ ruleKey, attempts }));
+  return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, limit).map(mapFn);
 }
 
+const topModulesByFixCount = (sessionFixes) =>
+  topCounts(sessionFixes, (r) => r.module || '(unattributed)', TOP_MODULES_LIMIT, ([module, count]) => ({ module, count }));
+
+const topRuleKeysByAttempts = (fixAttempts) =>
+  topCounts(fixAttempts, (r) => r.issueRuleKey || '(unspecified)', TOP_RULES_LIMIT, ([ruleKey, attempts]) => ({ ruleKey, attempts }));
+
 function recurringSubjects(sessionFixes) {
-  // Group by normalised subject (strip ":...." tail to keep the "fix(x):" head)
   const groups = new Map();
   for (const rec of sessionFixes) {
     if (typeof rec.subject !== 'string') continue;
-    // Normalise: keep the conventional-commit prefix + first 30 chars of body.
     const m = /^([a-z]+(?:\([^)]+\))?:\s*)(.+)$/i.exec(rec.subject);
     if (!m) continue;
-    const head = m[1].toLowerCase();
-    const body = m[2].slice(0, 30).toLowerCase();
-    const key = head + body;
+    const key = m[1].toLowerCase() + m[2].slice(0, 30).toLowerCase();
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(rec.commitSha);
   }
@@ -179,19 +114,12 @@ function underTestedModules(sessionFixes) {
   }
   return Array.from(stats.entries())
     .filter(([, e]) => e.fixes >= UNDER_TESTED_MIN_FIXES && (e.tests / e.fixes) < UNDER_TESTED_RATIO_THRESHOLD)
-    .map(([module, e]) => ({
-      module,
-      fixes: e.fixes,
-      tests: e.tests,
-      testPerFix: Number((e.tests / e.fixes).toFixed(2)),
-    }))
+    .map(([module, e]) => ({ module, fixes: e.fixes, tests: e.tests, testPerFix: Number((e.tests / e.fixes).toFixed(2)) }))
     .sort((a, b) => b.fixes - a.fixes);
 }
 
 function claudeRatioByLayer(fixAttempts) {
-  const layers = ['ast', 'rule', 'recipe', 'claude', 'null'];
-  const stats = {};
-  for (const l of layers) stats[l] = { attempts: 0, successes: 0 };
+  const stats = { ast: { attempts: 0, successes: 0 }, rule: { attempts: 0, successes: 0 }, recipe: { attempts: 0, successes: 0 }, claude: { attempts: 0, successes: 0 }, null: { attempts: 0, successes: 0 } };
   for (const rec of fixAttempts) {
     const key = rec.layer === null || rec.layer === undefined ? 'null' : String(rec.layer);
     if (!stats[key]) continue;
@@ -200,17 +128,12 @@ function claudeRatioByLayer(fixAttempts) {
   }
   const total = Object.values(stats).reduce((s, l) => s + l.attempts, 0);
   const claudeShare = total === 0 ? 0 : Number((stats.claude.attempts / total).toFixed(3));
-  const deterministicShare = total === 0 ? 0 : Number(
-    ((stats.ast.attempts + stats.rule.attempts + stats.recipe.attempts) / total).toFixed(3),
-  );
+  const deterministicShare = total === 0 ? 0 : Number(((stats.ast.attempts + stats.rule.attempts + stats.recipe.attempts) / total).toFixed(3));
   return { layers: stats, total, claudeShare, deterministicShare };
 }
 
-const KNOWN_FREE_TOOLS = ['scan_local', 'scan_url', 'check_health', 'list_modules', 'get_badge'];
-
 function mcpToolUsageStats(mcpEvents) {
   if (!mcpEvents.length) return { totalCalls: 0, tools: [], neverCalled: KNOWN_FREE_TOOLS.slice(), highFailTools: [] };
-
   const stats = new Map();
   for (const ev of mcpEvents) {
     const tool = ev.tool || '(unknown)';
@@ -221,7 +144,6 @@ function mcpToolUsageStats(mcpEvents) {
     entry.totalLatencyMs += ev.latencyMs || 0;
     stats.set(tool, entry);
   }
-
   const tools = Array.from(stats.entries())
     .map(([tool, e]) => ({
       tool,
@@ -231,28 +153,15 @@ function mcpToolUsageStats(mcpEvents) {
       gatedDenials: e.gatedDenials,
     }))
     .sort((a, b) => b.calls - a.calls);
-
-  // Tools that have never been called (compared against the known free tools list)
-  const calledTools = new Set(tools.map(t => t.tool));
-  const neverCalled = KNOWN_FREE_TOOLS.filter(t => !calledTools.has(t));
-
-  const highFailTools = tools.filter(t => t.calls >= 3 && t.successRate < 0.5 && t.gatedDenials < t.calls);
-
-  return { totalCalls: mcpEvents.length, tools, neverCalled, highFailTools };
+  const calledTools = new Set(tools.map((t) => t.tool));
+  return {
+    totalCalls: mcpEvents.length,
+    tools,
+    neverCalled: KNOWN_FREE_TOOLS.filter((t) => !calledTools.has(t)),
+    highFailTools: tools.filter((t) => t.calls >= 3 && t.successRate < 0.5 && t.gatedDenials < t.calls),
+  };
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
-/**
- * Run the trainer and produce a structured report.
- *
- * @param {object} [opts]
- * @param {string} [opts.sessionFixPath]
- * @param {string} [opts.fixAttemptPath]
- * @returns {Promise<object>}
- */
 async function mine(opts = {}) {
   const sessionFixPath = opts.sessionFixPath || defaultSessionFixPath();
   const fixAttemptPath = opts.fixAttemptPath || defaultFixAttemptPath();
@@ -268,10 +177,7 @@ async function mine(opts = {}) {
   const mcpEvents = mcpIn.records;
   const { kept: fixAttempts, fixtureRecordsExcluded } = splitFixtureAttempts(attemptIn.records);
   if (fixtureRecordsExcluded.count > 0) {
-    const named = Object.entries(fixtureRecordsExcluded.keys)
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, n]) => `${k} ${n}`)
-      .join(', ');
+    const named = Object.entries(fixtureRecordsExcluded.keys).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
     notChecked.push({
       input: 'fix-attempts',
       reason: `${fixAttemptPath} holds ${fixtureRecordsExcluded.count} record(s) under test-fixture rule keys (${named}): the test suite wrote into this store. Those are excluded below, but the same test runs also wrote records under real-looking keys that cannot be told apart, so the rule-key and layer figures are not production data`,
@@ -288,60 +194,27 @@ async function mine(opts = {}) {
 
   const recommendations = [];
   for (const m of topModules.slice(0, 3)) {
-    if (m.count >= 5) {
-      recommendations.push({
-        kind: 'investigate-module',
-        module: m.module,
-        reason: `${m.count} session-fixes recorded — high-touch module, candidate for refactor or rule split`,
-      });
-    }
+    if (m.count >= 5) recommendations.push({ kind: 'investigate-module', module: m.module, reason: `${m.count} session-fixes recorded — high-touch module, candidate for refactor or rule split` });
   }
   for (const r of recurring.slice(0, 5)) {
-    recommendations.push({
-      kind: 'candidate-recipe',
-      pattern: r.pattern,
-      hits: r.hits,
-      reason: `${r.hits} commits with this signature — convert to deterministic recipe`,
-    });
+    recommendations.push({ kind: 'candidate-recipe', pattern: r.pattern, hits: r.hits, reason: `${r.hits} commits with this signature — convert to deterministic recipe` });
   }
   for (const u of underTested.slice(0, 5)) {
-    recommendations.push({
-      kind: 'regression-test-gap',
-      module: u.module,
-      reason: `${u.fixes} fixes / ${u.tests} tests added (${u.testPerFix}/fix) — lock down the pattern with a regression test`,
-    });
+    recommendations.push({ kind: 'regression-test-gap', module: u.module, reason: `${u.fixes} fixes / ${u.tests} tests added (${u.testPerFix}/fix) — lock down the pattern with a regression test` });
   }
   if (fixAttemptsTrusted && layerStats.total >= 50 && layerStats.claudeShare > 0.6) {
-    recommendations.push({
-      kind: 'flywheel-not-maturing',
-      reason: `Claude handles ${(layerStats.claudeShare * 100).toFixed(1)}% of fixes vs deterministic ${(layerStats.deterministicShare * 100).toFixed(1)}% — distill more recipes`,
-    });
+    recommendations.push({ kind: 'flywheel-not-maturing', reason: `Claude handles ${(layerStats.claudeShare * 100).toFixed(1)}% of fixes vs deterministic ${(layerStats.deterministicShare * 100).toFixed(1)}% — distill more recipes` });
   }
-
-  // MCP discoverability recommendations — only when MCP has been used at all
-  // (0 events means telemetry not installed yet, not that tools are being ignored)
   if (mcpUsage.totalCalls > 0 && mcpUsage.neverCalled.length > 0) {
-    recommendations.push({
-      kind: 'mcp-never-called',
-      tools: mcpUsage.neverCalled,
-      reason: `Free MCP tools never invoked: ${mcpUsage.neverCalled.join(', ')} — improve discoverability (prompts endpoint, description, /mcp page)`,
-    });
+    recommendations.push({ kind: 'mcp-never-called', tools: mcpUsage.neverCalled, reason: `Free MCP tools never invoked: ${mcpUsage.neverCalled.join(', ')} — improve discoverability (prompts endpoint, description, /mcp page)` });
   }
   for (const t of mcpUsage.highFailTools) {
-    recommendations.push({
-      kind: 'mcp-high-fail',
-      tool: t.tool,
-      reason: `MCP tool ${t.tool} has ${Math.round((1 - t.successRate) * 100)}% failure rate over ${t.calls} calls — investigate error path`,
-    });
+    recommendations.push({ kind: 'mcp-high-fail', tool: t.tool, reason: `MCP tool ${t.tool} has ${Math.round((1 - t.successRate) * 100)}% failure rate over ${t.calls} calls — investigate error path` });
   }
 
   return {
     generatedAt: new Date().toISOString(),
-    inputs: {
-      sessionFixCount: sessionFixes.length,
-      fixAttemptCount: fixAttempts.length,
-      mcpEventCount: mcpEvents.length,
-    },
+    inputs: { sessionFixCount: sessionFixes.length, fixAttemptCount: fixAttempts.length, mcpEventCount: mcpEvents.length },
     notChecked,
     fixtureRecordsExcluded,
     topModulesByFixCount: topModules,
@@ -355,158 +228,74 @@ async function mine(opts = {}) {
 }
 
 function renderMarkdown(report) {
-  const lines = [];
-  lines.push('# Flywheel Pattern Miner — Nightly Report');
-  lines.push('');
-  lines.push(`_Generated ${report.generatedAt}_`);
-  lines.push('');
   const mcpNote = report.inputs.mcpEventCount != null ? `, ${report.inputs.mcpEventCount} MCP event(s)` : '';
-  lines.push(`Inputs: ${report.inputs.sessionFixCount} session-fix(es), ${report.inputs.fixAttemptCount} fix-attempt(s)${mcpNote}.`);
   const fx = report.fixtureRecordsExcluded;
-  if (fx && fx.count > 0) lines.push(`Excluded: ${fx.count} fix-attempt record(s) under known test-fixture rule keys.`);
-  lines.push('');
-  lines.push(...notCheckedLines(report.notChecked));
   const nc = new Set((report.notChecked || []).map((n) => n.input));
   const gap = (input) => `_NOT CHECKED: the ${input} input is listed above._`;
+  const lines = [
+    '# Flywheel Pattern Miner — Nightly Report', '', `_Generated ${report.generatedAt}_`, '',
+    `Inputs: ${report.inputs.sessionFixCount} session-fix(es), ${report.inputs.fixAttemptCount} fix-attempt(s)${mcpNote}.`,
+    ...(fx && fx.count > 0 ? [`Excluded: ${fx.count} fix-attempt record(s) under known test-fixture rule keys.`] : []),
+    '', ...notCheckedLines(report.notChecked),
+    '## Recommendations', '',
+    ...(report.recommendations.length > 0
+      ? report.recommendations.map((r) => `- ${r.module ? `**${r.kind}** — \`${r.module}\`` : `**${r.kind}**`}: ${r.reason}`)
+      : ['_No actionable patterns yet. Continue capturing._']),
+    '', '## Top modules by fix-count', '',
+    ...(nc.has('session-fixes') ? [gap('session-fixes')]
+      : report.topModulesByFixCount.length === 0 ? ['_None._']
+      : mdTable(['Module', 'Fixes'], report.topModulesByFixCount.map((m) => [`\`${m.module}\``, m.count]))),
+    '', '## Top rule keys by attempt count', '',
+    ...(nc.has('fix-attempts') ? [gap('fix-attempts'), ''] : []),
+    ...(report.topRuleKeysByAttempts.length === 0 ? ['_None._']
+      : mdTable(['Rule key', 'Attempts'], report.topRuleKeysByAttempts.map((r) => [`\`${r.ruleKey}\``, r.attempts]))),
+    '', '## Recurring subjects (recipe candidates)', '',
+    ...(nc.has('session-fixes') ? [gap('session-fixes')]
+      : report.recurringSubjects.length === 0 ? ['_No recurring patterns yet._']
+      : mdTable(['Pattern (head)', 'Hits'], report.recurringSubjects.map((r) => [`\`${r.pattern}\``, r.hits]))),
+    '', '## Under-tested modules (regression-test gaps)', '',
+    ...(nc.has('session-fixes') ? [gap('session-fixes')]
+      : report.underTestedModules.length === 0 ? ['_All modules are at ≥1 test added per fix on average._']
+      : mdTable(['Module', 'Fixes', 'Tests added', 'Tests/fix'], report.underTestedModules.map((u) => [`\`${u.module}\``, u.fixes, u.tests, u.testPerFix]))),
+    '', '## Flywheel maturity (Claude vs deterministic share)', '',
+    ...(nc.has('fix-attempts') ? [gap('fix-attempts'), ''] : []),
+    ...(report.layerStats.total === 0 ? ["_No fix attempts yet. The flywheel hasn't had a chance to mature._"]
+      : [
+        `- Total attempts: **${report.layerStats.total}**`,
+        `- Claude share: **${(report.layerStats.claudeShare * 100).toFixed(1)}%**`,
+        `- Deterministic share (ast + rule + recipe): **${(report.layerStats.deterministicShare * 100).toFixed(1)}%**`, '',
+        ...mdTable(['Layer', 'Attempts', 'Successes'], Object.entries(report.layerStats.layers).map(([l, s]) => [l, s.attempts, s.successes])),
+      ]),
+    '',
+  ];
 
-  if (report.recommendations.length > 0) {
-    lines.push('## Recommendations');
-    lines.push('');
-    for (const r of report.recommendations) {
-      const head = r.module ? `**${r.kind}** — \`${r.module}\`` : `**${r.kind}**`;
-      lines.push(`- ${head}: ${r.reason}`);
-    }
-    lines.push('');
-  } else {
-    lines.push('## Recommendations');
-    lines.push('');
-    lines.push('_No actionable patterns yet. Continue capturing._');
-    lines.push('');
-  }
-
-  lines.push('## Top modules by fix-count');
-  lines.push('');
-  if (nc.has('session-fixes')) {
-    lines.push(gap('session-fixes'));
-  } else if (report.topModulesByFixCount.length === 0) {
-    lines.push('_None._');
-  } else {
-    lines.push('| Module | Fixes |');
-    lines.push('| --- | --- |');
-    for (const m of report.topModulesByFixCount) lines.push(`| \`${m.module}\` | ${m.count} |`);
-  }
-  lines.push('');
-
-  lines.push('## Top rule keys by attempt count');
-  lines.push('');
-  if (nc.has('fix-attempts')) lines.push(gap('fix-attempts'), '');
-  if (report.topRuleKeysByAttempts.length === 0) {
-    lines.push('_None._');
-  } else {
-    lines.push('| Rule key | Attempts |');
-    lines.push('| --- | --- |');
-    for (const r of report.topRuleKeysByAttempts) lines.push(`| \`${r.ruleKey}\` | ${r.attempts} |`);
-  }
-  lines.push('');
-
-  lines.push('## Recurring subjects (recipe candidates)');
-  lines.push('');
-  if (nc.has('session-fixes')) {
-    lines.push(gap('session-fixes'));
-  } else if (report.recurringSubjects.length === 0) {
-    lines.push('_No recurring patterns yet._');
-  } else {
-    lines.push('| Pattern (head) | Hits |');
-    lines.push('| --- | --- |');
-    for (const r of report.recurringSubjects) lines.push(`| \`${r.pattern}\` | ${r.hits} |`);
-  }
-  lines.push('');
-
-  lines.push('## Under-tested modules (regression-test gaps)');
-  lines.push('');
-  if (nc.has('session-fixes')) {
-    lines.push(gap('session-fixes'));
-  } else if (report.underTestedModules.length === 0) {
-    lines.push('_All modules are at ≥1 test added per fix on average._');
-  } else {
-    lines.push('| Module | Fixes | Tests added | Tests/fix |');
-    lines.push('| --- | --- | --- | --- |');
-    for (const u of report.underTestedModules) lines.push(`| \`${u.module}\` | ${u.fixes} | ${u.tests} | ${u.testPerFix} |`);
-  }
-  lines.push('');
-
-  lines.push('## Flywheel maturity (Claude vs deterministic share)');
-  lines.push('');
-  if (nc.has('fix-attempts')) lines.push(gap('fix-attempts'), '');
-  if (report.layerStats.total === 0) {
-    lines.push('_No fix attempts yet. The flywheel hasn\'t had a chance to mature._');
-  } else {
-    lines.push(`- Total attempts: **${report.layerStats.total}**`);
-    lines.push(`- Claude share: **${(report.layerStats.claudeShare * 100).toFixed(1)}%**`);
-    lines.push(`- Deterministic share (ast + rule + recipe): **${(report.layerStats.deterministicShare * 100).toFixed(1)}%**`);
-    lines.push('');
-    lines.push('| Layer | Attempts | Successes |');
-    lines.push('| --- | --- | --- |');
-    for (const [layer, s] of Object.entries(report.layerStats.layers)) {
-      lines.push(`| ${layer} | ${s.attempts} | ${s.successes} |`);
-    }
-  }
-  lines.push('');
-
-  // MCP usage section
   if (report.mcpUsage) {
-    lines.push('## MCP tool usage (discoverability signal)');
-    lines.push('');
+    lines.push('## MCP tool usage (discoverability signal)', '');
     if (nc.has('mcp-telemetry')) {
       lines.push(gap('mcp-telemetry'));
     } else if (report.mcpUsage.totalCalls === 0) {
       lines.push('_No MCP tool calls recorded yet._');
     } else {
-      lines.push(`Total calls: **${report.mcpUsage.totalCalls}**`);
-      lines.push('');
-      lines.push('| Tool | Calls | Success rate | Avg latency | Gate denials |');
-      lines.push('| --- | --- | --- | --- | --- |');
-      for (const t of report.mcpUsage.tools) {
-        lines.push(`| \`${t.tool}\` | ${t.calls} | ${(t.successRate * 100).toFixed(0)}% | ${t.avgLatencyMs}ms | ${t.gatedDenials} |`);
-      }
+      lines.push(
+        `Total calls: **${report.mcpUsage.totalCalls}**`, '',
+        ...mdTable(['Tool', 'Calls', 'Success rate', 'Avg latency', 'Gate denials'],
+          report.mcpUsage.tools.map((t) => [`\`${t.tool}\``, t.calls, `${(t.successRate * 100).toFixed(0)}%`, `${t.avgLatencyMs}ms`, t.gatedDenials])),
+      );
       if (report.mcpUsage.neverCalled.length > 0) {
-        lines.push('');
-        lines.push(`**Never called (free tools):** ${report.mcpUsage.neverCalled.map(t => `\`${t}\``).join(', ')}`);
+        lines.push('', `**Never called (free tools):** ${report.mcpUsage.neverCalled.map((t) => `\`${t}\``).join(', ')}`);
       }
     }
     lines.push('');
   }
-
   return lines.join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// CLI entrypoint — `node website/app/lib/trainers/pattern-miner.js`
-// ---------------------------------------------------------------------------
-
-async function main() {
-  const report = await mine();
-  // eslint-disable-next-line no-console
-  console.log(renderMarkdown(report)); // code-quality-ok — CLI trainer prints markdown report to stdout
-  // Also emit the JSON to a sibling file so a downstream agent can consume it
-  const outDir = path.join(os.homedir(), '.gatetest', 'trainers');
-  try {
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'pattern-miner-latest.json'), JSON.stringify(report, null, 2));
-  } catch { /* error-ok — the latest-report file is a convenience copy; the report is already returned */ }
-}
-
 if (require.main === module) {
-  main().catch((err) => {
-    warnOnce(`fatal: ${err && err.message}`);
-    process.exit(0); // trainers NEVER block CI
-  });
+  runTrainerCli({ run: mine, renderMarkdown, latestFilename: 'pattern-miner-latest.json', warnOnce });
 }
 
 module.exports = {
-  mine,
-  renderMarkdown,
-  // exposed for tests
+  mine, renderMarkdown,
   _topModulesByFixCount: topModulesByFixCount,
   _topRuleKeysByAttempts: topRuleKeysByAttempts,
   _recurringSubjects: recurringSubjects,

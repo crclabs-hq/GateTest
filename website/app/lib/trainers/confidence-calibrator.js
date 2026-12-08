@@ -15,6 +15,7 @@
 'use strict';
 
 const { notCheckedLines, createWarnOnce, runTrainerCli } = require('./not-checked.js');
+const { mdCell, mdTable } = require('./trainer-io.js');
 const {
   loadDismissalsStore,
   computeCalibratedWeight,
@@ -146,11 +147,10 @@ function renderMarkdown(report) {
     return lines.join('\n');
   }
 
-  lines.push('| Rule | Recommendation | Dismissals | Unique IPs | Reason |');
-  lines.push('| --- | --- | --- | --- | --- |');
-  for (const r of report.recommendations) {
-    lines.push(`| \`${r.rule}\` | ${r.kind} | ${r.totalDismissals} | ${r.uniqueIps} | ${r.reason.slice(0, 120).replace(/\|/g, '\\|')} |`);
-  }
+  lines.push(...mdTable(
+    ['Rule', 'Recommendation', 'Dismissals', 'Unique IPs', 'Reason'],
+    report.recommendations.map((r) => [`\`${r.rule}\``, r.kind, r.totalDismissals, r.uniqueIps, mdCell(r.reason.slice(0, 120))]),
+  ));
   return lines.join('\n');
 }
 
