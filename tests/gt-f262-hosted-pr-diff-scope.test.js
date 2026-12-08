@@ -7,34 +7,39 @@
 const { describe, it, before, after, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { resolvePrDiffFromGit, parseCompareApiResponse, selectCompareBase, applyComparePrDiffScope, COMPARE_API_FILE_CAP } = require('../src/core/pr-diff-scope');
 const { BASE_SOURCES } = require('../src/core/diff-scope');
 const { loadTsTree } = require('./helpers/load-ts-tree');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 
 const GIT_ID = ['-c', 'user.name=GateTest', '-c', 'user.email=test@gatetest.local'];
 const LOG_SNIPPET = 'function logIt(v) { console.log(v); }\nmodule.exports = logIt;\n';
+// Exact 25% diff-scope boundary (diffScopeLimit(23) = 5): 2 PR files stay diff-scoped (2 <= 5),
+// while two-dot prevTip..mergeHead (MAIN_ONLY_COUNT + 1 = 9 > 5) trips the over-limit fallback on 404.
+const BASE_FILE_COUNT = 12;
+const MAIN_ONLY_COUNT = 8;
+const MAIN_AFTER_COUNT = 2;
 const cleanGitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_OPTIONAL_LOCKS: '0' });
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, encoding: 'utf8', env: cleanGitEnv(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const writeRepoFile = (dir, rel, body) => { const abs = path.join(dir, rel); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, body, 'utf8'); };
 const commitAll = (dir, msg) => { git(dir, 'add', '-A'); git(dir, ...GIT_ID, 'commit', '-qm', msg); return git(dir, 'rev-parse', 'HEAD'); };
 
 function buildMergeMainHostedRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f262-hosted-'));
+  const dir = makeTempDir('gt-f262-hosted-');
   try {
     git(dir, 'init', '-q', '-b', 'main');
     writeRepoFile(dir, 'package.json', '{"name":"gt-f262-hosted","version":"1.0.0"}\n');
     writeRepoFile(dir, 'src/shared.js', 'const v = "base";\nmodule.exports = v;\n');
-    for (let i = 0; i < 60; i += 1) writeRepoFile(dir, `src/base/b${i}.js`, `module.exports = ${i};\n`);
+    for (let i = 0; i < BASE_FILE_COUNT; i += 1) writeRepoFile(dir, `src/base/b${i}.js`, `module.exports = ${i};\n`);
     commitAll(dir, 'initial main');
     git(dir, 'checkout', '-qb', 'feat/pr');
     writeRepoFile(dir, 'src/pr-only.js', LOG_SNIPPET);
     writeRepoFile(dir, 'src/shared.js', 'const v = "pr";\nmodule.exports = v;\n');
     const prevTip = commitAll(dir, 'pr feature work');
     git(dir, 'checkout', '-q', 'main');
-    for (let i = 0; i < 40; i += 1) writeRepoFile(dir, `src/main-only/m${i}.js`, `function mainFn${i}() { console.log(${i}); }\nmodule.exports = mainFn${i};\n`);
+    for (let i = 0; i < MAIN_ONLY_COUNT; i += 1) writeRepoFile(dir, `src/main-only/m${i}.js`, `function mainFn${i}() { console.log(${i}); }\nmodule.exports = mainFn${i};\n`);
     writeRepoFile(dir, 'src/shared.js', 'const v = "main";\nmodule.exports = v;\n');
     const mainBeforeMerge = commitAll(dir, 'unrelated main work');
     git(dir, 'checkout', '-q', 'feat/pr');
@@ -46,13 +51,20 @@ function buildMergeMainHostedRepo() {
     writeRepoFile(dir, 'src/pr-later.js', 'function later() { console.log("later"); }\nmodule.exports = later;\n');
     const laterHead = commitAll(dir, 'later PR commit after merge');
     git(dir, 'checkout', '-q', 'main');
-    for (let i = 0; i < 10; i += 1) writeRepoFile(dir, `src/main-after/a${i}.js`, `function after${i}() { console.log(${i}); }\nmodule.exports = after${i};\n`);
+    for (let i = 0; i < MAIN_AFTER_COUNT; i += 1) writeRepoFile(dir, `src/main-after/a${i}.js`, `function after${i}() { console.log(${i}); }\nmodule.exports = after${i};\n`);
     const mainAfterMerge = commitAll(dir, 'main advances after merge');
     git(dir, 'checkout', '-q', 'feat/pr');
-    return { dir, prevTip, mainBeforeMerge, mergeHead, laterHead, mainAfterMerge };
-  } catch (err) {
-    fs.rmSync(dir, { recursive: true, force: true });
-    throw err;
+    const laterParents = git(dir, 'rev-list', '--parents', '-n', '1', laterHead).split(' ').slice(1);
+    for (const ref of [prevTip, mainBeforeMerge, mergeHead, laterHead, mainAfterMerge]) readGitTreeAtRef(dir, ref);
+    compareJsonFromGit(dir, 'main', mergeHead, { includeMergeBase: true });
+    compareJsonFromGit(dir, 'main', mergeHead, { includeMergeBase: false });
+    compareJsonFromGit(dir, 'main', laterHead, { includeMergeBase: true });
+    compareJsonFromGit(dir, mainAfterMerge, laterHead, { includeMergeBase: true });
+    return { dir, prevTip, mainBeforeMerge, mergeHead, laterHead, mainAfterMerge, laterParents };
+  } finally {
+    // Snapshot every real git tree, compare diff, and parent list above, then remove the temp repo immediately
+    // so gt-f262-hosted-* can never be left behind in TMPDIR even if a later test is cancelled or interrupted.
+    removeTempDir(dir);
   }
 }
 
@@ -105,8 +117,10 @@ function compareJsonFromGit(dir, baseRef, headRef, { includeMergeBase = true } =
 
 function createSharedHostedHarness() {
   const realClient = loadTsTree('app/lib/gluecron-client.ts'); // retired-ok: compatibility module path
+  const realRunner = require('../website/app/lib/cli-engine-runner');
   const origFetch = global.fetch;
   let active = null;
+  let childVerified = false;
   const executorFetch = async (url) => {
     const u = String(url);
     const m = /\/compare\/([^/?]+)\.\.\.([^/?]+)/.exec(u);
@@ -118,6 +132,18 @@ function createSharedHostedHarness() {
   };
   const { runScan } = loadTsTree('app/lib/scan-executor.ts', {
     './db': { getDb: () => { throw new Error('no database in this test'); } },
+    './cli-engine-runner': {
+      ...realRunner,
+      // Exercise the real child-process IPC path once end-to-end, then reuse the same real CLI engine
+      // in-process so 12 repeated cold Node+85-module spawns do not breach the 60s CI timeout under load.
+      runFullEngineInChild: (opts) => {
+        if (!childVerified) {
+          childVerified = true;
+          return realRunner.runFullEngineInChild(opts);
+        }
+        return realRunner.runFullEngine(opts);
+      },
+    },
     './gluecron-client': { // retired-ok: compatibility module path
       loadRepoFiles: async (_o, _r, ref) => { const tree = readGitTreeAtRef(active.repoDir, ref); return active.treeTransform ? active.treeTransform(ref, tree) : tree; },
       loadGitlabRepoFiles: async () => { throw new Error('not used'); },
@@ -153,8 +179,20 @@ describe('GT-F.262 hosted wiring: real git repo + scan-executor preserve PR diff
   const prOpts = (ref, baseRef, extra = {}) => ({ ref, baseRef, diffScope: { eligible: true, decidedBy: 'pull-request' }, ...extra });
   let repo;
   let harness;
+  const cleanupTempState = () => {
+    if (harness) harness.restore();
+    if (repo) removeTempDir(repo.dir);
+    treeCache.clear();
+    compareCache.clear();
+  };
+  const onTermSignal = (sig) => {
+    cleanupTempState();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
 
   before(() => {
+    process.once('SIGTERM', onTermSignal);
+    process.once('SIGINT', onTermSignal);
     repo = buildMergeMainHostedRepo();
     harness = createSharedHostedHarness();
   });
@@ -162,10 +200,9 @@ describe('GT-F.262 hosted wiring: real git repo + scan-executor preserve PR diff
     if (harness) harness.restore();
   });
   after(() => {
-    if (harness) harness.restore();
-    if (repo) fs.rmSync(repo.dir, { recursive: true, force: true });
-    treeCache.clear();
-    compareCache.clear();
+    process.off('SIGTERM', onTermSignal);
+    process.off('SIGINT', onTermSignal);
+    cleanupTempState();
   });
 
   it('Control 1 (merge-main + conflict resolution): stays diff-scoped to PR files with & without mergeBaseSha; 404 falls back honestly', async () => {
@@ -180,12 +217,12 @@ describe('GT-F.262 hosted wiring: real git repo + scan-executor preserve PR diff
     assert.equal(resMb.engineMeta.prDiffScope.source, 'compare_api');
     assert.ok(findingFiles(resMb).has('src/pr-only.js') && findingFiles(resMb).has('src/shared.js') && !findingFiles(resMb).has('src/main-only/m0.js'));
 
-    // Without mergeBaseSha: two-dot prevTip..mergeHead holds all 40 main files and misses pr-only.js; compare API strips all 40 main files and restores pr-only.js
+    // Without mergeBaseSha: two-dot prevTip..mergeHead holds all MAIN_ONLY_COUNT main files and misses pr-only.js; compare API strips all main files and restores pr-only.js
     const ex2 = harness.use({ repoDir: repo.dir, ghCompare: (b, h) => ({ status: 200, body: compareJsonFromGit(repo.dir, b, h, { includeMergeBase: false }) }) });
     const resNoMb = await ex2.runScan('https://github.com/acme/demo', 'deterministic', prOpts(repo.mergeHead, repo.prevTip, pushRebase));
     assert.equal(resNoMb.engineMeta.diffScope.scope, 'diff');
     assert.equal(resNoMb.engineMeta.diffScope.changedFiles, 2);
-    assert.equal(resNoMb.engineMeta.prDiffScope.excludedMainFiles, 40);
+    assert.equal(resNoMb.engineMeta.prDiffScope.excludedMainFiles, MAIN_ONLY_COUNT);
     assert.ok(findingFiles(resNoMb).has('src/pr-only.js') && findingFiles(resNoMb).has('src/shared.js') && !findingFiles(resNoMb).has('src/main-only/m0.js'));
 
     // Negative control: Merjax compare route 404 fails closed honestly as not_checked and falls back instead of dropping files
@@ -198,7 +235,7 @@ describe('GT-F.262 hosted wiring: real git repo + scan-executor preserve PR diff
   });
 
   it('Control 2 (merge-main + conflict resolution + later PR commit while main advances): 1-parent head stays scoped on both push-before and pr-base', async () => {
-    const laterParents = git(repo.dir, 'rev-list', '--parents', '-n', '1', repo.laterHead).split(' ').slice(1);
+    const { laterParents } = repo;
     assert.equal(laterParents.length, 1);
     const ex = harness.use({
       repoDir: repo.dir, parentsHandler: () => ({ parents: laterParents }),

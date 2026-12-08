@@ -43,11 +43,16 @@ function repoWithLoggingGate(delayMs) {
   const log = path.join(repo, 'gate-calls.log');
   const gate = path.join(makeTempDir('gt-amr-gate-'), 'gate.js');
   // Records what the file held when it was scanned, then answers like the
-  // gate (an empty issues list) after delayMs.
+  // gate (an empty issues list). The baseline scan (call #1) answers
+  // immediately; mutant scans (call >= 2) hold open for delayMs so tests can
+  // deliver SIGTERM/SIGKILL while the gate is in flight.
   fs.writeFileSync(gate, [
     "const fs = require('fs');",
-    `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(fs.readFileSync(${JSON.stringify(path.join(repo, 'src', 'calc.js'))}, 'utf8')) + '\\n');`,
-    `setTimeout(() => process.stdout.write(JSON.stringify({ issues: [] })), ${delayMs});`,
+    `const log = ${JSON.stringify(log)};`,
+    `fs.appendFileSync(log, JSON.stringify(fs.readFileSync(${JSON.stringify(path.join(repo, 'src', 'calc.js'))}, 'utf8')) + '\\n');`,
+    "const n = fs.readFileSync(log, 'utf8').trim().split('\\n').filter(Boolean).length;",
+    'const reply = () => process.stdout.write(JSON.stringify({ issues: [] }));',
+    `if (n === 1) reply(); else setTimeout(reply, ${delayMs});`,
   ].join('\n'));
   return { repo, log, gate };
 }

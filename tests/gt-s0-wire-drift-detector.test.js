@@ -3,9 +3,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { spawn } = require("child_process");
+const { makeTempDir, removeTempDir, tempDirEnv } = require("./helpers/tmp-dir.js");
 
 const ROOT = path.resolve(__dirname, "..");
 const CLI_BIN = path.join(ROOT, "bin/gatetest-reliability.js");
@@ -13,7 +13,7 @@ const CORPUS = path.join(ROOT, "reliability-corpus");
 
 const { detectDrift, renderDriftReport, renderDriftMarkdown, validateSuiteRun, extractSuiteRun } =
   require("../src/core/reliability/drift-detector.js");
-const { runReliabilityCli } = require("../src/core/reliability/cli-runner.js");
+const { runReliabilityCli, validateOutPath, writeReportAtomic } = require("../src/core/reliability/cli-runner.js");
 const { parseArgs, USAGE } = require("../bin/gatetest-reliability.js");
 
 function makeMemFs(initial = {}) {
@@ -52,8 +52,23 @@ function makeMemFs(initial = {}) {
   };
 }
 
-function runCli(args) {
-  return spawnSync(process.execPath, [CLI_BIN, ...args], { cwd: ROOT, encoding: "utf8", timeout: 45000 });
+function runCliAsync(args, extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_BIN, ...args], {
+      cwd: ROOT,
+      env: { ...process.env, ...extraEnv },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 45000);
+    child.on("error", (err) => { clearTimeout(timer); reject(err); });
+    child.on("close", (status, signal) => {
+      clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr });
+    });
+  });
 }
 
 test("drift-detector: schema validation fails closed on malformed reports and exports renderDriftMarkdown", () => {
@@ -136,16 +151,35 @@ test("cli-runner: fail-closed exit 2 (NOT CHECKED) on missing, corrupt, or malfo
   assert.equal(JSON.parse(emptyFilter.output).status, "NOT CHECKED");
 });
 
-test("real CLI end-to-end against reliability-corpus: Controls 1-4 (clean, regression, corrupt/missing, malformed)", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-s0-drift-"));
+test("real CLI end-to-end against reliability-corpus: Controls 1-4 (clean, regression, corrupt/missing, malformed)", async (t) => {
+  const tmpDir = makeTempDir("gt-s0-drift-");
+  const roDir = path.join(tmpDir, "ro");
+  t.after(() => {
+    if (fs.existsSync(roDir)) fs.chmodSync(roDir, 0o755);
+    removeTempDir(tmpDir);
+  });
+  const childTmp = path.join(tmpDir, "child-tmp");
+  fs.mkdirSync(childTmp);
+  const childEnv = tempDirEnv(childTmp);
+  // Bounded 2-case corpus copied from reliability-corpus's real quick fixture
+  // so baseline/clean CLI scans stay O(1) while preserving all drift assertions.
+  const quickCorpus = path.join(tmpDir, "quick-corpus");
+  const baseCaseSrc = path.join(CORPUS, "known-good", "empty-js-module");
+  fs.cpSync(baseCaseSrc, path.join(quickCorpus, "known-good", "empty-js-module"), { recursive: true });
+  const secondCaseDir = path.join(quickCorpus, "known-good", "empty-js-module-2");
+  fs.cpSync(baseCaseSrc, secondCaseDir, { recursive: true });
+  const secondManifestPath = path.join(secondCaseDir, "manifest.json");
+  const secondManifest = JSON.parse(fs.readFileSync(secondManifestPath, "utf8"));
+  secondManifest.name = "empty-js-module-2";
+  fs.writeFileSync(secondManifestPath, JSON.stringify(secondManifest, null, 2) + "\n", "utf8");
   try {
     const basePath = path.join(tmpDir, "base.json");
-    const rBase = runCli(["--corpus", CORPUS, "--category", "known-good", "--json", "--out", basePath]);
+    const rBase = await runCliAsync(["--corpus", quickCorpus, "--category", "known-good", "--json", "--out", basePath], childEnv);
     assert.equal(rBase.status, 0, rBase.stderr || rBase.stdout);
     assert.ok(fs.existsSync(basePath), "--out file must exist");
 
     // Control 1 (clean): comparing real corpus against itself -> 0 regressions, exit 0
-    const rC1 = runCli(["--corpus", CORPUS, "--category", "known-good", "--compare-run", basePath, "--strict", "--json"]);
+    const rC1 = await runCliAsync(["--corpus", quickCorpus, "--category", "known-good", "--compare-run", basePath, "--strict", "--json"], childEnv);
     assert.equal(rC1.status, 0, rC1.stderr || rC1.stdout);
     const jC1 = JSON.parse(rC1.stdout);
     assert.equal(jC1.suiteDrift.regressions.length, 0);
@@ -156,32 +190,34 @@ test("real CLI end-to-end against reliability-corpus: Controls 1-4 (clean, regre
     const regCase = path.join(regCorpus, "known-good", "empty-js-module");
     fs.cpSync(path.join(CORPUS, "known-good", "empty-js-module"), regCase, { recursive: true });
     fs.writeFileSync(path.join(regCase, "src", "index.js"), "function broken( {\n  eval(req.query.cmd);\n}\n", "utf8");
-    const rC2 = runCli(["--corpus", regCorpus, "--category", "known-good", "--compare-run", basePath, "--strict", "--json"]);
+    const rC2 = await runCliAsync(["--corpus", regCorpus, "--category", "known-good", "--compare-run", basePath, "--strict", "--json"], childEnv);
     assert.equal(rC2.status, 1, `expected exit 1 on planted regression, got ${rC2.status}: ${rC2.stdout}`);
     const jC2 = JSON.parse(rC2.stdout);
     assert.ok(jC2.suiteDrift.regressions.length >= 1, "planted regression must be reported in suiteDrift.regressions");
     assert.equal(jC2.suiteDrift.regressions[0].name, "empty-js-module");
 
-    const expectNotChecked = (extraArgs, cat = "known-good") => {
-      const r = runCli(["--corpus", CORPUS, "--category", cat, "--json", ...extraArgs]);
+    const expectNotChecked = async (extraArgs, cat = "known-good") => {
+      const r = await runCliAsync(["--corpus", CORPUS, "--category", cat, "--json", ...extraArgs], childEnv);
       assert.equal(r.status, 2, r.stderr || r.stdout);
       assert.equal(JSON.parse(r.stdout).status, "NOT CHECKED");
     };
 
     // Controls 3-4 (fail-closed): missing, corrupt, and malformed schema --compare-run -> NOT CHECKED, exit 2
-    expectNotChecked(["--compare-run", path.join(tmpDir, "nope.json")]);
     const corruptPath = path.join(tmpDir, "corrupt.json");
     fs.writeFileSync(corruptPath, "{broken", "utf8");
-    expectNotChecked(["--compare-run", corruptPath]);
     const malformedPath = path.join(tmpDir, "malformed.json");
     fs.writeFileSync(malformedPath, JSON.stringify({ suite: { total: 2, passed: 2 } }), "utf8");
-    expectNotChecked(["--compare-run", malformedPath]);
+    await Promise.all([
+      expectNotChecked(["--compare-run", path.join(tmpDir, "nope.json")]),
+      expectNotChecked(["--compare-run", corruptPath]),
+      expectNotChecked(["--compare-run", malformedPath]),
+    ]);
 
     // Control 5 (symlinks, unwritable --out, empty filter with --compare-run): fail closed exit 2, zero .tmp leaks
     const missingTarget = path.join(tmpDir, "never-created.json");
     const danglingOut = path.join(tmpDir, "dangling.json");
     fs.symlinkSync(missingTarget, danglingOut);
-    expectNotChecked(["--out", danglingOut]);
+    await expectNotChecked(["--out", danglingOut]);
     assert.equal(fs.lstatSync(danglingOut).isSymbolicLink(), true);
     assert.equal(fs.readlinkSync(danglingOut), missingTarget);
     assert.equal(fs.existsSync(missingTarget), false);
@@ -190,23 +226,65 @@ test("real CLI end-to-end against reliability-corpus: Controls 1-4 (clean, regre
     fs.writeFileSync(liveTarget, '{"sentinel":true}\n', "utf8");
     const liveLink = path.join(tmpDir, "live-link.json");
     fs.symlinkSync(liveTarget, liveLink);
-    expectNotChecked(["--out", liveLink]);
+    await expectNotChecked(["--out", liveLink]);
     assert.equal(fs.readFileSync(liveTarget, "utf8"), '{"sentinel":true}\n');
-    expectNotChecked(["--compare-run", liveLink]);
+    await expectNotChecked(["--compare-run", liveLink]);
 
-    const roDir = path.join(tmpDir, "ro");
     fs.mkdirSync(roDir);
-    expectNotChecked(["--out", roDir]);
-    expectNotChecked(["--compare-run", roDir]);
+    await Promise.all([
+      expectNotChecked(["--out", roDir]),
+      expectNotChecked(["--compare-run", roDir]),
+    ]);
     fs.chmodSync(roDir, 0o555);
-    expectNotChecked(["--out", process.getuid?.() === 0 ? path.join(basePath, "nested.json") : path.join(roDir, "out.json")]);
+    await Promise.all([
+      expectNotChecked(["--out", process.getuid?.() === 0 ? path.join(basePath, "nested.json") : path.join(roDir, "out.json")]),
+      expectNotChecked(["--compare-run", basePath], "no-such-category"),
+    ]);
     assert.deepEqual(fs.readdirSync(roDir).filter((f) => f.endsWith(".tmp")), []);
     assert.deepEqual(fs.readdirSync(tmpDir).filter((f) => f.endsWith(".tmp")), []);
-
-    expectNotChecked(["--compare-run", basePath], "no-such-category");
   } finally {
-    const roDir = path.join(tmpDir, "ro");
     if (fs.existsSync(roDir)) fs.chmodSync(roDir, 0o755);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTempDir(tmpDir);
   }
+});
+
+test("cli-runner: --out pre-validation fails closed before scanning and writeReportAtomic guards write time", async (t) => {
+  const tmpDir = makeTempDir("gt-s0-out-guard-");
+  const roDir = path.join(tmpDir, "ro");
+  t.after(() => {
+    if (fs.existsSync(roDir)) fs.chmodSync(roDir, 0o755);
+    removeTempDir(tmpDir);
+  });
+  fs.mkdirSync(roDir);
+  const existingDir = path.join(tmpDir, "dir");
+  fs.mkdirSync(existingDir);
+  const linkPath = path.join(tmpDir, "dangling.json");
+  fs.symlinkSync(path.join(tmpDir, "never.json"), linkPath);
+  const regularFile = path.join(tmpDir, "file.json");
+  fs.writeFileSync(regularFile, "{}\n", "utf8");
+  const danglingDirLink = path.join(tmpDir, "dangling-dir");
+  fs.symlinkSync(path.join(tmpDir, "missing-dir"), danglingDirLink);
+  fs.chmodSync(roDir, 0o555);
+
+  // Positive control: nested non-existent dirs under a writable parent are accepted.
+  assert.equal(validateOutPath(path.join(tmpDir, "nested", "deep", "report.json"), fs).ok, true);
+  assert.equal(validateOutPath(path.join(danglingDirLink, "out.json"), fs).ok, false);
+
+  const unwritableOut = process.getuid?.() === 0 ? path.join(regularFile, "nested.json") : path.join(roDir, "out.json");
+  const badOutPaths = ["", "   ", linkPath, existingDir, unwritableOut, path.join(danglingDirLink, "out.json")];
+  let scanCalls = 0;
+  const spyFetch = async () => { scanCalls += 1; throw new Error("scanner must not run when --out is invalid"); };
+
+  for (const outPath of badOutPaths) {
+    assert.equal(validateOutPath(outPath, fs).ok, false, `validateOutPath must reject ${JSON.stringify(outPath)}`);
+    const res = await runReliabilityCli({
+      corpusRoot: CORPUS, includeCategories: ["url-known-good"], urlOnly: true, json: true, outPath, _fetch: spyFetch,
+    });
+    assert.equal(res.exitCode, 2, `expected exit 2 for --out=${JSON.stringify(outPath)}`);
+    assert.equal(JSON.parse(res.output).status, "NOT CHECKED");
+    assert.throws(() => writeReportAtomic(outPath, { suite: { results: [] } }, fs), /NOT CHECKED|EACCES|ENOTDIR|EPERM|EEXIST|ENOENT/);
+  }
+  assert.equal(scanCalls, 0, "invalid --out must fail closed before invoking any scanner");
+  assert.deepEqual(fs.readdirSync(tmpDir).filter((f) => f.endsWith(".tmp")), []);
+  assert.deepEqual(fs.readdirSync(roDir).filter((f) => f.endsWith(".tmp")), []);
 });

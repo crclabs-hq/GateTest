@@ -294,7 +294,7 @@ const guardedLookup = makeGuardedLookup();
  * Verdicts are cached per host for the life of the context. DNS rebinding between this check
  * and Chromium's own lookup is not closed (needs a proxy or an undici-class hook; D-AU).
  *
- * @param {{ route: Function }} context
+ * @param {{ route: Function, addInitScript: Function, routeWebSocket?: Function }} context
  * @param {{ onBlocked?: (url: string, reason: string) => void, validate?: Function, dnsAdapter?: object }} [opts]
  */
 async function guardBrowserContext(context, opts = {}) {
@@ -317,11 +317,36 @@ async function guardBrowserContext(context, opts = {}) {
     return route.abort("blockedbyclient");
   });
   await guardWebSockets(context, validate, opts.onBlocked);
+  await guardWebRtc(context);
 }
 
 /** Init script for a Playwright without routeWebSocket: no page may open a WebSocket at all. */
 const WEBSOCKET_REFUSAL_SCRIPT =
   "window.WebSocket = function WebSocket() { throw new DOMException('WebSocket refused by the hosted scan egress guard', 'SecurityError'); };";
+
+/**
+ * Init script installed on every hosted browser context to strip WebRTC/STUN/TURN/ICE APIs
+ * before any untrusted page script executes. `context.route()` and `routeWebSocket()` only
+ * intercept HTTP/WS; WebRTC can open direct UDP/TCP sockets to internal/RFC1918/metadata hosts.
+ */
+const WEBRTC_REFUSAL_SCRIPT = `(() => {
+  try { Object.defineProperty(globalThis, "RTCPeerConnection", { value: undefined, configurable: false, writable: false }); } catch { globalThis.RTCPeerConnection = undefined; }
+  try { Object.defineProperty(globalThis, "webkitRTCPeerConnection", { value: undefined, configurable: false, writable: false }); } catch { globalThis.webkitRTCPeerConnection = undefined; }
+  try { Object.defineProperty(globalThis, "mozRTCPeerConnection", { value: undefined, configurable: false, writable: false }); } catch { globalThis.mozRTCPeerConnection = undefined; }
+  try { Object.defineProperty(globalThis, "RTCDataChannel", { value: undefined, configurable: false, writable: false }); } catch { globalThis.RTCDataChannel = undefined; }
+})();`;
+
+/**
+ * Strip WebRTC globals from every page in a hosted browser context (fail closed).
+ * Unlike HTTP and WebSocket, STUN/TURN/ICE probes bypass both `context.route()` and
+ * `context.routeWebSocket()`, so every hosted context disables WebRTC unconditionally.
+ */
+async function guardWebRtc(context) {
+  if (!context || typeof context.addInitScript !== "function") {
+    throw new Error("ssrf-guard: this browser context cannot disable WebRTC (no addInitScript)");
+  }
+  await context.addInitScript(WEBRTC_REFUSAL_SCRIPT);
+}
 
 /**
  * context.route never sees a WebSocket, so a scanned page could open one to a private address.
@@ -400,6 +425,8 @@ module.exports = {
   guardedLookup,
   makeGuardedLookup,
   NODE_EGRESS_GUARD,
+  WEBRTC_REFUSAL_SCRIPT,
+  guardWebRtc,
   guardBrowserContext,
   guardBrowser,
   withBlockedServiceWorkers,

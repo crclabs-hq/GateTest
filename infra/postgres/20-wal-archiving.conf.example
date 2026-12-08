@@ -1,0 +1,11 @@
+# Example PostgreSQL 17 WAL archiving drop-in (GT-F.125).
+# Reference template only: review and install manually on the box once
+# off-box storage and retention targets are approved by the Owner.
+wal_level = replica
+archive_mode = on
+archive_timeout = 300
+max_wal_senders = 4
+wal_keep_size = 512MB
+# Fail-closed overwrite guard + atomic rename into the local WAL spool.
+# Pair with encrypted off-box sync (separate owner-approved step).
+archive_command = 'test ! -f /var/backups/gatetest/wal/%f && cp -- "%p" "/var/backups/gatetest/wal/%f.tmp.$$" && mv "/var/backups/gatetest/wal/%f.tmp.$$" "/var/backups/gatetest/wal/%f"'

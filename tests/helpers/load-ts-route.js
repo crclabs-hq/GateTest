@@ -22,6 +22,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
+const { transpileFileCached } = require('./ts-transpile-cache');
 
 const ROOT = path.join(__dirname, '..', '..');
 const WEB = path.join(ROOT, 'website');
@@ -49,9 +50,8 @@ function aliasPath(id) {
 function loadTsRoute(rel, mocks = {}) {
   const file = path.join(WEB, rel);
   const ts = compiler();
-  const { outputText } = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, resolveJsonModule: true },
-    fileName: file,
+  const outputText = transpileFileCached(ts, file, {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, resolveJsonModule: true,
   });
   const m = new Module(file, module);
   m.filename = file;

@@ -7,8 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { UI_TASTE_RULES, checkUiFile, checkUiDirectory } = require('../../src/core/ui-taste-rules');
 const { hasPngMagic, parsePngDimensions } = require('../../src/core/ide-extension-packaging');
+const { withCallTimeout } = require('../lib/playwright-call-timeout');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const NAV_TIMEOUT_MS = 30000;
+const ACTION_TIMEOUT_MS = 15000;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const DEFAULT_VIEWPORTS = Object.freeze([
   Object.freeze({ name: 'desktop', width: 1440, height: 900 }),
@@ -179,17 +182,22 @@ async function runScreenshotStage({ baseUrl, routes, outDir, referenceDir = null
       const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
       try {
         const page = await ctx.newPage();
+        if (typeof page.setDefaultTimeout === 'function') page.setDefaultTimeout(ACTION_TIMEOUT_MS);
         for (const rawRoute of routes) {
           const route = normalizeRoute(rawRoute) || '/';
           const fileName = `${routeSlug(route)}-${vp.width}.png`;
           const outPath = path.join(outDir, fileName);
           const url = `${cleanBase}${route}`;
           try {
-            const resp = await page.goto(url, { waitUntil: 'load', timeout: 30000 });
+            const resp = await page.goto(url, { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
             const rawStatus = resp && typeof resp.status === 'function' ? resp.status() : null;
             const httpStatus = typeof rawStatus === 'number' && Number.isFinite(rawStatus) ? rawStatus : null;
-            const overflow = Boolean(await page.evaluate('document.documentElement.scrollWidth > window.innerWidth'));
-            await page.screenshot({ path: outPath, fullPage: true });
+            const overflow = Boolean(await withCallTimeout(
+              page.evaluate('document.documentElement.scrollWidth > window.innerWidth'),
+              ACTION_TIMEOUT_MS,
+              `evaluate overflow on ${route}`,
+            ));
+            await page.screenshot({ path: outPath, fullPage: true, timeout: ACTION_TIMEOUT_MS });
             const ref = referenceDir ? verifyReferencePng(referenceDir, fileName) : null;
             if (httpStatus === null) findings.push({ route, viewport: vp.width, code: 'no_http_response', message: `${url} returned no HTTP response` });
             else if (httpStatus >= 400) findings.push({ route, viewport: vp.width, code: 'http_error', message: `${url} returned HTTP ${httpStatus}` });

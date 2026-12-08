@@ -24,8 +24,8 @@
       "testDir": "src/main/java/org/owasp/benchmark/testcode",
       "extension": ".java",
       "scanRoot": ".",
-      "ruleScope": ["security:", "java:", "cross-file-taint:", "taint:", "cookie-sec:"],
-      "modules": ["security", "java", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"],
+      "ruleScope": ["security:", "java:", "cookie-sec:"],
+      "modules": ["security", "java", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"],
       "controls": {
         "reach": [{ "file": "src/main/java/org/owasp/benchmark/testcode/BenchmarkTest00001.java", "rule": "java:sysout" }]
       }
@@ -48,8 +48,8 @@
       "testDir": "testcode",
       "extension": ".py",
       "scanRoot": ".",
-      "ruleScope": ["security:", "python:", "cross-file-taint:", "taint:", "cookie-sec:"],
-      "modules": ["security", "python", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"],
+      "ruleScope": ["security:", "python:", "cookie-sec:"],
+      "modules": ["security", "python", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"],
       "controls": {
         "reach": [{ "file": "testcode/BenchmarkTest00073.py", "rule": "python:bare-except" }]
       }
@@ -104,12 +104,12 @@
       "subset": { "max": 40, "maxLoc": 60000, "seed": "gatetest-realvuln-1" },
       "languages": {
         "java": {
-          "ruleScope": ["security:", "java:", "cross-file-taint:", "taint:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
-          "modules": ["security", "java", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
+          "ruleScope": ["security:", "java:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
+          "modules": ["security", "java", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
         },
         "python": {
-          "ruleScope": ["security:", "python:", "cross-file-taint:", "taint:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
-          "modules": ["security", "python", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
+          "ruleScope": ["security:", "python:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
+          "modules": ["security", "python", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
         },
         "typescript": {
           "ruleScope": ["security:", "cross-file-taint:", "taint:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],

@@ -5,6 +5,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const DEFAULT_REQUIRED_VERSION = '1.0', MAX_FILE_BYTES = 512 * 1024;
 const ALLOWED_EXTS = new Set(['.js', '.ts', '.mjs', '.cjs', '.mts', '.cts']), TS_EXTS = new Set(['.ts', '.mts', '.cts', '.tsx']);
@@ -15,10 +16,9 @@ const CONSENT_GATE_IDENTIFIERS = Object.freeze(new Set([...BOOLEAN_CONSENT_CALLS
 const POSITIVE_OBJECT_PROPS = new Set(['replayEnabled', 'sendDefaultPii', 'allowed', 'granted', 'consented', 'optedIn']);
 const STATUS_PROPS = new Set(['status', 'consentStatus']), GRANTED_STATUS_VALUES = new Set(['GRANTED', 'granted']);
 const UNKNOWN = Object.freeze({ known: false, value: undefined });
-let _acorn, _stripTs;
+let _acorn;
 const safeIo = (fn) => { try { return { ok: true, value: fn() }; } catch (err) { return { ok: false, err }; } };
 const getAcorn = () => { if (_acorn === undefined) { const r = safeIo(() => require('acorn')); _acorn = r.ok ? r.value : null; } return _acorn; };
-const getStripTs = () => { if (_stripTs === undefined) { const r = safeIo(() => require('module').stripTypeScriptTypes); _stripTs = r.ok && typeof r.value === 'function' ? r.value : null; } return _stripTs; };
 const parseTimestampMs = (v) => (typeof v === 'number' ? (Number.isFinite(v) ? v : null) : (typeof v === 'string' && v.trim() && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null));
 const clampRate = (v, fb) => (typeof v === 'number' && Number.isFinite(v) ? (v <= 0 ? 0 : Math.min(1, v)) : fb);
 const makeDenied = (reason, consentVersion, requiredVersion, nowMs) => ({ status: 'DENIED', replayEnabled: false, sendDefaultPii: false, reason, consentVersion: typeof consentVersion === 'string' ? consentVersion : null, requiredVersion, evaluatedAt: nowMs });
@@ -59,11 +59,39 @@ function buildSentryReplayOptions(consentRecord, options) {
   return { consentStatus: d.status, replayEnabled: d.replayEnabled, replaysSessionSampleRate: d.replayEnabled ? clampRate(opts.replaysSessionSampleRate, 0.1) : 0, replaysOnErrorSampleRate: d.replayEnabled ? clampRate(opts.replaysOnErrorSampleRate, 1.0) : 0, sendDefaultPii: d.sendDefaultPii, maskAllText: true, blockAllMedia: true, reason: d.reason };
 }
 
+function remapAstLocations(root, sourceMap, hasBom) {
+  if (!root || (!sourceMap && !hasBom)) return root;
+  const visitedNodes = new WeakSet();
+  const visitedLocs = new WeakSet();
+  const mapPos = (pos) => {
+    if (!pos || typeof pos !== 'object') return pos;
+    const mapped = sourceMap ? resolveOriginalLocation(sourceMap, pos) : { line: pos.line, column: pos.column };
+    return { line: mapped.line, column: hasBom && mapped.line === 1 ? mapped.column + 1 : mapped.column };
+  };
+  const visit = (node) => {
+    if (!node || typeof node !== 'object' || visitedNodes.has(node)) return;
+    visitedNodes.add(node);
+    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
+      visitedLocs.add(node.loc);
+      node.loc.start = mapPos(node.loc.start);
+      node.loc.end = mapPos(node.loc.end);
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (const item of val) if (item && typeof item === 'object' && typeof item.type === 'string') visit(item);
+      } else if (val && typeof val === 'object' && typeof val.type === 'string') visit(val);
+    }
+  };
+  visit(root);
+  return root;
+}
 function tryAcornParse(code, ext) {
   const acorn = getAcorn();
   if (!acorn) return null;
   for (const sourceType of ext === '.cjs' ? ['script'] : ['module', 'script']) {
-    const r = safeIo(() => acorn.parse(code, { ecmaVersion: 'latest', locations: true, allowHashBang: true, sourceType }));
+    const r = safeIo(() => acorn.parse(code, { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowImportExportEverywhere: true, sourceType }));
     if (r.ok) return r.value;
   }
   return null;
@@ -71,14 +99,28 @@ function tryAcornParse(code, ext) {
 function parseSentryAst(filePath, sourceText) {
   if (!getAcorn()) return { ok: false, ast: null, reason: 'PARSER_UNAVAILABLE' };
   const ext = path.extname(filePath).toLowerCase();
-  const stripTs = getStripTs();
+  const hasBom = typeof sourceText === 'string' && sourceText.startsWith('\uFEFF');
   const tryStrip = () => {
-    if (!stripTs) return null;
-    for (const mode of ['strip', 'transform']) { const r = safeIo(() => tryAcornParse(stripTs(sourceText, { mode }), ext)); if (r.ok && r.value) return r.value; }
-    return null;
+    const stripped = stripTypeScriptWithSourceMap(sourceText);
+    if (!stripped.ok) return { ok: false, ast: null, reason: stripped.reason === 'parser_unavailable' ? 'PARSER_UNAVAILABLE' : 'PARSE_ERROR' };
+    const ast = tryAcornParse(stripped.code, ext);
+    if (!ast) return { ok: false, ast: null, reason: 'PARSE_ERROR' };
+    if (stripped.sourceMap || hasBom) remapAstLocations(ast, stripped.sourceMap, hasBom);
+    return { ok: true, ast, reason: null };
   };
-  const ast = TS_EXTS.has(ext) ? (tryStrip() || (!stripTs ? tryAcornParse(sourceText, ext) : null)) : (tryAcornParse(sourceText, ext) || (!ext ? tryStrip() : null));
-  return ast ? { ok: true, ast, reason: null } : { ok: false, ast: null, reason: TS_EXTS.has(ext) && !stripTs ? 'PARSER_UNAVAILABLE' : 'PARSE_ERROR' };
+  if (TS_EXTS.has(ext)) {
+    const res = tryStrip();
+    if (res.ok) return res;
+    if (res.reason === 'PARSER_UNAVAILABLE') {
+      const plain = tryAcornParse(sourceText, ext);
+      if (plain) return { ok: true, ast: plain, reason: null };
+    }
+    return res;
+  }
+  const plain = tryAcornParse(sourceText, ext);
+  if (plain) return { ok: true, ast: plain, reason: null };
+  if (!ext) return tryStrip();
+  return { ok: false, ast: null, reason: 'PARSE_ERROR' };
 }
 
 const unwrapExpr = (n) => { let c = n; while (c && (c.type === 'ChainExpression' || c.type === 'ParenthesizedExpression' || c.type === 'AwaitExpression')) c = c.type === 'AwaitExpression' ? c.argument : c.expression; return c; };

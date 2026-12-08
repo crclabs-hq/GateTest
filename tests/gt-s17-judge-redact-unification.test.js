@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const canonical = require('../src/core/redact');
 const { redactLine, redactBlock } = require('../scripts/lib/judge/redact');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 
 const ROOT = path.join(__dirname, '..');
 const J = (...parts) => parts.join('');
@@ -145,7 +146,7 @@ describe('GT-S.17 Control Pair 1: firing controls — canonical provider tokens,
     assert.equal(canonical.containsSecretShape(res.text), false);
   });
 
-  it('redacts full hyphenated RSA-PSS PEM blocks and runs in linear time on 50KB unclosed PEM headers', () => {
+  it('redacts full hyphenated RSA-PSS PEM blocks and runs in linear time on 50KB unclosed PEM headers', async () => {
     const rsaPssBody = 'MIIEowIBAAKCAQEA9x8k2m4p7q1r3s5t6u7v8w9x0y1z2a3b4c5d6e7f';
     const fullRsaPss = [
       J('-----BEGIN RSA-PSS PRIVATE', ' KEY-----'),
@@ -157,15 +158,17 @@ describe('GT-S.17 Control Pair 1: firing controls — canonical provider tokens,
     assert.equal(redactedFull.text, '[REDACTED:pem_private_key]');
     assert.equal(redactedFull.text.includes(rsaPssBody), false);
 
-    // 50KB of repeated unclosed PEM headers must complete in linear time (< 50ms) with zero quadratic backtracking.
-    const repeatedHeader = `${J('-----BEGIN PRIVATE', ' KEY-----')}\n`.repeat(1800);
+    // 50KB of repeated unclosed PEM headers must scale linearly with zero quadratic backtracking.
+    const headerLine = `${J('-----BEGIN PRIVATE', ' KEY-----')}\n`;
+    const repeatedHeader = headerLine.repeat(1800);
     assert.ok(repeatedHeader.length >= 50000, `expected >= 50KB adversarial input, got ${repeatedHeader.length}`);
-    const t0 = performance.now();
     const res = canonical.redactTextWithCount(repeatedHeader);
-    const elapsedMs = performance.now() - t0;
     assert.equal(res.count, 1800);
     assert.equal(res.text.includes('BEGIN PRIVATE'), false);
-    assert.ok(elapsedMs < 50, `expected linear-time PEM scan (< 50ms), took ${elapsedMs.toFixed(2)}ms`);
+    await assertGrowsLinearly(assert, 'canonical redactTextWithCount unclosed PEM headers', (n) => {
+      const input = headerLine.repeat(n);
+      return () => canonical.redactTextWithCount(input);
+    }, { sizes: [225, 1800], maxEscalation: 1 });
   });
 });
 

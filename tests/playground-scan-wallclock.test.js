@@ -42,9 +42,10 @@ describe('wallMs starts at handler entry, before the body is parsed', () => {
       const src = read(rel);
       const startedAtIdx = src.indexOf('const startedAt = Date.now();');
       // The actual body-parse call, not a comment mentioning it — disambiguated
-      // by the `body = ` prefix so a doc comment quoting "req.json()" can't
+      // by assignment/readJsonBody shape so a doc comment quoting "req.json()" can't
       // false-positive this check.
-      const jsonIdx = src.indexOf('body = await req.json();');
+      const bodyParseMatch = src.match(/(?:body = await req\.json\(\);|await readJsonBody\(req\b)/);
+      const jsonIdx = bodyParseMatch ? bodyParseMatch.index : -1;
       assert.notStrictEqual(startedAtIdx, -1, 'startedAt assignment not found — was it renamed?');
       assert.notStrictEqual(jsonIdx, -1, 'req.json() call not found — did the body-parsing shape change?');
       assert.ok(

@@ -9,6 +9,7 @@ const path = require('path');
 const { parseJsAst, loadTypeScript } = require('./cfg-taint-domain');
 const { tsToEstree } = require('./ts-estree-adapter');
 const { neutralizeJsx } = require('./jsx-neutralize');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const JS_TS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
@@ -26,14 +27,33 @@ const DB_RECEIVER_RE = /(?:^|\.)(?:[\w$]*(?:db|Db|DB|database|Database|pool|Pool
 const HTTP_REQ_RE = /^(?:req|request|res|response|ctx|c|router|app|window|document)$/;
 const AUTH_GUARD_RE = /(?:^|\.)(?:getServerSession|getSession|auth|getAuth|currentUser|requireAuth|requireUser|requireAdmin|requireSession|authenticate|ensureAuth|ensureAuthenticated|isAuthenticated|verifyIdToken|verifySessionCookie|verifyJwt|jwtVerify|verifyToken|verifyAccessToken|verifyAuth|checkAuth|assertAuth|protect|withAuth|withSession|validateSession|validateRequest|getKindeServerSession|getIronSession|clerkMiddleware)$|(?:^|\.)(?:auth\.getUser|auth\.getSession|jwt\.verify|passport\.authenticate|auth\(\)\.verifyIdToken|auth\(\)\.verifySessionCookie)$/;
 
-let _stripTs;
-function getStripTs() {
-  if (_stripTs !== undefined) return _stripTs;
-  try {
-    const mod = require('module');
-    _stripTs = typeof mod.stripTypeScriptTypes === 'function' ? mod.stripTypeScriptTypes : null;
-  } catch { _stripTs = null; }
-  return _stripTs;
+function remapAstLocations(root, sourceMap, hasBom) {
+  if (!root || (!sourceMap && !hasBom)) return root;
+  const visitedNodes = new WeakSet();
+  const visitedLocs = new WeakSet();
+  const mapPos = (pos) => {
+    if (!pos || typeof pos !== 'object') return pos;
+    const mapped = sourceMap ? resolveOriginalLocation(sourceMap, pos) : { line: pos.line, column: pos.column };
+    return { line: mapped.line, column: hasBom && mapped.line === 1 ? mapped.column + 1 : mapped.column };
+  };
+  const visit = (node) => {
+    if (!node || typeof node !== 'object' || visitedNodes.has(node)) return;
+    visitedNodes.add(node);
+    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
+      visitedLocs.add(node.loc);
+      node.loc.start = mapPos(node.loc.start);
+      node.loc.end = mapPos(node.loc.end);
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (const item of val) if (item && typeof item === 'object' && typeof item.type === 'string') visit(item);
+      } else if (val && typeof val === 'object' && typeof val.type === 'string') visit(val);
+    }
+  };
+  visit(root);
+  return root;
 }
 
 function lineOf(node) { return (node && node.loc && node.loc.start && node.loc.start.line) || 1; }
@@ -91,13 +111,21 @@ function parseFileToEstree(relPath, content, parseIndex) {
     // failure gets the same JSX-neutralising fallback as .jsx before NOT CHECKED.
     const src = JSX_EXTS.has(ext) || JS_EXTS.has(ext) ? neutralizeJsx(content) : content;
     let jsSrc = src;
+    let sourceMap = null;
+    let wasTsStripped = false;
     if (TS_EXTS.has(ext)) {
-      const strip = getStripTs();
-      if (!strip) return { ok: false, reason: 'parser_unavailable', ast: null };
-      try { jsSrc = strip(src, { mode: 'strip' }); } catch (err) { return { ok: false, reason: `ts_strip_failed: ${err.message}`, ast: null }; }
+      const stripped = stripTypeScriptWithSourceMap(src);
+      if (!stripped.ok) return { ok: false, reason: stripped.reason, ast: null };
+      jsSrc = stripped.code;
+      sourceMap = stripped.sourceMap;
+      wasTsStripped = true;
     }
     const fallback = parseJsAst(jsSrc, 'virtual.mjs');
-    if (fallback.status === 'ok' && fallback.ast) return { ok: true, ast: fallback.ast };
+    if (fallback.status === 'ok' && fallback.ast) {
+      const hasBom = wasTsStripped && typeof content === 'string' && content.startsWith('\uFEFF');
+      if (sourceMap || hasBom) remapAstLocations(fallback.ast, sourceMap, hasBom);
+      return { ok: true, ast: fallback.ast };
+    }
     return { ok: false, reason: fallback.error || fallback.status, ast: null };
   }
   return { ok: false, reason: parsed.error || parsed.status, ast: null };

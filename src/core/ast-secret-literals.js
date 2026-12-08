@@ -12,48 +12,118 @@
  */
 
 const path = require('path');
+const { stripStringsAndComments } = require('./source-strip');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 const UNKNOWN = Symbol('unknown');
 
 let _acorn;
-let _stripTs;
 
 function loadAcorn() {
   if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
   return _acorn;
 }
-function loadStripTs() {
-  if (_stripTs === undefined) {
-    try {
-      const m = require('module');
-      _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null;
-    } catch { _stripTs = null; }
-  }
-  return _stripTs;
-}
 
 function parseProgram(code, filePath, parseIndex) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
-  if (!JS_EXTS.has(ext)) return null;
+  if (!JS_EXTS.has(ext)) return { ok: false, reason: 'unsupported_language' };
   if (parseIndex && typeof parseIndex.parse === 'function') {
     const entry = parseIndex.parse(filePath, code);
-    if (entry.ok && entry.dialect === 'estree' && entry.ast) return entry.ast;
+    if (entry.ok && entry.dialect === 'estree' && entry.ast) {
+      return { ok: true, ast: entry.ast, sourceMap: null, bomStripped: false };
+    }
   }
   const acorn = loadAcorn();
-  if (!acorn) return null;
+  if (!acorn) return { ok: false, reason: 'parser_unavailable' };
   let src = code;
+  let sourceMap = null;
   if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
-    const stripTs = loadStripTs();
-    if (!stripTs) return null;
-    try { src = stripTs(code, { mode: 'strip' }); } catch { return null; }
+    const stripped = stripTypeScriptWithSourceMap(code);
+    if (!stripped.ok) return { ok: false, reason: stripped.reason };
+    src = stripped.code;
+    sourceMap = stripped.sourceMap;
   } else if (ext === '.tsx' || ext === '.jsx') {
-    return null;
+    return { ok: false, reason: 'parser_unavailable' };
   }
+  const bomStripped = code.charCodeAt(0) === 0xFEFF && src.charCodeAt(0) !== 0xFEFF;
   const opts = { ecmaVersion: 'latest', locations: true, ranges: true, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true };
-  try { return acorn.parse(src, { ...opts, sourceType: ext === '.cjs' ? 'script' : 'module' }); } catch {
-    try { return acorn.parse(src, { ...opts, sourceType: 'script' }); } catch { return null; }
+  try { return { ok: true, ast: acorn.parse(src, { ...opts, sourceType: ext === '.cjs' ? 'script' : 'module' }), sourceMap, bomStripped }; } catch {
+    try { return { ok: true, ast: acorn.parse(src, { ...opts, sourceType: 'script' }), sourceMap, bomStripped }; } catch { return { ok: false, reason: 'parse_error' }; }
   }
+}
+
+function buildLineStarts(src) {
+  const starts = [0];
+  for (let i = 0; i < src.length; i += 1) {
+    if (src.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+function overlapsAny(start, end, spans) {
+  return spans.some(([s, e]) => start < e && end > s);
+}
+
+function findNearestRegexOnLine(code, lineStart, lineEnd, raw, expectedStart, lineStartsRef, claimedSpans) {
+  if (lineStartsRef.masked === undefined) lineStartsRef.masked = stripStringsAndComments(code);
+  const masked = lineStartsRef.masked;
+  let best = null;
+  let bestDist = Infinity;
+  let cursor = lineStart;
+  while (cursor + raw.length <= lineEnd) {
+    const pos = code.indexOf(raw, cursor);
+    if (pos < 0 || pos + raw.length > lineEnd) break;
+    const end = pos + raw.length;
+    if (!overlapsAny(pos, end, claimedSpans) && masked[pos] === '/') {
+      const dist = Math.abs(pos - expectedStart);
+      if (dist < bestDist || (dist === bestDist && best !== null && pos >= expectedStart && best[0] < expectedStart)) {
+        best = [pos, end];
+        bestDist = dist;
+      }
+    }
+    cursor = pos + 1;
+  }
+  return best;
+}
+
+function remapRegexRange(node, sourceMap, bomStripped, code, lineStartsRef, claimedSpans) {
+  const raw = typeof node.raw === 'string' && node.raw.length > 0 ? node.raw : null;
+  if (!sourceMap && !bomStripped && Array.isArray(node.range)) {
+    const [rStart, rEnd] = node.range;
+    if ((!raw || code.slice(rStart, rEnd) === raw) && !overlapsAny(rStart, rEnd, claimedSpans)) return node.range;
+  }
+  if (!node.loc || !node.loc.start) return null;
+  if (!lineStartsRef.starts) lineStartsRef.starts = buildLineStarts(code);
+  const startLoc = resolveOriginalLocation(sourceMap, node.loc.start);
+  const lineStart = lineStartsRef.starts[startLoc.line - 1];
+  if (typeof lineStart !== 'number') return null;
+  const bomOffset = bomStripped && startLoc.line === 1 ? 1 : 0;
+  const origStart = lineStart + startLoc.column + bomOffset;
+  const rawLen = raw ? raw.length : (Array.isArray(node.range) ? node.range[1] - node.range[0] : 0);
+  if (rawLen > 0 && origStart >= 0 && origStart + rawLen <= code.length && !overlapsAny(origStart, origStart + rawLen, claimedSpans)) {
+    if (!raw || code.slice(origStart, origStart + rawLen) === raw) {
+      return [origStart, origStart + rawLen];
+    }
+  }
+  if (raw) {
+    const nextLineStart = lineStartsRef.starts[startLoc.line];
+    const lineEnd = typeof nextLineStart === 'number' ? nextLineStart : code.length;
+    const nearest = findNearestRegexOnLine(code, lineStart, lineEnd, raw, origStart, lineStartsRef, claimedSpans);
+    if (nearest) return nearest;
+  }
+  if (node.loc.end) {
+    const endLoc = resolveOriginalLocation(sourceMap, node.loc.end);
+    const endLineStart = lineStartsRef.starts[endLoc.line - 1];
+    if (typeof endLineStart === 'number') {
+      const endBomOffset = bomStripped && endLoc.line === 1 ? 1 : 0;
+      const origEnd = endLineStart + endLoc.column + endBomOffset;
+      if (origEnd > origStart && origEnd <= code.length && !overlapsAny(origStart, origEnd, claimedSpans)) {
+        return [origStart, origEnd];
+      }
+    }
+  }
+  return null;
 }
 
 function evalConstString(node, env, depth = 0) {
@@ -100,19 +170,23 @@ function evalConstString(node, env, depth = 0) {
  * @param {string} code
  * @param {string} filePath
  * @param {object} [parseIndex]
- * @returns {{ foldedStrings: Array<{ value: string, line: number }>, regexSpans: Array<[number, number]> }}
+ * @returns {{ ok: boolean, unparsed: boolean, reason?: string, foldedStrings: Array<{ value: string, line: number }>, regexSpans: Array<[number, number]> }}
  */
 function extractAstSecretContext(code, filePath, parseIndex) {
-  const ast = parseProgram(code, filePath, parseIndex);
-  if (!ast) return { foldedStrings: [], regexSpans: [] };
+  const parsed = parseProgram(code, filePath, parseIndex);
+  if (!parsed.ok) return { ok: false, unparsed: true, reason: parsed.reason, foldedStrings: [], regexSpans: [] };
 
+  const { ast, sourceMap, bomStripped } = parsed;
   const foldedStrings = [];
   const regexSpans = [];
+  const lineStartsRef = { starts: null };
+  const originalLine = (node) => resolveOriginalLocation(sourceMap, node && node.loc ? node.loc.start : null).line;
 
   function walk(node, env) {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'Literal' && node.regex && Array.isArray(node.range)) {
-      regexSpans.push(node.range);
+      const span = remapRegexRange(node, sourceMap, bomStripped, code, lineStartsRef, regexSpans);
+      if (span) regexSpans.push(span);
       return;
     }
     if (node.type === 'BlockStatement' || node.type === 'FunctionDeclaration'
@@ -138,16 +212,14 @@ function extractAstSecretContext(code, filePath, parseIndex) {
     if (node.type === 'BinaryExpression' && node.operator === '+') {
       const v = evalConstString(node, env);
       if (typeof v === 'string' && v.length >= 16) {
-        const line = node.loc && node.loc.start ? node.loc.start.line : 1;
-        foldedStrings.push({ value: v, line });
+        foldedStrings.push({ value: v, line: originalLine(node) });
         return;
       }
     }
     if (node.type === 'TemplateLiteral' && node.expressions.length > 0) {
       const v = evalConstString(node, env);
       if (typeof v === 'string' && v.length >= 16) {
-        const line = node.loc && node.loc.start ? node.loc.start.line : 1;
-        foldedStrings.push({ value: v, line });
+        foldedStrings.push({ value: v, line: originalLine(node) });
         return;
       }
     }
@@ -155,8 +227,7 @@ function extractAstSecretContext(code, filePath, parseIndex) {
       && !node.callee.computed && node.callee.property && node.callee.property.name === 'join') {
       const v = evalConstString(node, env);
       if (typeof v === 'string' && v.length >= 16) {
-        const line = node.loc && node.loc.start ? node.loc.start.line : 1;
-        foldedStrings.push({ value: v, line });
+        foldedStrings.push({ value: v, line: originalLine(node) });
         return;
       }
     }
@@ -169,7 +240,7 @@ function extractAstSecretContext(code, filePath, parseIndex) {
   }
 
   walk(ast, new Map());
-  return { foldedStrings, regexSpans };
+  return { ok: true, unparsed: false, foldedStrings, regexSpans };
 }
 
 module.exports = { extractAstSecretContext, JS_EXTS };

@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import CopyButton, { copyToClipboard } from "./CopyButton";
 import { FindingWrong } from "./FindingWrong";
 import { FindingDismiss } from "./FindingDismiss";
 import { StateGlyph, type GlyphState } from "./StateGlyph";
@@ -9,7 +10,8 @@ import { CheckTable } from "./report/CheckTable";
 import { buildFindings, type Finding, type ModuleResult } from "./findings-parse";
 import "./report/report.css";
 import "./report/report-rows.css";
-import { moduleLabel } from "@/app/lib/module-label";
+import { formatFindingsAsMarkdown } from "@/app/lib/copy-formatters";
+import { moduleLabel, publicModuleName } from "@/app/lib/module-label";
 import { customerCrash } from "@/app/lib/not-checked-copy";
 
 export { buildFindings };
@@ -45,27 +47,35 @@ interface Props {
   incomplete?: boolean;
 }
 
-function copyToClipboard(text: string): void {
-  if (typeof navigator !== "undefined" && navigator.clipboard) {
-    navigator.clipboard.writeText(text).catch(() => {}); // error-ok — clipboard write failure is non-fatal; user can copy manually
-  }
-}
-
 function blobBase(repoUrl?: string): string | null {
   const m = repoUrl?.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git)?(?:\/|$)/);
   return m ? `https://github.com/${m[1]}/blob/HEAD` : null;
 }
 
 function FindingRow({ f, base, showFix, onFix, scanId, tier }: { f: Finding; base: string | null; showFix: boolean; onFix?: (f: Finding) => void; scanId?: string; tier?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "blocked">("idle");
+  const mountedRef = useRef(true);
   const fileLine = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : null;
   const href = f.file && base ? `${base}/${f.file.replace(/^\/+/, "")}${f.line ? `#L${f.line}` : ""}` : null;
   const sev = SEV[f.severity];
-  function copy() {
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (copyState === "idle") return;
+    const t = setTimeout(() => setCopyState("idle"), 1400);
+    return () => clearTimeout(t);
+  }, [copyState]);
+
+  async function copy() {
     if (!fileLine) return;
-    copyToClipboard(fileLine);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
+    const ok = await copyToClipboard(fileLine);
+    if (mountedRef.current) setCopyState(ok ? "copied" : "blocked");
   }
   return (
     <li className="rp-row" data-finding-severity={f.severity}>
@@ -77,7 +87,7 @@ function FindingRow({ f, base, showFix, onFix, scanId, tier }: { f: Finding; bas
             <span className="rp-loc">
               {href ? <a href={href} target="_blank" rel="noopener noreferrer">{fileLine}</a> : fileLine}{" "}
               <button type="button" onClick={copy} className="rp-link" aria-label="Copy file and line" style={{ minHeight: 24, minWidth: 24 }}>
-                {copied ? "Copied" : "Copy"}
+                {copyState === "copied" ? "Copied" : copyState === "blocked" ? "Copy blocked" : "Copy"}
               </button>
             </span>
           )}
@@ -133,22 +143,45 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
   }
 
   const filtering = moduleFilter !== "all" || query !== "";
-  const tools = (
-    <div className="rp-tools">
-      <label className="sr-only" htmlFor="findings-search">Search findings by file or message</label>
-      <input id="findings-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search file or message" className="rp-field" style={{ flex: "1 1 14rem", width: "auto" }} />
-      {availableModules.length > 1 && (
-        <>
-          <label className="sr-only" htmlFor="findings-module">Filter by module</label>
-          <select id="findings-module" value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="rp-field" style={{ flex: "0 1 14rem", width: "auto", fontFamily: "var(--font-sans)" }}>
-            <option value="all">All modules</option>
-            {availableModules.map((m) => <option key={m} value={m}>{moduleLabel(m)}</option>)}
-          </select>
-        </>
-      )}
-      {filtering && <button type="button" className="btn-secondary rp-btn" onClick={() => { setModuleFilter("all"); setQuery(""); }}>Clear</button>}
-    </div>
-  );
+  const renderTools = (rows: Finding[]) => {
+    const markdown = rows.length > 0
+      ? formatFindingsAsMarkdown({
+          findings: rows.map((f) => ({
+            severity: f.severity,
+            module: publicModuleName(f.module),
+            file: f.file,
+            line: f.line,
+            message: f.message,
+          })),
+          totalCount: findings.length,
+          repoUrl,
+        })
+      : "";
+    return (
+      <div className="rp-tools">
+        <label className="sr-only" htmlFor="findings-search">Search findings by file or message</label>
+        <input id="findings-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search file or message" className="rp-field" style={{ flex: "1 1 14rem", width: "auto" }} />
+        {availableModules.length > 1 && (
+          <>
+            <label className="sr-only" htmlFor="findings-module">Filter by module</label>
+            <select id="findings-module" value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="rp-field" style={{ flex: "0 1 14rem", width: "auto", fontFamily: "var(--font-sans)" }}>
+              <option value="all">All modules</option>
+              {availableModules.map((m) => <option key={m} value={m}>{moduleLabel(m)}</option>)}
+            </select>
+          </>
+        )}
+        {filtering && <button type="button" className="btn-secondary rp-btn" onClick={() => { setModuleFilter("all"); setQuery(""); }}>Clear</button>}
+        {rows.length > 0 && (
+          <CopyButton
+            text={markdown}
+            label={`${rows.length} visible ${rows.length === 1 ? "finding" : "findings"} as markdown`}
+            buttonText="Copy markdown"
+            variant="report"
+          />
+        )}
+      </div>
+    );
+  };
 
   const bySeverity = (s: Severity) => shown.filter((f) => f.severity === s);
   const total = (s: Severity) => findings.filter((f) => f.severity === s).length;
@@ -157,7 +190,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
     return (
       <>
         <p className="rp-lede">{PANE_LEDE[s]}</p>
-        {tools}
+        {renderTools(rows)}
         {rows.length === 0 ? (
           <p className="rp-empty">{filtering ? "No findings match the current filter." : `No ${SEV[s].word} findings.`}</p>
         ) : (

@@ -12,6 +12,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { collectPortalRepos, PORTAL_CSP } = require('./sovereign-portal');
 const { escapeHtml } = require('./sovereign-console');
+const { sanitizeColor } = require('./template-escape');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 
@@ -143,7 +144,7 @@ function renderHtmlBrief(brief) {
     : brief.repos.map((r) => {
       const rTone = toneForVerdict(r.verdict);
       return `<tr><td><strong>${escapeHtml(r.slug)}</strong><div class="muted"><code>${escapeHtml(r.digestSha256.slice(0, 12))}</code></div></td>`
-        + `<td><span class="pill" style="border-color:${rTone};color:${rTone}">${escapeHtml(r.verdict)}</span></td>`
+        + `<td><span class="pill" style="border-color:${sanitizeColor(rTone)};color:${sanitizeColor(rTone)}">${escapeHtml(r.verdict)}</span></td>`
         + `<td>${escapeHtml(r.attestationStatus)}</td><td>${escapeHtml(r.craStatus)}</td><td>${escapeHtml(r.aiActStatus)}</td>`
         + `<td>${escapeHtml(r.sbomCount)} / ${escapeHtml(r.aibomCount)}</td><td>${escapeHtml(r.findingCount)}</td></tr>`;
     }).join('');
@@ -160,8 +161,8 @@ function renderHtmlBrief(brief) {
   header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:20px;flex-wrap:wrap}
   h1{margin:0 0 4px;font-size:22px}h2{margin:20px 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#334155;border-bottom:1px solid #e2e8f0;padding-bottom:4px}
   .meta{font-size:12px;color:#475569}.badges{display:flex;gap:8px;align-items:center}
-  .grade{display:inline-flex;align-items:center;justify-content:center;min-width:44px;padding:6px 12px;border-radius:8px;font-size:18px;font-weight:800;border:2px solid ${gTone};color:${gTone};background:#f8fafc}
-  .verdict{display:inline-block;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;border:1.5px solid ${vTone};color:${vTone};background:#f8fafc}
+  .grade{display:inline-flex;align-items:center;justify-content:center;min-width:44px;padding:6px 12px;border-radius:8px;font-size:18px;font-weight:800;border:2px solid ${sanitizeColor(gTone)};color:${sanitizeColor(gTone)};background:#f8fafc}
+  .verdict{display:inline-block;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;border:1.5px solid ${sanitizeColor(vTone)};color:${sanitizeColor(vTone)};background:#f8fafc}
   .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px}.card{border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#f8fafc;break-inside:avoid}
   .label{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:#475569;margin-bottom:4px}.val{font-size:20px;font-weight:700}.muted{font-size:11px;color:#475569}
   table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:14px}th,td{text-align:left;padding:7px 9px;border:1px solid #cbd5e1;vertical-align:top}th{background:#f1f5f9;font-size:11px;text-transform:uppercase;color:#334155}

@@ -22,6 +22,7 @@
 'use strict';
 
 const { decodePng } = require('./visual-diff-engine');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('./playwright-stability');
 
 /**
  * Cluster diff-marked pixels into bounding-box regions.
@@ -231,15 +232,27 @@ function harvestFactsInPage(documentRegion) {
  *
  * @param {import('playwright').Page} page
  * @param {Array<{x:number,y:number,width:number,height:number}>} regions
+ * @param {{timeoutMs?: number}} [opts]
  * @returns {Promise<Array<object>>}
  */
-async function collectVisualFacts(page, regions) {
+async function collectVisualFacts(page, regions, opts = {}) {
+  const timeoutMs = opts.timeoutMs === undefined ? DEFAULT_PAGE_CALL_TIMEOUT_MS : opts.timeoutMs;
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError(`collectVisualFacts: timeoutMs must be a positive finite number, got ${String(timeoutMs)}`);
+  }
   const facts = [];
   for (const region of regions) {
     try {
-      const fact = await page.evaluate(harvestFactsInPage, region);
+      const fact = await withPageTimeout(
+        () => page.evaluate(harvestFactsInPage, region),
+        timeoutMs,
+        'visual-facts:page.evaluate',
+      );
       if (fact) facts.push(fact);
-    } catch { /* error-ok — per-region best-effort — a failed hit-test never blocks */ }
+    } catch (err) {
+      if (err && err.code === 'PAGE_CALL_TIMEOUT') break;
+      /* error-ok — per-region best-effort — a failed hit-test never blocks */
+    }
   }
   return facts;
 }

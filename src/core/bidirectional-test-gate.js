@@ -21,12 +21,12 @@
 
 const fs     = require('fs');
 const path   = require('path');
-const https  = require('https');
 const { execFileSync } = require('child_process');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('./engine-models');
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('./anthropic-config');
+const { callModel, untrusted } = require('./ai-gateway');
+const { redactText } = require('./redact');
 
 const MODEL          = CHEAP_MODEL;
 const CLAUDE_TIMEOUT = 60_000;
@@ -34,41 +34,27 @@ const TEST_TIMEOUT   = 15_000;
 
 // ── Claude call ───────────────────────────────────────────────────────────────
 
-function _callClaude(apiKey, system, user) {
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify({
-      model: MODEL,
-      max_tokens: 4096,
-      system,
-      messages: [{ role: 'user', content: user }],
-    });
-    const req = https.request({
-      hostname: anthropicEndpoint().hostname,
-      port: anthropicEndpoint().port,
-      path: anthropicApiPath('/v1/messages'),
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': anthropicVersion(),
-        'Content-Length': Buffer.byteLength(body),
-      },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-          if (parsed.error) return reject(new Error(parsed.error.message));
-          resolve(parsed?.content?.[0]?.text || '');
-        } catch (e) { reject(e); }
-      });
-    });
-    req.setTimeout(CLAUDE_TIMEOUT, () => { req.destroy(); reject(new Error('AI provider timeout')); });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
+async function _callClaude(apiKey, system, user, opts = {}) {
+  const res = await callModel({
+    model: MODEL,
+    apiKey,
+    keySource: 'cli',
+    system,
+    messages: [{ role: 'user', content: user }],
+    maxTokens: 4096,
+    timeoutMs: opts.timeoutMs || CLAUDE_TIMEOUT,
+    fetchImpl: typeof opts.fetchImpl === 'function' ? opts.fetchImpl : undefined,
   });
+  if (!res.ok) {
+    if (res.code === 'TIMEOUT') throw new Error('AI provider timeout');
+    throw new Error(res.reason || res.code || 'AI model call failed');
+  }
+  if (res.data && res.data.error) {
+    let msg = redactText(String(res.data.error.message || res.data.error.type || 'AI model error'));
+    if (apiKey && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+    throw new Error(msg.slice(0, 240));
+  }
+  return res.text || '';
 }
 
 // ── Test runner ───────────────────────────────────────────────────────────────
@@ -104,29 +90,19 @@ function _runTestFile(testPath, cwd, timeout) {
 
 function _buildCorrectionPrompt(testContent, originalSource, fixedSource, errorContext) {
   return [
-    'A regression test failed bidirectional validation. Repair the test assertions so that:',
-    '1. The test FAILS when run against ORIGINAL (buggy) source.',
-    '2. The test PASSES when run against the FIXED source.',
-    '',
-    `Failure context:\n${errorContext}`,
-    '',
-    'CURRENT TEST CODE:',
-    '```',
-    testContent,
-    '```',
-    '',
-    'ORIGINAL (BUGGY) SOURCE:',
-    '```',
-    originalSource,
-    '```',
-    '',
-    'FIXED SOURCE:',
-    '```',
-    fixedSource,
-    '```',
-    '',
-    'Output ONLY the corrected test file content. No markdown fences. No commentary.',
-  ].join('\n');
+    'A regression test failed bidirectional validation. Repair the test assertions so that:\n',
+    '1. The test FAILS when run against ORIGINAL (buggy) source.\n',
+    '2. The test PASSES when run against the FIXED source.\n\n',
+    'Failure context:\n',
+    untrusted('failure_context', errorContext),
+    '\n\nCURRENT TEST CODE:\n```\n',
+    untrusted('current_test', testContent),
+    '\n```\n\nORIGINAL (BUGGY) SOURCE:\n```\n',
+    untrusted('original_source', originalSource),
+    '\n```\n\nFIXED SOURCE:\n```\n',
+    untrusted('fixed_source', fixedSource),
+    '\n```\n\nOutput ONLY the corrected test file content. No markdown fences. No commentary.',
+  ];
 }
 
 function _stripFences(text) {
@@ -164,7 +140,12 @@ async function verifyGeneratedTest(opts) {
     apiKey,
     maxCorrections = 3,
     projectRoot,
+    fetchImpl,
+    _fetchImpl,
+    _timeoutMs,
   } = opts || {};
+  const rawTransport = fetchImpl || _fetchImpl;
+  const transport = typeof rawTransport === 'function' ? rawTransport : undefined;
 
   if (!testPath || !sourceFilePath) {
     return { certified: false, negativePass: false, positivePass: false,
@@ -239,7 +220,8 @@ async function verifyGeneratedTest(opts) {
         const raw = await _callClaude(
           apiKey,
           'You repair regression tests. Return only the corrected test file — no markdown fences, no commentary.',
-          _buildCorrectionPrompt(workingContent, originalContent, fixedContent, errorContext)
+          _buildCorrectionPrompt(workingContent, originalContent, fixedContent, errorContext),
+          { fetchImpl: transport, timeoutMs: _timeoutMs }
         );
         const corrected = _stripFences(raw);
         if (corrected && corrected !== workingContent) {
@@ -249,7 +231,8 @@ async function verifyGeneratedTest(opts) {
           break; // no progress — stop
         }
       } catch {
-        break; // Claude unreachable — stop correction loop, ship whatever we have
+        // error-ok — provider unreachable/timeout stops correction loop; gate still returns certified:false
+        break;
       }
     }
   } finally {

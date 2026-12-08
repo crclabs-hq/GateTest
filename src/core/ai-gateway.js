@@ -5,9 +5,41 @@
  * Enforces untrusted boundaries, mandatory pre-flight secret redaction,
  * fail-closed server-key metering, offline/no-key refusal, and error redaction.
  */
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { redactText } = require('./redact');
-const { guardedFetch } = require('./guarded-fetch');
-const { apiUrl: anthropicApiUrl, headers: anthropicHeaders } = require('./anthropic-config');
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiUrl: anthropicApiUrl, apiVersion: anthropicVersion, headers: anthropicHeaders } = require('./anthropic-config');
+const { usdFor } = require('./budget-tracker');
+
+const aiUsageMeterStore = new AsyncLocalStorage();
+
+/** Record one provider response's token/USD usage into the active run-scoped meter. */
+function recordAiUsage({ model, usage, inputTokens, outputTokens, costUsd } = {}) {
+  const bucket = aiUsageMeterStore.getStore();
+  if (!bucket) return false;
+  const rawIn = inputTokens !== undefined ? inputTokens : (usage && (usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokens));
+  const rawOut = outputTokens !== undefined ? outputTokens : (usage && (usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokens));
+  const inTok = Number.isFinite(Number(rawIn)) && Number(rawIn) > 0 ? Math.round(Number(rawIn)) : 0;
+  const outTok = Number.isFinite(Number(rawOut)) && Number(rawOut) > 0 ? Math.round(Number(rawOut)) : 0;
+  const modelName = typeof model === 'string' && model.trim() ? model.trim() : '';
+  const usd = Number.isFinite(Number(costUsd)) && Number(costUsd) > 0 ? Number(costUsd) : (inTok > 0 || outTok > 0 ? usdFor(modelName, inTok, outTok) : 0);
+  const micros = Number.isFinite(usd) && usd > 0 ? Math.round(usd * 1e6) : 0;
+  if (micros === 0 && inTok === 0 && outTok === 0) return false;
+  bucket.micros += micros; bucket.inputTokens += inTok; bucket.outputTokens += outTok; bucket.calls += 1;
+  if (modelName && !bucket.models.includes(modelName)) bucket.models.push(modelName);
+  return true;
+}
+
+/** Snapshot accumulated usage for the active (or given) meter, or null when no AI usage occurred. */
+function snapshotAiUsageMeter(bucket = aiUsageMeterStore.getStore()) {
+  if (!bucket || (bucket.micros === 0 && bucket.inputTokens === 0 && bucket.outputTokens === 0 && bucket.calls === 0)) return null;
+  return { costUsd: Number((bucket.micros / 1e6).toFixed(6)), inputTokens: bucket.inputTokens, outputTokens: bucket.outputTokens, calls: bucket.calls, models: [...bucket.models] };
+}
+
+/** Run `fn(snapshot)` inside a fresh run-scoped AI usage meter. */
+function runWithAiUsageMeter(fn) {
+  const bucket = { micros: 0, inputTokens: 0, outputTokens: 0, calls: 0, models: [] };
+  return aiUsageMeterStore.run(bucket, () => fn(() => snapshotAiUsageMeter(bucket)));
+}
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_MAX_TOKENS = 1024;
@@ -54,8 +86,28 @@ function buildPrompt(parts, ...values) {
 
 function scrubError(raw, apiKey) {
   let msg = redactText(raw == null ? 'Unknown model error' : String(raw));
-  if (apiKey && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+  if (typeof apiKey === 'string') {
+    const trimmed = apiKey.trim();
+    if (trimmed && msg.includes(trimmed)) msg = msg.split(trimmed).join('[REDACTED:api_key]');
+    if (apiKey && apiKey !== trimmed && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+  }
   return msg.slice(0, 240);
+}
+
+function getHeaderIgnoreCase(headers, name) {
+  if (!headers) return null;
+  if (typeof headers.get === 'function') return headers.get(name);
+  if (typeof headers === 'object') {
+    const target = name.toLowerCase();
+    const key = Object.keys(headers).find((k) => k.toLowerCase() === target);
+    return key !== undefined ? headers[key] : null;
+  }
+  return null;
+}
+
+function getGatewayEndpointMeta() {
+  const ep = anthropicEndpoint();
+  return Object.freeze({ host: ep.hostname, port: ep.port, path: anthropicApiPath('/v1/messages'), version: anthropicVersion() });
 }
 
 function extractText(data) {
@@ -93,7 +145,7 @@ async function checkInjectedEndpoint(rawUrl) {
 async function callModel(opts = {}) {
   const {
     provider = 'anthropic', model, system, messages, apiKey,
-    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS,
+    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS, temperature,
   } = opts;
 
   if (process.env.GATETEST_OFFLINE === '1') {
@@ -113,6 +165,9 @@ async function callModel(opts = {}) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return { ok: false, status: 'not_checked', code: 'INVALID_MESSAGES', reason: 'messages must be a non-empty array' };
   }
+  if (temperature !== undefined && (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 1)) {
+    return { ok: false, status: 'not_checked', code: 'INVALID_TEMPERATURE', reason: 'temperature must be a finite number between 0 and 1' };
+  }
 
   const payload = {
     model,
@@ -120,6 +175,7 @@ async function callModel(opts = {}) {
     messages: messages.map((m) => ({ role: String(m.role || 'user'), content: buildPrompt(m.content) })),
   };
   if (system !== undefined && system !== null) payload.system = buildPrompt(system);
+  if (temperature !== undefined) payload.temperature = temperature;
 
   const url = anthropicApiUrl('/v1/messages');
   const reqHeaders = anthropicHeaders(trimmedKey);
@@ -128,23 +184,40 @@ async function callModel(opts = {}) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const fetchOpts = fetchImpl ? { fetchImpl, validate: checkInjectedEndpoint } : {};
+    const { guardedFetch } = require('./guarded-fetch');
+    const fetchOpts = typeof fetchImpl === 'function' ? { fetchImpl, validate: checkInjectedEndpoint } : {};
     const { response } = await guardedFetch(url, { method: 'POST', headers: reqHeaders, body, signal: controller.signal }, fetchOpts);
-    const rawText = typeof response.text === 'function' ? await response.text() : '';
+    const rawText = typeof response.text === 'function'
+      ? await response.text()
+      : (typeof response.json === 'function' ? JSON.stringify(await response.json()) : '');
     if (!response.ok) {
-      return { ok: false, status: 'error', code: 'PROVIDER_ERROR', httpStatus: response.status, reason: scrubError(rawText || `HTTP ${response.status}`, trimmedKey) };
+      const retryAfter = getHeaderIgnoreCase(response.headers, 'retry-after');
+      return {
+        ok: false, status: 'error', code: 'PROVIDER_ERROR', httpStatus: response.status,
+        ...(retryAfter != null ? { retryAfter: String(retryAfter) } : {}),
+        reason: scrubError(rawText || `HTTP ${response.status}`, apiKey),
+      };
     }
     const data = rawText ? JSON.parse(rawText) : {};
+    if (data && data.error) {
+      if (typeof data.error === 'string') data.error = scrubError(data.error, apiKey);
+      else if (typeof data.error === 'object' && data.error.message != null) {
+        data.error = { ...data.error, message: scrubError(data.error.message, apiKey) };
+      }
+    }
+    if (data && data.usage) recordAiUsage({ model: data.model || model, usage: data.usage });
     if (keySource === 'server' && meter && typeof meter.record === 'function') {
       await meter.record({ provider, model, usage: data && data.usage });
     }
     return { ok: true, status: 'passed', provider, model, data, text: extractText(data) };
   } catch (err) {
     const code = err && err.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';
-    return { ok: false, status: 'not_checked', code, reason: scrubError(err && err.message, trimmedKey) };
+    const rawErrCode = err && (err.code || (err.cause && err.cause.code));
+    const errorCode = typeof rawErrCode === 'string' && /^[A-Z0-9_]{1,32}$/.test(rawErrCode) ? rawErrCode : undefined;
+    return { ok: false, status: 'not_checked', code, ...(errorCode ? { errorCode } : {}), reason: scrubError(err && err.message, apiKey) };
   } finally {
     clearTimeout(timer);
   }
 }
 
-module.exports = { untrusted, trusted, buildPrompt, callModel };
+module.exports = { untrusted, trusted, buildPrompt, callModel, scrubError, getGatewayEndpointMeta, recordAiUsage, snapshotAiUsageMeter, runWithAiUsageMeter };

@@ -56,6 +56,10 @@ const scanWorker = require("@/app/lib/scan-worker");
 const { guardSweepCallbacks } = require("@/app/lib/estate-sweep") as { guardSweepCallbacks: (a: { queueStore: unknown; sendCallback: (args: CallbackArgs) => Promise<Delivery | void> }) => { queueStore: unknown; sendCallback: (args: CallbackArgs) => Promise<Delivery | void> } };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const queueStore = require("@/app/lib/scan-queue-store");
+const { parseWorkerShardsConfig, withShardScopedClaim } = require("@/app/lib/scan-queue-fairness") as {
+  parseWorkerShardsConfig: (env?: NodeJS.ProcessEnv) => { configured: boolean; ok: boolean; assignedShards: number[] | null; reason?: string };
+  withShardScopedClaim: (store: unknown, opts: { assignedShards: number[] | null; env?: NodeJS.ProcessEnv }) => unknown;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const continuousStore = require("@/app/lib/continuous-subscription-store");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -233,6 +237,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "unauthorised" }, { status: 401 });
     }
 
+    const workerShards = parseWorkerShardsConfig(process.env);
+    if (workerShards.configured && !workerShards.ok) {
+      return NextResponse.json(
+        { ok: false, state: "not_checked", code: "invalid_worker_shards", reason: loggedFailure("scan-worker-tick:worker-shards", workerShards.reason || "invalid worker shards", "invalid worker shard configuration") },
+        { status: 503 },
+      );
+    }
+
     let sql;
     try {
       sql = getDb();
@@ -275,8 +287,11 @@ export async function POST(req: NextRequest) {
 
     // A nightly-sweep job is GateTest's own scan of the owner's repos: its verdict stays in
     // scan_queue and no host callback is sent for it (the host never requested it).
+    const baseQueueStore = workerShards.configured && workerShards.ok
+      ? withShardScopedClaim(queueStore, { assignedShards: workerShards.assignedShards, env: process.env })
+      : queueStore;
     const guarded = guardSweepCallbacks({
-      queueStore: consoleOk ? queueStore.withQueueEvents(queueStore, eventsReport) : queueStore,
+      queueStore: consoleOk ? queueStore.withQueueEvents(baseQueueStore, eventsReport) : baseQueueStore,
       sendCallback: (args: CallbackArgs) => dispatchCallback(args),
     });
     const result = await scanWorker.runWorkerTick({

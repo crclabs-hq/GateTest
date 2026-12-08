@@ -14,7 +14,7 @@
  *   Returns:  { status, modules[], totalIssues, totalModules, duration, ... }
  */
 
-import { isPlainObject } from "@/app/lib/json-body";
+import { readJsonBody } from "@/app/lib/json-body";
 import { NextRequest, NextResponse } from "next/server";
 import {
   authenticateApiKey,
@@ -48,6 +48,7 @@ const { withoutServerCredential } = require("@/app/lib/host-credential") as {
 };
 
 const ALLOWED_TIERS =new Set(["quick", "full", "smart"]);
+const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB — covers direct multi-file uploads (up to 100 files, 500 KiB each) without unbounded heap buffering
 
 function problem(status: number, error: string, extra?: Record<string, unknown>) {
   return NextResponse.json({ error, ...extra }, { status });
@@ -62,7 +63,12 @@ export async function POST(req: NextRequest) {
   const key = auth.key;
 
   // ── 2. Parse body ────────────────────────────────
-  let body: {
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    await recordApiCall({ apiKeyId: key.id, statusCode: read.status, durationMs: Date.now() - started });
+    return problem(read.status, read.status === 413 ? "Request body too large" : "Invalid JSON body");
+  }
+  const body = read.body as {
     repo_url?: string;
     repoUrl?: string;
     files?: Array<{ path: string; content: string }>;
@@ -71,17 +77,6 @@ export async function POST(req: NextRequest) {
     slack_webhook?: string;
     webhook_url?: string;
   };
-  try {
-    body = await req.json();
-  } catch {
-    await recordApiCall({ apiKeyId: key.id, statusCode: 400, durationMs: Date.now() - started });
-    return problem(400, "Invalid JSON body");
-  }
-  // `null`, an array or a primitive parses fine and then `body.repo_url` throws: refuse it as a 400.
-  if (!isPlainObject(body)) {
-    await recordApiCall({ apiKeyId: key.id, statusCode: 400, durationMs: Date.now() - started });
-    return problem(400, "Invalid JSON body");
-  }
 
   const repoUrl      = (body.repo_url || body.repoUrl || "").trim();
   const directFiles  = body.files;

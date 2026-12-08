@@ -30,6 +30,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
@@ -57,6 +58,8 @@ const statelessLimiter = new RateLimiter(PRESETS.chat);
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+const MAX_BODY_BYTES = 64 * 1024;
 
 function sessionOf(req: NextRequest): { email: string } | null {
   const secret = process.env.SESSION_SECRET || "";
@@ -95,12 +98,14 @@ function eventStream(body: Record<string, unknown>): ReadableStream<Uint8Array> 
 // (verified cookie, never the body); every request is rate limited per client
 // key, and with the agent flag off nothing is stored, mailed or sent to a model.
 export async function POST(req: NextRequest) {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: read.status === 413 ? "Request body too large" : "Invalid JSON body" },
+      { status: read.status },
+    );
   }
+  const body = read.body;
   // The privacy gate (GATETEST_SUPPORT_AGENT_ENABLED) is checked inside
   // handleChat before anything else: flag off, the answer is stateless and
   // the database is never opened, so DATABASE_URL is only needed when on.

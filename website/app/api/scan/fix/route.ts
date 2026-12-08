@@ -92,11 +92,7 @@ import { getDb } from "@/app/lib/db";
 import { verifyFixQuality } from "@/app/lib/fix-quality-check";
 import { verifyMcpFixEntitlement } from "@/app/lib/mcp-fix-entitlement";
 import { findByApiKey } from "@/app/lib/mcp-subscription-store";
-// Phase 1 of THE FIX-FIRST BUILD PLAN — N-attempt iterative loop with
-// structured per-attempt logging. The loop carries forward each previous
-// failure into the next prompt so Claude sees its own mistake. Pure JS
-// helper, tested standalone in tests/fix-attempt-loop.test.js.
-// Phase 1.2b — cross-fix scanner re-validation gate.
+// Cross-fix scanner re-validation gate (runTier).
 import { runTier } from "@/app/lib/scan-modules";
 
 import { publicError, redactForLog } from "@/app/lib/api-error";
@@ -369,6 +365,12 @@ const fixScreen = require("@/app/lib/fix-path-screening") as {
   NOT_APPLIED: string;
   describeScreenForLog: (file: string, screen: { kind: string; ids: string[] }) => string;
 };
+const { MAX_FETCH_BYTES, buildFixContextBlock, mergeFixPromptContext, createCachedRepoFetcher } = require("@/app/lib/fix-context-prompt") as {
+  MAX_FETCH_BYTES: number;
+  buildFixContextBlock: (o: { filePath: string; fileContent: string; allFiles: string[]; fetchFile: (p: string) => Promise<string | null>; wrapRepoText?: (label: string, text: string) => string }) => Promise<{ header: string; summary: string; consumers: string[]; dependencies: string[]; stackHints: string[] }>;
+  mergeFixPromptContext: (conventionsHeader: string, contextBlock: string | { header: string; summary: string }, opts?: { wrapped?: boolean }) => string;
+  createCachedRepoFetcher: (initial: Record<string, string>, readFile?: (p: string) => Promise<string | null>) => (p: string) => Promise<string | null>;
+};
 
 // Day-2 — Surgical-diff fix mode. Sends Claude only the issue ± N lines of
 // context, gets back a replacement block, splices into the original. Bytes
@@ -460,11 +462,7 @@ const { mapWithAdaptiveConcurrency } = require("@/app/lib/adaptive-concurrency")
   ) => Promise<R[]>;
 };
 
-// CVE-to-Fix Pipeline — Tier-1 Item 3 from the HYPER-AGGRESSIVE PRODUCT
-// EVOLUTION ROADMAP. When security/dependencies modules emit CVE-shaped
-// findings, the fix path generates a version-bump patch WITHOUT going
-// through Claude. Headline feature vs Dependabot (which only opens
-// advisory PRs — we open FIXED PRs).
+// CVE-to-Fix deterministic version-bump pipeline (skips AI when applied).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CVE_ID_PATTERN, extractCveContext, generateVersionBumpPatch, composeCveFixPrSection, summariseCvePatches } = require("@lib/cve-to-fix") as {
   CVE_ID_PATTERN: RegExp;
@@ -1696,6 +1694,12 @@ export async function POST(req: NextRequest) {
   // Conventions header order: STACK -> PROJECT CONVENTIONS -> PRIOR FIXES.
   const conventionsHeader = stackHeader + formatGroundingHeader(groundingExtract.found) + priorArtHeader;
   const groundingSummary  = summariseGrounding(groundingExtract);
+  const hasManifest = Object.keys(stackFileContents).some((p) => p === "package.json" || p.endsWith("/package.json"));
+  const contextAllFiles = [...new Set([...Object.keys(stackFileContents), ...issuesByFile.keys(), ...(hasManifest ? [] : ["package.json"])])];
+  const contextFetchFile = createCachedRepoFetcher(stackFileContents, async (p) => {
+    const r = await readBlob(owner, repo, p, "", token, { host, maxBytes: MAX_FETCH_BYTES });
+    return r.state === "ok" ? r.content : null;
+  });
 
   // Wall-clock and AI-spend budgets plus transient-failure queue for per-file workers.
   const startedAt = Date.now();
@@ -1794,13 +1798,7 @@ export async function POST(req: NextRequest) {
               };
               return;
             }
-            // Some issues still need Claude — continue with workingContent
-            // already having CVE patches applied; Claude only sees the rest.
-            // We intentionally fall through to the normal path with the
-            // pre-patched content and remaining issues list.
-            // (For simplicity we let Claude re-fix from the original — the
-            // CVE patches will be included in the final merged content below
-            // since workingContent already reflects them.)
+            // Remaining non-CVE issues fall through to the normal Claude path.
           }
         }
       } catch {
@@ -1870,6 +1868,8 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Best-effort architectural context (consumers, deps, stack hints) cached per request.
+      const fixContext = await buildFixContextBlock({ filePath, fileContent: originalContent, allFiles: contextAllFiles, fetchFile: contextFetchFile, wrapRepoText: fixScreen.wrapRepoText });
       // Surgical-fix path when every issue has a line number (bytes outside slice stay byte-identical).
       const allHaveLines = fileIssues.every((i) => typeof i.line === "number" && i.line! > 0);
       if (allHaveLines) {
@@ -1893,9 +1893,8 @@ export async function POST(req: NextRequest) {
                 endLine: ctx.endLine,
                 issues: [issue.text],
               });
-              // Prepend grounding header so Claude respects project conventions
-              // even when it only sees a ±20-line slice of the file.
-              const prompt = (conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) + "\n" : "") + surgical.prompt;
+              const surgicalHeader = mergeFixPromptContext(conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) : "", fixContext.header, { wrapped: true });
+              const prompt = (surgicalHeader ? surgicalHeader + "\n" : "") + surgical.prompt;
               const claudeText = await askClaudeForTest(prompt, { screen: false });
               const replacement = fixScreen.restoreOrFail(surgical.restore, surgicalFix.parseReplacementBlock(claudeText));
               const newContent = surgicalFix.spliceReplacement(
@@ -1992,13 +1991,10 @@ export async function POST(req: NextRequest) {
         return;
       }
 
-      // Whole-file fallback path — used when one or more issues lack a line
-      // number (summary-shaped findings, multi-region issues, etc.). Same
-      // existing iterative loop, BUT the result is now run through the
-      // mutation guard before being accepted.
-      //
+      // Whole-file fallback path when issues lack line numbers (guarded by mutationGuard).
+      const wholeFileConventions = mergeFixPromptContext(conventionsHeader, fixContext, { wrapped: false });
       const loopResult = await attemptFixWithRetries({
-        askClaude: (currentIssues: string[]) => askClaude(originalContent, filePath, currentIssues, conventionsHeader),
+        askClaude: (currentIssues: string[]) => askClaude(originalContent, filePath, currentIssues, wholeFileConventions),
         validateFix,
         verifyFixQuality,
         originalContent,

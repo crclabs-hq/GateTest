@@ -419,3 +419,16 @@ test("a real credential is still reported as its type (redaction runs before the
   const n = normaliseHit({ objectID: "92", author: "eve", comment_text: `leaked ${key}` });
   assert.equal(n.text, "leaked [REDACTED OpenAI/Stripe Key]");
 });
+
+test("draftResponse: handles missing mention.text without throwing across intents", () => {
+  const bugDraft = draftResponse({ author: "alice", intent: "bug" });
+  assert.match(bugDraft, /^\[DRAFT FOR CRAIG REVIEW — DO NOT POST\]\n@alice, thanks for flagging this/);
+  const questionDraft = draftResponse({ author: "bob", intent: "question" });
+  assert.match(questionDraft, /^\[DRAFT FOR CRAIG REVIEW — DO NOT POST\]\n@bob, happy to help\./);
+});
+
+test("draftResponse: prototype-chain intent keys fall through to default draft (never [native code])", () => {
+  const draft = draftResponse({ author: "alice", intent: "toString", text: "hi" });
+  assert.match(draft, /^\[DRAFT FOR CRAIG REVIEW — DO NOT POST\]\n@alice, thanks for engaging with the thread\./);
+  assert.equal(draft.includes("native code"), false);
+});

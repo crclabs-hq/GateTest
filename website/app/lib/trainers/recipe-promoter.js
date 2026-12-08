@@ -34,10 +34,10 @@ const { execFileSync } = require('child_process');
 
 const PatternMiner = require('./pattern-miner.js');
 const { notCheckedLines, carryForward, createWarnOnce, runTrainerCli } = require('./not-checked.js');
+const { mdTable } = require('./trainer-io.js');
 
 const MIN_HITS_FOR_PROPOSAL = 3;
 const MAX_PROPOSALS = 20;
-const MAX_DIFF_SIZE = 50_000;
 const SAMPLE_DIFFS_PER_PROPOSAL = 3;
 
 const warnOnce = createWarnOnce('recipe-promoter');
@@ -192,44 +192,30 @@ async function propose(opts = {}) {
 }
 
 function renderMarkdown(report) {
-  const lines = [];
-  lines.push('# Recipe Promoter — Nightly Proposals');
-  lines.push('');
-  lines.push(`_Generated ${report.generatedAt}_`);
-  lines.push('');
-  lines.push(`Total: **${report.proposalsTotal}** (high-confidence: ${report.highConfidence}, review: ${report.review}, skipped: ${report.skipped})`);
-  lines.push('');
-
-  lines.push(...notCheckedLines(report.notChecked));
+  const lines = [
+    '# Recipe Promoter — Nightly Proposals', '', `_Generated ${report.generatedAt}_`, '',
+    `Total: **${report.proposalsTotal}** (high-confidence: ${report.highConfidence}, review: ${report.review}, skipped: ${report.skipped})`,
+    '', ...notCheckedLines(report.notChecked),
+  ];
   if (report.proposalsTotal === 0 && (report.notChecked || []).length > 0) {
-    lines.push('_NOT CHECKED: no proposals, because the input listed above was not there._');
-    lines.push('');
+    lines.push('_NOT CHECKED: no proposals, because the input listed above was not there._', '');
     return lines.join('\n');
   }
   if (report.proposalsTotal === 0) {
-    lines.push('_No recurring patterns met the threshold for recipe promotion yet._');
-    lines.push('');
+    lines.push('_No recurring patterns met the threshold for recipe promotion yet._', '');
     return lines.join('\n');
   }
-
   for (const p of report.proposals) {
-    lines.push(`## ${p.proposedRule.name}  \`(${p.verdict})\``);
-    lines.push('');
-    lines.push(`- Pattern: \`${p.pattern}\``);
-    lines.push(`- Hits: ${p.hits}`);
-    lines.push(`- Plausibility: ${p.plausibilityScore}`);
-    lines.push(`- Sample commits: ${p.sampleShas.slice(0, 5).map((s) => '`' + s.slice(0, 8) + '`').join(', ')}`);
-    lines.push('');
-    lines.push('Sample diff shapes:');
-    lines.push('');
-    lines.push('| SHA | Files | +Added | -Removed |');
-    lines.push('| --- | --- | --- | --- |');
-    for (const d of p.sampleDiffs) {
-      lines.push(`| \`${d.sha.slice(0, 8)}\` | ${d.files.length} | +${d.added} | -${d.removed} |`);
-    }
-    lines.push('');
-    lines.push(`Next step: ${p.proposedRule.action}`);
-    lines.push('');
+    lines.push(
+      `## ${p.proposedRule.name}  \`(${p.verdict})\``, '',
+      `- Pattern: \`${p.pattern}\``,
+      `- Hits: ${p.hits}`,
+      `- Plausibility: ${p.plausibilityScore}`,
+      `- Sample commits: ${p.sampleShas.slice(0, 5).map((s) => '`' + s.slice(0, 8) + '`').join(', ')}`,
+      '', 'Sample diff shapes:', '',
+      ...mdTable(['SHA', 'Files', '+Added', '-Removed'], p.sampleDiffs.map((d) => [`\`${d.sha.slice(0, 8)}\``, d.files.length, `+${d.added}`, `-${d.removed}`])),
+      '', `Next step: ${p.proposedRule.action}`, '',
+    );
   }
   return lines.join('\n');
 }

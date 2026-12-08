@@ -18,6 +18,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _serverFixLimiter = dbLimiter({ namespace: "scan-server-fix", preset: "scanFix", failMode: "closed" });
@@ -105,6 +106,9 @@ const { diagnoseFindings, renderDiagnosesReport } = require("@/app/lib/nuclear-d
 };
 
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
+const MAX_BODY_BYTES = 1024 * 1024; // full multi-module forensic finding payloads (1 MiB)
+
+type ServerFixBody = { hostname?: string; modules?: ModResult[]; tier?: string; scanContext?: { platform?: string; stack?: string[] }; scanStats?: { modulesPassed?: number; modulesTotal?: number; errors?: number; warnings?: number; checksPerformed?: number; durationMs?: number } };
 
 interface ModResult {
   name: string;
@@ -427,19 +431,14 @@ async function askClaudeForDiagnosis(prompt: string, onUsage?: (u: { inputTokens
 }
 
 export async function POST(req: NextRequest) {
-  let body: {
-    hostname?: string;
-    modules?: ModResult[];
-    tier?: string;
-    scanContext?: { platform?: string; stack?: string[] };
-    scanStats?: { modulesPassed?: number; modulesTotal?: number; errors?: number; warnings?: number; checksPerformed?: number; durationMs?: number };
-  };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const parsedBody = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!parsedBody.ok) {
+    return NextResponse.json({ error: parsedBody.status === 413 ? "Request body too large" : "Invalid request" }, { status: parsedBody.status });
   }
+  const body = parsedBody.body as ServerFixBody;
 
-  const hostname = body.hostname || "your-domain.com";
-  const modules = body.modules || [];
+  const hostname = typeof body.hostname === "string" && body.hostname ? body.hostname : "your-domain.com";
+  const modules = Array.isArray(body.modules) ? body.modules : [];
 
   const rl = await _serverFixLimiter.guard(req);
   if (!rl.allowed) {

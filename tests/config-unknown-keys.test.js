@@ -94,7 +94,6 @@ describe('config: unrecognised .gatetest.json keys', () => {
       modules: { prSize: { maxLinesChangedError: 3000 } },
       suites: {},
       reporting: {},
-      scanning: {},
       gate: {},
       incremental: {},
     }, 'known-keys');

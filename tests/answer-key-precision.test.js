@@ -7,11 +7,17 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const S = require('../scripts/lib/answer-key-scoring');
 const { findingsFromReport, scoreOne, parseArgs, formatResultsJson } = require('../scripts/answer-key-precision');
 const { wilsonLowerBound, reconciledLowerBound } = require('../src/core/rule-standing');
+const { analyzeJsTaint } = require('../src/core/cfg-taint');
+const { TYPESCRIPT_MISSING_REASON } = require('../src/core/typescript-parser');
+const CrossFileTaintModule = require('../src/modules/cross-file-taint');
+const { workflowPath } = require('../scripts/ops/workflow-dir');
 
 const FIX = path.join(__dirname, 'fixtures', 'answer-key-mini');
 const KEYS = path.join(__dirname, '..', 'reliability-corpus', 'answer-keys');
@@ -186,5 +192,84 @@ describe('answer-key manifests (the one definition)', () => {
     }
     for (const [child, parent] of Object.entries(real.cweParents)) assert.ok(real.cweNames[child] && real.cweNames[parent], `${child}->${parent}`);
     for (const cwe of Object.values(real.juiceShopChallengeCwe).filter((v) => /^\d+$/.test(v))) assert.ok(real.cweNames[cwe], `CWE-${cwe} has a name`);
+  });
+
+  it('Java and Python datasets exclude JS/TS-only crossFileTaint while JS/TS datasets retain it (control pair)', () => {
+    const byId = Object.fromEntries(manifest.datasets.map((d) => [d.id, d]));
+    const nonJsConfigs = [
+      ['owasp-benchmark-java', byId['owasp-benchmark-java']],
+      ['owasp-benchmark-python', byId['owasp-benchmark-python']],
+      ['realvuln-v3.languages.java', byId['realvuln-v3'].languages.java],
+      ['realvuln-v3.languages.python', byId['realvuln-v3'].languages.python],
+    ];
+    for (const [label, cfg] of nonJsConfigs) {
+      assert.ok(!cfg.modules.includes('crossFileTaint'), `${label} must not include JS/TS-only crossFileTaint`);
+      assert.ok(!cfg.ruleScope.includes('cross-file-taint:'), `${label} ruleScope must not include cross-file-taint:`);
+      assert.ok(!cfg.ruleScope.includes('taint:'), `${label} ruleScope must not include taint:`);
+    }
+    const jsConfigs = [
+      ['juice-shop-codefixes', byId['juice-shop-codefixes']],
+      ['realvuln-v3.languages.typescript', byId['realvuln-v3'].languages.typescript],
+      ['realvuln-v3.languages.javascript', byId['realvuln-v3'].languages.javascript],
+    ];
+    for (const [label, cfg] of jsConfigs) {
+      assert.ok(cfg.modules.includes('crossFileTaint'), `${label} must retain crossFileTaint`);
+      assert.ok(cfg.ruleScope.includes('cross-file-taint:'), `${label} ruleScope must retain cross-file-taint:`);
+      assert.ok(cfg.ruleScope.includes('taint:'), `${label} ruleScope must retain taint:`);
+    }
+  });
+});
+
+describe('answer-keys nightly workflow & crossFileTaint honesty controls', () => {
+  const ROOT = path.resolve(__dirname, '..');
+
+  it('answer-keys.yml provisions pinned typescript in an isolated prefix and sets NODE_PATH', () => {
+    const wf = fs.readFileSync(workflowPath(ROOT, 'answer-keys.yml'), 'utf8');
+    const live = wf.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+    const webPkg = readJson(path.join(ROOT, 'website', 'package.json'));
+    assert.match(webPkg.dependencies.typescript, /^\d+\.\d+\.\d+$/, 'website/package.json pins exact typescript version');
+    assert.match(live, /website\/package\.json['"]\)\.dependencies\.typescript/, 'reads pinned typescript version from website/package.json');
+    assert.match(live, /npm install --prefix \.gatetest-answer-keys\/ts-peer --no-save --package-lock=false --ignore-scripts --no-audit --no-fund "typescript@\$\{TS_VER\}"/, 'installs pinned typescript safely into isolated prefix');
+    assert.match(live, /export NODE_PATH="\$PWD\/\.gatetest-answer-keys\/ts-peer\/node_modules\$\{NODE_PATH:\+:\$NODE_PATH\}"/, 'exposes provisioned typescript peer to answer-key-precision.js');
+    assert.match(live, /require\.resolve\('typescript'\)/, 'verifies typescript resolves during install step');
+    assert.match(live, /rm -rf "\$GATETEST_ANSWER_KEY_DIR" \.gatetest-answer-keys\/ts-peer/, 'cleans up scratch ts-peer prefix after scoring');
+  });
+
+  it('honesty control pair: crossFileTaint still flags not_checked_minified on minified JS and TYPESCRIPT_MISSING_REASON without typescript', async () => {
+    // 1. Minified JS still reports not_checked_minified (positive) while normal JS parses cleanly (quiet).
+    const minified = `/*! jQuery */\n${'function f(el){el.innerHTML=window.location.search;}'.repeat(40)}\n`;
+    const minRes = analyzeJsTaint(minified, 'vendor/jquery.min.js');
+    assert.equal(minRes.status, 'not_checked_minified');
+    const cleanRes = analyzeJsTaint('function ok(x) { return x + 1; }\nmodule.exports = { ok };\n', 'src/ok.js');
+    assert.equal(cleanRes.status, 'analyzed');
+
+    // End-to-end module check: CrossFileTaintModule still emits a notChecked check on a minified bundle.
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ak-min-'));
+    try {
+      fs.writeFileSync(path.join(tmp, 'jquery.min.js'), minified, 'utf8');
+      const checks = [];
+      const result = { addCheck: (name, passed, meta = {}) => checks.push({ name, passed, ...meta }) };
+      await new CrossFileTaintModule().run(result, { projectRoot: tmp, getModuleConfig: () => ({}), get: () => null });
+      const ncCheck = checks.find((c) => c.name === 'cross-file-taint:not-checked');
+      assert.ok(ncCheck && ncCheck.notChecked === true, 'module must record notChecked check for minified JS');
+      assert.equal(ncCheck.status, 'not_checked_minified');
+      assert.match(String(ncCheck.message), /not_checked_minified/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // 2. Without typescript resolvable, analyzeJsTaint on .ts still returns parser_unavailable + TYPESCRIPT_MISSING_REASON.
+    const probe = [
+      "const M = require('module'); const orig = M._resolveFilename;",
+      "M._resolveFilename = function (req, ...rest) { if (req === 'typescript') { const e = new Error('missing'); e.code = 'MODULE_NOT_FOUND'; throw e; } return orig.call(this, req, ...rest); };",
+      `const { analyzeJsTaint } = require(${JSON.stringify(path.join(ROOT, 'src', 'core', 'cfg-taint'))});`,
+      "const res = analyzeJsTaint('export function f(x: string): string { return x; }\\n', 'src/sample.ts');",
+      'process.stdout.write(JSON.stringify({ status: res.status, error: res.error }));',
+    ].join('\n');
+    const run = spawnSync(process.execPath, ['-e', probe], { cwd: ROOT, encoding: 'utf8', timeout: 30000 });
+    assert.equal(run.status, 0, run.stderr);
+    const tsOut = JSON.parse(run.stdout);
+    assert.equal(tsOut.status, 'parser_unavailable');
+    assert.equal(tsOut.error, TYPESCRIPT_MISSING_REASON);
   });
 });

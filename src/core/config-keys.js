@@ -22,16 +22,18 @@ const KEY_HINTS = {
 };
 
 const NO_EQUIVALENT_NOTE = 'no effect; use --sarif/--junit';
+const SCANNING_NOTE = 'no effect; continuous scanning is driven by git-host webhooks or scheduled CI workflows, not .gatetest.json';
 
 /**
- * Keys that once looked like an output setting and are not one. A "did you
- * mean" hint at `reporting` / `reporting.outputDir` was false: neither key
- * picks a report format, so the honest answer is "no equivalent".
+ * Keys that look like settings but have no equivalent in `.gatetest.json`.
+ * A "did you mean" hint at an unrelated key (e.g. `reporting` for `output`)
+ * would be false, so the honest answer is "no equivalent" plus where to look.
  */
 const KEY_NOTES = {
   output: 'no equivalent; use --sarif/--junit',
   artifacts: 'no equivalent; use --sarif/--junit',
   'reporting.formats': NO_EQUIVALENT_NOTE,
+  scanning: SCANNING_NOTE,
 };
 
 /** What runner.js accepts for `modules.<name>.severity`; "warn" is an alias for "warning". */
@@ -46,7 +48,7 @@ function normalizeSeverity(value) {
 }
 
 /** Sections whose child keys are fixed by DEFAULT_CONFIG, so a typo inside is detectable. */
-const CLOSED_SECTIONS = ['reporting', 'scanning', 'gate', 'flaky', 'incremental', 'paths', 'ci', 'dependencyPolicy'];
+const CLOSED_SECTIONS = ['reporting', 'gate', 'flaky', 'incremental', 'paths', 'ci', 'dependencyPolicy'];
 
 /** Optimal-string-alignment distance (insert, delete, substitute, adjacent swap). */
 function editDistance(a, b) {

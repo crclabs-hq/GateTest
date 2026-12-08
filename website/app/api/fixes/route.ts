@@ -8,6 +8,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { getDb } from "@/app/lib/db";
 import { publicError } from "@/app/lib/api-error";
 import { safeEqual } from "@/app/lib/github-signature";
@@ -27,6 +28,7 @@ function publicFix(fix: Record<string, unknown>) {
 // Internal calls from /api/scan/fix authenticate with this token.
 // Falls back to GATETEST_ADMIN_PASSWORD so existing infra doesn't need a new env var.
 const INTERNAL_TOKEN = process.env.GATETEST_INTERNAL_TOKEN || process.env.GATETEST_ADMIN_PASSWORD || "";
+const MAX_BODY_BYTES = 64 * 1024;
 
 export async function GET(req: NextRequest) {
   try {
@@ -55,7 +57,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  let body: {
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { ok: false, error: read.status === 413 ? "Request body too large" : "Invalid JSON" },
+      { status: read.status }
+    );
+  }
+  const body = read.body as {
     repoName?: string;
     prUrl?: string;
     tier?: string;
@@ -64,11 +73,6 @@ export async function POST(req: NextRequest) {
     modulesFired?: string[];
     message?: string;
   };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ ok: false, error: "Invalid JSON" }, { status: 400 });
-  }
 
   if (!body.repoName || !body.prUrl) {
     return NextResponse.json({ ok: false, error: "repoName and prUrl are required" }, { status: 400 });

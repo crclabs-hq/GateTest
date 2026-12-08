@@ -93,9 +93,8 @@ describe('formatFindingsAsMarkdown', () => {
       ],
     });
     assert.match(out, /real/);
-    // The header counts ALL findings (caller's job to filter); we just
-    // shouldn't crash on null entries.
-    assert.match(out, /^# GateTest findings — 3\b/);
+    // Header count reflects only valid non-nullish findings actually rendered.
+    assert.match(out, /^# GateTest findings — 1\b/);
   });
 
   it('omits the file ref when no file present', () => {

@@ -126,7 +126,7 @@ function sha256(text) {
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+    return `{${Object.keys(value).filter((k) => value[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
   }
   return JSON.stringify(value === undefined ? null : value);
 }
@@ -278,6 +278,18 @@ function signProvenance(provenance, key) {
   };
 }
 
+/** Attach canonical reportClaims and HMAC-SHA256 signature to a report object without mutating it. */
+function signReport(report, key) {
+  if (!report || typeof report !== 'object' || Array.isArray(report)) throw new Error('report must be an object');
+  if (!report.provenance || typeof report.provenance !== 'object' || Array.isArray(report.provenance)) throw new Error('report missing provenance');
+  if (typeof key !== 'string' || key.length < MIN_SIGNING_KEY_LENGTH) throw new Error(`signing key must be at least ${MIN_SIGNING_KEY_LENGTH} characters`);
+  const provenance = {
+    ...report.provenance,
+    artifacts: { ...(report.provenance.artifacts || {}), reportClaims: packClaimDigests(report, REPORT_CLAIM_FIELDS) },
+  };
+  return { ...report, provenance, signature: signProvenance(provenance, key) };
+}
+
 /** The shortest signing key accepted; a shorter one yields an unsigned report. */
 const MIN_SIGNING_KEY_LENGTH = 16;
 let warnedShortKey = false;
@@ -360,4 +372,4 @@ function verifyReport(report, key) {
 
 module.exports = {
   MIN_SIGNING_KEY_LENGTH,
-  signingKeyProblem, fingerprintFindings, buildProvenance, signProvenance, signatureFor, verifyReport, canonicalJson, packClaimDigests, PACK_KINDS, REPORT_CLAIM_FIELDS };
+  signingKeyProblem, fingerprintFindings, readGitHeadSha, buildProvenance, signProvenance, signReport, signatureFor, verifyReport, canonicalJson, packClaimDigests, PACK_KINDS, REPORT_CLAIM_FIELDS };

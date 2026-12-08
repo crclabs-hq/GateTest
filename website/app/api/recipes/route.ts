@@ -44,6 +44,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
+import { readJsonBody } from "@/app/lib/json-body";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -110,6 +111,8 @@ const NO_STORE = { "cache-control": "no-store", vary: "Authorization" };
 
 // Per-field ceilings enforced here, before the store's own 2 KB snippet cut.
 const MAX_CONTENT_CHARS = 200_000;
+// 2 MiB wire cap: accommodates two MAX_CONTENT_CHARS (200k UTF-8 CJK/escaped) fields plus metadata.
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 // ─── GET — return high-confidence recipes (token holder only) ──────────────────────────────
 //
@@ -222,12 +225,14 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ ok: false, reason: "unauthorized" }, { status: 401 });
   }
 
-  let body: Record<string, unknown>;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ ok: false, reason: "invalid-json" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { ok: false, reason: read.status === 413 ? "payload-too-large" : "invalid-json" },
+      { status: read.status },
+    );
   }
+  const body = read.body;
 
   // Schema validation — fail closed. We accept ONLY known fields and
   // ignore any extras (prevents accidental data-shape drift).

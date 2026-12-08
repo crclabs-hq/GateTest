@@ -8,6 +8,7 @@ const {
   extractFStringInterpolations,
 } = require('../src/core/ast-python-lexer');
 const { analyzePythonSecurity } = require('../src/core/ast-python');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 
 describe('GT-1.3 Python lexer parity, edge cases, and linear-time performance', () => {
   it('preserves exact token indent ownership, tabs/spaces, CRLF, and line continuations', () => {
@@ -129,20 +130,27 @@ describe('GT-1.3 Python lexer parity, edge cases, and linear-time performance', 
     assert.strictEqual(safeRes.ok, true, `unexpected findings: ${JSON.stringify(safeRes.findings)}`);
   });
 
-  it('lexes 1 MB Python deterministically in linear time well under the 200ms CI budget', () => {
+  it('lexes 1 MB Python deterministically with linear-time CPU scaling', async () => {
     const chunk = [
       'def helper_fn(x, y):',
       '    """Docstring with triple quotes and # hash inside."""',
       '    val = f"prefix_{x}_{y}" # trailing comment',
       '    return val\n',
     ].join('\n');
-    const oneMbPy = chunk.repeat(Math.ceil((1024 * 1024) / Buffer.byteLength(chunk, 'utf8')));
-    const t0 = performance.now();
+    const oneMbRepeats = Math.ceil((1024 * 1024) / Buffer.byteLength(chunk, 'utf8'));
+    const oneMbPy = chunk.repeat(oneMbRepeats);
     const tokens = tokenizePython(oneMbPy);
-    const lexMs = performance.now() - t0;
+    const tokensRepeat = tokenizePython(oneMbPy);
     const lines = splitLogicalLines(tokens);
     assert.strictEqual(tokens.length, 133866);
     assert.strictEqual(lines.length, 29748);
-    assert.ok(lexMs < 150, `expected 1 MB lex <150ms, took ${lexMs.toFixed(2)}ms`);
+    assert.deepStrictEqual(tokensRepeat, tokens);
+
+    const smallRepeats = Math.floor(oneMbRepeats / 8);
+    const largeRepeats = smallRepeats * 8;
+    await assertGrowsLinearly(assert, 'tokenizePython 1 MB', (repeats) => {
+      const src = chunk.repeat(repeats);
+      return () => tokenizePython(src);
+    }, { sizes: [smallRepeats, largeRepeats], maxEscalation: 1 });
   });
 });

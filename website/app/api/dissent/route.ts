@@ -29,6 +29,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 import { publicError } from "@/app/lib/api-error";
@@ -50,6 +51,8 @@ const dissentStore = require("@/app/lib/dissent-store.js") as {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const MAX_BODY_BYTES = 64 * 1024;
 
 function normaliseKind(rawKind: unknown): string | null {
   if (typeof rawKind !== "string") return null;
@@ -76,12 +79,14 @@ export async function POST(req: NextRequest) {
   const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
-  let input: DissentRequestBody;
-  try {
-    input = (await req.json()) as DissentRequestBody;
-  } catch {
-    return NextResponse.json({ ok: false, error: "invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { ok: false, error: read.status === 413 ? "Request body too large" : "invalid JSON body" },
+      { status: read.status },
+    );
   }
+  const input = read.body as DissentRequestBody;
 
   if (!input || typeof input.repoUrl !== "string" || !input.repoUrl.trim()) {
     return NextResponse.json({ ok: false, error: "repoUrl is required" }, { status: 400 });
