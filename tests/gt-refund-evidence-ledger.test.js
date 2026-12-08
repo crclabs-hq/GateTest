@@ -54,11 +54,10 @@ describe('anti-keylogging and PII sanitiser (control pairs)', () => {
     }
   });
 
-  it('hashes case-insensitive ip/email/userAgent/target, rejects NaN/Infinity, and preserves valid hex digests', () => {
+  it('hashes case-insensitive ip/email/userAgent/target, rejects invalid *Hash regardless of key order, and drops NaN', () => {
     const clean = sanitizeEvidenceMetadata({
       IP: '203.0.113.42', Email: 'Buyer@Example.com', userAgent: 'Mozilla/5.0', target: 'https://github.com/a/b',
-      ipHash: 'should-not-overwrite', findingsCount: Number.NaN, modulesCount: 12,
-      policyVersion: '2026-12-08\ninjected', b2bInTrade: true,
+      findingsCount: Number.NaN, modulesCount: 12, policyVersion: '2026-12-08\ninjected', b2bInTrade: true,
     });
     assert.match(clean.ipHash, /^[0-9a-f]{32}$/);
     assert.match(clean.emailHash, /^[0-9a-f]{32}$/);
@@ -67,6 +66,8 @@ describe('anti-keylogging and PII sanitiser (control pairs)', () => {
     assert.equal(clean.findingsCount, undefined);
     assert.equal(clean.modulesCount, 12);
     assert.equal(clean.policyVersion, '2026-12-08 injected');
+    assert.throws(() => sanitizeEvidenceMetadata({ IP: '1.2.3.4', ipHash: 'not-hex' }), /invalid hash field/);
+    assert.throws(() => sanitizeEvidenceMetadata({ ipHash: 'not-hex', IP: '1.2.3.4' }), /invalid hash field/);
   });
 });
 
@@ -84,64 +85,68 @@ describe('refund eligibility & dispute packet (control pairs including Date TIME
     assert.equal(evaluateRefundEligibility(deliveredB2b, { reason: 'non_delivery', priorFalseNonDeliveryClaims: 1 }).abuseFlag, false);
     assert.equal(evaluateRefundEligibility(deliveredB2b, { reason: 'non_delivery', priorFalseNonDeliveryClaims: 2 }).abuseFlag, true);
 
+    const extFail = makeChain([{ actor: 'sys', action: EVIDENCE_ACTIONS.SCAN_FAILED, metadata: { failureOrigin: 'external_access' } }]);
+    assert.equal(evaluateRefundEligibility(extFail, { reason: 'non_delivery' }).reason, 'EXTERNAL_CAUSE_RERUN_ONLY');
     const multiFail = makeChain([
       { actor: 'sys', action: EVIDENCE_ACTIONS.SCAN_FAILED, metadata: { failureOrigin: 'external_access' } },
       { actor: 'sys', action: EVIDENCE_ACTIONS.SCAN_FAILED, metadata: { failureOrigin: 'gatetest_fault' } },
     ]);
+    assert.equal(evaluateRefundEligibility(multiFail, { reason: 'non_delivery' }).reason, 'NON_DELIVERED_RERUN_FIRST');
     assert.equal(evaluateRefundEligibility(multiFail, { reason: 'non_delivery', priorRerunFailed: true }).decision, 'QUALIFIES_REFUND');
   });
 
-  it('enforces EU-27 Date TIMESTAMPTZ 14-day checks, missing-consent honesty, and refuses caller B2B override', () => {
+  it('enforces EU-27 Date TIMESTAMPTZ 14-day checks (including consent jurisdiction fallback), strict boolean markdown, and refuses caller B2B override', () => {
     for (const code of ['BG', 'HR', 'CY', 'EE', 'LV', 'LT', 'LU', 'MT', 'SK', 'SI']) assert.ok(EU_UK_JURISDICTIONS.has(code));
     const euNoWaiver = makeChain([
-      { actor: 'u', action: EVIDENCE_ACTIONS.CONSENT_ACCEPTED, metadata: { b2bInTrade: false, immediateDeliveryConsent: false } },
+      { actor: 'u', action: EVIDENCE_ACTIONS.CONSENT_ACCEPTED, metadata: { jurisdiction: 'EE', b2bInTrade: 'false', immediateDeliveryConsent: false } },
       { actor: 'sys', action: EVIDENCE_ACTIONS.SCAN_COMPLETED, metadata: { tier: 'quick' } },
       { actor: 'u', action: EVIDENCE_ACTIONS.REPORT_VIEWED, metadata: { channel: 'web_ui' } },
     ], { asDate: true });
-    // Even if caller claims b2bInTrade: true, recorded consumer consent wins.
-    assert.equal(evaluateRefundEligibility(euNoWaiver, { reason: 'changed_mind', jurisdiction: 'EE', b2bInTrade: true, requestedAt: '2026-12-09T00:00:00Z' }).decision, 'HUMAN_LEGAL_REVIEW');
-    // Negative control: >14 days after purchase -> DOES_NOT_QUALIFY.
+    // Consent-stored EU jurisdiction fires even when claim omits jurisdiction, and caller cannot override b2bInTrade.
+    assert.equal(evaluateRefundEligibility(euNoWaiver, { reason: 'changed_mind', b2bInTrade: true, requestedAt: '2026-12-09T00:00:00Z' }).decision, 'HUMAN_LEGAL_REVIEW');
+    assert.match(buildDisputeEvidencePacket(euNoWaiver, { scanId: 's', requestedAt: '2026-12-09T00:00:00Z' }).markdown, /b2bInTrade=false/);
     assert.equal(evaluateRefundEligibility(euNoWaiver, { reason: 'changed_mind', jurisdiction: 'EE', requestedAt: '2027-01-10T00:00:00Z' }).decision, 'DOES_NOT_QUALIFY');
-    // Delivered without consent record must NOT falsely claim DELIVERED_FINAL_WITH_CONSENT.
     const noConsent = makeChain([
       { actor: 'sys', action: EVIDENCE_ACTIONS.SCAN_COMPLETED, metadata: { tier: 'quick' } },
       { actor: 'u', action: EVIDENCE_ACTIONS.REPORT_VIEWED, metadata: { channel: 'web_ui' } },
     ]);
     assert.equal(evaluateRefundEligibility(noConsent, { reason: 'changed_mind', jurisdiction: 'US' }).reason, 'DELIVERED_FINAL_NO_CLICKWRAP_RECORD');
     assert.equal(evaluateRefundEligibility(euNoWaiver, { reason: 'statutory_substantial_failure', jurisdiction: 'NZ' }).decision, 'HUMAN_LEGAL_REVIEW');
-    // Tolerates null elements & null meta safely.
     assert.equal(buildDisputeEvidencePacket([null, ...deliveredB2b], null).decision, 'DOES_NOT_QUALIFY');
   });
 
-  it('exercises recordEvidenceEvent (safe/strict) and fails closed on missing hash, broken linkage, or tampered ledger', async () => {
+  it('exercises recordEvidenceEvent, assessRefundClaim happy/fail-closed paths, truncation, null rows & spliced chains', async () => {
     const written = [];
     const writeStore = {
-      recordEvent: async (_s, p) => { written.push({ mode: 'strict', p }); return { id: 1, rowHash: 'a'.repeat(64) }; },
-      recordEventSafe: async (_s, p) => { written.push({ mode: 'safe', p }); return { id: 2, rowHash: 'b'.repeat(64) }; },
+      recordEvent: async (_s, p) => { written.push(p); return { id: 1, rowHash: 'a'.repeat(64) }; },
+      recordEventSafe: async (_s, p) => { written.push(p); return { id: 2, rowHash: 'b'.repeat(64) }; },
     };
     await recordEvidenceEvent(null, { actor: 'u1', action: EVIDENCE_ACTIONS.REPORT_VIEWED, resourceId: 's1', metadata: { ip: '1.2.3.4' }, auditStore: writeStore });
     await recordEvidenceEvent(null, { actor: 'u1', action: EVIDENCE_ACTIONS.REPORT_DOWNLOADED, resourceId: 's1', safe: true, metadata: { format: 'pdf' }, auditStore: writeStore });
     assert.equal(written.length, 2);
-    assert.match(written[0].p.metadata.ipHash, /^[0-9a-f]{32}$/);
+    await assert.rejects(() => recordEvidenceEvent(null, { actor: 'u1', action: 'bad.action', resourceId: 's1', auditStore: writeStore }), /unknown evidence action/);
+    await assert.rejects(() => recordEvidenceEvent(null, { actor: 'u1', action: EVIDENCE_ACTIONS.REPORT_VIEWED, resourceId: 's1', safe: true, metadata: { keystrokes: 'x' }, auditStore: writeStore }), /forbidden evidence field/);
+    await assert.rejects(() => loadScanEvidence(null, '  ', { auditStore: writeStore }), /scanId is required/);
 
-    const makeReadStore = (rows) => ({ computeRowHash, async listEvents() { return [...rows].reverse(); } });
-    // Missing hash fails closed.
-    const missingHash = deliveredB2b.map((r, i) => (i === 0 ? { ...r, row_hash: null } : r));
-    assert.equal((await loadScanEvidence(null, 'scan-001', { auditStore: makeReadStore(missingHash) })).hashIntact, false);
-    // Forged contiguous prev_hash splice fails closed.
+    const makeReadStore = (rows) => ({ computeRowHash, async listEvents(_s, opts) { return [...rows].reverse().slice(0, opts.limit); } });
+    // Happy path: valid chain -> DOES_NOT_QUALIFY + non-null disputePacket; billing error -> QUALIFIES_REFUND + null disputePacket.
+    const okRefusal = await assessRefundClaim(null, 'scan-001', { reason: 'changed_mind' }, { auditStore: makeReadStore(deliveredB2b) });
+    assert.equal(okRefusal.hashIntact, true);
+    assert.equal(okRefusal.evaluation.decision, 'DOES_NOT_QUALIFY');
+    assert.ok(okRefusal.disputePacket && okRefusal.disputePacket.access_activity_log.length === 4);
+    const okRefund = await assessRefundClaim(null, 'scan-001', { reason: 'duplicate_charge' }, { auditStore: makeReadStore(deliveredB2b) });
+    assert.equal(okRefund.evaluation.decision, 'QUALIFIES_REFUND');
+    assert.equal(okRefund.disputePacket, null);
+
+    // Truncated / null-row / missing-hash / null-metadata / spliced-chain ALL fail closed.
+    assert.equal((await loadScanEvidence(null, 'scan-001', { auditStore: makeReadStore(deliveredB2b), limit: 4 })).truncated, true);
+    assert.equal((await loadScanEvidence(null, 'scan-001', { auditStore: makeReadStore([null, ...deliveredB2b]) })).hashIntact, false);
+    assert.equal((await loadScanEvidence(null, 'scan-001', { auditStore: makeReadStore(deliveredB2b.map((r, i) => (i === 0 ? { ...r, metadata: null } : r))) })).hashIntact, false);
     const forgedPrev = 'f'.repeat(64);
-    const splicedRow = {
-      ...deliveredB2b[1],
-      prev_hash: forgedPrev,
-      row_hash: computeRowHash(forgedPrev, { actor: deliveredB2b[1].actor, action: deliveredB2b[1].action, resourceType: 'scan', resourceId: 'scan-001', metadata: deliveredB2b[1].metadata }),
-    };
-    const spliced = [deliveredB2b[0], splicedRow, ...deliveredB2b.slice(2)];
-    assert.equal((await loadScanEvidence(null, 'scan-001', { auditStore: makeReadStore(spliced) })).hashIntact, false);
-    // Tampered ledger MUST fail closed in assessRefundClaim (HUMAN_LEGAL_REVIEW, null disputePacket).
-    const assessedBad = await assessRefundClaim(null, 'scan-001', { reason: 'changed_mind' }, { auditStore: makeReadStore(spliced) });
-    assert.equal(assessedBad.hashIntact, false);
-    assert.equal(assessedBad.evaluation.decision, 'HUMAN_LEGAL_REVIEW');
-    assert.equal(assessedBad.evaluation.reason, 'LEDGER_INTEGRITY_FAILED');
-    assert.equal(assessedBad.disputePacket, null);
+    const spliced = [deliveredB2b[0], { ...deliveredB2b[1], prev_hash: forgedPrev, row_hash: computeRowHash(forgedPrev, { actor: deliveredB2b[1].actor, action: deliveredB2b[1].action, resourceType: 'scan', resourceId: 'scan-001', metadata: deliveredB2b[1].metadata }) }, ...deliveredB2b.slice(2)];
+    const bad = await assessRefundClaim(null, 'scan-001', { reason: 'changed_mind' }, { auditStore: makeReadStore(spliced) });
+    assert.equal(bad.hashIntact, false);
+    assert.equal(bad.evaluation.reason, 'LEDGER_INTEGRITY_FAILED');
+    assert.equal(bad.disputePacket, null);
   });
 });

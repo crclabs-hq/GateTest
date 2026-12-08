@@ -74,9 +74,11 @@ function sanitizeEvidenceMetadata(raw, { strict = true } = {}) {
     }
     if (!SAFE_METADATA_KEYS.has(key)) continue;
     if (HASH_KEY_SET.has(key)) {
-      if (hashedFromRaw.has(key)) continue;
-      if (typeof val === 'string' && HEX_HASH_RE.test(val)) clean[key] = val;
-      else if (strict) throw new Error(`invalid hash field "${key}": expected 32-64 char lowercase hex digest`);
+      if (typeof val === 'string' && HEX_HASH_RE.test(val)) {
+        if (!hashedFromRaw.has(key)) clean[key] = val;
+      } else if (strict) {
+        throw new Error(`invalid hash field "${key}": expected 32-64 char lowercase hex digest`);
+      }
       continue;
     }
     if (typeof val === 'number' && !Number.isFinite(val)) continue;
@@ -153,9 +155,11 @@ function evaluateRefundEligibility(events, claimInput) {
     return outcome('HUMAN_LEGAL_REVIEW', 'CONSUMER_STATUTORY_REMEDY_CHECK', 'Route to human support/counsel to verify NZ CGA 1993 / ACL / UK CRA statutory guarantee claim.', '/legal/refunds#your-legal-rights', summary, deliveryProof, abuseFlag);
   }
 
+  const consentJurisdiction = consentMeta && typeof consentMeta.jurisdiction === 'string' ? consentMeta.jurisdiction.trim().toUpperCase() : '';
+  const effectiveJurisdiction = jurisdiction || consentJurisdiction;
   const purchaseMs = parseTs(consentEvent && (consentEvent.created_at ?? consentEvent.createdAt)) ?? parseTs(completedEvent && (completedEvent.created_at ?? completedEvent.createdAt));
   const within14Days = purchaseMs === null ? true : (nowMs - purchaseMs) <= FOURTEEN_DAYS_MS;
-  if (EU_UK_JURISDICTIONS.has(jurisdiction) && within14Days && !immediateConsent) {
+  if (EU_UK_JURISDICTIONS.has(effectiveJurisdiction) && within14Days && !immediateConsent) {
     return outcome('HUMAN_LEGAL_REVIEW', 'EU_UK_WITHDRAWAL_WAIVER_MISSING', 'EU/UK consumer within 14 days (or missing timestamp) without affirmative immediate-delivery waiver: verify withdrawal right.', '/legal/refunds#your-legal-rights', summary, deliveryProof);
   }
   const reason = consentEvent ? 'DELIVERED_FINAL_WITH_CONSENT' : 'DELIVERED_FINAL_NO_CLICKWRAP_RECORD';
@@ -191,7 +195,7 @@ function buildDisputeEvidencePacket(events, metaInput) {
     `- **Tier / Product:** ${safeTier} | **Completed:** ${serviceDate || 'not completed'} | **Abuse Flag:** ${assessment.abuseFlag ? 'YES' : 'No'}`,
     '## 1. Affirmative Consent Receipt',
     consentMeta
-      ? `- Accepted ${formatIso(consent.created_at ?? consent.createdAt) || 'recorded'} | version=${consentMeta.policyVersion || 'current'} | b2bInTrade=${Boolean(consentMeta.b2bInTrade)} | immediateDeliveryConsent=${Boolean(consentMeta.immediateDeliveryConsent)} | sha256=${consent.row_hash || consent.rowHash || 'n/a'}`
+      ? `- Accepted ${formatIso(consent.created_at ?? consent.createdAt) || 'recorded'} | version=${consentMeta.policyVersion || 'current'} | b2bInTrade=${consentMeta.b2bInTrade === true} | immediateDeliveryConsent=${consentMeta.immediateDeliveryConsent === true} | sha256=${consent.row_hash || consent.rowHash || 'n/a'}`
       : '- No clickwrap consent event recorded for this scan ID.',
     '## 2. Server-Side Delivery & Consumption Proof (Zero Keystroke Logging)',
     ...(deliveryLines.length ? deliveryLines : ['- No delivery events recorded.']),

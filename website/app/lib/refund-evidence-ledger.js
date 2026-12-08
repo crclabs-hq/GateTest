@@ -31,40 +31,36 @@ async function recordEvidenceEvent(sql, { actor, action, resourceType = 'scan', 
  * chronological order and verify EVERY row's hash and contiguous prev_hash linkage.
  * Missing hashes fail closed (`hashIntact = false`).
  */
+const parseRowId = (v) => (v !== null && v !== undefined && v !== '' && Number.isInteger(Number(v)) ? Number(v) : null);
+
 async function loadScanEvidence(sql, scanId, { auditStore = auditLog, limit = EVIDENCE_LIMIT } = {}) {
-  if (typeof scanId !== 'string' || scanId.trim().length === 0) {
-    throw new Error('scanId is required');
-  }
-  const rows = await auditStore.listEvents(sql, { resourceId: scanId, limit });
-  const truncated = rows.length >= limit;
-  const events = [...rows].sort((a, b) => {
-    const idA = Number(a.id);
-    const idB = Number(b.id);
-    if (Number.isFinite(idA) && Number.isFinite(idB) && idA !== idB) return idA - idB;
-    const tA = new Date(a.created_at || 0).getTime();
-    const tB = new Date(b.created_at || 0).getTime();
-    return tA - tB;
+  if (typeof scanId !== 'string' || scanId.trim().length === 0) throw new Error('scanId is required');
+  const effectiveLimit = Math.min(Math.max(parseInt(limit, 10) || EVIDENCE_LIMIT, 1), EVIDENCE_LIMIT);
+  const rows = await auditStore.listEvents(sql, { resourceId: scanId, limit: effectiveLimit });
+  const truncated = rows.length >= effectiveLimit;
+  const hasNullRow = rows.some((r) => !r || typeof r !== 'object');
+  const events = hasNullRow ? [] : [...rows].sort((a, b) => {
+    const idA = parseRowId(a.id);
+    const idB = parseRowId(b.id);
+    if (idA !== null && idB !== null && idA !== idB) return idA - idB;
+    return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
   });
 
-  let hashIntact = true;
+  let hashIntact = !hasNullRow;
   let prevRow = null;
   for (const row of events) {
-    if (!row || typeof row.prev_hash !== 'string' || !row.prev_hash || typeof row.row_hash !== 'string' || !row.row_hash) {
+    if (typeof row.prev_hash !== 'string' || !row.prev_hash || typeof row.row_hash !== 'string' || !row.row_hash || row.metadata == null || typeof row.metadata !== 'object' || Array.isArray(row.metadata)) {
       hashIntact = false;
       break;
     }
-    if (prevRow && Number.isFinite(Number(prevRow.id)) && Number.isFinite(Number(row.id)) && Number(row.id) === Number(prevRow.id) + 1) {
-      if (row.prev_hash !== prevRow.row_hash) {
-        hashIntact = false;
-        break;
-      }
+    const prevId = prevRow ? parseRowId(prevRow.id) : null;
+    const curId = parseRowId(row.id);
+    if (prevId !== null && curId !== null && curId === prevId + 1 && row.prev_hash !== prevRow.row_hash) {
+      hashIntact = false;
+      break;
     }
     const expected = auditStore.computeRowHash(row.prev_hash, {
-      actor: row.actor,
-      action: row.action,
-      resourceType: row.resource_type,
-      resourceId: row.resource_id,
-      metadata: row.metadata || {},
+      actor: row.actor, action: row.action, resourceType: row.resource_type, resourceId: row.resource_id, metadata: row.metadata,
     });
     if (expected !== row.row_hash) {
       hashIntact = false;
