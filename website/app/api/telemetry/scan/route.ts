@@ -19,6 +19,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "../../../lib/json-body";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 import { authenticateTelemetryKey } from "@/app/lib/api-key";
 import { sanitizeRecord } from "@/app/lib/scan-telemetry-sanitize";
@@ -30,6 +31,8 @@ import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _telemetryLimiter = dbLimiter({ namespace: "telemetry-scan", preset: "telemetry", failMode: "open" });
 
 export const runtime = "nodejs";
+
+const MAX_BODY_BYTES = 256 * 1024;
 
 // auth-public — anonymous flywheel ingest from CLI/MCP machines, which hold no
 // credential by design. Body is module names + integer counts only (sanitizeRecord
@@ -47,12 +50,14 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  let body: { records?: unknown[]; installId?: unknown };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ ok: false, error: "invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { ok: false, error: read.status === 413 ? "Request body too large" : "invalid JSON body" },
+      { status: read.status },
+    );
   }
+  const body = read.body as { records?: unknown[]; installId?: unknown };
 
   const records = Array.isArray(body?.records) ? body.records : null;
   if (!records || records.length === 0) {
