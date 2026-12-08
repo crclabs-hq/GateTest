@@ -7,7 +7,7 @@
 const path = require('path');
 const {
   isSepExpr: isSepExprGuard, isSepTerminatedExpr: isSepTerminatedGuard,
-  isNullableSepTerminatedExpr, isDirLikeExpr, ifGuardsSepTermination, extractFalsyGuards,
+  isNullableSepTerminatedExpr, isDirLikeExpr, ifGuardsSepTermination, extractBranchTruthiness,
   isTruthinessGuarded, isPrependAlternate, hasExactPrefixSibling,
   isPrefixStripIdiom, isSafeRelPathClassification,
   paramNameOf, collectModuleHelperProofs,
@@ -71,7 +71,7 @@ function parseSourceAst(source, options) {
 }
 
 const createScope = (parent, fnMeta, isFn = false, canProp = false) => ({
-  parent, fnMeta: fnMeta || (parent ? parent.fnMeta : null), isFn, canProp,
+  parent, fnMeta: fnMeta || (parent ? parent.fnMeta : null), isFn, canProp, declared: new Set(),
   normalized: new Map(), tainted: new Map(), sepTerminated: new Map(), sepTainted: new Map(),
   nullableSepTerminated: new Map(), truthyVars: new Map(), dirVars: new Map(),
   dotDotGuarded: new Map(), absGuarded: new Map(), pathVars: new Map(),
@@ -85,13 +85,19 @@ function hasInScope(scope, bag, name) {
   return false;
 }
 function findOwnerScope(scope, name, inCond) {
-  let canProp = !inCond;
+  let canProp = !inCond; let fallback = null;
   for (let s = scope; s; s = s.parent) {
-    if (s.normalized.has(name) || s.tainted.has(name) || s.sepTerminated.has(name) || s.nullableSepTerminated.has(name)
-      || s.dotDotGuarded.has(name) || s.absGuarded.has(name) || s.allowlistArrays.has(name) || s.sepArrays.has(name) || s.splitAliases.has(name)) return { owner: s, canProp };
+    if (s.declared.has(name)) return { owner: s, canProp };
+    if (!fallback && (s.normalized.has(name) || s.tainted.has(name) || s.sepTerminated.has(name) || s.nullableSepTerminated.has(name)
+      || s.dotDotGuarded.has(name) || s.absGuarded.has(name) || s.allowlistArrays.has(name) || s.sepArrays.has(name) || s.splitAliases.has(name))) fallback = { owner: s, canProp };
     if (s.isFn || !s.canProp) canProp = false;
   }
-  return { owner: scope, canProp: false };
+  return fallback || { owner: scope, canProp: false };
+}
+function scopeChainTo(scope, owner) {
+  const chain = [];
+  for (let s = scope; s; s = s.parent) { chain.push(s); if (s === owner) break; }
+  return chain;
 }
 function stmtAlwaysExits(node) {
   if (!node) return false;
@@ -267,40 +273,48 @@ function recordBinding(idNode, initNode, scope, isAssign, operator, inCond) {
     visitDestructuredModule(idNode, initNode, () => {}, (k, imp, loc) => bindModuleExport(scope, k, imp, loc));
     return;
   }
+  if (isAssign && idNode && idNode.type === 'MemberExpression' && !idNode.computed && idNode.object.type === 'Identifier' && idNode.property.type === 'Identifier') {
+    const objName = idNode.object.name; const propName = idNode.property.name;
+    for (const s of scopeChainTo(scope, findOwnerScope(scope, objName, inCond).owner)) {
+      const props = s.normObjProps.get(objName);
+      if (props && props.has(propName)) { const next = new Set(props); next.delete(propName); s.normObjProps.set(objName, next); }
+    }
+    return;
+  }
   if (!idNode || idNode.type !== 'Identifier') return;
   const name = idNode.name; const plus = isAssign && operator === '+=';
+  const eqAssign = !isAssign || operator === '=' || plus;
   if (!isAssign) visitDestructuredModule(idNode, initNode, (nm, k) => scope.sinkMods.set(nm, k), () => {});
   const { owner, canProp } = isAssign ? findOwnerScope(scope, name, inCond) : { owner: scope, canProp: true };
-  const isNorm = plus ? (isSepExpr(initNode, scope) && hasInScope(scope, 'normalized', name)) : Boolean(initNode && isNormalizationExpr(initNode, scope));
-  const isSep = plus ? (isSepExpr(initNode, scope) || isSepTerminatedExpr(initNode, scope)) : Boolean(initNode && isSepTerminatedExpr(initNode, scope));
-  const isNullableSep = !isSep && !plus && Boolean(initNode && isNullableSepTerminatedExpr(initNode, scope, guardHelpers));
-  const isDirVar = !plus && Boolean(initNode && isDirLikeExpr(initNode, scope, guardHelpers));
-  const objProps = !plus && initNode && initNode.type === 'CallExpression' && initNode.callee.type === 'Identifier'
+  const isNorm = eqAssign && (plus ? (isSepExpr(initNode, scope) && hasInScope(scope, 'normalized', name)) : Boolean(initNode && isNormalizationExpr(initNode, scope)));
+  const isSep = eqAssign && (plus ? (isSepExpr(initNode, scope) || isSepTerminatedExpr(initNode, scope)) : Boolean(initNode && isSepTerminatedExpr(initNode, scope)));
+  const isNullableSep = eqAssign && !isSep && !plus && Boolean(initNode && isNullableSepTerminatedExpr(initNode, scope, guardHelpers));
+  const isDirVar = eqAssign && !plus && Boolean(initNode && isDirLikeExpr(initNode, scope, guardHelpers));
+  const objProps = eqAssign && !plus && initNode && initNode.type === 'CallExpression' && initNode.callee.type === 'Identifier'
     ? lookupInScope(scope, 'fnReturnedNormProps', initNode.callee.name) : null;
   if (!isAssign) {
-    const empty = isEmptyInit(initNode);
+    const empty = isEmptyInit(initNode); scope.declared.add(name);
     scope.normalized.set(name, isNorm); scope.sepTerminated.set(name, isSep); scope.nullableSepTerminated.set(name, isNullableSep);
     scope.pathVars.set(name, isNorm); scope.truthyVars.set(name, false); scope.dirVars.set(name, isDirVar);
     if (objProps) scope.normObjProps.set(name, objProps); else scope.normObjProps.delete(name);
     scope.tainted.set(name, !isNorm && !empty); scope.sepTainted.set(name, !isSep && !empty);
     scope.dotDotGuarded.set(name, false); scope.absGuarded.set(name, false);
   } else {
-    scope.truthyVars.set(name, false); owner.truthyVars.set(name, false);
+    for (const s of scopeChainTo(scope, owner)) {
+      s.truthyVars.set(name, false); s.splitAliases.delete(name); s.allowlistArrays.delete(name); s.sepArrays.delete(name);
+      if (!isNorm) { s.normalized.set(name, false); s.tainted.set(name, true); s.dotDotGuarded.set(name, false); s.absGuarded.set(name, false); }
+      if (!isSep) { s.sepTerminated.set(name, false); s.sepTainted.set(name, true); if (!isNullableSep) s.nullableSepTerminated.set(name, false); }
+      if (!objProps) s.normObjProps.delete(name);
+    }
     if (canProp || owner !== scope) {
       scope.normalized.set(name, isNorm); scope.sepTerminated.set(name, isSep); scope.nullableSepTerminated.set(name, isNullableSep);
-      if (isNorm) scope.pathVars.set(name, true);
-      if (isDirVar) scope.dirVars.set(name, true);
-      if (objProps) scope.normObjProps.set(name, objProps); else scope.normObjProps.delete(name);
+      if (isNorm) scope.pathVars.set(name, true); if (isDirVar) scope.dirVars.set(name, true); if (objProps) scope.normObjProps.set(name, objProps);
     }
     if (isDirVar) owner.dirVars.set(name, true);
     if (isNorm) { owner.pathVars.set(name, true); if (canProp) { owner.normalized.set(name, true); owner.tainted.set(name, false); } }
-    else { owner.normalized.set(name, false); owner.tainted.set(name, true); scope.normalized.set(name, false); }
-    if (isSep) { if (canProp) { owner.sepTerminated.set(name, true); owner.nullableSepTerminated.set(name, false); owner.sepTainted.set(name, false); } }
-    else if (isNullableSep) { owner.sepTerminated.set(name, false); if (canProp) owner.nullableSepTerminated.set(name, true); owner.sepTainted.set(name, true); scope.sepTerminated.set(name, false); }
-    else { owner.sepTerminated.set(name, false); owner.nullableSepTerminated.set(name, false); owner.sepTainted.set(name, true); scope.sepTerminated.set(name, false); scope.nullableSepTerminated.set(name, false); }
-    if (objProps && canProp) owner.normObjProps.set(name, objProps); else if (!objProps) owner.normObjProps.delete(name);
-    if (!isNorm) { owner.dotDotGuarded.set(name, false); owner.absGuarded.set(name, false); scope.dotDotGuarded.set(name, false); scope.absGuarded.set(name, false); }
-    for (const s of [owner, scope]) { s.splitAliases.delete(name); s.allowlistArrays.delete(name); s.sepArrays.delete(name); }
+    if (isSep && canProp) { owner.sepTerminated.set(name, true); owner.nullableSepTerminated.set(name, false); owner.sepTainted.set(name, false); }
+    else if (isNullableSep && canProp) owner.nullableSepTerminated.set(name, true);
+    if (objProps && canProp) owner.normObjProps.set(name, objProps);
   }
   if (!initNode || plus) return;
   if (initNode.type === 'CallExpression' && initNode.callee.type === 'MemberExpression' && initNode.callee.property.name === 'split' && initNode.callee.object.type === 'Identifier') scope.splitAliases.set(name, initNode.callee.object.name);
@@ -376,21 +390,25 @@ function walk(node, parent, ancestors, scope, ctx, inCond) {
     }
     if (node.type === 'SwitchCase') { if (node.test) walk(node.test, node, ancestors, scope, ctx, true); walk(node.consequent, node, ancestors, createScope(scope), ctx, false); return; }
     if (node.type === 'IfStatement') {
-      walk(node.test, node, ancestors, scope, ctx, inCond); walk(node.consequent, node, ancestors, createScope(scope), ctx, false);
-      if (node.alternate) walk(node.alternate, node, ancestors, createScope(scope), ctx, false);
+      const seed = (want) => { const sc = createScope(scope); for (const id of extractBranchTruthiness(node.test, want)) sc.truthyVars.set(id, true); return sc; };
+      walk(node.test, node, ancestors, scope, ctx, inCond);
+      walk(node.consequent, node, ancestors, seed(true), ctx, false);
+      if (node.alternate) walk(node.alternate, node, ancestors, seed(false), ctx, false);
       const sepTarget = ifGuardsSepTermination(node, scope, guardHelpers);
       if (sepTarget) {
         const { owner, canProp } = findOwnerScope(scope, sepTarget, inCond);
-        scope.sepTerminated.set(sepTarget, true); scope.nullableSepTerminated.set(sepTarget, false);
+        scope.sepTerminated.set(sepTarget, true); scope.nullableSepTerminated.set(sepTarget, false); owner.dirVars.set(sepTarget, true);
         if (canProp) { owner.sepTerminated.set(sepTarget, true); owner.nullableSepTerminated.set(sepTarget, false); owner.sepTainted.set(sepTarget, false); }
       }
-      if (!node.alternate && stmtAlwaysExits(node.consequent)) {
-        for (const id of extractFalsyGuards(node.test)) scope.truthyVars.set(id, true);
-      }
+      if (!node.alternate && stmtAlwaysExits(node.consequent)) for (const id of extractBranchTruthiness(node.test, false)) scope.truthyVars.set(id, true);
       return;
     }
     if (node.type === 'LogicalExpression') { if (node.operator === '&&') collectAndGuards(node, scope); walk(node.left, node, ancestors, scope, ctx, inCond); walk(node.right, node, ancestors, scope, ctx, true); return; }
-    if (node.type === 'ConditionalExpression') { walk(node.test, node, ancestors, scope, ctx, inCond); walk(node.consequent, node, ancestors, createScope(scope), ctx, true); walk(node.alternate, node, ancestors, createScope(scope), ctx, true); return; }
+    if (node.type === 'ConditionalExpression') {
+      const seed = (want) => { const sc = createScope(scope); for (const id of extractBranchTruthiness(node.test, want)) sc.truthyVars.set(id, true); return sc; };
+      walk(node.test, node, ancestors, scope, ctx, inCond);
+      walk(node.consequent, node, ancestors, seed(true), ctx, true); walk(node.alternate, node, ancestors, seed(false), ctx, true); return;
+    }
     if (['WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement'].includes(node.type)) {
       for (const k of ['init', 'test', 'update', 'left', 'right']) if (node[k]) walk(node[k], node, ancestors, scope, ctx, k === 'update' ? true : inCond);
       walk(node.body, node, ancestors, createScope(scope), ctx, false); return;
@@ -425,6 +443,7 @@ function walk(node, parent, ancestors, scope, ctx, inCond) {
       for (let i = 0; i < node.params.length; i += 1) {
         const pn = paramNameOf(node.params[i]);
         if (!pn) continue;
+        nextScope.declared.add(pn);
         clearVarState(nextScope, pn, true);
         if (proof && proof.normParams.has(i)) { nextScope.normalized.set(pn, true); nextScope.tainted.set(pn, false); nextScope.pathVars.set(pn, true); }
         if (proof && proof.sepParams.has(i)) { nextScope.sepTerminated.set(pn, true); nextScope.sepTainted.set(pn, false); }
