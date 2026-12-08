@@ -9,17 +9,14 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const { canonicalJson } = require('./report-provenance');
-const {
-  DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, generateAttestationKeypair, keyIdForPublicKey,
-} = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { generateAttestationKeypair } = require('./merge-attestation');
 
 const CRA_REGULATION = 'Regulation (EU) 2024/2847';
 const CRA_ANNEX_SCHEMA_VERSION = '1.0.0';
 const CRA_PREDICATE_TYPE = 'https://gatetest.io/attestations/eu-cra-annex/v1';
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 
 function defineClause(id, annex, title, requiredEvidence, remediation) {
@@ -45,24 +42,10 @@ const CRA_CLAUSES = Object.freeze([
     'Supply product metadata, complete all Annex I checks, and bind immutable SHA-256 evidence digests.'),
 ]);
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isValidSha256 = (val) => typeof val === 'string' && SHA256_HEX_RE.test(val);
 const isPlainObject = (val) => Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 const isFiniteNum = (val) => typeof val === 'number' && Number.isFinite(val);
 const failVerify = (reason, status = 'invalid') => ({ ok: false, status, reason });
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 /** Read and parse a regular JSON artifact atomically via openSync(O_NOFOLLOW) + fstatSync. */
 function readJsonArtifactNoFollow(filePath, opts = {}) {

@@ -8,15 +8,13 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 
 const APPLIANCE_PREDICATE_TYPE = 'https://gatetest.io/attestations/airgap-appliance-release/v1';
 const INTAKE_RECEIPT_PREDICATE_TYPE = 'https://gatetest.io/attestations/airgap-appliance-intake/v1';
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 const SUM_LINE_RE = /^([0-9a-f]{64}) {2}(.+)$/;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const PACK_JSON_RE = /^packs\/([^/]+)\/pack\.json$/;
 const RULES = Object.freeze({
   'appliance-manifest-missing-or-corrupt': { cwe: 'CWE-345', text: 'Appliance manifest is missing, symlinked, unreadable, or structurally invalid.' },
@@ -28,24 +26,11 @@ const RULES = Object.freeze({
 });
 
 const cmpCp = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-const sha256Hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const toPosix = (root, full) => path.relative(root, full).split(path.sep).join('/');
 const addFinding = (out, ruleId, severity, file, message) => out.push({ ruleId, severity, cwe: RULES[ruleId].cwe, file, message });
 const isContained = (rootReal, targetReal) => targetReal === rootReal || targetReal.startsWith(rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`);
 const isSafeRelPosix = (rel, ctrl) => typeof rel === 'string' && Boolean(rel) && !rel.startsWith('/') && !rel.includes('\\') && !rel.includes('\0') && !(ctrl && ctrl.has(rel)) && !rel.split('/').some((s) => !s || s === '.' || s === '..');
 const emptySig = (present, status, keyId = null, predicateType = null) => ({ present, verified: false, bindingVerified: false, status, keyId, predicateType });
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8');
-  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function atomicWriteFile(outPath, content) {
   const resolved = path.resolve(outPath); const dir = path.dirname(resolved);

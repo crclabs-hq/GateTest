@@ -7,8 +7,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
@@ -18,7 +17,6 @@ const COMPLIANCE_MATRIX_PREDICATE_TYPE = 'https://gatetest.io/schemas/compliance
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_WALK_DEPTH = 8;
 const MAX_WALK_FILES = 500;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const FORMULA_TRIGGER_RE = /^[\t\r=+\-@]|^\s+[=+\-@]/;
 const SUPPORTED_FRAMEWORKS = Object.freeze(['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT', 'NIST-SSDF']);
 
@@ -42,18 +40,6 @@ const CONTROL_CATALOG = Object.freeze([
   ['NIST-SSDF', 'RV.1', 'Vulnerability Identification & Component Triage', ['sarif', 'sbom'], ['cve', 'vuln', 'vex', 'dep', 'sbom', 'supply', 'outdated']],
 ].map(([framework, controlId, title, domains, keywords]) => Object.freeze({ framework, controlId, title, domains, keywords })));
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a.toLowerCase(), 'utf8');
-  const bufB = Buffer.from(b.toLowerCase(), 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 function parseEd25519PubKey(pem) {
   try {
     const keyObj = crypto.createPublicKey(pem);
