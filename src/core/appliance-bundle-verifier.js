@@ -66,16 +66,16 @@ function readFileStrict(filePath, rootReal) {
 }
 
 function parseDsseCore(envelope, publicKeyPem) {
-  if (publicKeyPem) {
-    const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: APPLIANCE_PREDICATE_TYPE });
-    return res.ok ? { ok: true, verified: true, keyId: res.keyId, statement: res.statement } : { ok: false, reason: res.reason };
-  }
   if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return { ok: false, reason: 'DSSE envelope must be a JSON object' };
   if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, reason: `Unsupported DSSE payloadType "${envelope.payloadType}"` };
   const payloadBuf = decodeStrictBase64(envelope.payload);
   if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, reason: 'Invalid DSSE payload or missing signatures' };
   const sigs = envelope.signatures.filter((s) => s && typeof s === 'object' && typeof s.keyid === 'string' && s.keyid.length > 0 && decodeStrictBase64(s.sig)?.length === 64);
   if (sigs.length !== envelope.signatures.length) return { ok: false, reason: 'DSSE envelope contains malformed signature entry' };
+  if (publicKeyPem) {
+    const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: APPLIANCE_PREDICATE_TYPE });
+    return res.ok ? { ok: true, verified: true, keyId: res.keyId, statement: res.statement } : { ok: false, reason: res.reason };
+  }
   try { return { ok: true, verified: false, keyId: sigs[0].keyid, statement: JSON.parse(payloadBuf.toString('utf8')) }; } catch (err) { return { ok: false, reason: `Invalid DSSE payload JSON: ${err.message}` }; }
 }
 
@@ -133,6 +133,9 @@ function signIntakeReceiptEnvelope(report, privateKeyPem, keyId) {
 function verifyIntakeReceiptEnvelope(envelope, publicKeyPem, opts = {}) {
   const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: INTAKE_RECEIPT_PREDICATE_TYPE, requireKeyIdMatch: opts.requireKeyIdMatch });
   if (!res.ok) return { ok: false, verified: false, status: res.status, reason: res.reason };
+  if (envelope.signatures.some((s) => !s || typeof s !== 'object' || typeof s.keyid !== 'string' || !s.keyid.length || decodeStrictBase64(s.sig)?.length !== 64)) {
+    return { ok: false, verified: false, status: 'tampered', reason: 'DSSE envelope contains malformed signature entry' };
+  }
   const st = res.statement; const pred = res.predicate;
   if (!VALID_VERDICTS.has(pred.verdict)) return { ok: false, verified: false, status: 'tampered', reason: 'Invalid intake-receipt statement, predicateType, or verdict' };
   const rSub = st.subject.find((s) => s && s.name === 'appliance-intake-receipt');

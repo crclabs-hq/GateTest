@@ -146,7 +146,7 @@ function signBaselineManifest(manifest, privateKeyPem, keyId) {
   const shapeErr = validateManifestShape(manifest);
   if (shapeErr) throw new Error(shapeErr);
   if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const signKeyPem = typeof privateKeyPem === 'object' && privateKeyPem.type === 'private'
+  const signKeyPem = typeof privateKeyPem === 'object' && privateKeyPem.type === 'private' && typeof privateKeyPem.export === 'function'
     ? privateKeyPem.export({ type: 'pkcs8', format: 'pem' })
     : privateKeyPem;
   const signed = signQuorumPayload({ payloadObj: manifest, signKeyPem, payloadType: BASELINE_PAYLOAD_TYPE });
@@ -167,9 +167,11 @@ function verifyBaselineSignature(envelope, publicKeyPem) {
   }
   let pem;
   try {
-    pem = typeof publicKeyPem === 'object' && publicKeyPem.type === 'public'
-      ? publicKeyPem.export({ type: 'spki', format: 'pem' })
-      : publicKeyPem;
+    if (typeof publicKeyPem === 'string') pem = publicKeyPem;
+    else if (Buffer.isBuffer(publicKeyPem)) pem = publicKeyPem.toString('utf8');
+    else if (publicKeyPem instanceof Uint8Array) pem = Buffer.from(publicKeyPem).toString('utf8');
+    else if (typeof publicKeyPem === 'object' && publicKeyPem.type === 'public' && typeof publicKeyPem.export === 'function') pem = publicKeyPem.export({ type: 'spki', format: 'pem' });
+    else return { ok: false, status: 'invalid', manifest: null, reason: 'Invalid public key input' };
   } catch (err) {
     return { ok: false, status: 'invalid', manifest: null, reason: `Invalid public key: ${err.message}` };
   }

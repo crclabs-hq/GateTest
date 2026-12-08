@@ -194,7 +194,14 @@ function verifyManifestAgainstArtifacts(manifestPath, publicKeyPem, artifacts, f
   if (parsed && typeof parsed === 'object' && typeof parsed.payloadType === 'string' && typeof parsed.payload === 'string' && Array.isArray(parsed.signatures)) {
     if (!publicKeyPem) return fail('Ed25519 public key PEM is required to verify signed DSSE envelope');
     if (parsed.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${parsed.payloadType}"`);
-    const pem = typeof publicKeyPem === 'object' && publicKeyPem.type === 'public' ? publicKeyPem.export({ type: 'spki', format: 'pem' }) : publicKeyPem;
+    let pem;
+    try {
+      if (typeof publicKeyPem === 'string') pem = publicKeyPem;
+      else if (Buffer.isBuffer(publicKeyPem)) pem = publicKeyPem.toString('utf8');
+      else if (publicKeyPem instanceof Uint8Array) pem = Buffer.from(publicKeyPem).toString('utf8');
+      else if (typeof publicKeyPem === 'object' && publicKeyPem.type === 'public' && typeof publicKeyPem.export === 'function') pem = publicKeyPem.export({ type: 'spki', format: 'pem' });
+      else return fail('Invalid Ed25519 public key input');
+    } catch (err) { return fail(`Invalid public key: ${err.message}`); }
     const v = verifyDsseEnvelope(parsed, [{ publicKeyPem: pem }]);
     if (!v.ok) return fail((v.issues && v.issues[0] && v.issues[0].message) || v.reason || 'Ed25519 DSSE signature verification failed');
     body = v.payload;

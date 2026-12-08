@@ -93,4 +93,66 @@ describe('[GT-S.0] Wave L9 canonical dsse-envelope unification (8 sovereign & ar
       assert.equal(verify(customEnv, kp1.publicKey).ok, false, `${name}: custom keyId mismatch rejected`);
     }
   });
+
+  it('adversarial controls: Buffer PEMs accepted, malformed key objects fail closed without throwing, and appliance keyed path rejects malformed extra signatures', (t) => {
+    const kp = genEd25519();
+    const pubBuf = Buffer.from(kp.publicKey, 'utf8');
+    const ts = '2026-12-08T00:00:00.000Z';
+    const fakeKeyObj = { type: 'public' };
+    const throwingKeyObj = { type: 'public', export() { throw new Error('boom'); } };
+
+    // (a) model-artifact-verifier: Buffer PEM accepted; malformed key objects fail closed (no TypeError)
+    const model = require('../src/core/model-artifact-verifier');
+    const modelDir = makeTempDir('gt-w9-model-');
+    t.after(() => removeTempDir(modelDir));
+    const gguf = Buffer.alloc(24);
+    gguf.write('GGUF', 0, 'ascii');
+    gguf.writeUInt32LE(3, 4);
+    fs.writeFileSync(path.join(modelDir, 'shard.gguf'), gguf);
+    const manEnv = signDsseStatement({ files: { 'shard.gguf': sha256Hex(gguf) } }, kp.privateKey, { predicateType: model.MODEL_VERIFY_PREDICATE_TYPE });
+    fs.writeFileSync(path.join(modelDir, 'model-manifest.dsse.json'), JSON.stringify(manEnv), 'utf8');
+    const okModel = model.verifyModelArtifacts(modelDir, { publicKeyPem: pubBuf });
+    assert.equal(okModel.verdict, 'PASSED');
+    assert.equal(okModel.manifestVerified, true);
+    for (const badKey of [fakeKeyObj, throwingKeyObj]) {
+      const badModel = model.verifyModelArtifacts(modelDir, { publicKeyPem: badKey });
+      assert.equal(badModel.verdict, 'BLOCKED');
+      assert.equal(badModel.manifestVerified, false);
+      assert.ok(badModel.findings.some((f) => f.ruleId === 'ai:manifest-digest-or-sig-mismatch'));
+    }
+
+    // (b) baseline-suppression: Buffer PEM accepted; malformed key objects fail closed (no TypeError)
+    const baseline = require('../src/core/baseline-suppression');
+    const bm = baseline.createBaselineManifest([], { approver: 'sec', reason: 'approved-baseline', expiresAt: '2027-01-01T00:00:00.000Z', now: ts });
+    const bEnv = baseline.signBaselineManifest(bm, kp.privateKey);
+    assert.equal(baseline.verifyBaselineSignature(bEnv, pubBuf).ok, true);
+    assert.equal(baseline.verifyBaselineSignature(bEnv, fakeKeyObj).ok, false);
+    assert.equal(baseline.verifyBaselineSignature(bEnv, throwingKeyObj).ok, false);
+
+    // (c) appliance-bundle-verifier: keyed path & intake receipt both BLOCK [validSig, malformedExtraSig]
+    const appliance = require('../src/core/appliance-bundle-verifier');
+    const appDir = makeTempDir('gt-w9-app-');
+    t.after(() => removeTempDir(appDir));
+    const pkgBuf = Buffer.from('{"name":"demo","version":"1.0.0"}\n', 'utf8');
+    fs.writeFileSync(path.join(appDir, 'package.json'), pkgBuf);
+    const manObj = { schemaVersion: '1.0.0', version: '1.0.0', fileCount: 1, totalBytes: pkgBuf.length, files: [{ path: 'package.json', sha256: sha256Hex(pkgBuf), bytes: pkgBuf.length }] };
+    const manBuf = Buffer.from(`${JSON.stringify(manObj, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(path.join(appDir, 'release-manifest.json'), manBuf);
+    const manSha = sha256Hex(manBuf);
+    const validBundleEnv = signDsseStatement({ manifestSha256: manSha, fileCount: 1, version: '1.0.0' }, kp.privateKey, {
+      predicateType: appliance.APPLIANCE_PREDICATE_TYPE,
+      subjects: [{ name: 'release-manifest.json', digest: { sha256: manSha } }],
+    });
+    const dsseFile = path.join(appDir, 'release-manifest.dsse.json');
+    fs.writeFileSync(dsseFile, JSON.stringify(validBundleEnv), 'utf8');
+    assert.equal(appliance.verifyApplianceBundle(appDir, { publicKeyPem: kp.publicKey, requireSigned: true }).verdict, 'PASSED');
+    const poisonedBundleEnv = { ...validBundleEnv, signatures: [...validBundleEnv.signatures, { keyid: '', sig: 'not-base64!!!' }] };
+    fs.writeFileSync(dsseFile, JSON.stringify(poisonedBundleEnv), 'utf8');
+    const poisonedRes = appliance.verifyApplianceBundle(appDir, { publicKeyPem: kp.publicKey, requireSigned: true });
+    assert.equal(poisonedRes.verdict, 'BLOCKED');
+    assert.ok(poisonedRes.findings.some((f) => f.ruleId === 'appliance-dsse-signature-invalid'));
+    const validReceipt = appliance.signIntakeReceiptEnvelope({ verifiedAt: ts, verdict: 'PASSED', exitCode: 0, verifiedFileCount: 1, intakeDigestSha256: manSha, manifestSha256: manSha, findings: [], notChecked: [] }, kp.privateKey);
+    const poisonedReceipt = { ...validReceipt, signatures: [...validReceipt.signatures, { keyid: '', sig: 'not-base64!!!' }] };
+    assert.equal(appliance.verifyIntakeReceiptEnvelope(poisonedReceipt, kp.publicKey).ok, false);
+  });
 });
