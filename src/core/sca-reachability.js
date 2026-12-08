@@ -27,10 +27,19 @@ const path = require('path');
 const { repoRelative } = require('./repo-path');
 const { isTestPath } = require('./test-paths');
 const { collectSourceFiles } = require('./import-graph');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const NOT_SHIPPED_RE = /(^|\/)(cypress|scripts?|tools?|bench(marks?)?|docs?)\/|\.bench\.[a-z]+$|\.config(?:\.[\w-]+)*\.[cm]?[jt]s$/i;
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
+const ACORN_OPTS = {
+  ecmaVersion: 'latest',
+  locations: true,
+  allowHashBang: true,
+  allowReturnOutsideFunction: true,
+  allowAwaitOutsideFunction: true,
+  allowImportExportEverywhere: true,
+};
 
 let _acorn;
 function loadAcorn() {
@@ -46,14 +55,18 @@ function loadTs() {
   return _ts;
 }
 
-let _stripTs;
-function loadStripTs() {
-  if (_stripTs !== undefined) return _stripTs;
+function parseEstreeWithAcorn(acorn, code, isCjs) {
   try {
-    const m = require('module');
-    _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null;
-  } catch { _stripTs = null; }
-  return _stripTs;
+    return acorn.parse(code, { ...ACORN_OPTS, sourceType: isCjs ? 'script' : 'module' });
+  } catch {
+    /* error-ok: retry as script when module-mode parsing fails on CJS/ambient constructs */
+    try {
+      return acorn.parse(code, { ...ACORN_OPTS, sourceType: 'script' });
+    } catch {
+      /* error-ok: malformed JS/TS fails closed as parse_error in caller */
+      return null;
+    }
+  }
 }
 
 /** Split specifier into `{ pkg, subpathSymbol }`. `'lodash/merge'` -> `{ pkg: 'lodash', subpathSymbol: 'merge' }`. */
@@ -94,13 +107,17 @@ function walkEstree(node, visit) {
   }
 }
 
-function analyseEstreeFile(ast, relFile, pkgMap) {
+function analyseEstreeFile(ast, relFile, pkgMap, sourceMap = null) {
   // localName -> { pkg, kind: 'named'|'default'|'namespace', symbol: string|null }
   const bindings = new Map();
+  const lineOf = (node) => {
+    const start = node && node.loc && node.loc.start;
+    return sourceMap ? resolveOriginalLocation(sourceMap, start).line : ((start && start.line) || 1);
+  };
 
   // Pass 1: collect imports and require() declarations
   walkEstree(ast, (node) => {
-    const line = (node.loc && node.loc.start && node.loc.start.line) || 1;
+    const line = lineOf(node);
     if (node.type === 'ImportDeclaration' && node.source && typeof node.source.value === 'string') {
       const parsed = parsePackageSpec(node.source.value);
       if (!parsed) return;
@@ -152,7 +169,7 @@ function analyseEstreeFile(ast, relFile, pkgMap) {
   // Pass 2: collect AST call sites on imported bindings
   walkEstree(ast, (node) => {
     if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return;
-    const line = (node.loc && node.loc.start && node.loc.start.line) || 1;
+    const line = lineOf(node);
     const callee = node.callee;
     if (callee && callee.type === 'Identifier' && bindings.has(callee.name)) {
       const b = bindings.get(callee.name);
@@ -269,27 +286,26 @@ function buildSymbolReachabilityIndex(projectRoot, options = {}) {
 
     if (parseIndex && typeof parseIndex.parse === 'function') {
       const entry = parseIndex.parse(abs, text);
-      if (!entry.ok) {
+      if (entry.ok) {
+        if (entry.dialect === 'estree') analyseEstreeFile(entry.ast, rel, pkgMap);
+        else if (entry.dialect === 'typescript') {
+          const ts = options.ts || loadTs();
+          if (ts) analyseTypeScriptFile(entry.ast, ts, rel, pkgMap);
+        }
+        parsedFiles += 1;
+        continue;
+      }
+      const canStripFallback = entry.reason === 'parser_unavailable' && (ext === '.ts' || ext === '.mts' || ext === '.cts');
+      if (!canStripFallback) {
         notCheckedFiles.push({ file: rel, reason: entry.reason || 'parse_error' });
         continue;
       }
-      if (entry.dialect === 'estree') analyseEstreeFile(entry.ast, rel, pkgMap);
-      else if (entry.dialect === 'typescript') {
-        const ts = options.ts || loadTs();
-        if (ts) analyseTypeScriptFile(entry.ast, ts, rel, pkgMap);
-      }
-      parsedFiles += 1;
-      continue;
     }
 
     if (JS_EXTS.has(ext)) {
       const acorn = loadAcorn();
       if (!acorn) { notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' }); continue; }
-      const opts = { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true };
-      let ast = null;
-      try { ast = acorn.parse(text, { ...opts, sourceType: ext === '.cjs' ? 'script' : 'module' }); } catch {
-        try { ast = acorn.parse(text, { ...opts, sourceType: 'script' }); } catch { ast = null; }
-      }
+      const ast = parseEstreeWithAcorn(acorn, text, ext === '.cjs');
       if (!ast) { notCheckedFiles.push({ file: rel, reason: 'parse_error' }); continue; }
       analyseEstreeFile(ast, rel, pkgMap);
       parsedFiles += 1;
@@ -305,16 +321,13 @@ function buildSymbolReachabilityIndex(projectRoot, options = {}) {
         analyseTypeScriptFile(sf, ts, rel, pkgMap);
         parsedFiles += 1;
       } else if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
-        const stripTs = loadStripTs();
         const acorn = loadAcorn();
-        if (!stripTs || !acorn) { notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' }); continue; }
-        let ast = null;
-        try {
-          const stripped = stripTs(text, { mode: 'strip' });
-          ast = acorn.parse(stripped, { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true, sourceType: 'module' });
-        } catch { ast = null; }
+        if (!acorn) { notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' }); continue; }
+        const stripped = stripTypeScriptWithSourceMap(text);
+        if (!stripped.ok) { notCheckedFiles.push({ file: rel, reason: stripped.reason || 'parse_error' }); continue; }
+        const ast = parseEstreeWithAcorn(acorn, stripped.code, ext === '.cts');
         if (!ast) { notCheckedFiles.push({ file: rel, reason: 'parse_error' }); continue; }
-        analyseEstreeFile(ast, rel, pkgMap);
+        analyseEstreeFile(ast, rel, pkgMap, stripped.sourceMap);
         parsedFiles += 1;
       } else {
         notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' });
@@ -338,8 +351,12 @@ function classifySymbolReachability(pkgName, vulnerableSymbols, index) {
   if (!index || index.status === 'not_checked') {
     return { status: 'not_checked', callSites: [], reason: 'AST reachability parser unavailable or no files parsed' };
   }
+  const hasUnparsed = Array.isArray(index.notCheckedFiles) && index.notCheckedFiles.length > 0;
   const info = index.packages.get(pkgName);
   if (!info || info.imports.length === 0) {
+    if (hasUnparsed) {
+      return { status: 'not_checked', callSites: [], reason: `${pkgName} not seen in parsed files, but ${index.notCheckedFiles.length} file(s) could not be parsed` };
+    }
     return { status: 'not_imported', callSites: [], reason: `${pkgName} is not imported from shipped production source` };
   }
   const syms = Array.isArray(vulnerableSymbols) ? vulnerableSymbols.filter(Boolean) : [];
@@ -351,6 +368,9 @@ function classifySymbolReachability(pkgName, vulnerableSymbols, index) {
         callSites: matched,
         reason: `vulnerable symbol(s) [${[...new Set(matched.map((c) => c.symbol))].join(', ')}] invoked in production source (${matched[0].file}:${matched[0].line})`,
       };
+    }
+    if (hasUnparsed) {
+      return { status: 'not_checked', callSites: info.calls, reason: `${pkgName} vulnerable symbol(s) not seen in parsed files, but ${index.notCheckedFiles.length} file(s) could not be parsed` };
     }
     return {
       status: 'imported_symbol_unused',
@@ -364,6 +384,9 @@ function classifySymbolReachability(pkgName, vulnerableSymbols, index) {
       callSites: info.calls,
       reason: `${pkgName} is imported and called in production source (${info.calls[0].file}:${info.calls[0].line})`,
     };
+  }
+  if (hasUnparsed) {
+    return { status: 'not_checked', callSites: [], reason: `${pkgName} calls not seen in parsed files, but ${index.notCheckedFiles.length} file(s) could not be parsed` };
   }
   return {
     status: 'imported_never_called',
