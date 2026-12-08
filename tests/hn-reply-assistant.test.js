@@ -2,7 +2,6 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const path = require("path");
 
 const {
   resolveStoryId,
@@ -19,62 +18,6 @@ const {
   DRAFT_BANNER,
   MAX_VOICE_EXAMPLES,
 } = require("../website/app/lib/hn-reply-assistant/drafter.js");
-
-const {
-  loadState,
-  saveState,
-  saveDraft,
-  loadDraft,
-  setDraftState,
-  listDrafts,
-  VALID_STATES,
-} = require("../website/app/lib/hn-reply-assistant/queue-store.js");
-
-// ---------------------------------------------------------------------------
-// In-memory fs adapter
-// ---------------------------------------------------------------------------
-
-function makeFs(initial = {}) {
-  const files = new Map(Object.entries(initial));
-  const dirs = new Set();
-  function trackDirs(p) {
-    // Terminate when dirname stops changing — on Windows path.join yields
-    // backslash paths whose walk ends at "\" or "C:\", where dirname
-    // returns itself forever. Comparing against "/" alone spun this loop
-    // infinitely (synchronously!) — the whole test file hung, which is
-    // what made every local full-suite run hang at this point.
-    let d = path.dirname(p);
-    while (d && d !== "." && d !== path.dirname(d)) {
-      dirs.add(d);
-      d = path.dirname(d);
-    }
-  }
-  for (const p of files.keys()) trackDirs(p);
-  return {
-    files,
-    existsSync: (p) => files.has(p) || dirs.has(p),
-    mkdirSync: (p) => { dirs.add(p); },
-    readFileSync: (p) => {
-      if (!files.has(p)) {
-        const e = new Error("ENOENT " + p);
-        e.code = "ENOENT";
-        throw e;
-      }
-      return files.get(p);
-    },
-    writeFileSync: (p, data) => { files.set(p, data); trackDirs(p); },
-    readdirSync: (p) => {
-      const out = new Set();
-      for (const f of files.keys()) {
-        if (f.startsWith(p + "/") || f.startsWith(p + path.sep)) {
-          const rest = f.slice(p.length + 1);
-          out.add(rest.split(/[\\/]/)[0]);
-        }
-      }
-      return Array.from(out);
-    },
-  };
-}
 
 // ---------------------------------------------------------------------------
 // stripHtml + resolveStoryId
@@ -307,88 +250,6 @@ test("draftReply: throws on invalid comment", async () => {
     draftReply({ comment: {} }),
     TypeError
   );
-});
-
-// ---------------------------------------------------------------------------
-// queue-store
-// ---------------------------------------------------------------------------
-
-test("loadState: returns defaults when no state file", () => {
-  const fs = makeFs({});
-  const state = loadState({ queueDir: "/q", _fs: fs });
-  assert.deepEqual(state.seenCommentIds, []);
-  assert.equal(state.lastPollUnix, null);
-});
-
-test("saveState + loadState: round-trip", () => {
-  const fs = makeFs({});
-  saveState({ queueDir: "/q", state: { seenCommentIds: [1, 2, 3], lastPollUnix: 1000 }, _fs: fs });
-  const got = loadState({ queueDir: "/q", _fs: fs });
-  assert.deepEqual(got.seenCommentIds, [1, 2, 3]);
-  assert.equal(got.lastPollUnix, 1000);
-});
-
-test("saveDraft: defaults state to pending", () => {
-  const fs = makeFs({});
-  const rec = saveDraft({
-    queueDir: "/q",
-    draftRecord: {
-      draft: "[DRAFT] hello",
-      comment: { id: 42, author: "alice" },
-    },
-    _fs: fs,
-  });
-  assert.equal(rec.state, "pending");
-  assert.ok(rec.draftedAt);
-});
-
-test("saveDraft: invalid state throws", () => {
-  const fs = makeFs({});
-  assert.throws(() => saveDraft({
-    queueDir: "/q",
-    draftRecord: { state: "weird", draft: "x", comment: { id: 1 } },
-    _fs: fs,
-  }), TypeError);
-});
-
-test("setDraftState: transitions persist", () => {
-  const fs = makeFs({});
-  saveDraft({
-    queueDir: "/q",
-    draftRecord: { draft: "x", comment: { id: 7 } },
-    _fs: fs,
-  });
-  const r = setDraftState({ queueDir: "/q", commentId: 7, state: "approved", _fs: fs });
-  assert.equal(r.state, "approved");
-  const reloaded = loadDraft({ queueDir: "/q", commentId: 7, _fs: fs });
-  assert.equal(reloaded.state, "approved");
-});
-
-test("setDraftState: invalid state throws", () => {
-  const fs = makeFs({});
-  assert.throws(() => setDraftState({ queueDir: "/q", commentId: 1, state: "bogus", _fs: fs }), TypeError);
-});
-
-test("listDrafts: returns all drafts, filterable by state", () => {
-  const fs = makeFs({});
-  for (let i = 1; i <= 3; i++) {
-    saveDraft({
-      queueDir: "/q",
-      draftRecord: { draft: `draft ${i}`, comment: { id: i }, state: i === 2 ? "approved" : "pending" },
-      _fs: fs,
-    });
-  }
-  assert.equal(listDrafts({ queueDir: "/q", _fs: fs }).length, 3);
-  assert.equal(listDrafts({ queueDir: "/q", stateFilter: "pending", _fs: fs }).length, 2);
-  assert.equal(listDrafts({ queueDir: "/q", stateFilter: "approved", _fs: fs }).length, 1);
-});
-
-test("VALID_STATES: covers the 4-state machine", () => {
-  assert.ok(VALID_STATES.has("pending"));
-  assert.ok(VALID_STATES.has("approved"));
-  assert.ok(VALID_STATES.has("posted"));
-  assert.ok(VALID_STATES.has("skipped"));
-  assert.equal(VALID_STATES.size, 4);
 });
 
 // ---------------------------------------------------------------------------

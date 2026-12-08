@@ -105,10 +105,12 @@ describe('GT-4.3 / GT-S.0: retired schema.sql, orphaned website/tests/db.test.js
     'website/app/lib/schema.sql',
     'website/tests/db.test.js',
     'website/app/lib/chaos-test-generator.js',
+    'website/app/lib/confidence-aware-report.js',
     'website/app/lib/coverage-backfill-generator.js',
     'website/app/lib/dependency-upgrade-patcher.js',
     'website/app/lib/diagnosis-enricher.js',
     'website/app/lib/drift-alert-template.js',
+    'website/app/lib/hn-reply-assistant/queue-store.js',
     'website/app/lib/mutation-driven-test-strengthener.js',
     'website/app/lib/pentest/probe-engine.js',
     'website/app/lib/pentest/retest-detector.js',
@@ -117,6 +119,8 @@ describe('GT-4.3 / GT-S.0: retired schema.sql, orphaned website/tests/db.test.js
     'website/app/lib/refactor-detector.js',
     'website/app/lib/refactor-executor.js',
     'website/app/lib/refactor-planner.js',
+    'website/app/lib/runtime-correlator.js',
+    'website/app/lib/scan-fingerprint.js',
     'website/app/lib/security-policy-applier.js',
     'website/app/lib/sql-statements.js',
   ];
@@ -127,7 +131,7 @@ describe('GT-4.3 / GT-S.0: retired schema.sql, orphaned website/tests/db.test.js
   });
 
   it('zero production source files import or require any retired dead lib', () => {
-    const retiredLibRe = /(?:require\s*\(\s*|from\s+|import\s*\(\s*)['"][^'"]*(?:chaos-test-generator|coverage-backfill-generator|dependency-upgrade-patcher|diagnosis-enricher|drift-alert-template|mutation-driven-test-strengthener|(?:pentest\/)?(?:probe-engine|retest-detector)|perf-benchmark-generator|property-test-generator|refactor-detector|refactor-executor|refactor-planner|security-policy-applier|sql-statements)(?:\.js)?['"]/;
+    const retiredLibRe = /(?:require\s*\(\s*|from\s+|import\s*\(\s*)['"](?:[^'"]*\/)?(?:chaos-test-generator|confidence-aware-report|coverage-backfill-generator|dependency-upgrade-patcher|diagnosis-enricher|drift-alert-template|(?:hn-reply-assistant\/)?queue-store|mutation-driven-test-strengthener|(?:pentest\/)?(?:probe-engine|retest-detector)|perf-benchmark-generator|property-test-generator|refactor-detector|refactor-executor|refactor-planner|runtime-correlator|scan-fingerprint|security-policy-applier|sql-statements)(?:\.js)?['"]/;
     const offenders = [];
     for (const dir of ['src', 'website/app', 'scripts']) {
       for (const file of walkFiles(path.join(ROOT, dir))) {
@@ -136,19 +140,33 @@ describe('GT-4.3 / GT-S.0: retired schema.sql, orphaned website/tests/db.test.js
       }
     }
     assert.deepEqual(offenders, []);
-    // Control: the detector catches a real require/import of a retired lib (including sibling imports inside pentest/).
+    // Positive controls: the detector catches a real require/import of a retired lib (including sibling imports).
     assert.ok(retiredLibRe.test("const { stripFences } = require('./property-test-generator');"));
     assert.ok(retiredLibRe.test("const { splitStatements } = require('./sql-statements');"));
     assert.ok(retiredLibRe.test("const { renderDriftAlert } = require('./drift-alert-template.js');"));
     assert.ok(retiredLibRe.test("const { runProbes } = require('./pentest/probe-engine');"));
     assert.ok(retiredLibRe.test("const { runProbes } = require('./probe-engine');"));
     assert.ok(retiredLibRe.test("import { computeRetestDelta } from './retest-detector';"));
+    assert.ok(retiredLibRe.test("const { correlate } = require('@/app/lib/runtime-correlator');"));
+    assert.ok(retiredLibRe.test("const { applyConfidenceToScan } = require('./confidence-aware-report.js');"));
+    assert.ok(retiredLibRe.test("const { loadState } = require('./hn-reply-assistant/queue-store');"));
+    assert.ok(retiredLibRe.test("const { loadState } = require('./queue-store.js');"));
+    assert.ok(retiredLibRe.test("import { extractFingerprint } from '@/app/lib/scan-fingerprint';"));
+    // Negative controls: live siblings with overlapping substrings must not trigger false matches.
     assert.equal(retiredLibRe.test("const { getDb } = require('./db');"), false);
     assert.equal(retiredLibRe.test("const { renderRetestReport } = require('./report');"), false);
+    assert.equal(retiredLibRe.test("const { correlateFindingsWithRuntime } = require('@/app/lib/static-runtime-correlator');"), false);
+    assert.equal(retiredLibRe.test("const { enqueueScan } = require('./scan-queue-store.js');"), false);
+    assert.equal(retiredLibRe.test("const { hashRepoUrl } = require('./scan-fingerprint-store.js');"), false);
+    assert.equal(retiredLibRe.test("const { draftReply } = require('@/app/lib/hn-reply-assistant/drafter.js');"), false);
   });
 
-  it('control: canonical baseline migration 0001_baseline.sql and schema-claimed fix-registry-store remain present', () => {
+  it('control: canonical baseline migration, schema-claimed fix-registry-store, and live siblings remain present', () => {
     assert.equal(fs.existsSync(path.join(ROOT, 'website', 'migrations', 'schema', '0001_baseline.sql')), true);
     assert.equal(fs.existsSync(path.join(ROOT, 'website', 'app', 'lib', 'fix-registry-store.js')), true);
+    assert.equal(fs.existsSync(path.join(ROOT, 'website', 'app', 'lib', 'static-runtime-correlator.js')), true);
+    assert.equal(fs.existsSync(path.join(ROOT, 'website', 'app', 'lib', 'hn-reply-assistant', 'drafter.js')), true);
+    assert.equal(fs.existsSync(path.join(ROOT, 'website', 'app', 'lib', 'hn-reply-assistant', 'watcher.js')), true);
+    assert.equal(fs.existsSync(path.join(ROOT, 'website', 'app', 'lib', 'scan-fingerprint-store.js')), true);
   });
 });

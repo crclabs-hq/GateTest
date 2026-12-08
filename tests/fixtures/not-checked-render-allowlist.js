@@ -168,8 +168,6 @@ module.exports = [
   { file: "app/api/web/scan/runtime-callback/route.ts", label: "{local:payload}", why: "the worker's callback payload stored as JSON; not printed" },
   { file: "app/lib/ciso-report-generator.js", label: "f.message", why: "a finding's own message, authored by the rule; it is the report's content (and the model prompt), not an engine reason" },
   { file: "app/lib/ciso-report-generator.js", label: "{local:topFindings}", why: "a finding's own message, authored by the rule; it is the report's content (and the model prompt), not an engine reason" },
-  { file: "app/lib/confidence-aware-report.js", label: "module.details", why: "module detail lines passed through the severity transform; the lines are rule-authored findings, none is an exception text (scan-modules write their own crash lines)" },
-  { file: "app/lib/confidence-aware-report.js", label: "{local:details}", why: "module detail lines passed through the severity transform; the lines are rule-authored findings, none is an exception text (scan-modules write their own crash lines)" },
   { file: "app/lib/forensic-repo-report.js", label: "diag.summary", why: "the diagnosis summary the model wrote for the report: the report's content, not an engine reason" },
   { file: "app/lib/full-report-auth-core.js", label: "d.reason", why: "access decision words (paid/denied) and a log line built from the provider error type/code only" },
   { file: "app/lib/full-report-auth-core.js", label: "session.error", why: "access decision words (paid/denied) and a log line built from the provider error type/code only" },
