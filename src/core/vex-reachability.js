@@ -18,6 +18,7 @@ const { tokenizePhp } = require('./ast-php-lexer');
 const { purlFor } = require('./sbom-cyclonedx');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 const PKG_VERSION = require('../../package.json').version;
 const MAX_FILE_BYTES = 512 * 1024;
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
@@ -27,13 +28,6 @@ const PHP_EXTS = new Set(['.php', '.phtml', '.inc']);
 const SUPPORTED_EXTS = new Set([...JS_EXTS, ...TS_EXTS, ...PY_EXTS, ...PHP_EXTS]);
 const CDX_SEVERITIES = new Set(['critical', 'high', 'medium', 'low', 'info', 'none', 'unknown']);
 const PYPI_ALIASES = Object.freeze({ pyyaml: 'yaml', pillow: 'pil', beautifulsoup4: 'bs4', 'scikit-learn': 'sklearn', pyjwt: 'jwt', 'python-dateutil': 'dateutil' });
-let _stripTs;
-function loadStripTs() {
-  if (_stripTs !== undefined) return _stripTs;
-  try { _stripTs = typeof require('module').stripTypeScriptTypes === 'function' ? require('module').stripTypeScriptTypes : null; }
-  catch (err) { _stripTs = err ? null : null; }
-  return _stripTs;
-}
 
 const normPath = (p) => String(p || '').replace(/\\/g, '/');
 function deterministicUrnUuid(seed) {
@@ -99,11 +93,12 @@ function bindDestructure(pat, pkg, bind, line) {
   }
 }
 
-function analyzeEstree(ast, relFile, pkgMap) {
+function analyzeEstree(ast, relFile, pkgMap, sourceMap = null) {
   const bindings = new Map();
   const bind = makeBinder(pkgMap, bindings, relFile);
+  const lineOf = (n) => (sourceMap ? resolveOriginalLocation(sourceMap, n && n.loc && n.loc.start).line : ((n && n.loc && n.loc.start && n.loc.start.line) || 1));
   walkEstree(ast, (n) => {
-    const line = (n.loc && n.loc.start && n.loc.start.line) || 1;
+    const line = lineOf(n);
     if (n.type === 'ImportDeclaration' && n.source && typeof n.source.value === 'string') {
       const p = parseJsSpec(n.source.value);
       if (!p) return;
@@ -130,7 +125,7 @@ function analyzeEstree(ast, relFile, pkgMap) {
   });
   walkEstree(ast, (n) => {
     if (n.type !== 'CallExpression' && n.type !== 'NewExpression' && n.type !== 'TaggedTemplateExpression') return;
-    const line = (n.loc && n.loc.start && n.loc.start.line) || 1;
+    const line = lineOf(n);
     const tgt = n.type === 'TaggedTemplateExpression' ? n.tag : n.callee;
     if (!tgt) return;
     if (tgt.type === 'Identifier' && bindings.has(tgt.name)) {
@@ -325,19 +320,19 @@ function extractImportedSymbols(files, opts = {}) {
     const ext = path.extname(rel).toLowerCase();
     if (JS_EXTS.has(ext) || TS_EXTS.has(ext)) {
       let parsed = parseJsAst(content, rel, opts.parseIndex || null, opts.ts || null);
+      let sourceMap = null;
       if (parsed.status === 'parser_unavailable' && (ext === '.ts' || ext === '.mts' || ext === '.cts')) {
-        const stripTs = loadStripTs();
-        if (stripTs) {
-          try { parsed = parseJsAst(stripTs(content, { mode: 'strip' }), rel.replace(/\.([mc]?)ts$/, '.$1js')); }
-          catch (err) { parsed = { status: 'parse_error', ast: null, error: err.message }; }
-        }
+        const stripped = stripTypeScriptWithSourceMap(content);
+        if (!stripped.ok) parsed = { status: stripped.reason || 'parse_error', ast: null };
+        else { parsed = parseJsAst(stripped.code, rel.replace(/\.([mc]?)ts$/i, '.$1js')); sourceMap = stripped.sourceMap; }
       }
       if (parsed.status !== 'ok' || !parsed.ast) { notChecked.push({ file: rel, reason: parsed.error ? `${parsed.status}: ${parsed.error}` : parsed.status }); continue; }
       if (parsed.dialect === 'typescript') {
-        const ts = opts.ts || loadTypeScript();
+        const ts = opts.ts || (opts.parseIndex && opts.parseIndex._ts) || loadTypeScript();
         if (!ts) { notChecked.push({ file: rel, reason: 'parser_unavailable' }); continue; }
         analyzeTypeScript(parsed.ast, ts, rel, pkgMap);
-      } else analyzeEstree(parsed.ast, rel, pkgMap);
+      } else if (parsed.dialect === 'estree') analyzeEstree(parsed.ast, rel, pkgMap, sourceMap);
+      else { notChecked.push({ file: rel, reason: 'unsupported_dialect' }); continue; }
       parsedFiles += 1;
     } else if (PY_EXTS.has(ext)) { analyzePython(content, rel, pkgMap); parsedFiles += 1; }
     else if (PHP_EXTS.has(ext)) {
@@ -379,11 +374,13 @@ function evaluateAdvisoryReachability(files, advisories, opts = {}) {
     const findings = list.map((a) => mk(a, 'in_triage', null, 'NOT CHECKED', [], 'Application source files were empty, unreadable, or could not be parsed.'));
     return { status: 'not_checked', verdict: 'NOT CHECKED', parsedFiles: idx.parsedFiles, skippedTestFiles: idx.skippedTestFiles, notChecked: idx.notChecked, summary: { total: findings.length, exploitable: 0, inTriage: 0, notAffected: 0, notChecked: findings.length }, findings };
   }
-  const findings = []; let exploitable = 0; let inTriage = 0; let notAffected = 0;
+  const hasUnparsed = Array.isArray(idx.notChecked) && idx.notChecked.length > 0;
+  const findings = []; let exploitable = 0; let inTriage = 0; let notAffected = 0; let notCheckedCount = 0;
   for (const adv of list) {
     const pkgEntry = findPackageEntry(idx.packages, adv);
     const affected = Array.isArray(adv.affectedSymbols) ? adv.affectedSymbols.filter(Boolean) : [];
     if (!pkgEntry || pkgEntry.imports.length === 0) {
+      if (hasUnparsed) { notCheckedCount += 1; findings.push(mk(adv, 'in_triage', null, 'NOT CHECKED', [], `Package ${adv.packageName} not seen in parsed files, but ${idx.notChecked.length} file(s) could not be parsed.`)); continue; }
       notAffected += 1;
       findings.push(mk(adv, 'not_affected', 'code_not_reachable', 'PASSED', [], `Package ${adv.packageName} is never imported in non-test application source.`));
       continue;
@@ -399,6 +396,7 @@ function evaluateAdvisoryReachability(files, advisories, opts = {}) {
       const importedAffected = [...pkgEntry.importedSymbols].some((s) => affSet.has(s));
       const safeNamed = !pkgEntry.importedSymbols.has('*') && !pkgEntry.importedSymbols.has('default') && !importedAffected;
       if ((pkgEntry.calls.length > 0 && !importedAffected) || safeNamed) {
+        if (hasUnparsed) { notCheckedCount += 1; findings.push(mk(adv, 'in_triage', null, 'NOT CHECKED', [], `Affected symbols [${affected.join(', ')}] not seen in parsed files, but ${idx.notChecked.length} file(s) could not be parsed.`)); continue; }
         notAffected += 1;
         const used = [...pkgEntry.calledSymbols].sort().join(', ') || [...pkgEntry.importedSymbols].sort().join(', ');
         findings.push(mk(adv, 'not_affected', 'code_not_reachable', 'PASSED', [], `Package ${adv.packageName} is imported (${used}), but zero affected symbols [${affected.join(', ')}] are invoked.`));
@@ -408,7 +406,7 @@ function evaluateAdvisoryReachability(files, advisories, opts = {}) {
     inTriage += 1;
     findings.push(mk(adv, 'in_triage', null, 'ADVISORY', dedupeCallSites(pkgEntry.calls), `Package ${adv.packageName} is imported in application source; symbol-level reachability requires triage.`));
   }
-  return { status: 'checked', verdict: exploitable > 0 ? 'BLOCKED' : (inTriage > 0 ? 'ADVISORY' : 'PASSED'), parsedFiles: idx.parsedFiles, skippedTestFiles: idx.skippedTestFiles, notChecked: idx.notChecked, summary: { total: findings.length, exploitable, inTriage, notAffected, notChecked: 0 }, findings };
+  return { status: 'checked', verdict: exploitable > 0 ? 'BLOCKED' : (notCheckedCount > 0 || hasUnparsed ? 'NOT CHECKED' : (inTriage > 0 ? 'ADVISORY' : 'PASSED')), parsedFiles: idx.parsedFiles, skippedTestFiles: idx.skippedTestFiles, notChecked: idx.notChecked, summary: { total: findings.length, exploitable, inTriage, notAffected, notChecked: notCheckedCount }, findings };
 }
 
 function buildCycloneDxVexBom(reachabilityResult, opts = {}) {
@@ -477,8 +475,9 @@ function analyzeDirectoryReachability(rootDir, advisories, opts = {}) {
       if (content !== null) files.push({ path: rel, content });
     }
   }
-  const evaluation = evaluateAdvisoryReachability(files, advisories, opts);
-  const result = { ...evaluation, notChecked: [...notChecked, ...evaluation.notChecked] };
+  const idx = extractImportedSymbols(files, opts);
+  const mergedIdx = notChecked.length > 0 ? { ...idx, notChecked: [...notChecked, ...idx.notChecked] } : idx;
+  const result = evaluateAdvisoryReachability(mergedIdx, advisories, opts);
   return { ...result, bom: buildCycloneDxVexBom(result, { ...opts, projectName: opts.projectName || path.basename(path.resolve(rootDir)) }) };
 }
 module.exports = { extractImportedSymbols, evaluateAdvisoryReachability, buildCycloneDxVexBom, analyzeDirectoryReachability };
