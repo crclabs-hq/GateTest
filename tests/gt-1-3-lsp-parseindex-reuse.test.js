@@ -147,12 +147,58 @@ describe('[GT-1.3] LSP ParseIndex reuse & initialize parser pre-warming', () => 
     assert.ok(parsed.program && parsed.program.type === 'Program');
 
     const withNullTs = analyzeJsTlsBypasses(tsSource, 'src/client.ts', { ts: null, parseIndex: fakeIndex });
+    const withRealIndexNullTs = analyzeJsTlsBypasses(tsSource, 'src/client.ts', { ts: null, parseIndex: new ParseIndex() });
     const standalone = analyzeJsTlsBypasses(tsSource, 'src/client.ts', { ts: null });
     assert.strictEqual(withNullTs.ok, true);
     assert.deepStrictEqual(withNullTs.findings, standalone.findings);
+    assert.deepStrictEqual(withRealIndexNullTs.findings, standalone.findings);
     assert.strictEqual(withNullTs.findings.length, 1);
     assert.strictEqual(withNullTs.findings[0].id, 'js-reject-unauthorized');
     assert.strictEqual(withNullTs.findings[0].line, 4);
+  });
+
+  it('bypasses parseIndex when a distinct custom options.ts compiler is passed and accepts explicit options = null', () => {
+    const tsSource = 'export const opts = { rejectUnauthorized: false };\n';
+    let indexParseCalled = false;
+    const fakeIndex = {
+      _ts: null,
+      parse() {
+        indexParseCalled = true;
+        return { ok: true, dialect: 'typescript', ast: { foreign: true } };
+      },
+    };
+
+    let customCreateCalled = false;
+    const customMockTs = {
+      ScriptKind: { TS: 3, TSX: 4, JSX: 2 },
+      ScriptTarget: { Latest: 99 },
+      SyntaxKind: { TrueKeyword: 1, FalseKeyword: 2, ExclamationToken: 3, PlusToken: 4, MinusToken: 5 },
+      createSourceFile(filePath) {
+        customCreateCalled = true;
+        return {
+          _kind: 'SourceFile',
+          filePath,
+          pos: 0,
+          statements: [],
+          parseDiagnostics: [],
+          getLineAndCharacterOfPosition: () => ({ line: 0, character: 0 }),
+        };
+      },
+      isInterfaceDeclaration: () => false,
+      isTypeAliasDeclaration: () => false,
+      isTypeLiteralNode: () => false,
+      isSourceFile: (n) => Boolean(n && n._kind === 'SourceFile'),
+    };
+
+    const customRes = parseTlsProgram(tsSource, 'src/custom.ts', { ts: customMockTs, parseIndex: fakeIndex });
+    assert.strictEqual(indexParseCalled, false, 'custom options.ts distinct from parseIndex._ts must bypass parseIndex');
+    assert.strictEqual(customCreateCalled, true, 'custom options.ts.createSourceFile must be invoked');
+    assert.strictEqual(customRes.ok, true);
+    assert.deepStrictEqual(customRes.program.body, []);
+
+    const nullOptsRes = parseTlsProgram('const x = 1;\n', 'a.js', null);
+    assert.strictEqual(nullOptsRes.ok, true);
+    assert.strictEqual(nullOptsRes.program.type, 'Program');
   });
 
   it('TlsSecurityModule forwards shared config.parseIndex to avoid redundant Acorn parses during CLI scans', async () => {
