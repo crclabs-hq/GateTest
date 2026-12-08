@@ -60,6 +60,7 @@ function parseEstreeWithAcorn(acorn, code, isCjs) {
     return acorn.parse(code, { ...ACORN_OPTS, sourceType: isCjs ? 'script' : 'module' });
   } catch {
     /* error-ok: retry as script when module-mode parsing fails on CJS/ambient constructs */
+    if (isCjs) return null;
     try {
       return acorn.parse(code, { ...ACORN_OPTS, sourceType: 'script' });
     } catch {
@@ -286,13 +287,23 @@ function buildSymbolReachabilityIndex(projectRoot, options = {}) {
 
     if (parseIndex && typeof parseIndex.parse === 'function') {
       const entry = parseIndex.parse(abs, text);
-      if (entry.ok) {
-        if (entry.dialect === 'estree') analyseEstreeFile(entry.ast, rel, pkgMap);
-        else if (entry.dialect === 'typescript') {
-          const ts = options.ts || loadTs();
-          if (ts) analyseTypeScriptFile(entry.ast, ts, rel, pkgMap);
+      if (entry.ok && entry.ast) {
+        if (entry.dialect === 'estree') {
+          analyseEstreeFile(entry.ast, rel, pkgMap);
+          parsedFiles += 1;
+          continue;
         }
-        parsedFiles += 1;
+        if (entry.dialect === 'typescript') {
+          const ts = options.ts || parseIndex._ts || loadTs();
+          if (!ts) {
+            notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' });
+            continue;
+          }
+          analyseTypeScriptFile(entry.ast, ts, rel, pkgMap);
+          parsedFiles += 1;
+          continue;
+        }
+        notCheckedFiles.push({ file: rel, reason: 'unsupported_dialect' });
         continue;
       }
       const canStripFallback = entry.reason === 'parser_unavailable' && (ext === '.ts' || ext === '.mts' || ext === '.cts');

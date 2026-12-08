@@ -131,6 +131,21 @@ describe('[GT-F.145 Wave C] sca-reachability — TS enum/namespace/param-props +
       assert.strictEqual(classifySymbolReachability('lodash', ['template'], mixedIdx).status, 'symbol_reachable');
       assert.strictEqual(classifySymbolReachability('unseen-pkg', ['boom'], mixedIdx).status, 'not_checked');
       assert.strictEqual(classifySymbolReachability('lodash', ['merge'], mixedIdx).status, 'not_checked');
+
+      const tsStubIdx = buildSymbolReachabilityIndex(soloDir, {
+        parseIndex: { parse: () => ({ ok: true, dialect: 'typescript', ast: {} }) },
+      });
+      assert.strictEqual(tsStubIdx.status, 'not_checked');
+      assert.strictEqual(tsStubIdx.parsedFiles, 0);
+      assert.strictEqual(tsStubIdx.notCheckedFiles[0].reason, 'parser_unavailable');
+      assert.strictEqual(classifySymbolReachability('lodash', ['template'], tsStubIdx).status, 'not_checked');
+
+      const unknownDialectIdx = buildSymbolReachabilityIndex(soloDir, {
+        parseIndex: { parse: () => ({ ok: true, dialect: 'unknown', ast: {} }) },
+      });
+      assert.strictEqual(unknownDialectIdx.status, 'not_checked');
+      assert.strictEqual(unknownDialectIdx.parsedFiles, 0);
+      assert.strictEqual(unknownDialectIdx.notCheckedFiles[0].reason, 'unsupported_dialect');
     } finally {
       removeTempDir(soloDir);
       removeTempDir(mixedDir);
@@ -258,5 +273,25 @@ describe('[GT-F.145 Wave C] vex-reachability — TS enum/namespace/param-props +
     assert.strictEqual(mixedNoHit.verdict, 'NOT CHECKED');
     assert.strictEqual(mixedNoHit.findings[0].verdict, 'NOT CHECKED');
     assert.strictEqual(mixedNoHit.findings[0].vexState, 'in_triage');
+
+    const emptyAdvWithUnparsed = evaluateAdvisoryReachability(
+      [{ path: 'src/good.ts', content: [...TS_PRELUDE, 'export const ok = 1;'].join('\n') }, { path: 'src/broken.ts', content: 'function ( {\n' }],
+      [],
+    );
+    assert.strictEqual(emptyAdvWithUnparsed.verdict, 'NOT CHECKED');
+    assert.strictEqual(emptyAdvWithUnparsed.notChecked.length, 1);
+
+    const dir = writeProject({
+      'src/good.ts': [...TS_PRELUDE, 'export const ok = 1;'].join('\n'),
+      'src/broken.ts': 'function ( {\n',
+    });
+    try {
+      const dirRes = analyzeDirectoryReachability(dir, [], { projectName: 'partial-unparsed', timestamp: '2026-12-08T00:00:00Z' });
+      assert.strictEqual(dirRes.verdict, 'NOT CHECKED');
+      const verdictProp = dirRes.bom.metadata.properties.find((p) => p.name === 'gatetest:vex:verdict');
+      assert.strictEqual(verdictProp && verdictProp.value, 'NOT CHECKED');
+    } finally {
+      removeTempDir(dir);
+    }
   });
 });

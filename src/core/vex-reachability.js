@@ -328,10 +328,11 @@ function extractImportedSymbols(files, opts = {}) {
       }
       if (parsed.status !== 'ok' || !parsed.ast) { notChecked.push({ file: rel, reason: parsed.error ? `${parsed.status}: ${parsed.error}` : parsed.status }); continue; }
       if (parsed.dialect === 'typescript') {
-        const ts = opts.ts || loadTypeScript();
+        const ts = opts.ts || (opts.parseIndex && opts.parseIndex._ts) || loadTypeScript();
         if (!ts) { notChecked.push({ file: rel, reason: 'parser_unavailable' }); continue; }
         analyzeTypeScript(parsed.ast, ts, rel, pkgMap);
-      } else analyzeEstree(parsed.ast, rel, pkgMap, sourceMap);
+      } else if (parsed.dialect === 'estree') analyzeEstree(parsed.ast, rel, pkgMap, sourceMap);
+      else { notChecked.push({ file: rel, reason: 'unsupported_dialect' }); continue; }
       parsedFiles += 1;
     } else if (PY_EXTS.has(ext)) { analyzePython(content, rel, pkgMap); parsedFiles += 1; }
     else if (PHP_EXTS.has(ext)) {
@@ -405,7 +406,7 @@ function evaluateAdvisoryReachability(files, advisories, opts = {}) {
     inTriage += 1;
     findings.push(mk(adv, 'in_triage', null, 'ADVISORY', dedupeCallSites(pkgEntry.calls), `Package ${adv.packageName} is imported in application source; symbol-level reachability requires triage.`));
   }
-  return { status: 'checked', verdict: exploitable > 0 ? 'BLOCKED' : (notCheckedCount > 0 ? 'NOT CHECKED' : (inTriage > 0 ? 'ADVISORY' : 'PASSED')), parsedFiles: idx.parsedFiles, skippedTestFiles: idx.skippedTestFiles, notChecked: idx.notChecked, summary: { total: findings.length, exploitable, inTriage, notAffected, notChecked: notCheckedCount }, findings };
+  return { status: 'checked', verdict: exploitable > 0 ? 'BLOCKED' : (notCheckedCount > 0 || hasUnparsed ? 'NOT CHECKED' : (inTriage > 0 ? 'ADVISORY' : 'PASSED')), parsedFiles: idx.parsedFiles, skippedTestFiles: idx.skippedTestFiles, notChecked: idx.notChecked, summary: { total: findings.length, exploitable, inTriage, notAffected, notChecked: notCheckedCount }, findings };
 }
 
 function buildCycloneDxVexBom(reachabilityResult, opts = {}) {
