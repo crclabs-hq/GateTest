@@ -5,8 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
 const { writeFileAtomic } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
@@ -16,11 +15,10 @@ const VAULT_PREDICATE_TYPE = 'https://gatetest.io/attestation/evidence-vault/v1'
 const DEFAULT_RETENTION_YEARS = 7;
 const ARTIFACTS_DIR = 'artifacts'; const INDEX_FILE = 'vault-index.json'; const DSSE_FILE = 'vault-index.dsse.json';
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/; const HEX64_RE = /^[0-9a-f]{64}$/;
+const HEX64_RE = /^[0-9a-f]{64}$/;
 const ROOT_ALLOWED = new Set([ARTIFACTS_DIR, INDEX_FILE, DSSE_FILE]);
 
 const sha256Buf = (data) => crypto.createHash('sha256').update(data).digest();
-const sha256Hex = (data) => sha256Buf(data).toString('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
 const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
@@ -28,10 +26,6 @@ const isSafeRelPath = (rel) => typeof rel === 'string' && rel.length > 0 && !rel
   && !rel.startsWith('/') && rel.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..');
 const safeEq = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length > 0
   && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null;
-};
 
 function resolveDirNoFollow(dirPath, label, { create = false } = {}) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) return { ok: false, reason: `${label} must be a valid directory path` };

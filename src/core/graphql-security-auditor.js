@@ -7,15 +7,14 @@
  */
 
 const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
 const { readRegularFileNoFollow } = require('./safe-fs');
 const { writeFileAtomic } = require('./atomic-write');
 
 const GRAPHQL_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/graphql-security-audit/v1';
-const MAX_FILE_BYTES = 1024 * 1024, MAX_RECOMMENDED_DEPTH = 12, STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const MAX_FILE_BYTES = 1024 * 1024, MAX_RECOMMENDED_DEPTH = 12;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0, O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
 const GRAPHQL_EXTS = new Set(['.graphql', '.gql']), CONFIG_NAMES = new Set(['graphql-config.json', 'graphql.config.json']);
 const RESTRICTED_AUTH_DIRECTIVES = new Set(['auth', 'requireauth', 'authorized', 'authenticated', 'hasrole']);
@@ -39,14 +38,12 @@ const RULES = Object.freeze({
   'api-health:graphql-missing-depth-or-complexity-limit': defRule('api-health:graphql-missing-depth-or-complexity-limit', 'GraphqlMissingDepthOrComplexityLimit', 'ADVISORY', 'GraphQL configuration or Query schema lacks bounded depth/complexity limits', 'Configure maxDepth (<= 12) and maxComplexity in graphql-config.json or annotate Query fields with @cost/@complexity.'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const makeFinding = (ruleId, file, line, message) => ({ ruleId, severity: RULES[ruleId].severity, file, line, message, remediation: RULES[ruleId].remediation });
 const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
 const isIdentStart = (ch) => (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_';
 const isIdentChar = (ch) => isIdentStart(ch) || (ch >= '0' && ch <= '9');
 const lineAt = (text, offset) => text.slice(0, offset).split('\n').length;
 const stripSdlTrivia = (src) => String(src || '').replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*/g, (m) => m.replace(/[^\n]/g, ' '));
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? (() => { const b = Buffer.from(b64, 'base64'); return b.toString('base64') === b64 ? b : null; })() : null);
 
 const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
