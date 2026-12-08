@@ -16,7 +16,6 @@ const { stableGoto, installThirdPartyStubs } = require('./playwright-stability')
 const DEFAULT_TIMEOUT_MS = 15_000, DEFAULT_MAX_BYTES = 2 * 1024 * 1024, MAX_REDIRECT_HOPS = 5;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']), NON_NETWORK_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
 const CROSS_ORIGIN_SAFE_HEADERS = new Set(['accept', 'accept-language', 'user-agent']);
-const CORS_SAFE_CONTENT_TYPES = new Set(['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain']);
 const WEBRTC_STRIP_SCRIPT = '(() => { for (const k of ["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel","Worker","SharedWorker"]) { try { Object.defineProperty(globalThis, k, { value: undefined, configurable: false, writable: false }); } catch { globalThis[k] = undefined; } } try { Object.defineProperty(globalThis, "open", { value: () => null, configurable: false, writable: false }); } catch { globalThis.open = () => null; } })();';
 const WS_REFUSAL_SCRIPT = "window.WebSocket = function WebSocket() { throw new DOMException('WebSocket refused by render egress guard', 'SecurityError'); };";
 
@@ -24,6 +23,7 @@ const isLoopbackHost = (h) => LOOPBACK_HOSTS.has(h) || /^127\.(?:0|[1-9]\d{0,2})
 const isAllowedLoopbackOrigin = (origin, opts) => !opts.targetOrigin || origin === opts.targetOrigin
   || (Array.isArray(opts._extraLoopbackOriginsForTest) && opts._extraLoopbackOriginsForTest.includes(origin));
 const shortError = (err) => String(err && err.message ? err.message : err || 'unknown error').replace(/\s+/g, ' ').slice(0, 160);
+const isTimeoutError = (err) => Boolean(err && (err.name === 'TimeoutError' || /timeout|timed out/i.test(String(err.message || ''))));
 const failClosed = (reason, refused = false, extra = {}) => ({ status: 'not_checked', refused, reason, ...extra });
 
 function filterHopHeaders(rawHeaders, { crossedOrigin, downgradedToGet }) {
@@ -32,7 +32,6 @@ function filterHopHeaders(rawHeaders, { crossedOrigin, downgradedToGet }) {
     const lk = k.toLowerCase();
     if (crossedOrigin) {
       if (CROSS_ORIGIN_SAFE_HEADERS.has(lk)) out[lk] = v;
-      else if (lk === 'content-type' && !downgradedToGet && CORS_SAFE_CONTENT_TYPES.has(String(v).split(';')[0].trim().toLowerCase())) out[lk] = v;
     } else if (!downgradedToGet || (lk !== 'content-length' && lk !== 'content-type')) out[k] = v;
   }
   return out;
@@ -98,7 +97,7 @@ async function installRenderWebSocketGuard(context, targetOrigin, opts = {}) {
 
 async function installRenderRouteGuard(context, targetOrigin, opts = {}) {
   const blockedRequests = opts.blockedRequests || [], verdicts = new Map();
-  blockedRequests.blockedRedirectReason = null;
+  blockedRequests.blockedRedirectReason = null; blockedRequests.mainFrameTimedOut = false;
   const deadline = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Date.now() + opts.timeoutMs : null;
   const remainingTimeout = () => (deadline === null ? undefined : Math.max(1, deadline - Date.now()));
   const abort = (route, href, reason, mainFrame, isRedirect = false) => {
@@ -126,22 +125,21 @@ async function installRenderRouteGuard(context, targetOrigin, opts = {}) {
     const initialVerdict = await checkNetworkUrl(parsed, mainFrame, false);
     if (!initialVerdict.ok) return abort(route, href, initialVerdict.reason, mainFrame);
     if (typeof route.fetch !== 'function' || typeof route.fulfill !== 'function') return abort(route, href, 'route_fetch_unavailable', mainFrame);
-    let currentUrl = parsed, hopMethod = req && typeof req.method === 'function' ? req.method() : 'GET', downgradedToGet = false, crossedOrigin = parsed.origin !== targetOrigin, response;
+    let currentUrl = parsed, hopMethod = String(req && typeof req.method === 'function' ? req.method() : 'GET').toUpperCase(), downgradedToGet = false, crossedOrigin = parsed.origin !== targetOrigin, response;
     const hopReqCtxs = [];
     try {
       for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-        if (deadline !== null && Date.now() >= deadline) return abort(route, currentUrl.href, 'render_timeout', mainFrame);
+        if (deadline !== null && Date.now() >= deadline) { if (mainFrame) blockedRequests.mainFrameTimedOut = true; return abort(route, currentUrl.href, 'render_timeout', mainFrame); }
         const t = remainingTimeout(), timeoutOpt = t !== undefined ? { timeout: t } : {};
         const reqHeaders = req && typeof req.headers === 'function' ? req.headers() : {};
-        if (hop === 0) {
-          response = await route.fetch({ maxRedirects: 0, ...timeoutOpt });
-        } else if (crossedOrigin) {
+        if (crossedOrigin) {
+          if (hopMethod !== 'GET' && hopMethod !== 'HEAD') return abort(route, currentUrl.href, 'cross_origin_unsafe_method', mainFrame, true);
           if (typeof opts.createCookielessRequest !== 'function') return abort(route, currentUrl.href, 'cookieless_fetch_unavailable', mainFrame, true);
           const reqCtx = await opts.createCookielessRequest();
           hopReqCtxs.push(reqCtx);
-          const hopHeaders = filterHopHeaders(reqHeaders, { crossedOrigin: true, downgradedToGet });
-          const body = !downgradedToGet && hopMethod !== 'GET' && hopMethod !== 'HEAD' && req && typeof req.postDataBuffer === 'function' ? req.postDataBuffer() : null;
-          response = await reqCtx.fetch(currentUrl.href, { method: hopMethod, headers: hopHeaders, ...(body && body.length ? { data: body } : {}), maxRedirects: 0, ...timeoutOpt });
+          response = await reqCtx.fetch(currentUrl.href, { method: hopMethod, headers: filterHopHeaders(reqHeaders, { crossedOrigin: true, downgradedToGet }), maxRedirects: 0, ...timeoutOpt });
+        } else if (hop === 0) {
+          response = await route.fetch({ maxRedirects: 0, ...timeoutOpt });
         } else if (downgradedToGet && context && context.request && typeof context.request.fetch === 'function') {
           response = await context.request.fetch(currentUrl.href, { method: hopMethod, headers: filterHopHeaders(reqHeaders, { crossedOrigin: false, downgradedToGet: true }), maxRedirects: 0, ...timeoutOpt });
         } else {
@@ -169,7 +167,8 @@ async function installRenderRouteGuard(context, targetOrigin, opts = {}) {
         return await route.fulfill({ response, headers: Object.fromEntries(Object.entries(rawHeaders).filter(([k]) => !mustStrip(k))) });
       }
       return await route.fulfill({ response });
-    } catch {
+    } catch (err) {
+      if (mainFrame && (isTimeoutError(err) || (deadline !== null && Date.now() >= deadline))) blockedRequests.mainFrameTimedOut = true;
       try { await route.abort('failed'); } catch { /* error-ok — route or page closed */ }
       return undefined;
     } finally {
@@ -222,9 +221,10 @@ function createPlaywrightUrlRenderer(config = {}) {
         await stableGoto(page, preCheck.url.href, { retries: 1, timeout: effectiveTimeout, budgetMs: effectiveTimeout, waitUntil: config.waitUntil || 'networkidle' });
       } catch (navErr) {
         if (blockedRequests.blockedRedirectReason) return failClosed(blockedRequests.blockedRedirectReason, true, { blockedRequests });
+        if (blockedRequests.mainFrameTimedOut) return failClosed('render_timeout');
         if (blockedRequests.length > 0 && /ERR_BLOCKED_BY_CLIENT|ERR_ABORTED/i.test(String((navErr && navErr.message) || navErr))) return failClosed(blockedRequests[0].reason, true, { blockedRequests });
         if (signal && signal.aborted) return failClosed('render_aborted');
-        return failClosed(navErr && navErr.name === 'TimeoutError' ? 'render_timeout' : `render_error: ${shortError(navErr)}`);
+        return failClosed(isTimeoutError(navErr) ? 'render_timeout' : `render_error: ${shortError(navErr)}`);
       }
       if (blockedRequests.blockedRedirectReason) return failClosed(blockedRequests.blockedRedirectReason, true, { blockedRequests });
       const finalUrl = typeof page.url === 'function' ? page.url() : preCheck.url.href;
