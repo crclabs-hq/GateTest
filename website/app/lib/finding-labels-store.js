@@ -78,7 +78,7 @@ async function listLabelsForShadowAggregation(sql, { windowDays = 90, limit = 50
   assertIntRange(windowDays, 1, MAX_AGG_WINDOW_DAYS, 'windowDays');
   assertIntRange(limit, 1, MAX_AGG_LIMIT, 'limit');
   await requireSql(sql, 'listLabelsForShadowAggregation');
-  return (await sql`
+  const raw = (await sql`
     SELECT fl.finding_id AS "findingId", sf.rule AS "ruleId", sf.module AS "moduleId",
            fl.tenant, fl.host, fl.repository, fl.merge_sha AS "mergeSha",
            fl.label, fl.evidence, fl.nearby, fl.reason, fl.weight,
@@ -88,7 +88,9 @@ async function listLabelsForShadowAggregation(sql, { windowDays = 90, limit = 50
     INNER JOIN scan_finding_ids sf ON sf.finding_id = fl.finding_id
     WHERE fl.received_at >= NOW() - (${windowDays} * INTERVAL '1 day')
     ORDER BY fl.received_at ASC, fl.id ASC
-    LIMIT ${limit}`) || [];
+    LIMIT ${limit + 1}`) || [];
+  const truncated = raw.length > limit;
+  return { rows: truncated ? raw.slice(0, limit) : raw, truncated };
 }
 
 async function pruneFindingLabels(sql, days = RETENTION_DAYS) {

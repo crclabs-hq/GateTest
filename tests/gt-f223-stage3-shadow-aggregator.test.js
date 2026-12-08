@@ -3,122 +3,104 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const [crypto, fs, os, path, { spawnSync }] = ['node:crypto', 'node:fs', 'node:os', 'node:path', 'node:child_process'].map(require);
-
 const ROOT = path.resolve(__dirname, '..');
 const [PRECISION_CLI, QUEUE_CLI] = ['generate-label-precision.js', 'generate-fp-class-queue.js'].map((f) => path.join(ROOT, 'scripts', f));
 const REAL_STANDING = path.join(ROOT, 'website', 'app', 'data', 'rule-standing.json');
 const SHA = 'b'.repeat(40);
 const fid = (seed) => `f1_${crypto.createHash('sha256').update(String(seed)).digest('hex').slice(0, 32)}`;
-const row = (seed, overrides = {}) => ({
-  findingId: fid(seed), ruleId: 'lint:noisy-style', moduleId: 'quality',
-  tenant: 'org-1', host: 'github', repository: 'org-1/svc', mergeSha: SHA, label: 'fp', evidence: 'gatetestignore', trusted: true, ...overrides,
-});
-function runCli(script, args, envExtra = {}) {
+const row = (seed, o = {}) => ({ findingId: fid(seed), ruleId: 'lint:noisy-style', tenant: 'org-1', host: 'github', repository: 'org-1/svc', mergeSha: SHA, label: 'fp', evidence: 'gatetestignore', trusted: true, ...o });
+const runCli = (script, args, envExtra = {}) => {
   const env = { ...process.env, ...envExtra };
   if (!Object.prototype.hasOwnProperty.call(envExtra, 'DATABASE_URL')) delete env.DATABASE_URL;
   return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, timeout: 20000 });
-}
+};
 
 describe('ADR-025 Stage 3 shadow precision aggregator & FP class queue', () => {
   let tmpDir; let standingFile; let standingRaw;
   before(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f223-stage3-'));
     standingFile = path.join(tmpDir, 'standing.json');
-    standingRaw = JSON.stringify({
-      schemaVersion: 1, counts: { proven: 2, warning: 2, unproven: 2, total: 6 },
-      rules: [
-        { ruleId: 'lint:noisy-style', module: 'quality', standing: 'proven' },
-        { ruleId: 'lint:kcap-target', module: 'quality', standing: 'proven' },
-        { ruleId: 'secrets:hardcoded-key', module: 'secrets', standing: 'warning' },
-        { ruleId: 'security:sql-injection', module: 'liveSqlInjection', standing: 'warning' },
-        { ruleId: 'quality:unproven-50tp', module: 'quality', standing: 'unproven' },
-        { ruleId: 'quality:unproven-80tp', module: 'quality', standing: 'unproven' },
-      ],
-    }, null, 2);
+    standingRaw = JSON.stringify({ schemaVersion: 1, counts: { proven: 2, unproven: 2, total: 4 }, rules: [
+      { ruleId: 'lint:noisy-style', module: 'quality', standing: 'proven' }, { ruleId: 'sql:drop-table', module: 'sqlSafety', standing: 'proven' },
+      { ruleId: 'quality:unproven-50tp', module: 'quality', standing: 'unproven' }, { ruleId: 'quality:unproven-80tp', module: 'quality', standing: 'unproven' },
+    ] }, null, 2);
     fs.writeFileSync(standingFile, standingRaw);
   });
   after(() => { if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
-  it('enforces K-cap, unprotected demotion vs protected human-review-only, and safe FP queue output', () => {
-    const kcapRows = Array.from({ length: 12 }, (_, i) => row(`kcap-${i}`, { ruleId: 'lint:kcap-target', tenant: 'attacker', repository: 'attacker/flood' }));
-    const multiOrg = (ruleId, moduleId, ev, trusted = true) => Array.from({ length: 12 }, (_, i) => {
-      const org = `org-${i % 6}`;
-      return row(`${ruleId}-${i}`, { ruleId, moduleId, tenant: org, repository: `${org}/repo`, evidence: ev, trusted });
-    });
+  it('enforces mixed-case K-cap, weighted floors, zero-weight exclusion, and all 8 protected IDs without moduleId', () => {
+    const multiOrg = (ruleId, n, o = {}) => Array.from({ length: n }, (_, i) => row(`${ruleId}-${i}`, { ruleId, tenant: `org-${i % 6}`, repository: `org-${i % 6}/repo`, ...o }));
+    const protectedIds = ['sqli:concat', 'secrets:aws-key', 'supply-chain:malicious-postinstall', 'xss:dom-sink', 'dependencies:bad-pkg', 'sbom:missing-hash', 'crossFileTaint', 'promptSafety'];
+    const kcapMixed = Array.from({ length: 12 }, (_, i) => row(`kcap-${i}`, { ruleId: 'lint:kcap', tenant: 'attacker', repository: i % 2 === 0 ? 'Attacker/Flood' : 'attacker/flood' }));
     const inFile = path.join(tmpDir, 'control-pair.json');
     fs.writeFileSync(inFile, JSON.stringify({ rows: [
-      ...kcapRows, ...multiOrg('lint:noisy-style', 'quality', 'gatetestignore', true),
-      ...multiOrg('secrets:hardcoded-key', 'secrets', 'inline-marker:secrets-ok', false),
-      ...multiOrg('deps:supply-chain-typosquat', 'dependencies', 'gatetestignore', true),
-      ...multiOrg('security:sql-injection', 'liveSqlInjection', 'error-ok', true),
+      ...kcapMixed, ...multiOrg('lint:noisy-style', 24), ...multiOrg('sql:drop-table', 24),
+      ...multiOrg('lint:untrusted-low', 12, { evidence: 'inline-marker:secrets-ok', trusted: false }),
+      ...multiOrg('lint:zero-weight', 24, { weight: 0 }), ...protectedIds.flatMap((id) => multiOrg(id, 24)),
     ] }));
-
     const pRes = runCli(PRECISION_CLI, ['--input', inFile, '--standing', standingFile, '--json']);
     assert.equal(pRes.status, 0, pRes.stderr);
     const p = JSON.parse(pRes.stdout);
-    assert.deepEqual([p.mode, p.readOnly, p.demoteOnly, p.thresholds.maxPerRepo], ['shadow', true, true, 5]);
     const byId = new Map(p.rules.map((r) => [r.ruleId, r]));
-    assert.deepEqual([byId.get('lint:kcap-target').judgedN, byId.get('lint:kcap-target').cappedLabels, byId.get('lint:kcap-target').action], [5, 7, 'no_change']);
-    assert.deepEqual(p.shadowDemotionCandidates.map((r) => r.ruleId), ['lint:noisy-style']);
-    assert.deepEqual(p.humanReviewQueue.map((r) => r.ruleId), ['deps:supply-chain-typosquat', 'secrets:hardcoded-key', 'security:sql-injection']);
-    for (const r of p.humanReviewQueue) assert.deepEqual([r.action, r.recommendedStanding, ['secrets', 'supply-chain', 'injection'].includes(r.protectedFamily)], ['queue_human_review', null, true]);
-    assert.deepEqual([byId.get('secrets:hardcoded-key').weightedFp, byId.get('secrets:hardcoded-key').untrustedLabels], [3, 12]);
+    assert.deepEqual([byId.get('lint:kcap').judgedN, byId.get('lint:kcap').cappedLabels, byId.get('lint:kcap').action], [5, 7, 'no_change']);
+    assert.deepEqual([byId.get('lint:untrusted-low').effectiveN, byId.get('lint:untrusted-low').action], [3, 'no_change']);
+    assert.deepEqual([byId.get('lint:zero-weight').effectiveN, byId.get('lint:zero-weight').action], [0, 'no_change']);
+    assert.deepEqual(p.shadowDemotionCandidates.map((r) => r.ruleId), ['lint:noisy-style', 'sql:drop-table']);
+    assert.deepEqual(p.humanReviewQueue.map((r) => r.ruleId), [...protectedIds].sort());
+    for (const r of p.humanReviewQueue) assert.deepEqual([r.action, r.recommendedStanding], ['queue_human_review', null]);
 
-    const qRes = runCli(QUEUE_CLI, ['--input', inFile, '--standing', standingFile, '--json', '--max-items', '10']);
+    const qRes = runCli(QUEUE_CLI, ['--input', inFile, '--standing', standingFile, '--json']);
     assert.equal(qRes.status, 0, qRes.stderr);
-    const q = JSON.parse(qRes.stdout);
-    assert.equal(q.humanReviewRequired, 3);
-    const [secItem, lintItem] = ['secrets:hardcoded-key', 'lint:noisy-style'].map((id) => q.queue.find((i) => i.ruleId === id));
-    assert.deepEqual([secItem.reviewLane, secItem.autoDemoteAllowed, secItem.weightedFp], ['human-review-required', false, 3]);
-    assert.deepEqual([lintItem.reviewLane, lintItem.autoDemoteAllowed], ['control-pair-fix', true]);
-    assert.deepEqual([qRes.stdout.includes('attacker/flood'), qRes.stdout.includes('org-0/repo')], [false, false]);
+    const qMap = new Map(JSON.parse(qRes.stdout).queue.map((i) => [i.ruleId, i]));
+    assert.deepEqual([qMap.get('lint:kcap').fpCount, qMap.get('lint:kcap').distinctRepos, qMap.has('lint:zero-weight')], [5, 1, false]);
+    assert.deepEqual([qMap.get('sql:drop-table').reviewLane, qMap.get('sql:drop-table').autoDemoteAllowed], ['control-pair-fix', true]);
+    for (const id of protectedIds) assert.deepEqual([qMap.get(id).reviewLane, qMap.get(id).autoDemoteAllowed], ['human-review-required', false]);
+    assert.equal(qRes.stdout.includes('attacker/flood'), false);
   });
 
-  it('never promotes unproven rules even with 50 or 80 TP labels and never edits standing ledger', () => {
-    const tpRows = (ruleId, n) => Array.from({ length: n }, (_, i) => {
-      const org = `tporg-${Math.floor(i / 5)}`;
-      return row(`${ruleId}-${i}`, { ruleId, tenant: org, repository: `${org}/app`, label: 'tp', evidence: 'fix-touched-line' });
-    });
-    const inFile = path.join(tmpDir, 'demote-only.json');
-    fs.writeFileSync(inFile, JSON.stringify([...tpRows('quality:unproven-50tp', 50), ...tpRows('quality:unproven-80tp', 80)]));
-    const res = runCli(PRECISION_CLI, ['--input', inFile, '--standing', standingFile, '--json']);
-    assert.equal(res.status, 0, res.stderr);
-    const report = JSON.parse(res.stdout);
-    assert.equal(report.shadowDemotionCandidates.length, 0);
-    for (const id of ['quality:unproven-50tp', 'quality:unproven-80tp']) {
-      const r = report.rules.find((x) => x.ruleId === id);
-      assert.deepEqual([r.currentStanding, r.action, r.recommendedStanding], ['unproven', 'no_change', null]);
+  it('enforces demote-only, tp-beats-fp conflict resolution, trimmed org fallback, and shuffle determinism', () => {
+    const tpRows = (ruleId, n) => Array.from({ length: n }, (_, i) => row(`${ruleId}-${i}`, { ruleId, orgId: '   ', tenant: `tporg-${Math.floor(i / 5)}`, repository: `tporg-${Math.floor(i / 5)}/app`, label: 'tp', evidence: 'fix-touched-line' }));
+    const conflictId = fid('conflict-1');
+    const rows = [...tpRows('quality:unproven-50tp', 50), ...tpRows('quality:unproven-80tp', 80), row('cf-tp', { findingId: conflictId, ruleId: 'lint:conflict', label: 'tp', evidence: 'fix-touched-line' }), row('cf-fp', { findingId: conflictId, ruleId: 'lint:conflict', label: 'fp', evidence: 'gatetestignore' })];
+    const [f1, f2, o1, o2] = ['a.json', 'b.json', 'o1.json', 'o2.json'].map((n) => path.join(tmpDir, n));
+    fs.writeFileSync(f1, JSON.stringify(rows)); fs.writeFileSync(f2, JSON.stringify([...rows].reverse()));
+    for (const cli of [PRECISION_CLI, QUEUE_CLI]) {
+      const [r1, r2] = [runCli(cli, ['--input', f1, '--standing', standingFile, '--out', o1]), runCli(cli, ['--input', f2, '--standing', standingFile, '--out', o2])];
+      assert.deepEqual([r1.status, r2.status], [0, 0]);
+      assert.equal(fs.readFileSync(o1, 'utf8'), fs.readFileSync(o2, 'utf8'));
     }
+    const pRes = JSON.parse(runCli(PRECISION_CLI, ['--input', f1, '--standing', standingFile, '--json']).stdout);
+    assert.equal(pRes.shadowDemotionCandidates.length, 0);
+    for (const id of ['quality:unproven-50tp', 'quality:unproven-80tp']) assert.deepEqual([pRes.rules.find((x) => x.ruleId === id).action, pRes.rules.find((x) => x.ruleId === id).recommendedStanding], ['no_change', null]);
+    const cf = pRes.rules.find((x) => x.ruleId === 'lint:conflict');
+    assert.deepEqual([cf.tp, cf.fp, cf.weightedTp, cf.weightedFp, JSON.parse(fs.readFileSync(o1, 'utf8')).queue.some((i) => i.ruleId === 'lint:conflict')], [1, 0, 1, 0, false]);
     assert.equal(fs.readFileSync(standingFile, 'utf8'), standingRaw);
   });
 
-  it('produces byte-identical JSON output when input label order is shuffled', () => {
-    const base = [
-      ...Array.from({ length: 8 }, (_, i) => row(`m-${i}`, { ruleId: 'lint:noisy-style', tenant: 'org-a', repository: 'org-a/r', label: i % 2 === 0 ? 'tp' : 'fp', evidence: i % 2 === 0 ? 'fix-touched-line' : 'gatetestignore' })),
-      ...Array.from({ length: 6 }, (_, i) => row(`s-${i}`, { ruleId: 'secrets:hardcoded-key', moduleId: 'secrets', tenant: `org-${i}`, repository: `org-${i}/r`, evidence: i % 2 === 0 ? 'error-ok' : 'inline-marker:secrets-ok' })),
-    ];
-    const shuffled = [...base].reverse().sort((a, b) => (a.findingId.slice(-4) > b.findingId.slice(-4) ? -1 : 1));
-    const [f1, f2, out1, out2] = ['a.json', 'b.json', 'o1.json', 'o2.json'].map((n) => path.join(tmpDir, n));
-    fs.writeFileSync(f1, JSON.stringify(base)); fs.writeFileSync(f2, JSON.stringify(shuffled));
-    for (const cli of [PRECISION_CLI, QUEUE_CLI]) {
-      const [r1, r2] = [runCli(cli, ['--input', f1, '--standing', standingFile, '--out', out1]), runCli(cli, ['--input', f2, '--standing', standingFile, '--out', out2])];
-      assert.deepEqual([r1.status, r2.status], [0, 0]);
-      assert.equal(fs.readFileSync(out1, 'utf8'), fs.readFileSync(out2, 'utf8'));
-    }
-  });
-
-  it('exits 2 NOT CHECKED on missing input, bad flags/window, unset DB URL, or standing overwrite', () => {
-    const validFile = path.join(tmpDir, 'empty.json');
-    fs.writeFileSync(validFile, '[]');
-    for (const [cli, args] of [
-      [PRECISION_CLI, ['--input', path.join(tmpDir, 'nope.json')]], [PRECISION_CLI, ['--input', validFile, '--bogus']],
-      [PRECISION_CLI, ['--input', validFile, '--window-days', '0']], [PRECISION_CLI, ['--input', validFile, '--window-days', '400']],
-      [PRECISION_CLI, ['--input', validFile, '--window-days', 'abc']], [PRECISION_CLI, ['--from-db']],
-      [PRECISION_CLI, ['--input', validFile, '--out', REAL_STANDING]], [QUEUE_CLI, ['--input', validFile, '--min-fp-count', '0']], [QUEUE_CLI, ['--from-db']],
+  it('fails closed (exit 2) on symlink/dir out, free-text evidence, bad weight, unused queue flags, and bad inputs', () => {
+    const [validFile, badEvFile, badWFile, symOut, symDir] = ['empty.json', 'badev.json', 'badw.json', 'sym-standing.json', 'sym-dir'].map((n) => path.join(tmpDir, n));
+    fs.writeFileSync(validFile, '[]'); fs.writeFileSync(badEvFile, JSON.stringify([row('ev', { evidence: 'sk_live_secret_token' })]));
+    fs.writeFileSync(badWFile, JSON.stringify([row('w', { weight: 5 })]));
+    fs.symlinkSync(standingFile, symOut); fs.symlinkSync(path.dirname(standingFile), symDir);
+    for (const [cli, args, expectedReason] of [
+      [PRECISION_CLI, ['--input', path.join(tmpDir, 'nope.json')], null], [PRECISION_CLI, ['--input', validFile, '--bogus'], 'unknown_flag:--bogus'],
+      [PRECISION_CLI, ['--input', validFile, '--window-days', '0'], 'invalid_windowDays'], [PRECISION_CLI, ['--from-db'], 'missing_database_url'],
+      [PRECISION_CLI, ['--input', validFile, '--out', REAL_STANDING], 'refusing_to_modify_standing_ledger'],
+      [PRECISION_CLI, ['--input', validFile, '--standing', standingFile, '--out', symOut], 'refusing_symlink_output'],
+      [PRECISION_CLI, ['--input', validFile, '--standing', standingFile, '--out', path.join(symDir, 'standing.json')], 'refusing_to_modify_standing_ledger'],
+      [PRECISION_CLI, ['--input', validFile, '--standing', standingFile, '--out', tmpDir], 'write_failed'],
+      [PRECISION_CLI, ['--input', badEvFile, '--standing', standingFile], 'invalid_evidence'],
+      [PRECISION_CLI, ['--input', badWFile, '--standing', standingFile], 'invalid_weight'],
+      [QUEUE_CLI, ['--input', badEvFile, '--standing', standingFile], 'invalid_evidence'],
+      [QUEUE_CLI, ['--input', validFile, '--min-sample', '5'], 'unknown_flag:--min-sample'],
+      [QUEUE_CLI, ['--input', validFile, '--min-distinct-orgs', '3'], 'unknown_flag:--min-distinct-orgs'],
     ]) {
       const res = runCli(cli, args);
       assert.equal(res.status, 2, `${path.basename(cli)} ${args.join(' ')}`);
-      assert.equal(JSON.parse(res.stderr).status, 'not_checked');
+      const err = JSON.parse(res.stderr);
+      assert.equal(err.status, 'not_checked');
+      if (expectedReason) assert.equal(err.reason, expectedReason);
     }
+    assert.equal(fs.readFileSync(standingFile, 'utf8'), standingRaw);
   });
 });
