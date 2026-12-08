@@ -28,6 +28,7 @@
 
 const { CHEAP_MODEL } = require('../engine-models');
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('../anthropic-config');
+const { classifyAnthropicError, formatAnthropicError } = require('../anthropic-error');
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('../prompt-injection-guard');
 // The secrets scanner's own redaction — one pattern table (review of PR
 // 6965, H1): whatever the model says in DIAGNOSIS is written to heal_log,
@@ -214,7 +215,22 @@ async function askModel(prompt, { fetch: fetchImpl, env }) {
       body,
       signal: controller.signal,
     });
-    if (!res.ok) return { ok: false, reason: `model API answered HTTP ${res.status}`, ...none };
+    if (!res.ok) {
+      let errBody = '';
+      if (typeof res.text === 'function') {
+        try { errBody = await res.text(); } catch { /* error-ok — status alone still classifies */ }
+      } else if (typeof res.json === 'function') {
+        try { errBody = JSON.stringify(await res.json()); } catch { /* error-ok — status alone still classifies */ }
+      }
+      const classified = classifyAnthropicError(res.status, errBody);
+      return {
+        ok: false,
+        reason: `model API answered HTTP ${res.status}: ${formatAnthropicError(classified)}`,
+        errorKind: classified.kind,
+        status: classified.status,
+        ...none,
+      };
+    }
     const json = await res.json();
     const content = json && Array.isArray(json.content) ? json.content : [];
     const text = content.filter((b) => b && b.type === 'text').map((b) => b.text).join('');
