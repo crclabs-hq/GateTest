@@ -1,10 +1,8 @@
 'use strict';
 /** Offline Zero-Egress ISO/IEC 27001:2022 Annex A Technical-Control Evidence Auditor (O_NOFOLLOW I/O, SHA-256, SARIF 2.1.0, Ed25519 DSSE v1). */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
@@ -17,7 +15,6 @@ const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read
 const MODULE_NAME = 'iso27001AnnexA';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -59,15 +56,10 @@ const DEV_BYPASS_OFF_RE = /["']?(?:ALLOW_DEV_BYPASS|DEV_AUTH_BYPASS|DISABLE_AUTH
 const CHANGE_GOV_ON_RE = /(?:["']?(?:require[_-]?code[_-]?owner[_-]?reviews|enforce[_-]?admins)["']?\s*[:=]\s*["']?true["']?|["']?required[_-]?approving[_-]?review[_-]?count["']?\s*[:=]\s*["']?[1-9]\d*|\brequired_reviewers\b|\bmanual_approval\b)/i;
 const WORKFLOW_ENV_RE = /^\s*environment\s*:\s*\S+/i;
 
-const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\/+/, '');
 const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; /* error-ok: descriptor cleanup */ } } };
-const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null;
-};
+const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 const isAuditableFilename = (n) => {
   const l = n.toLowerCase();
   return !SKIP_FILES.has(l) && (l.startsWith('.env') || l === 'codeowners' || l === 'dockerfile' || AUDITABLE_EXTS.has(path.extname(l)));
@@ -233,43 +225,30 @@ function toSarif(report) {
 }
 
 function signIso27001Report(report, privateKeyPem, keyId) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const derivedKeyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'iso27001-annex-a-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: ISO27001_AUDIT_PREDICATE_TYPE, predicate: { disclaimer: DISCLAIMER, verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, annexAControls: report.annexAControls, inspectedFiles: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || derivedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: ISO27001_AUDIT_PREDICATE_TYPE,
+    keyId,
+    buildSubjects: (r) => [{ name: r.subjectName || 'iso27001-annex-a-audit', digest: { sha256: r.evidenceDigestSha256 } }],
+    buildPredicate: (r) => ({ disclaimer: DISCLAIMER, verdict: r.verdict, exitCode: r.exitCode, evidenceDigestSha256: r.evidenceDigestSha256, reportDigestSha256: r.reportDigestSha256, annexAControls: r.annexAControls, inspectedFiles: r.inspectedFiles, findings: r.findings, notChecked: r.notChecked }),
+  });
 }
 
 function verifyIso27001Envelope(envelope, publicKeyPem, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${String(envelope.payloadType || '')}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or invalid canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope has no signatures');
-  let pubKey; let expectedKeyId;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`); expectedKeyId = opts.keyId || keyIdForPublicKey(pubKey); }
-  catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const candidates = opts.keyId ? envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId)) : envelope.signatures;
-  let matchedKeyId = null;
-  for (const entry of candidates) {
-    const sigBuf = entry && typeof entry === 'object' ? decodeStrictBase64(entry.sig) : null;
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)) { matchedKeyId = entry.keyid || expectedKeyId; break; }
-  }
-  if (!matchedKeyId) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== ISO27001_AUDIT_PREDICATE_TYPE) return fail('Unexpected in-toto statement or predicateType');
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.annexAControls)) return fail('Invalid ISO 27001 audit predicate');
+  const target = safeOpts.keyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, safeOpts.keyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: ISO27001_AUDIT_PREDICATE_TYPE, requireKeyIdMatch: false });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.annexAControls)) return fail('Invalid ISO 27001 audit predicate');
   if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, evidenceDigestSha256: pred.evidenceDigestSha256, annexAControls: pred.annexAControls, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
   const hasBlocking = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
   if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
   if (pred.verdict === 'BLOCKED' && !hasBlocking) return fail('Predicate verdict contradicts findings/coverage');
   if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.inspectedFiles) || pred.inspectedFiles.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0) || pred.annexAControls.some((c) => c.status !== 'PASSED'))) return fail('Predicate verdict contradicts findings/coverage');
-  return { verified: true, ok: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, annexAControls: pred.annexAControls, statement, reason: `Verified Ed25519 DSSE ISO 27001 Annex A audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, annexAControls: pred.annexAControls, statement: res.statement, reason: `Verified Ed25519 DSSE ISO 27001 Annex A audit (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 function auditIso27001AnnexA(opts = {}) {
