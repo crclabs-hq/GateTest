@@ -14,6 +14,7 @@
  *
  * Public API:
  *   stableGoto(page, url, opts)        — 3-strike navigation with backoff
+ *   withPageTimeout(task, ms, label)   — bounded deadline wrapper for page calls
  *   installThirdPartyStubs(page, opts) — route-block tracking + analytics
  *   stabilisedContext(browser, opts)   — context + stubs installed
  *
@@ -27,6 +28,8 @@ const { guardBrowser } = require('./ssrf-guard');
 
 const DEFAULT_RETRIES = 3;
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_PAGE_CALL_TIMEOUT_MS = 10_000;
+const MAX_PAGE_CALL_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_BACKOFF_MS = 500;
 const NON_RETRYABLE_NAVIGATION_RE = /ERR_NAME_NOT_RESOLVED|ERR_BLOCKED_BY_CLIENT|ERR_INVALID_URL|ERR_CERT_|ERR_DISALLOWED_URL_SCHEME/i;
 const TRANSPARENT_GIF_1X1 = Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', 'base64');
@@ -199,6 +202,60 @@ function sleep(ms) {
 }
 
 // ---------------------------------------------------------------------------
+// withPageTimeout — canonical bounded deadline wrapper for untrusted page calls
+// ---------------------------------------------------------------------------
+
+/**
+ * Bound an untrusted browser page operation (Promise or zero-arg thunk) with a
+ * hard wall-clock deadline. Fails closed on non-positive or non-finite
+ * timeoutMs so callers can never silently disable the timeout. Always clears
+ * the timer in finally and suppresses late rejections after timeout.
+ *
+ * @template T
+ * @param {Promise<T>|(() => Promise<T>|T)} promiseOrFn
+ * @param {number} [timeoutMs=DEFAULT_PAGE_CALL_TIMEOUT_MS]
+ * @param {string} [label='page call']
+ * @returns {Promise<T>}
+ */
+function withPageTimeout(promiseOrFn, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS, label = 'page call') {
+  const effectiveLabel = typeof label === 'string' && label.trim() ? label.trim() : 'page call';
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    if (promiseOrFn && typeof promiseOrFn.then === 'function') {
+      Promise.resolve(promiseOrFn).catch(() => { /* error-ok — suppress unhandled rejection on invalid timeout */ });
+    }
+    return Promise.reject(new RangeError(`withPageTimeout(${effectiveLabel}): timeoutMs must be a positive finite number, got ${String(timeoutMs)}`));
+  }
+  const ms = Math.min(timeoutMs, MAX_PAGE_CALL_TIMEOUT_MS);
+  let taskPromise;
+  if (typeof promiseOrFn === 'function') {
+    taskPromise = Promise.resolve().then(() => promiseOrFn());
+  } else if (promiseOrFn && typeof promiseOrFn.then === 'function') {
+    taskPromise = Promise.resolve(promiseOrFn);
+  } else {
+    return Promise.reject(new TypeError(`withPageTimeout(${effectiveLabel}): expected a Promise or function`));
+  }
+
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      taskPromise.catch(() => { /* error-ok — suppress late rejection after deadline expires */ });
+      const err = new Error(`Page call timed out after ${ms}ms (${effectiveLabel})`);
+      err.code = 'PAGE_CALL_TIMEOUT';
+      err.timeoutMs = ms;
+      err.label = effectiveLabel;
+      reject(err);
+    }, ms);
+  });
+
+  return Promise.race([taskPromise, timeoutPromise]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // installThirdPartyStubs — page.route to abort/stub tracking requests
 // ---------------------------------------------------------------------------
 
@@ -285,6 +342,8 @@ async function stabilisedContext(browser, opts = {}) {
 
 module.exports = {
   stableGoto,
+  withPageTimeout,
+  DEFAULT_PAGE_CALL_TIMEOUT_MS,
   installThirdPartyStubs,
   stabilisedContext,
   isThirdPartyUrl,

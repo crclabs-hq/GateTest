@@ -10,6 +10,7 @@
  */
 
 const path = require('path');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const RULE_ID = 'security:playwright-route-sole-containment';
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '']);
@@ -22,12 +23,7 @@ const EXEC_CALLS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'e
 const ABORT_CTRL_NAMES = new Set(['controller', 'abortController', 'ac', 'ctrl']);
 
 let _acorn;
-let _strip;
 const loadAcorn = () => { if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } } return _acorn; };
-const loadStrip = () => {
-  if (_strip === undefined) { try { _strip = typeof require('module').stripTypeScriptTypes === 'function' ? require('module').stripTypeScriptTypes : null; } catch { _strip = null; } }
-  return _strip;
-};
 
 function tryAcorn(acorn, src, isCjs) {
   const opts = { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true };
@@ -44,15 +40,21 @@ function parseAst(source, filePath) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
   if (!JS_EXTS.has(ext) && !TS_EXTS.has(ext)) return { ok: false, reason: 'unsupported_language' };
   let src = source;
+  let sourceMap = null;
   if (TS_EXTS.has(ext)) {
-    const strip = loadStrip();
-    if (!strip) return { ok: false, reason: 'parser_unavailable' };
-    try { src = strip(source, { mode: 'strip' }); } catch { return { ok: false, reason: 'parse_error' }; }
+    const stripped = stripTypeScriptWithSourceMap(source);
+    if (!stripped.ok) return { ok: false, reason: stripped.reason };
+    src = stripped.code;
+    sourceMap = stripped.sourceMap;
   }
   const program = tryAcorn(acorn, src, ext === '.cjs');
-  if (program) return { ok: true, program };
-  if (ext === '' && loadStrip()) {
-    try { const tsProg = tryAcorn(acorn, loadStrip()(source, { mode: 'strip' }), false); if (tsProg) return { ok: true, program: tsProg }; } catch { /* error-ok: fall through */ }
+  if (program) return { ok: true, program, sourceMap };
+  if (ext === '') {
+    const stripped = stripTypeScriptWithSourceMap(source);
+    if (stripped.ok) {
+      const tsProg = tryAcorn(acorn, stripped.code, false);
+      if (tsProg) return { ok: true, program: tsProg, sourceMap: stripped.sourceMap };
+    }
   }
   return { ok: false, reason: 'parse_error' };
 }
@@ -253,9 +255,12 @@ function analyzePlaywrightRouteContainment(source, options = {}) {
   if (!parsed.ok) return { status: 'not_checked', checked: false, unparsed: true, reason: parsed.reason, findings: [] };
   const { sites, state } = collectSignals(parsed.program);
   const contained = state.hasOffline || state.hasNetNs || (state.hasEgressProxy && state.hasRtcDisabled);
-  const findings = contained ? [] : sites.map((s) => ({
-    ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line: s.line, column: s.column, call: s.call, message: buildMessage(s, state), file: filePath || null,
-  }));
+  const findings = contained ? [] : sites.map((s) => {
+    const loc = resolveOriginalLocation(parsed.sourceMap, s);
+    return {
+      ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line: loc.line, column: loc.column, call: s.call, message: buildMessage(s, state), file: filePath || null,
+    };
+  });
   return {
     status: findings.length > 0 ? 'advisory' : 'passed', checked: true, unparsed: false, findings,
     containment: { contained, hasEgressProxy: state.hasEgressProxy, hasOffline: state.hasOffline, hasNetNs: state.hasNetNs, hasRtcDisabled: state.hasRtcDisabled, rejectedGuards: [...state.rejectedGuards] },

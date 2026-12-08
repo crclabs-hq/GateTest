@@ -34,6 +34,7 @@ const { spawnSync } = require('node:child_process');
 const { startLocalPg } = require('../helpers/pg-local');
 const { DDL_ALLOW_LIST, CONVERTED_STORES, statementsOf, schemaNames, splitDumpStatements } = require('../helpers/ddl-extract');
 const { runMigrations, parseBlocks, listMigrations } = require('../../website/app/lib/migrate/runner');
+const { takeSnapshot } = require('../../website/app/lib/migrate/snapshot');
 const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const { closePools } = require('../../website/app/lib/db-driver');
 const { main, plan, snapshot } = require('../../scripts/db-migrate');
@@ -261,5 +262,86 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     assert.equal((await scratch.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_two'", [])).length, 0, 'the restored dump predates the migration');
     assert.deepEqual((await scratch.query('SELECT version FROM schema_migrations ORDER BY version', [])).map((r) => Number(r.version)), [1]);
     fs.rmSync(path.dirname(snapDir), { recursive: true, force: true });
+  });
+
+  // GT-4.3 (#34949): NOBYPASSRLS role (like production's `gatetest`) under 0016 FORCE RLS.
+  it('(h) NOBYPASSRLS snapshot under 0016 FORCE RLS preserves all rows and fails closed on strict/deny policies', { skip: hasRestore ? false : 'not checked: pg_dump / pg_restore not found' }, async () => {
+    const mkRole = await pg.runScript('CREATE ROLE mig_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; CREATE DATABASE mig_h OWNER mig_app;');
+    assert.equal(mkRole.code, 0, mkRole.err);
+    const appUrl = `postgresql://mig_app@localhost/mig_h?host=${encodeURIComponent(pg.socketDir)}`;
+    const appEnv = { ...ENV, DATABASE_URL: appUrl };
+
+    const dir16 = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mig16-'));
+    tempDirs.push(dir16);
+    for (const f of fs.readdirSync(BASELINE_DIR).filter((n) => /^\d{4}_.*\.sql$/.test(n) && Number(n.slice(0, 4)) <= 16)) {
+      fs.copyFileSync(path.join(BASELINE_DIR, f), path.join(dir16, f));
+    }
+    const appDb = fromUrl(appUrl, appEnv);
+    const applied = await runMigrations(appDb, dir16);
+    assert.equal(applied.status, 'applied', JSON.stringify(applied));
+    assert.equal(applied.applied.at(-1), '0016_tenant_rls_defense_in_depth');
+
+    await appDb.query("INSERT INTO api_keys (id, key_hash, key_prefix, name, customer_email) VALUES ('k1','h1','gt_1','k1','alice@example.com'), ('k2','h2','gt_2','k2','bob@example.com')", []);
+    await appDb.query("INSERT INTO scans (id, session_id, customer_email, repo_url, tier) VALUES ('s1','sess1','alice@example.com','https://example.com/a','quick'), ('s2','sess2','bob@example.com','https://example.com/b','pro')", []);
+
+    // Positive control: safe non-strict posture dumps cleanly with --enable-row-security and restores every row.
+    const snapDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-rls-')), 'pre');
+    tempDirs.push(path.dirname(snapDir));
+    const okSnap = await takeSnapshot({ url: appUrl, dir: snapDir, from: 16, to: 17, env: appEnv });
+    assert.equal(okSnap.ok, true, JSON.stringify(okSnap));
+    assert.equal(okSnap.enableRowSecurity, true);
+    const scratch = await freshDb('mig_h_restore');
+    const rest = spawnSync('pg_restore', ['--no-owner', '--no-privileges', '-h', pg.socketDir, '-U', 'gt', '-d', 'mig_h_restore', okSnap.path], { encoding: 'utf8' });
+    assert.equal(rest.status, 0, rest.stderr);
+    assert.deepEqual((await scratch.query('SELECT id FROM api_keys ORDER BY id', [])).map((r) => r.id), ['k1', 'k2']);
+    assert.deepEqual((await scratch.query('SELECT id FROM scans ORDER BY id', [])).map((r) => r.id), ['s1', 's2']);
+
+    // Negative control 1: role-level app.rls_enforce = 'strict' fails closed (even if ?options=-c app.rls_enforce=off tries to mask it).
+    const strictDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-strict-')), 'pre');
+    tempDirs.push(path.dirname(strictDir));
+    try {
+      assert.equal((await pg.runScript("ALTER ROLE mig_app SET app.rls_enforce = 'strict';")).code, 0);
+      await closePools();
+      const strictSnap = await takeSnapshot({ url: appUrl, dir: strictDir, from: 16, to: 17, env: appEnv });
+      assert.deepEqual([strictSnap.ok, strictSnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(strictSnap));
+      const maskedUrl = `${appUrl}&options=${encodeURIComponent('-c app.rls_enforce=off')}`;
+      const maskedSnap = await takeSnapshot({ url: maskedUrl, dir: strictDir, from: 16, to: 17, env: { ...ENV, DATABASE_URL: maskedUrl } });
+      assert.deepEqual([maskedSnap.ok, maskedSnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(maskedSnap));
+      assert.deepEqual(fs.readdirSync(strictDir), []);
+    } finally {
+      await pg.runScript('ALTER ROLE mig_app RESET app.rls_enforce;');
+      await closePools();
+    }
+
+    // Negative control 2: NOINHERIT member of table owner lacks USAGE (even with ?options=-c role=mig_owner or ?user= override).
+    const mkNoInh = await pg.runScript('CREATE ROLE mig_owner NOLOGIN; CREATE ROLE mig_noinh LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT mig_owner TO mig_noinh; CREATE DATABASE mig_h_noinh OWNER mig_owner;');
+    assert.equal(mkNoInh.code, 0, mkNoInh.err);
+    const noInhSu = fromUrl(pg.urlFor('mig_h_noinh'), ENV);
+    await noInhSu.query('GRANT USAGE ON SCHEMA public TO mig_noinh; CREATE TABLE public.t_noinh (id INT); ALTER TABLE public.t_noinh OWNER TO mig_owner; ALTER TABLE public.t_noinh ENABLE ROW LEVEL SECURITY; CREATE POLICY p_own ON public.t_noinh FOR ALL TO mig_owner USING (true); GRANT SELECT ON public.t_noinh TO mig_noinh;', []);
+    const noInhDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-noinh-')), 'pre');
+    tempDirs.push(path.dirname(noInhDir));
+    const noInhUrl = `postgresql://mig_noinh@localhost/mig_h_noinh?host=${encodeURIComponent(pg.socketDir)}`;
+    for (const u of [noInhUrl, `${noInhUrl}&options=${encodeURIComponent('-c role=mig_owner')}`, `postgresql://gt@localhost/mig_h_noinh?host=${encodeURIComponent(pg.socketDir)}&user=mig_noinh`]) {
+      const r = await takeSnapshot({ url: u, dir: noInhDir, from: 16, to: 17, env: { ...ENV, DATABASE_URL: u } });
+      assert.deepEqual([r.ok, r.code], [false, 'rls_partial_dump_refused'], JSON.stringify(r));
+    }
+    assert.deepEqual(fs.readdirSync(noInhDir), []);
+
+    // Negative control 3: forced-RLS deny + shadowed evil.pg_policies / evil.current_setting under search_path = evil, pg_catalog.
+    const appDb2 = fromUrl(appUrl, appEnv);
+    await appDb2.query("CREATE SCHEMA evil; CREATE FUNCTION evil.current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$ SELECT 'strict' $$; CREATE TABLE public.rls_deny_ctl (id INT); ALTER TABLE public.rls_deny_ctl ENABLE ROW LEVEL SECURITY; ALTER TABLE public.rls_deny_ctl FORCE ROW LEVEL SECURITY; CREATE POLICY evil_fn ON public.rls_deny_ctl FOR ALL USING (COALESCE(evil.current_setting('app.rls_enforce', true), '') <> 'strict'); CREATE VIEW evil.pg_policies AS SELECT 'public'::name AS schemaname, 'rls_deny_ctl'::name AS tablename, 'fake'::name AS policyname, 'PERMISSIVE'::text AS permissive, ARRAY['public']::name[] AS roles, 'ALL'::text AS cmd, 'true'::text AS qual, 'true'::text AS with_check;", []);
+    const denyDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-deny-')), 'pre');
+    tempDirs.push(path.dirname(denyDir));
+    try {
+      assert.equal((await pg.runScript('ALTER ROLE mig_app SET search_path = evil, pg_catalog;')).code, 0);
+      await closePools();
+      const denySnap = await takeSnapshot({ url: appUrl, dir: denyDir, from: 16, to: 17, env: appEnv });
+      assert.deepEqual([denySnap.ok, denySnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(denySnap));
+      assert.match(denySnap.reason, /public\.rls_deny_ctl/);
+      assert.deepEqual(fs.readdirSync(denyDir), []);
+    } finally {
+      await pg.runScript('ALTER ROLE mig_app RESET search_path;');
+      await closePools();
+    }
   });
 });

@@ -9,12 +9,14 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { requireAdminRouteAsync, adminLoginOfAsync } from "@/app/lib/admin-guard";
 import { getDb } from "../../lib/db";
 import { withTenantQuery, withTenantTransaction } from "@/app/lib/tenant-rls.js";
 import { publicError } from "@/app/lib/api-error";
 
 export const dynamic = "force-dynamic";
+const MAX_BODY_BYTES = 16 * 1024;
 
 export async function GET(req: NextRequest) {
   const refused = await requireAdminRouteAsync(req);
@@ -41,10 +43,14 @@ export async function POST(req: NextRequest) {
   if (refused) return refused;
   const admin = { login: await adminLoginOfAsync(req) };
 
-  let body: { target_type?: string; target?: string; interval_minutes?: number; auto_fix_enabled?: boolean };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: read.status === 413 ? "Request body too large" : "Invalid request" },
+      { status: read.status }
+    );
   }
+  const body = read.body as { target_type?: string; target?: string; interval_minutes?: number; auto_fix_enabled?: boolean };
 
   const targetType = body.target_type === "repo" ? "repo" : "server";
   const target = (body.target || "").trim();
@@ -102,10 +108,14 @@ export async function PATCH(req: NextRequest) {
   const id = req.nextUrl.searchParams.get("id");
   if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
 
-  let body: { enabled?: boolean; interval_minutes?: number; auto_fix_enabled?: boolean };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: read.status === 413 ? "Request body too large" : "Invalid request" },
+      { status: read.status }
+    );
   }
+  const body = read.body as { enabled?: boolean; interval_minutes?: number; auto_fix_enabled?: boolean };
 
   try {
     const sql = getDb();

@@ -587,6 +587,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     const engineEntry = resolveEngineEntry();
     // eslint-disable-next-line global-require
     const { GateTest } = require(/* turbopackIgnore: true */ engineEntry);
+    const { runWithAiUsageMeter } = require(/* turbopackIgnore: true */ path.join(path.dirname(engineEntry), 'core', 'ai-gateway.js'));
 
     const opts = {
       silent: true,
@@ -647,35 +648,28 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       opts.changedFiles = scope.scanSet;
     }
 
-    let summary;
-    let summaryEngine = null;
+    let summary; let summaryEngine = null; let aiUsage = null;
     try {
-      // mutation/chaos never run on the website-only scan flow (Bible
-      // commitment — GitHub Action only, since neither module has a real
-      // test runner / headless-browser environment to work with inside
-      // this /tmp workspace: node_modules is never installed here, so
-      // mutation.js's baseline `npm test` run fails before it can do
-      // anything useful). suites.full/suites.nuclear (src/core/config.js)
-      // still list them for the CI Action path — skipModules is the same
-      // mechanism CI's own gatetest-full job already uses (--skip-module
-      // mutation) to keep the main gate fast; reused here to keep the
-      // website's paid scans honest about what actually ran.
+      // mutation/chaos never run on the website-only flow (GitHub Action only; no node_modules in /tmp workspace).
       const engine = new GateTest(workspaceRoot, opts).init();
       summaryEngine = engine;
-      summary = requested
-        ? await engine.runModules(requested, { suite: null })
-        : await engine.runSuite(suite, {
-          skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
-          orderModules: orderForHosted,
-        });
+      summary = await runWithAiUsageMeter(async (snapshotUsage) => {
+        try {
+          return requested
+            ? await engine.runModules(requested, { suite: null })
+            : await engine.runSuite(suite, {
+              skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
+              orderModules: orderForHosted,
+            });
+        } finally {
+          aiUsage = snapshotUsage();
+        }
+      });
     } catch (err) {
       process.exitCode = previousExitCode;
       return {
-        modules: [],
-        totalIssues: 0,
-        duration: Date.now() - started,
-        engine: 'cli',
-        engineMeta: { error: loggedFailure('cli-engine-runner', err, 'the scan engine did not complete'), filesWritten: writeStats.filesWritten, ...(requested ? { modulesRequested: requested, modulesRan: [], modulesNotChecked: requested } : {}) },
+        modules: [], totalIssues: 0, duration: Date.now() - started, engine: 'cli',
+        engineMeta: { error: loggedFailure('cli-engine-runner', err, 'the scan engine did not complete'), filesWritten: writeStats.filesWritten, ...(aiUsage ? { aiUsage } : {}), ...(requested ? { modulesRequested: requested, modulesRan: [], modulesNotChecked: requested } : {}) },
       };
     } finally {
       process.exitCode = previousExitCode;
@@ -737,6 +731,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         // A module-scoped run records what it was asked for and what ran, so a
         // named module that did not run reads "not checked", never a pass.
         ...(requested ? scopedModulesMeta(requested, summary.results, summary.deferred) : {}),
+        ...(aiUsage ? { aiUsage } : {}),
       },
     };
   } finally {

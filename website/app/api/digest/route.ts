@@ -17,12 +17,14 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { getDb } from "../../lib/db";
 import { publicError } from "@/app/lib/api-error";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
+const MAX_BODY_BYTES = 16 * 1024;
 
 const ADMIN_PASSWORD = process.env.GATETEST_ADMIN_PASSWORD || "";
 
@@ -55,13 +57,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let repoUrl: string | null = null;
-  try {
-    const body = await req.json().catch(() => ({}));
-    repoUrl = typeof body.repo_url === "string" ? body.repo_url : null;
-  } catch {
-    // error-ok — body parse failure is fine — treat as "all repos"
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok && read.status === 413) {
+    return NextResponse.json({ error: "Request body too large" }, { status: 413 });
   }
+  const repoUrl = read.ok && typeof read.body.repo_url === "string" ? read.body.repo_url : null;
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { runWeeklyDigests, sendRepoDigest } = require("@/app/lib/weekly-digest");

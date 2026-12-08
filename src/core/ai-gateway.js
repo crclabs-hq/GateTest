@@ -5,9 +5,41 @@
  * Enforces untrusted boundaries, mandatory pre-flight secret redaction,
  * fail-closed server-key metering, offline/no-key refusal, and error redaction.
  */
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { redactText } = require('./redact');
-const { guardedFetch } = require('./guarded-fetch');
 const { apiUrl: anthropicApiUrl, headers: anthropicHeaders } = require('./anthropic-config');
+const { usdFor } = require('./budget-tracker');
+
+const aiUsageMeterStore = new AsyncLocalStorage();
+
+/** Record one provider response's token/USD usage into the active run-scoped meter. */
+function recordAiUsage({ model, usage, inputTokens, outputTokens, costUsd } = {}) {
+  const bucket = aiUsageMeterStore.getStore();
+  if (!bucket) return false;
+  const rawIn = inputTokens !== undefined ? inputTokens : (usage && (usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokens));
+  const rawOut = outputTokens !== undefined ? outputTokens : (usage && (usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokens));
+  const inTok = Number.isFinite(Number(rawIn)) && Number(rawIn) > 0 ? Math.round(Number(rawIn)) : 0;
+  const outTok = Number.isFinite(Number(rawOut)) && Number(rawOut) > 0 ? Math.round(Number(rawOut)) : 0;
+  const modelName = typeof model === 'string' && model.trim() ? model.trim() : '';
+  const usd = Number.isFinite(Number(costUsd)) && Number(costUsd) > 0 ? Number(costUsd) : (inTok > 0 || outTok > 0 ? usdFor(modelName, inTok, outTok) : 0);
+  const micros = Number.isFinite(usd) && usd > 0 ? Math.round(usd * 1e6) : 0;
+  if (micros === 0 && inTok === 0 && outTok === 0) return false;
+  bucket.micros += micros; bucket.inputTokens += inTok; bucket.outputTokens += outTok; bucket.calls += 1;
+  if (modelName && !bucket.models.includes(modelName)) bucket.models.push(modelName);
+  return true;
+}
+
+/** Snapshot accumulated usage for the active (or given) meter, or null when no AI usage occurred. */
+function snapshotAiUsageMeter(bucket = aiUsageMeterStore.getStore()) {
+  if (!bucket || (bucket.micros === 0 && bucket.inputTokens === 0 && bucket.outputTokens === 0 && bucket.calls === 0)) return null;
+  return { costUsd: Number((bucket.micros / 1e6).toFixed(6)), inputTokens: bucket.inputTokens, outputTokens: bucket.outputTokens, calls: bucket.calls, models: [...bucket.models] };
+}
+
+/** Run `fn(snapshot)` inside a fresh run-scoped AI usage meter. */
+function runWithAiUsageMeter(fn) {
+  const bucket = { micros: 0, inputTokens: 0, outputTokens: 0, calls: 0, models: [] };
+  return aiUsageMeterStore.run(bucket, () => fn(() => snapshotAiUsageMeter(bucket)));
+}
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_MAX_TOKENS = 1024;
@@ -128,6 +160,7 @@ async function callModel(opts = {}) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const { guardedFetch } = require('./guarded-fetch');
     const fetchOpts = fetchImpl ? { fetchImpl, validate: checkInjectedEndpoint } : {};
     const { response } = await guardedFetch(url, { method: 'POST', headers: reqHeaders, body, signal: controller.signal }, fetchOpts);
     const rawText = typeof response.text === 'function' ? await response.text() : '';
@@ -135,6 +168,7 @@ async function callModel(opts = {}) {
       return { ok: false, status: 'error', code: 'PROVIDER_ERROR', httpStatus: response.status, reason: scrubError(rawText || `HTTP ${response.status}`, trimmedKey) };
     }
     const data = rawText ? JSON.parse(rawText) : {};
+    if (data && data.usage) recordAiUsage({ model: data.model || model, usage: data.usage });
     if (keySource === 'server' && meter && typeof meter.record === 'function') {
       await meter.record({ provider, model, usage: data && data.usage });
     }
@@ -147,4 +181,4 @@ async function callModel(opts = {}) {
   }
 }
 
-module.exports = { untrusted, trusted, buildPrompt, callModel };
+module.exports = { untrusted, trusted, buildPrompt, callModel, recordAiUsage, snapshotAiUsageMeter, runWithAiUsageMeter };

@@ -11,6 +11,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { executeAction, findAction } from "@/app/lib/control/actions";
 import { refuse, requireActor } from "@/app/lib/control/authz";
 import { limitSession } from "@/app/lib/control/rate";
@@ -21,15 +22,8 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 type Ctx = { params: Promise<{ name: string }> };
-
-async function bodyInput(req: NextRequest): Promise<unknown> {
-  try {
-    const body: unknown = await req.json();
-    return typeof body === "object" && body !== null ? (body as { input?: unknown }).input : undefined;
-  } catch {
-    return undefined; // error-ok: an unreadable body is an absent input, which validate() rejects
-  }
-}
+// 64 KiB wire cap: generous bound for operator action inputs while blocking body DoS.
+const MAX_BODY_BYTES = 64 * 1024;
 
 export async function POST(req: NextRequest, ctx: Ctx) {
   const { name } = await ctx.params;
@@ -44,7 +38,10 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   if (!spec) return refuse(404, "unknown_action");
   if (!atLeast(auth.actor.role, spec.role)) return refuse(403, "forbidden", `requires ${spec.role}`);
   auth.actor.stepUp = spec.stepUp ? spec.name : undefined;
-  const result = await executeAction(name, await bodyInput(req), auth.actor, { sql: auth.sql, consumeStepUpGrant });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok && read.status === 413) return refuse(413, "payload_too_large", "request body too large");
+  const input = read.ok ? read.body.input : undefined;
+  const result = await executeAction(name, input, auth.actor, { sql: auth.sql, consumeStepUpGrant });
   if (!result.ok) return refuse(result.status, result.error, result.reason);
   return NextResponse.json(
     { ok: true, action: result.action, description: result.description, after: result.after },

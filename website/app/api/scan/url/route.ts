@@ -11,6 +11,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { scanWebsite, type RenderShellVerdict } from "@/app/lib/website-scanner";
 import { renderUrlInWorker, WEB_REQUEST_CONTEXT } from "../../../../../src/core/url-render-worker";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -22,20 +23,26 @@ const _urlScanLimiter = dbLimiter({ namespace: "scan-url", preset: "webScan", fa
 
 export const maxDuration = 30;
 
+const MAX_BODY_BYTES = 16 * 1024;
+
 // auth-public — THE free scan funnel (app/scan/url/page.tsx). "No GitHub account,
 // no payment required" is the product promise; adding auth closes the top of the
 // funnel. Bounded by the SSRF guard below and the per-IP rate limiter above.
 export async function POST(req: NextRequest) {
-  let url: string;
-  try {
-    const body = (await req.json()) as { url?: unknown };
-    if (!body.url || typeof body.url !== "string") {
-      return NextResponse.json({ error: "url is required", code: "url_required" }, { status: 400 });
-    }
-    url = body.url.trim();
-  } catch {
-    return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      read.status === 413
+        ? { error: "Request body too large", code: "payload_too_large" }
+        : { error: "Invalid request body", code: "invalid_request" },
+      { status: read.status },
+    );
   }
+  const body = read.body as { url?: unknown };
+  if (!body.url || typeof body.url !== "string") {
+    return NextResponse.json({ error: "url is required", code: "url_required" }, { status: 400 });
+  }
+  const url = body.url.trim();
 
   if (!url) {
     return NextResponse.json({ error: "url must not be empty", code: "url_required" }, { status: 400 });

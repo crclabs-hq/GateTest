@@ -1,8 +1,10 @@
 'use strict';
 /** ADR-027 Daily Estate Full Scan — intake verification, tenant isolation, 26h freshness, CLI errors. */
 const crypto = require('crypto');
+const { SUITE_DEFERRALS } = require('./config');
 const { MIN_SIGNING_KEY_LENGTH, REPORT_CLAIM_FIELDS, verifyReport, canonicalJson, packClaimDigests } = require('./report-provenance');
 const { redactText } = require('./redact');
+const FULL_SUITE_DEFERRALS = Array.isArray(SUITE_DEFERRALS.full) ? SUITE_DEFERRALS.full : [];
 
 const ESTATE_FRESH_HOURS = 26, ESTATE_FRESHNESS_MAX_AGE_MS = ESTATE_FRESH_HOURS * 3600000, SUBMIT_FAILURE_EXIT_CODE = 4;
 const DEFAULT_MAX_PAST_MS = 3600000, DEFAULT_MAX_FUTURE_MS = 300000, MAX_REPORT_BYTES = 8 * 1024 * 1024, MAX_DATE_MS = 8.64e15;
@@ -82,6 +84,15 @@ function checkCountOrArray(val, label, issues) {
   if (Array.isArray(val) && val.length > 0) issues.push(`${label} (${val.length})`);
   else if (typeof val === 'number' && (!isNonNeg(val) || val > 0)) issues.push(`${label} (${String(val)})`);
 }
+function isDeclaredFullDeferral(entry) {
+  return isObj(entry) && FULL_SUITE_DEFERRALS.some((d) => entry.module === d.module && entry.reason === d.reason && entry.runsIn === d.runsIn);
+}
+function checkDeferred(val, label, issues) {
+  if (Array.isArray(val)) {
+    const unexpected = val.filter((entry) => !isDeclaredFullDeferral(entry));
+    if (unexpected.length > 0) issues.push(`${label} (${unexpected.length})`);
+  } else if (typeof val === 'number' && (!isNonNeg(val) || val > 0)) issues.push(`${label} (${String(val)})`);
+}
 
 function checkFileCoverage(src, issues) {
   if (!isObj(src)) return;
@@ -114,7 +125,8 @@ function checkUncapped(report, hasClaims) {
     checkFileCoverage(p.scope.coverage, issues);
   }
   if (isObj(p.modules)) {
-    for (const k of ['deferred', 'skipped', 'skippedNotChecked', 'notCheckedModules']) checkCountOrArray(p.modules[k], `provenance.modules.${k}`, issues);
+    checkDeferred(p.modules.deferred, 'provenance.modules.deferred', issues);
+    for (const k of ['skipped', 'skippedNotChecked', 'notCheckedModules']) checkCountOrArray(p.modules[k], `provenance.modules.${k}`, issues);
     if (Array.isArray(p.modules.ran) && p.modules.ran.length === 0) issues.push('provenance.modules.ran empty');
   }
   checkCountOrArray(p.notChecked, 'provenance.notChecked', issues);
@@ -123,7 +135,8 @@ function checkUncapped(report, hasClaims) {
     const s = report.summary;
     checkIncompleteFlags(s, 'summary', issues);
     if (isObj(s.budget)) { checkCountOrArray(s.budget.deferredCount, 'summary.budget.deferredCount', issues); checkCountOrArray(s.budget.deferred, 'summary.budget.deferred', issues); }
-    for (const k of ['deferred', 'notChecked', 'skippedNotChecked']) checkCountOrArray(s[k], `summary.${k}`, issues);
+    checkDeferred(s.deferred, 'summary.deferred', issues);
+    for (const k of ['notChecked', 'skippedNotChecked']) checkCountOrArray(s[k], `summary.${k}`, issues);
     if (isObj(s.modules)) { checkCountOrArray(s.modules.skipped, 'summary.modules.skipped', issues); checkCountOrArray(s.modules.notLoaded, 'summary.modules.notLoaded', issues); }
     checkFileCoverage(s, issues); checkFileCoverage(s.coverage, issues);
   }
@@ -213,4 +226,4 @@ function formatSubmitFailure(error) {
   }
   return { exitCode: SUBMIT_FAILURE_EXIT_CODE, ok: false, message: redactTokens(message) };
 }
-module.exports = { ESTATE_FRESH_HOURS, ESTATE_FRESHNESS_MAX_AGE_MS, SUBMIT_FAILURE_EXIT_CODE, DEFAULT_MAX_PAST_MS, DEFAULT_MAX_FUTURE_MS, MAX_REPORT_BYTES, normalizeRepo, verifyEstateReportSubmission, evaluateEstateFreshness, formatSubmitFailure };
+module.exports = { ESTATE_FRESH_HOURS, ESTATE_FRESHNESS_MAX_AGE_MS, SUBMIT_FAILURE_EXIT_CODE, DEFAULT_MAX_PAST_MS, DEFAULT_MAX_FUTURE_MS, MAX_REPORT_BYTES, normalizeRepo, normalizeSha, verifyEstateReportSubmission, evaluateEstateFreshness, formatSubmitFailure };

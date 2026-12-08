@@ -83,6 +83,84 @@ function loadBaselineRun({ compareRunPath, baselineSuite, _fs = fs }) {
 }
 
 /**
+ * Pre-validate `--out <path>` before running the corpus so symlinks,
+ * non-regular files, empty paths, and unwritable/non-directory parents fail
+ * closed immediately instead of burning a full scan before failing at write.
+ * `writeReportAtomic` repeats the target checks at write time (no TOCTOU).
+ */
+function validateOutPath(destPath, _fs = fs) {
+  const fail = (error) => ({ ok: false, error: error.startsWith("NOT CHECKED:") ? error : `NOT CHECKED: ${error}` });
+  if (typeof destPath !== "string" || !destPath.trim()) {
+    return fail("--out path must be a non-empty string");
+  }
+  const fsys = _fs || fs;
+  if (typeof fsys.lstatSync === "function") {
+    let st = null;
+    try {
+      st = fsys.lstatSync(destPath);
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        return fail(`unable to write --out report "${destPath}": ${err?.message || String(err)}`);
+      }
+    }
+    if (st?.isSymbolicLink?.()) {
+      return fail(`refusing to write --out through symlink "${destPath}"`);
+    }
+    if (st?.isFile && !st.isFile()) {
+      return fail(`refusing to write --out to non-regular file "${destPath}"`);
+    }
+  }
+  const hasStat = typeof fsys.statSync === "function";
+  const hasAccess = typeof fsys.accessSync === "function" && fsys.constants && typeof fsys.constants.W_OK === "number";
+  if (hasStat || hasAccess) {
+    let dir = path.dirname(destPath);
+    while (dir) {
+      if (hasStat) {
+        let dirSt = null;
+        try {
+          dirSt = fsys.statSync(dir);
+        } catch (err) {
+          if (err?.code === "ENOENT") {
+            if (typeof fsys.lstatSync === "function") {
+              try {
+                fsys.lstatSync(dir);
+                return fail(`unable to write --out report "${destPath}": parent "${dir}" is a broken symlink`);
+              } catch (lerr) {
+                if (lerr?.code !== "ENOENT") {
+                  return fail(`unable to write --out report "${destPath}": ${lerr?.message || String(lerr)}`);
+                }
+              }
+            }
+            const parent = path.dirname(dir);
+            if (parent === dir) break;
+            dir = parent;
+            continue;
+          }
+          return fail(`unable to write --out report "${destPath}": ${err?.message || String(err)}`);
+        }
+        if (dirSt?.isDirectory && !dirSt.isDirectory()) {
+          return fail(`unable to write --out report "${destPath}": parent "${dir}" is not a directory`);
+        }
+      } else if (typeof fsys.existsSync === "function" && !fsys.existsSync(dir)) {
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+        continue;
+      }
+      if (hasAccess) {
+        try {
+          fsys.accessSync(dir, fsys.constants.W_OK);
+        } catch (err) {
+          return fail(`unable to write --out report "${destPath}": ${err?.message || String(err)}`);
+        }
+      }
+      break;
+    }
+  }
+  return { ok: true };
+}
+
+/**
  * Persist a JSON suite report atomically (tmp file + rename) with symlink guard.
  */
 function writeReportAtomic(destPath, payload, _fs = fs) {
@@ -184,6 +262,15 @@ async function runReliabilityCli({
     return notCheckedResult(baselineCheck.error, json);
   }
   const resolvedBaselineSuite = baselineCheck.suite;
+
+  // Fail closed before scanning if --out is invalid, a symlink, non-regular,
+  // or under an unwritable/non-directory parent.
+  if (outPath !== null && outPath !== undefined) {
+    const outCheck = validateOutPath(outPath, _fs);
+    if (!outCheck.ok) {
+      return notCheckedResult(outCheck.error, json);
+    }
+  }
 
   const loaded = loadCorpus(corpusRoot, _fs);
   if (loaded.cases.length === 0) {
@@ -387,5 +474,6 @@ module.exports = {
   runReliabilityCli,
   renderSuiteMarkdown,
   loadBaselineRun,
+  validateOutPath,
   writeReportAtomic,
 };
