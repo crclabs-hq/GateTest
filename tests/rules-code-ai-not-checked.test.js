@@ -6,9 +6,9 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const https = require('https');
-const { EventEmitter } = require('events');
 const { execFileSync } = require('child_process');
+// Pre-load guarded-fetch before stubApi replaces globalThis.fetch so NATIVE_FETCH captures real fetch.
+require('../src/core/guarded-fetch');
 
 const SECRET = 'sk-ant-TEST-SECRET-123';
 const MODULES = [
@@ -34,22 +34,22 @@ function makeRepo() {
   return root;
 }
 
-const realRequest = https.request;
+const realFetch = globalThis.fetch;
+const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
 function stubApi(behaviour) {
-  https.request = (opts, cb) => {
-    const req = new EventEmitter();
-    req.setTimeout = (ms, onTimeout) => { req.onTimeout = onTimeout; };
-    req.destroy = () => {};
-    req.write = () => {};
-    req.end = () => {
-      if (behaviour.timeout) { req.onTimeout(); return; }
-      const res = new EventEmitter();
-      res.statusCode = behaviour.status || 200;
-      cb(res);
-      res.emit('data', Buffer.from(JSON.stringify(behaviour.body)));
-      res.emit('end');
+  process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+  globalThis.fetch = async () => {
+    if (behaviour.timeout) {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    const status = behaviour.status || 200;
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => JSON.stringify(behaviour.body),
     };
-    return req;
   };
 }
 
@@ -61,7 +61,12 @@ async function runModule(file, root) {
 }
 
 describe('AI modules report NOT CHECKED when the review did not run (item 12)', () => {
-  afterEach(() => { https.request = realRequest; delete process.env.ANTHROPIC_API_KEY; });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.ANTHROPIC_API_KEY;
+    if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL;
+    else process.env.ANTHROPIC_BASE_URL = savedBaseUrl;
+  });
 
   for (const { file, ok } of MODULES) {
     const label = path.basename(file);
