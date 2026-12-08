@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { analyzePhpWordPress } = require('./ast-php');
 const { analyzePythonSecurity } = require('./ast-python');
@@ -27,7 +28,6 @@ const { scanSqlSource } = require('./sql-migration-prover');
 const DEFAULT_MAX_FILES = 2000;
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024;
 const DEFAULT_MAX_DEPTH = 25;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 
 const SUPPORTED_LANGUAGES = Object.freeze([
   'javascript', 'php', 'python', 'go', 'rust', 'java', 'csharp',
@@ -236,29 +236,12 @@ function isContainedPath(rootReal, candidateReal) {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function readRegularFileNoFollow(absPath, rootReal, maxFileBytes, relPath, notChecked) {
-  let fd;
-  try {
-    fd = fs.openSync(absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
-  } catch (err) {
-    const code = (err && err.code) || 'ERR_OPEN';
-    return { ok: false, reason: code === 'ELOOP' ? 'symlink rejected (O_NOFOLLOW)' : `open failed: ${code}` };
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: 'target is not a regular file' };
-    if (stat.size > maxFileBytes) return { ok: false, reason: `exceeds ${maxFileBytes} byte cap (${stat.size} bytes)` };
-    if (!isContainedPath(rootReal, fs.realpathSync(absPath))) return { ok: false, reason: 'path escapes scan root' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    return { ok: false, reason: `read failed: ${(err && err.code) || 'ERR_READ'}` };
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch (closeErr) {
-      notChecked.push({ file: relPath, reason: `close failed: ${(closeErr && closeErr.code) || 'ERR_CLOSE'}` });
-    }
-  }
+function formatReadFailure(res, maxFileBytes) {
+  if (res.reason === 'symlink-refused') return 'symlink rejected (O_NOFOLLOW)';
+  if (res.reason === 'path-escape-refused') return 'path escapes scan root';
+  if (res.reason === 'not-regular-file') return 'target is not a regular file';
+  if (res.reason === 'file-too-large') return `exceeds ${maxFileBytes} byte cap (${res.size} bytes)`;
+  return `read failed: ${res.code || res.reason}`;
 }
 
 function initByLanguage() {
@@ -350,8 +333,8 @@ function scanPolyglotDirectory(targetDir, opts = {}) {
       const lang = detectPolyglotLanguage(relPath);
       if (!lang || (allowedLangs && !allowedLangs.has(lang))) continue;
       if (pendingFiles.length >= maxFiles) { notChecked.push({ file: relPath, reason: `exceeds maxFiles cap (${maxFiles})` }); continue; }
-      const readRes = readRegularFileNoFollow(fullPath, canonicalRoot, maxFileBytes, relPath, notChecked);
-      if (!readRes.ok) { notChecked.push({ file: relPath, reason: readRes.reason }); continue; }
+      const readRes = readRegularFileNoFollow(fullPath, maxFileBytes, canonicalRoot);
+      if (!readRes.ok) { notChecked.push({ file: relPath, reason: formatReadFailure(readRes, maxFileBytes) }); continue; }
       pendingFiles.push({ relPath, lang, content: readRes.content });
     }
   };
