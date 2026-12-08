@@ -26,6 +26,43 @@ const { createMcpCore } = require("@/app/lib/mcp-remote-core.cjs");
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 300; // fix_issue opens a PR — generous ceiling
+const MAX_BODY_BYTES = 512 * 1024;
+
+// Bounded JSON reader supporting both single JSON-RPC 2.0 objects and batch arrays.
+async function readBoundedMcpJson(
+  req: NextRequest,
+  maxBytes: number,
+): Promise<{ ok: true; body: unknown } | { ok: false; status: 400 | 413 }> {
+  const clHeader = req.headers?.get?.("content-length");
+  if (clHeader !== null && clHeader !== undefined && clHeader !== "") {
+    const declared = Number(clHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, status: 413 };
+  }
+  try {
+    if (req.body && typeof req.body.getReader === "function") {
+      const reader = req.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch { /* error-ok: stream may already be closed */ }
+          return { ok: false, status: 413 };
+        }
+        chunks.push(value);
+      }
+      const all = new Uint8Array(total);
+      let at = 0;
+      for (const c of chunks) { all.set(c, at); at += c.byteLength; }
+      return { ok: true, body: JSON.parse(new TextDecoder().decode(all)) };
+    }
+    return { ok: true, body: await req.json() };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
 
 // One core per warm instance. apiBase defaults to gatetest.io (this same
 // deployment), so the tools proxy the site's own /api routes.
@@ -59,15 +96,17 @@ export async function GET() {
 // mcp-remote-core.cjs extractKey() + GATED_TOOLS check the Bearer gtmcp_ key —
 // which is why no check is visible in this handler.
 export async function POST(req: NextRequest) {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
+  const read = await readBoundedMcpJson(req, MAX_BODY_BYTES);
+  if (!read.ok) {
+    const err = read.status === 413
+      ? { code: -32600, message: "Request body too large" }
+      : { code: -32700, message: "Parse error" };
     return NextResponse.json(
-      { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
-      { status: 400, headers: CORS_HEADERS },
+      { jsonrpc: "2.0", id: null, error: err },
+      { status: read.status, headers: CORS_HEADERS },
     );
   }
+  const body = read.body;
 
   // Honour the client's session id, mint one on first contact.
   const sessionId = req.headers.get("Mcp-Session-Id") || crypto.randomUUID();
