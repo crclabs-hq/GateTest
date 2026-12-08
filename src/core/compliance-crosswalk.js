@@ -1,11 +1,9 @@
 'use strict';
 
 /** Offline Zero-Egress 10-Framework Regulatory Compliance Crosswalk & Deduplicated Root-Cause Aggregator (Ed25519 DSSE v1). */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
@@ -17,7 +15,7 @@ const CROSSWALK_SCHEMA_VERSION = '1.0.0';
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const INVALID_SIG_RULE = 'crosswalk-envelope-signature-invalid';
 const MAX_FILE_BYTES = 16 * 1024 * 1024; const MAX_WALK_DEPTH = 8; const MAX_WALK_FILES = 500;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const KEY_ERR_RE = /^(?:Invalid public key|Expected ed25519 public key)/;
 const FORMULA_TRIGGER_RE = /^[\t\r=+\-@]|^\s+[=+\-@\t\r]/;
 const tokenizeSeq = (s) => (typeof s === 'string' ? s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean) : []);
 const hasTokenSeq = (seq, pat) => (pat.length === 1 ? seq.includes(pat[0]) : seq.some((_, i) => i <= seq.length - pat.length && pat.every((t, j) => seq[i + j] === t)));
@@ -34,10 +32,9 @@ const CROSSWALK_DOMAINS = Object.freeze([
   { prefixes: ['audit-log', 'audit-logs', 'logging', 'incident', 'cra', 'backup', 'resilience', 'rate-limit', 'ratelimit', 'dos', 'redos', 'ddos', 'monitoring'], cwes: ['CWE-778', 'CWE-400', 'CWE-770', 'CWE-223'], controls: { SOC2: 'CC7.2', ISO27001: 'A.8.15', DORA: 'Art.17', NIS2: 'Art.21(2)(b)', HIPAA: '164.312(b)', PCI_DSS_4: 'Req.10.2', NIST_SSDF: 'RV.1', NIST_800_53: 'AU-2', EU_CRA: 'Art.14' } },
 ].map((d) => Object.freeze({ ...d, tokenPats: d.prefixes.map(tokenizeSeq).filter((p) => p.length > 0) })));
 
-const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
-const safeHexEqual = (a, b) => { if (typeof a !== 'string' || typeof b !== 'string' || !/^[0-9a-f]+$/i.test(a) || !/^[0-9a-f]+$/i.test(b)) return false; const ba = Buffer.from(a.toLowerCase(), 'utf8'); const bb = Buffer.from(b.toLowerCase(), 'utf8'); return ba.length === bb.length && crypto.timingSafeEqual(ba, bb); };
-const decodeStrictBase64 = (v) => { if (typeof v !== 'string' || !v.length || v.length % 4 !== 0 || !STRICT_B64_RE.test(v)) return null; const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; };
+const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
+const checkPublicKey = (pem) => { const r = verifyDsseStatement({ payloadType: DSSE_PAYLOAD_TYPE, payload: 'e30=', signatures: [{}] }, pem); return KEY_ERR_RE.test(r.reason || '') ? r.reason : null; };
 const csvCell = (v) => { const raw = String(v == null ? '' : v); const safe = FORMULA_TRIGGER_RE.test(raw) ? `'${raw}` : raw; return /[",\r\n]/.test(safe) || safe !== raw ? `"${safe.replace(/"/g, '""')}"` : safe; };
 const escapeMd = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const normCwe = (c) => { const m = /^cwe-?(\d+)$/i.exec(String(c || '').trim()); return m ? `CWE-${m[1]}` : null; };
@@ -54,26 +51,6 @@ const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix
 };
 
 const writeFileAtomic = (outPath, text) => canonicalWriteFileAtomic(outPath, text, { mode: 0o600, ensureDir: true, label: 'crosswalk output' });
-
-function verifyDsseEd25519(envelope, publicKeyPem) {
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, configError: true, reason: `Public key must be ed25519, got "${pubKey.asymmetricKeyType}"` };
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return { ok: false, configError: true, reason: `Invalid public key PEM: ${err.message}` }; }
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, reason: 'Invalid DSSE v1 payloadType' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return { ok: false, reason: 'DSSE payload is not valid canonical base64' };
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, reason: 'DSSE envelope contains no signatures' };
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  for (const s of envelope.signatures) {
-    if (!s || typeof s !== 'object' || (typeof s.keyid === 'string' && s.keyid.trim() && !safeHexEqual(s.keyid.trim(), expectedKeyId))) continue;
-    const sigBuf = decodeStrictBase64(s.sig);
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)) return { ok: true, keyId: expectedKeyId, payloadBuf };
-  }
-  return { ok: false, reason: 'Ed25519 DSSE PAE signature verification failed against trusted public key' };
-}
 
 function mapFindingToFrameworks(item) {
   const seqs = [tokenizeSeq(item.ruleId), tokenizeSeq(item.module)].filter((s) => s.length > 0);
@@ -159,8 +136,8 @@ function aggregateCrosswalk(inDir, opts = {}) {
   const notChecked = []; const artifacts = []; const rawFindings = [];
   const [fwArtifacts, fwControls, fwBlocked, fwAdvisory] = Array.from({ length: 4 }, () => Object.fromEntries(FRAMEWORKS.map((fw) => [fw, new Set()])));
   if (opts.publicKeyPem) {
-    try { if (crypto.createPublicKey(opts.publicKeyPem).asymmetricKeyType !== 'ed25519') notChecked.push({ path: 'verify-pub', code: 'invalid-public-key', reason: 'Public key must be ed25519' }); }
-    catch (err) { notChecked.push({ path: 'verify-pub', code: 'invalid-public-key', reason: `Invalid public key PEM: ${err.message}` }); }
+    const keyErr = checkPublicKey(opts.publicKeyPem);
+    if (keyErr) notChecked.push({ path: 'verify-pub', code: 'invalid-public-key', reason: keyErr });
   }
   const collected = notChecked.length === 0 ? collectInputFiles(inDir, notChecked, { maxWalkDepth: opts.maxWalkDepth, maxWalkFiles: opts.maxWalkFiles }) : null;
   if (collected && !collected.files.length && !notChecked.length) notChecked.push({ path: String(inDir), code: 'empty-dir', reason: 'No .json or .dsse.json evidence files found' });
@@ -174,18 +151,17 @@ function aggregateCrosswalk(inDir, opts = {}) {
     const isDsse = item.rel.endsWith('.dsse.json') || (typeof parsed.payloadType === 'string' && typeof parsed.payload === 'string' && Array.isArray(parsed.signatures));
     let payloadDoc = parsed; let predicateType = null; let signatureStatus = 'unsigned'; let signerKeyId = null;
     if (isDsse) {
-      let pBuf;
       if (opts.publicKeyPem) {
-        const vr = verifyDsseEd25519(parsed, opts.publicKeyPem);
+        const vr = verifyDsseStatement(parsed, opts.publicKeyPem);
         if (!vr.ok) { artifacts.push({ path: item.rel, format: 'dsse', sha256: sha256Hex(rd.buffer), signatureStatus: 'invalid', signerKeyId: null }); rawFindings.push({ ruleId: INVALID_SIG_RULE, module: 'crypto', severity: 'BLOCKED', cwes: ['CWE-347'], frameworks: [], file: item.rel, line: null, message: vr.reason, artifact: item.rel }); continue; }
-        signatureStatus = 'verified'; signerKeyId = vr.keyId; pBuf = vr.payloadBuf;
+        signatureStatus = 'verified'; signerKeyId = vr.keyId; predicateType = vr.statement.predicateType || null; payloadDoc = vr.predicate;
       } else {
-        signatureStatus = 'unverified'; pBuf = decodeStrictBase64(parsed.payload);
+        signatureStatus = 'unverified'; const pBuf = decodeStrictBase64(parsed.payload);
         if (!pBuf) { notChecked.push({ path: item.rel, code: 'invalid-dsse', reason: 'Invalid canonical base64 payload' }); continue; }
         notChecked.push({ path: item.rel, code: 'unverified-dsse', reason: 'DSSE envelope signature not verified (no trusted Ed25519 public key provided)' });
+        try { const st = JSON.parse(pBuf.toString('utf8')); if (st && st._type === IN_TOTO_STATEMENT_TYPE && st.predicate) { predicateType = st.predicateType || null; payloadDoc = st.predicate; } else payloadDoc = st; }
+        catch (err) { notChecked.push({ path: item.rel, code: 'invalid-json', reason: `Invalid DSSE payload JSON: ${err.message}` }); continue; }
       }
-      try { const st = JSON.parse(pBuf.toString('utf8')); if (st && st._type === IN_TOTO_STATEMENT_TYPE && st.predicate) { predicateType = st.predicateType || null; payloadDoc = st.predicate; } else payloadDoc = st; }
-      catch (err) { notChecked.push({ path: item.rel, code: 'invalid-json', reason: `Invalid DSSE payload JSON: ${err.message}` }); continue; }
     }
     artifacts.push({ path: item.rel, format: isDsse ? 'dsse' : 'json', sha256: sha256Hex(rd.buffer), signatureStatus, signerKeyId });
     const ev = extractEvidence(payloadDoc, item.rel, { isDsse, predicateType });
@@ -246,25 +222,30 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function signCrosswalkAttestation(report, privateKeyPem) {
+function signCrosswalkAttestation(report, privateKeyPem, keyId) {
   if (!report || typeof report !== 'object' || !VALID_VERDICTS.has(report.verdict)) throw new TypeError('Valid crosswalk report is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: 'sovereign-compliance-crosswalk', digest: { sha256: sha256Hex(Buffer.from(canonicalJson(report), 'utf8')) } }], predicateType: CROSSWALK_PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: CROSSWALK_PREDICATE_TYPE,
+    keyId,
+    buildSubjects: (r) => [{ name: 'sovereign-compliance-crosswalk', digest: { sha256: sha256Hex(Buffer.from(canonicalJson(r), 'utf8')) } }],
+    predicate: report,
+  });
 }
 
-function verifyCrosswalkAttestation(envelope, publicKeyPem) {
+function verifyCrosswalkAttestation(envelope, publicKeyPem, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const fail = (reason, status = 'invalid') => ({ ok: false, verified: false, status, reason });
   if (!publicKeyPem) return fail('No trusted Ed25519 public key provided', 'not-checked');
-  const sigRes = verifyDsseEd25519(envelope, publicKeyPem);
-  if (!sigRes.ok) return fail(sigRes.reason, sigRes.configError ? 'not-checked' : 'invalid');
-  let statement; try { statement = JSON.parse(sigRes.payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== CROSSWALK_PREDICATE_TYPE) return fail('Unexpected in-toto statement or predicateType');
-  if (!Array.isArray(statement.subject) || !statement.subject.length || !statement.subject[0] || typeof statement.subject[0].name !== 'string' || !statement.subject[0].name.trim()) return fail('in-toto statement missing valid non-empty subject');
-  const pred = statement.predicate;
-  if (!pred || typeof pred !== 'object' || !VALID_VERDICTS.has(pred.verdict) || !pred.frameworks || typeof pred.frameworks !== 'object') return fail('Invalid crosswalk predicate');
+  const keyErr = checkPublicKey(publicKeyPem);
+  if (keyErr) return fail(keyErr, 'not-checked');
+  const target = safeOpts.keyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, safeOpts.keyId)) }
+    : envelope;
+  const sigRes = verifyDsseStatement(target, publicKeyPem, { predicateType: CROSSWALK_PREDICATE_TYPE, requireKeyIdMatch: !safeOpts.keyId });
+  if (!sigRes.ok) return fail(sigRes.reason, sigRes.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const { statement, predicate: pred } = sigRes;
+  if (!statement.subject[0] || typeof statement.subject[0].name !== 'string' || !statement.subject[0].name.trim()) return fail('in-toto statement missing valid non-empty subject');
+  if (!VALID_VERDICTS.has(pred.verdict) || !pred.frameworks || typeof pred.frameworks !== 'object') return fail('Invalid crosswalk predicate');
   if (!safeHexEqual(statement.subject[0].digest && statement.subject[0].digest.sha256, sha256Hex(Buffer.from(canonicalJson(pred), 'utf8')))) return fail('Subject SHA-256 digest mismatch with canonical predicate');
   if (!safeHexEqual(sha256Hex(canonicalJson(buildCore(pred))), pred.crosswalkDigestSha256)) return fail('Crosswalk digest mismatch in signed predicate');
   if (!Array.isArray(pred.notChecked) || !Array.isArray(pred.artifacts) || !Array.isArray(pred.deduplicatedFindings)) return fail('Crosswalk predicate missing notChecked, artifacts, or deduplicatedFindings array');
