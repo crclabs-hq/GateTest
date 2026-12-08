@@ -17,9 +17,9 @@ const { scanSqlSource } = require('./sql-migration-prover');
 const { hasBlockingStanding } = require('./rule-standing-gate');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const IAC_SUITE_PREDICATE_TYPE = 'https://gatetest.io/attestations/iac-policy-suite/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5000;
 const DEFAULT_MAX_DEPTH = 25;
@@ -48,23 +48,6 @@ function isInsideRoot(canonicalRoot, targetPath) {
   if (targetPath === canonicalRoot) return true;
   const rel = path.relative(canonicalRoot, targetPath);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
-function readRegularFileNoFollow(absPath, canonicalRoot, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (stat.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes` };
-    if (!isInsideRoot(canonicalRoot, fs.realpathSync(absPath))) return { ok: false, reason: 'realpath-escape' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    const code = err && err.code ? err.code : 'read-error';
-    return { ok: false, reason: code === 'ELOOP' ? 'symlink-refused' : code };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-  }
 }
 
 function classifyIacFile(fileName) {
@@ -253,7 +236,7 @@ function auditIacDirectory(targetDir, opts = {}) {
       const fullPath = path.join(dir, entry.name);
       const relPath = ancestors.length > 0 ? `${ancestors.join('/')}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) {
-        const probe = classifyIacFile(entry.name) ? readRegularFileNoFollow(fullPath, canonicalRoot, maxFileBytes) : null;
+        const probe = classifyIacFile(entry.name) ? readRegularFileNoFollow(fullPath, maxFileBytes, canonicalRoot) : null;
         notChecked.push({ file: relPath, reason: probe && !probe.ok ? probe.reason : 'symlink-refused' }); continue;
       }
       if (entry.isDirectory()) {
@@ -267,7 +250,7 @@ function auditIacDirectory(targetDir, opts = {}) {
       const domain = entry.isFile() ? classifyIacFile(entry.name) : null;
       if (!domain) continue;
       if (scannedFiles.length >= maxFiles) { notChecked.push({ file: relPath, reason: `exceeds-max-files-${maxFiles}` }); continue; }
-      const readRes = readRegularFileNoFollow(fullPath, canonicalRoot, maxFileBytes);
+      const readRes = readRegularFileNoFollow(fullPath, maxFileBytes, canonicalRoot);
       if (!readRes.ok) { notChecked.push({ file: relPath, reason: readRes.reason }); continue; }
 
       if (domain === 'terraform') {

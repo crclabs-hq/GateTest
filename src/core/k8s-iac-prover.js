@@ -14,6 +14,7 @@ const { parseDockerfileAst, isRootUser, runCommandText } = require('./ast-docker
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isDockerfileName, nonProductionReason } = require('./oci-image-role');
 const { hasBlockingStanding } = require('./rule-standing-gate');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5000;
@@ -320,21 +321,6 @@ const isContainedInRoot = (realRoot, target) => {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-function readRegularFileNoFollow(filePath, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: 'file-too-large' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    return { ok: false, reason: err && err.code ? err.code : 'read-error' };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: fd close cleanup */ } }
-  }
-}
-
 const classifyIacFile = (name) => (isDockerfileName(name) ? 'dockerfile' : (/\.(?:ya?ml)$/i.test(name) ? 'yaml' : null));
 
 function scanIacDirectory(rootDir, opts = {}) {
@@ -377,7 +363,7 @@ function scanIacDirectory(rootDir, opts = {}) {
       } else if (entry.isFile()) {
         const kind = classifyIacFile(entry.name);
         if (!kind) continue;
-        const read = readRegularFileNoFollow(full, maxFileBytes);
+        const read = readRegularFileNoFollow(full, maxFileBytes, realRoot);
         if (!read.ok) { skipped.push({ path: rel, reason: read.reason }); continue; }
         const standingOpts = extractStandingOpts(opts);
         const res = kind === 'dockerfile' ? scanDockerfile(read.content, rel, standingOpts) : scanK8sManifest(read.content, rel, standingOpts);

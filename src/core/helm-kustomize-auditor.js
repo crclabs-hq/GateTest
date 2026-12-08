@@ -15,6 +15,7 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 
 const HELM_KUSTOMIZE_PREDICATE_TYPE = 'https://gatetest.io/schemas/helm-kustomize-audit/v1';
 const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -57,20 +58,13 @@ const isInsideRoot = (root, target) => {
   const rel = path.relative(root, target); return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-function readRegularFileNoFollow(absPath, canonicalRoot, maxBytes = DEFAULTS.maxFileBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (stat.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes` };
-    if (canonicalRoot && !isInsideRoot(canonicalRoot, fs.realpathSync(absPath))) return { ok: false, reason: 'realpath-escape' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    const code = (err && err.code) || 'read-error';
-    return { ok: false, reason: code === 'ELOOP' || code === 'EMLINK' ? 'symlink-refused' : code };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd close */ } } }
-}
+const readRegularFileNoFollow = (absPath, canonicalRoot = null, maxBytes = DEFAULTS.maxFileBytes) => {
+  const res = readFileNoFollow(absPath, maxBytes, canonicalRoot);
+  if (res.ok) return { ok: true, content: res.content };
+  const reason = res.reason === 'file-too-large' ? `exceeds-${maxBytes}-bytes`
+    : (res.reason === 'path-escape-refused' ? 'realpath-escape' : (res.reason === 'symlink-refused' || res.reason === 'not-regular-file' ? res.reason : (res.code || res.reason)));
+  return { ok: false, reason };
+};
 
 function classifyFileName(fileName) {
   const base = path.basename(String(fileName || ''));

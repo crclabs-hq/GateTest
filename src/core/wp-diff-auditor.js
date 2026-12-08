@@ -12,6 +12,7 @@ const path = require('node:path');
 const { tokenizePhp } = require('./ast-php-lexer');
 const { analyzePhpWordPress } = require('./ast-php');
 const { isExcludedDir } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5000;
@@ -304,21 +305,6 @@ const isContainedInRoot = (realRoot, targetPath) => {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-function readRegularFileNoFollow(filePath, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: 'file-too-large' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    return { ok: false, reason: errCode(err, 'read-error') };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: fd close cleanup */ } }
-  }
-}
-
 function collectPhpFilesFromDir(dirPath, opts = {}) {
   const maxFileBytes = typeof opts.maxFileBytes === 'number' ? opts.maxFileBytes : DEFAULT_MAX_FILE_BYTES;
   const maxFiles = typeof opts.maxFiles === 'number' ? opts.maxFiles : DEFAULT_MAX_FILES;
@@ -357,7 +343,7 @@ function collectPhpFilesFromDir(dirPath, opts = {}) {
           else queue.push({ dir: realSub, relPrefix: rel, depth: depth + 1, entries: null });
         } catch (err) { skip(rel, errCode(err, 'dir-realpath-error')); }
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.php')) {
-        const res = readRegularFileNoFollow(full, maxFileBytes);
+        const res = readRegularFileNoFollow(full, maxFileBytes, realRoot);
         if (res.ok) { files[rel] = res.content; count += 1; } else skip(rel, res.reason);
       }
     }

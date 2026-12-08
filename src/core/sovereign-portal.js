@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const { escapeHtml, canonicalJson, loadEvidence, renderDashboardHtml } = require('./sovereign-console');
 const { loadComplianceEvidence } = require('./sovereign-console-compliance');
 const { sanitizeColor } = require('./template-escape');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_KEY_BYTES = 64 * 1024;
@@ -46,42 +47,27 @@ function assertNotSymlink(targetPath, label) {
   return st;
 }
 
-/** Read a regular file with O_NOFOLLOW and size cap. */
-function readRegularFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
+function readKeyFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
   const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw makeSymlinkError(label, resolved);
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) { const err = new Error(`${label} must be a regular file: ${resolved}`); err.code = 'EINVAL'; throw err; }
-    if (stat.size > maxBytes) { const err = new Error(`${label} exceeds size ceiling (${stat.size} > ${maxBytes} bytes)`); err.code = 'EFBIG'; throw err; }
-    return fs.readFileSync(fd, 'utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
+  const res = readFileNoFollow(resolved, maxBytes);
+  if (res.ok) return res.content;
+  if (res.reason === 'symlink-refused') throw makeSymlinkError(label, resolved);
+  const msg = res.reason === 'not-regular-file' ? `${label} must be a regular file: ${resolved}`
+    : (res.reason === 'file-too-large' ? `${label} exceeds size ceiling (${res.size} > ${maxBytes} bytes)` : `${label} unreadable (${res.reason}): ${resolved}`);
+  throw Object.assign(new Error(msg), { code: res.reason === 'not-regular-file' ? 'EINVAL' : res.code });
 }
 
 function readRepoPublicKey(realRepoDir, fallbackPem) {
-  const candidate = path.join(realRepoDir, 'public.pem');
-  let fd;
-  try { fd = fs.openSync(candidate, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && err.code === 'ENOENT') return { pem: fallbackPem, source: fallbackPem ? 'shared' : 'none', refused: null };
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { pem: null, source: 'refused', refused: { file: 'public.pem', reason: 'symlink refused by O_NOFOLLOW (public.pem)' } };
-    return { pem: null, source: 'refused', refused: { file: 'public.pem', reason: `open failed: ${err.code || err.message}` } };
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_KEY_BYTES) return { pem: null, source: 'refused', refused: { file: 'public.pem', reason: 'public.pem must be a regular file within 64 KB' } };
-    const realFile = fs.realpathSync(candidate);
-    if (!isContainedPath(realRepoDir, realFile)) return { pem: null, source: 'refused', refused: { file: 'public.pem', reason: 'public.pem escapes repository directory' } };
-    const pem = fs.readFileSync(fd, 'utf8').trim();
+  const res = readFileNoFollow(path.join(realRepoDir, 'public.pem'), MAX_KEY_BYTES, realRepoDir);
+  if (res.ok) {
+    const pem = res.content.trim();
     return { pem: pem || fallbackPem, source: pem ? 'repo' : (fallbackPem ? 'shared' : 'none'), refused: null };
-  } finally {
-    fs.closeSync(fd);
   }
+  if (res.code === 'ENOENT') return { pem: fallbackPem, source: fallbackPem ? 'shared' : 'none', refused: null };
+  const reason = res.reason === 'symlink-refused' ? 'symlink refused by O_NOFOLLOW (public.pem)'
+    : (res.reason === 'path-escape-refused' ? 'public.pem escapes repository directory'
+      : (res.reason === 'not-regular-file' || res.reason === 'file-too-large' ? 'public.pem must be a regular file within 64 KB' : `open failed: ${res.code || res.reason}`));
+  return { pem: null, source: 'refused', refused: { file: 'public.pem', reason } };
 }
 
 function deriveRepoVerdict(ev, compliance, extraRefusals) {
@@ -109,7 +95,7 @@ function computeRepoDigest(slug, verdict, ev, compliance, refusedFiles) {
 function resolveSharedPublicKey(opts) {
   if (typeof opts.publicKeyPem === 'string' && opts.publicKeyPem.trim()) return opts.publicKeyPem.trim();
   if (typeof opts.publicKeyPath === 'string' && opts.publicKeyPath.trim()) {
-    return readRegularFileNoFollow(opts.publicKeyPath.trim(), 'publicKeyPath', MAX_KEY_BYTES).trim();
+    return readKeyFileNoFollow(opts.publicKeyPath.trim(), 'publicKeyPath', MAX_KEY_BYTES).trim();
   }
   return null;
 }
