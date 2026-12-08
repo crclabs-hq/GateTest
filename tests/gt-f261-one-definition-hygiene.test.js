@@ -85,28 +85,53 @@ function lineAtOffset(source, index) {
   return source.slice(0, index).split('\n').length;
 }
 
+const jsDefIndexCache = new Map();
+const maskedSourceCache = new Map();
+
+function memoizeByFileSource(cache, filePath, source, compute) {
+  const cached = cache.get(filePath);
+  if (cached && cached.source === source) return cached.value;
+  const value = compute(source);
+  cache.set(filePath, { source, value });
+  return value;
+}
+
+function indexJsDefinitions(source) {
+  const { ast, error } = parseJsAst(source);
+  if (!ast) return { mode: 'parse_error', defsBySymbol: null, parseError: error };
+  const defsBySymbol = new Map();
+  const record = (name, line, kind) => {
+    const list = defsBySymbol.get(name) || [];
+    list.push({ line, kind });
+    if (list.length === 1) defsBySymbol.set(name, list);
+  };
+  walkAst(ast, (node) => {
+    if (node.type === 'FunctionDeclaration' && node.id && typeof node.id.name === 'string') {
+      record(node.id.name, node.loc.start.line, 'FunctionDeclaration');
+    } else if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier'
+      && typeof node.id.name === 'string' && isDefinitionRhs(node.init)) {
+      record(node.id.name, node.loc.start.line, `VariableDeclarator:${node.init.type}`);
+    } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'MemberExpression'
+      && !node.left.computed && node.left.property && typeof node.left.property.name === 'string'
+      && isDefinitionRhs(node.right)) {
+      record(node.left.property.name, node.loc.start.line, `AssignmentExpression:${node.right.type}`);
+    }
+  });
+  return { mode: 'ast', defsBySymbol, parseError: null };
+}
+
 // Find local definitions of `symbolName`: fail-closed acorn AST for JS/CJS/MJS, masked-source for TS/TSX/JSX.
 function findSymbolDefinitions(source, symbolName, filePath = 'inline.js') {
-  const hits = [];
   if (JS_AST_EXT_RE.test(filePath)) {
-    const { ast, error } = parseJsAst(source);
-    if (!ast) return { mode: 'parse_error', hits, parseError: error };
-    walkAst(ast, (node) => {
-      if (node.type === 'FunctionDeclaration' && node.id && node.id.name === symbolName) {
-        hits.push({ line: node.loc.start.line, kind: 'FunctionDeclaration' });
-      } else if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier'
-        && node.id.name === symbolName && isDefinitionRhs(node.init)) {
-        hits.push({ line: node.loc.start.line, kind: `VariableDeclarator:${node.init.type}` });
-      } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'MemberExpression'
-        && !node.left.computed && node.left.property && node.left.property.name === symbolName
-        && isDefinitionRhs(node.right)) {
-        hits.push({ line: node.loc.start.line, kind: `AssignmentExpression:${node.right.type}` });
-      }
-    });
-    return { mode: 'ast', hits, parseError: null };
+    const indexed = memoizeByFileSource(jsDefIndexCache, filePath, source, indexJsDefinitions);
+    if (indexed.mode === 'parse_error') return { mode: 'parse_error', hits: [], parseError: indexed.parseError };
+    const found = indexed.defsBySymbol.get(symbolName);
+    return { mode: 'ast', hits: found ? found.map((h) => ({ line: h.line, kind: h.kind })) : [], parseError: null };
   }
 
-  const masked = stripStringsAndComments(source);
+  const hits = [];
+  const masked = memoizeByFileSource(maskedSourceCache, filePath, source, stripStringsAndComments);
+  if (!masked.includes(symbolName)) return { mode: 'masked', hits, parseError: null };
   const esc = symbolName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const arrowRhs = `(?:(?:async\\s*)?(?:<[^>]*>\\s*)?\\([^)]*\\)(?:\\s*:\\s*[^=;\\n]+?)?|(?:async\\s+)?[A-Za-z_$][\\w$]*)\\s*=>`;
   const defRhs = `(?:(?:async\\s+)?function\\b|${arrowRhs}|(?:Object\\.freeze\\s*\\(\\s*)?\\[)`;
@@ -282,6 +307,11 @@ describe('[GT-F.261] One-definition ratchet across src/, lib/, and website/app/ 
       assert.equal(tsQuiet.mode, 'masked');
       assert.deepEqual(tsQuiet.hits, []);
     }
+
+    // Mutating source for an already-cached path must invalidate the cache and re-parse freshly.
+    assert.equal(findSymbolDefinitions('function classifyProviderReply() {}', 'classifyProviderReply', 'website/app/lib/clean-consumer.js').hits.length, 1);
+    assert.equal(findSymbolDefinitions('function broken( {', 'classifyProviderReply', 'website/app/lib/clean-consumer.js').mode, 'parse_error');
+    assert.equal(findSymbolDefinitions('export const classifyProviderReply = () => ({});', 'classifyProviderReply', 'website/app/lib/clean-consumer.ts').hits.length, 1);
   });
 });
 
