@@ -2,38 +2,53 @@
 
 /**
  * Canonical lazy loader for optional JS/TS AST parsers (`acorn` / `typescript`).
- * Static literal requires only; zero require-time side effects. Bypasses cache
- * when `Module._load` or `Module._resolveFilename` is hooked in tests.
+ * Static literal requires only; zero require-time side effects. Memoizes when
+ * `Module._load`/`Module._resolveFilename` are unhooked; bypasses cache (using
+ * `require.resolve` when `_resolveFilename` is hooked on Node 22+) otherwise.
  */
 
 const Module = require('module');
-const DEFAULT_LOAD = Module._load;
-const DEFAULT_RESOLVE = Module._resolveFilename;
+const fnSrc = (fn) => (typeof fn === 'function' ? Function.prototype.toString.call(fn) : '');
+const isBuiltinLoad = (fn) => { const s = fnSrc(fn); return s.includes('Module._cache') && s.includes('relativeResolveCache'); };
+const isBuiltinResolve = (fn) => { const s = fnSrc(fn); return s.includes('Module._resolveLookupPaths') && s.includes('Module._findPath'); };
 
 let _acorn;
 let _ts;
+let lastLoad;
+let lastLoadBuiltin = false;
+let lastResolve;
+let lastResolveBuiltin = false;
 
-function isModuleHooked() {
-  return Module._load !== DEFAULT_LOAD || Module._resolveFilename !== DEFAULT_RESOLVE;
+function syncHookState() {
+  if (Module._load !== lastLoad) {
+    lastLoad = Module._load;
+    lastLoadBuiltin = isBuiltinLoad(lastLoad);
+    _acorn = undefined;
+    _ts = undefined;
+  }
+  if (Module._resolveFilename !== lastResolve) {
+    lastResolve = Module._resolveFilename;
+    lastResolveBuiltin = isBuiltinResolve(lastResolve);
+    _acorn = undefined;
+    _ts = undefined;
+  }
 }
 
 function loadAcorn() {
-  if (isModuleHooked()) {
-    try { return require('acorn'); } catch { return null; }
+  syncHookState();
+  if (!lastLoadBuiltin || !lastResolveBuiltin) {
+    try { if (!lastResolveBuiltin) require.resolve('acorn'); return require('acorn'); } catch { return null; }
   }
-  if (_acorn === undefined) {
-    try { _acorn = require('acorn'); } catch { _acorn = null; }
-  }
+  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
   return _acorn;
 }
 
 function loadTypeScript() {
-  if (isModuleHooked()) {
-    try { return require('typescript'); } catch { return null; }
+  syncHookState();
+  if (!lastLoadBuiltin || !lastResolveBuiltin) {
+    try { if (!lastResolveBuiltin) require.resolve('typescript'); return require('typescript'); } catch { return null; }
   }
-  if (_ts === undefined) {
-    try { _ts = require('typescript'); } catch { _ts = null; }
-  }
+  if (_ts === undefined) { try { _ts = require('typescript'); } catch { _ts = null; } }
   return _ts;
 }
 

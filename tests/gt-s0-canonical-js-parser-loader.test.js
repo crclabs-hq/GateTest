@@ -67,4 +67,74 @@ describe('[GT-S.0] Canonical src/core/js-parser-loader.js (13 core modules)', ()
     }
     assert.ok(loader.loadAcorn() && typeof loader.loadAcorn().parse === 'function', 'recovers cleanly after restore');
   });
+
+  it('handles Module._load patched BEFORE first require, stateful toggle flips, and re-engages memoization after restore', () => {
+    const loaderPath = require.resolve('../src/core/js-parser-loader');
+    const acornPath = require.resolve('acorn');
+    const origLoaderEntry = require.cache[loaderPath];
+    const origAcornEntry = require.cache[acornPath];
+    const realLoad = Module._load;
+    let hide = true;
+    const fakeTs = { createSourceFile: () => ({}) };
+    const toggleHook = function toggleLoad(request, ...rest) {
+      if (hide && request === 'acorn') {
+        const err = new Error("Cannot find module 'acorn'");
+        err.code = 'MODULE_NOT_FOUND';
+        throw err;
+      }
+      if (request === 'typescript') return fakeTs;
+      return realLoad.call(this, request, ...rest);
+    };
+    delete require.cache[loaderPath];
+    Module._load = toggleHook;
+    try {
+      const fresh = require(loaderPath);
+      assert.equal(fresh.loadAcorn(), null, 'step 1: hidden while pre-installed hook active');
+      assert.equal(fresh.loadTypeScript(), fakeTs, 'Module._load mock for uninstalled peer works without _resolveFilename hook');
+      hide = false;
+      const r2 = fresh.loadAcorn();
+      assert.ok(r2 && typeof r2.parse === 'function', 'step 2: same hook ref flipping hide=false must not return stale null');
+      hide = true;
+      assert.equal(fresh.loadAcorn(), null, 'step 3: same hook ref flipping hide=true again must not return stale acorn');
+      Module._load = realLoad;
+      const r4 = fresh.loadAcorn();
+      assert.ok(r4 && typeof r4.parse === 'function', 'step 4: restored realLoad loads real acorn');
+      delete require.cache[acornPath];
+      assert.equal(fresh.loadAcorn(), r4, 'step 5: memoization re-engages cleanly after restoring original Module._load');
+    } finally {
+      Module._load = realLoad;
+      if (origAcornEntry) require.cache[acornPath] = origAcornEntry;
+      if (origLoaderEntry) require.cache[loaderPath] = origLoaderEntry;
+      else delete require.cache[loaderPath];
+    }
+  });
+
+  it('honors Module._resolveFilename patched AFTER parsers were loaded once (Node 22 relativeResolveCache bypass)', () => {
+    const loader = require('../src/core/js-parser-loader');
+    const { ParseIndex } = require('../src/core/parse-index');
+    const { parseJsAst } = require('../src/core/cfg-taint-domain');
+    // Warm both loader cache and Node 22 relativeResolveCache first.
+    const warmAcorn = loader.loadAcorn();
+    assert.ok(warmAcorn && typeof warmAcorn.parse === 'function');
+    loader.loadTypeScript();
+    const realResolve = Module._resolveFilename;
+    Module._resolveFilename = function patchedResolve(request, ...rest) {
+      if (request === 'acorn' || request === 'typescript') {
+        const err = new Error(`Cannot find module '${request}'`);
+        err.code = 'MODULE_NOT_FOUND';
+        throw err;
+      }
+      return realResolve.call(this, request, ...rest);
+    };
+    try {
+      assert.equal(loader.loadAcorn(), null, 'loadAcorn() must honor patched _resolveFilename after warm load');
+      assert.equal(loader.loadTypeScript(), null, 'loadTypeScript() must honor patched _resolveFilename after warm load');
+      assert.equal(new ParseIndex().parse('a.js', 'const x = 1;').reason, 'parser_unavailable');
+      assert.equal(parseJsAst('const x = 1;', 'a.js').status, 'parser_unavailable');
+      assert.equal(parseJsAst('const x: number = 1;', 'a.ts').status, 'parser_unavailable');
+    } finally {
+      Module._resolveFilename = realResolve;
+    }
+    assert.ok(loader.loadAcorn() && typeof loader.loadAcorn().parse === 'function', 'recovers cleanly after _resolveFilename restore');
+  });
 });
