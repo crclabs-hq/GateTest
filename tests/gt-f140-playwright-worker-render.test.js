@@ -2,10 +2,7 @@
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-
+const fs = require('node:fs'), http = require('node:http'), path = require('node:path');
 const { renderUrlInWorker, WORKER_CONTEXT, WEB_REQUEST_CONTEXT } = require('../src/core/url-render-worker');
 const { WEBRTC_STRIP_SCRIPT, resolvePlaywright, installRenderRouteGuard, createPlaywrightUrlRenderer } = require('../src/core/url-render-playwright');
 const { renderUrlForWorkerScan, scanUrlInWorker } = require('../website/app/lib/worker-url-scan');
@@ -15,12 +12,8 @@ const SPA_HTML = '<!doctype html><html><head><title>SPA Shell</title></head><bod
 const LARGE_HTML = `<!doctype html><html><body><main>${'x'.repeat(2048)}</main></body></html>`;
 const VICTIM_SECRET = 'TOP_SECRET_VICTIM_PAYLOAD_GT_F140';
 const PUBLIC_DNS = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
-
-function hasLocalChromium() {
-  const pw = resolvePlaywright();
-  if (!pw || !pw.chromium || typeof pw.chromium.executablePath !== 'function') return false;
-  try { return fs.existsSync(pw.chromium.executablePath()); } catch { return false; }
-}
+const readBody = (req, cb) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => cb(Buffer.concat(c).toString('utf8'))); };
+const hasLocalChromium = () => { const pw = resolvePlaywright(); try { return Boolean(pw?.chromium?.executablePath && fs.existsSync(pw.chromium.executablePath())); } catch { return false; } };
 
 function makeFakePlaywright({ content = SSR_HTML, gotoErr = null, contentErr = null, finalUrl = 'https://app.example.com/spa', onLaunch, onGoto } = {}) {
   const events = [], initScripts = [], routeHandlers = [];
@@ -39,20 +32,20 @@ function makeFakePlaywright({ content = SSR_HTML, gotoErr = null, contentErr = n
 }
 
 describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + SSRF controls', () => {
-  let attacker, victim, attackerUrl, victimPort, spaHits = 0, victimHits = [], wsUpgradeHits = 0, postTarget = null;
+  let attacker, victim, attackerUrl, victimBase, victimPort, spaHits = 0, victimHits = [], wsUpgradeHits = 0, postTarget = null, xorigLand = null, adminHit = null;
 
   before(async () => {
     victim = http.createServer((req, res) => {
       victimHits.push(req.url);
       if (req.url === '/bounce-back') { res.writeHead(302, { location: `${attackerUrl}/spa` }); res.end(); return; }
-      res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' });
-      res.end(VICTIM_SECRET);
+      if (req.url === '/boom-back') { res.writeHead(302, { location: `${attackerUrl}/admin`, 'set-cookie': 'b_hop=leak; Path=/' }); res.end(); return; }
+      if (req.url === '/xorig-land') { readBody(req, (body) => { xorigLand = { method: req.method, headers: req.headers, body }; res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*', 'set-cookie': 'b_injected=1; Path=/' }); res.end('xorig-ok'); }); return; }
+      res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' }); res.end(VICTIM_SECRET);
     });
     victim.on('upgrade', (_req, socket) => { wsUpgradeHits += 1; socket.destroy(); });
     await new Promise((r) => victim.listen(0, '127.0.0.1', r));
-    victimPort = victim.address().port;
-    const victimBase = `http://127.0.0.1:${victimPort}`;
-    const redirects = { '/same-origin-redir': '/spa', '/redir-victim': `${victimBase}/secret`, '/boomerang': `${victimBase}/bounce-back`, '/bounce': `${victimBase}/secret`, '/post-redir': '/post-target' };
+    victimPort = victim.address().port; victimBase = `http://127.0.0.1:${victimPort}`;
+    const redirects = { '/same-origin-redir': '/spa', '/redir-victim': `${victimBase}/secret`, '/boomerang': `${victimBase}/bounce-back`, '/bounce': `${victimBase}/secret`, '/post-redir': '/post-target', '/xorig-post': `${victimBase}/xorig-land`, '/xorig-boom': `${victimBase}/boom-back` };
     const pages = {
       '/ssr': SSR_HTML,
       '/subresource-ssrf': '<!doctype html><html><body><div id="root">safe rendered page content without leaked victim secrets at all</div><img src="/bounce"><iframe src="/bounce"></iframe><div id="leak"></div><script>fetch("/bounce").then(r=>r.text()).then(t=>{document.getElementById("leak").textContent=t;}).catch(()=>{});</script></body></html>',
@@ -60,23 +53,21 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
       '/popup-worker-ssrf': `<!doctype html><html><body><div id="out"></div><script>const r1=window.open("/redir-victim","_blank"),r2=window.open("${victimBase}/popup","_blank");try{new Worker("/w.js");}catch{}try{new SharedWorker("/w.js");}catch{}const f=document.createElement("iframe");document.body.appendChild(f);try{f.contentWindow.open("${victimBase}/if-pop","_blank");}catch{}try{new f.contentWindow.Worker("/w.js");}catch{}document.getElementById("out").textContent=[String(r1),String(r2),typeof Worker,typeof SharedWorker].join(",");</script></body></html>`,
       '/anchor-popup': '<!doctype html><html><body><a id="p" href="/redir-victim" target="_blank">p</a><script>document.getElementById("p").click();</script></body></html>',
       '/post-page': '<!doctype html><html><body><div id="p"></div><script>fetch("/post-redir",{method:"POST",headers:{"content-type":"application/json"},body:"{\\"a\\":1}"}).then(r=>r.text()).then(t=>{document.getElementById("p").textContent=t;});</script></body></html>',
+      '/xorig-page': '<!doctype html><html><body><div id="x"></div><script>const o={method:"POST",headers:{authorization:"Bearer tok","x-api-key":"k1","x-csrf-token":"c1","content-type":"application/json"},body:"{\\"x\\":1}"};Promise.all([fetch("/xorig-post",o).then(r=>r.text()),fetch("/xorig-boom",o).then(r=>r.text())]).then(([a,b])=>{document.getElementById("x").textContent=[a,b,document.cookie].join("|");});</script></body></html>',
     };
     attacker = http.createServer((req, res) => {
       if (req.url === '/spa') { spaHits += 1; res.writeHead(200, { 'content-type': 'text/html' }); res.end(SPA_HTML); return; }
-      if (req.url === '/post-target') { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => { postTarget = { method: req.method, headers: req.headers, body: Buffer.concat(c).toString('utf8') }; res.writeHead(200, { 'content-type': 'text/plain' }); res.end('post-ok'); }); return; }
+      if (req.url === '/post-target') { readBody(req, (body) => { postTarget = { method: req.method, headers: req.headers, body }; res.writeHead(200, { 'content-type': 'text/plain' }); res.end('post-ok'); }); return; }
+      if (req.url === '/admin') { readBody(req, (body) => { adminHit = { method: req.method, headers: req.headers, body }; res.writeHead(200, { 'content-type': 'text/plain' }); res.end('admin-ok'); }); return; }
       if (req.url === '/w.js') { res.writeHead(200, { 'content-type': 'application/javascript' }); res.end(`new WebSocket("ws://127.0.0.1:${victimPort}/worker-ws");`); return; }
-      if (redirects[req.url]) { res.writeHead(302, { location: redirects[req.url] }); res.end(); return; }
-      if (pages[req.url]) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(pages[req.url]); return; }
+      if (redirects[req.url]) { res.writeHead(302, { location: redirects[req.url], ...(req.url.startsWith('/xorig-') ? { 'set-cookie': 'hop0=leak; Path=/' } : {}) }); res.end(); return; }
+      if (pages[req.url]) { res.writeHead(200, { 'content-type': 'text/html', ...(req.url === '/xorig-page' ? { 'set-cookie': 'sid=topsecret; Path=/' } : {}) }); res.end(pages[req.url]); return; }
       res.writeHead(404); res.end('not found');
     });
     await new Promise((r) => attacker.listen(0, '127.0.0.1', r));
     attackerUrl = `http://127.0.0.1:${attacker.address().port}`;
   });
-
-  after(async () => {
-    if (attacker) await new Promise((r) => attacker.close(r));
-    if (victim) await new Promise((r) => victim.close(r));
-  });
+  after(async () => { await Promise.all([attacker, victim].filter(Boolean).map((s) => new Promise((r) => s.close(r)))); });
 
   it('Control 1: static SSR stays static_sufficient and worker-url-scan always refuses loopback', async () => {
     const fake = makeFakePlaywright();
@@ -89,33 +80,18 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
     assert.equal(fake.events.length, 0);
   });
 
-  it('Control 2: SPA refused in web_request, rendered in scan_worker, and 3xx/WS SSRF to victim port hits 0', async () => {
+  it('Control 2: SPA worker render, 3xx/WS SSRF isolation, and real-Chromium cross-origin/boomerang header+cookie stripping', async () => {
     const fake = makeFakePlaywright();
-    const webRefused = await renderUrlInWorker({
-      url: `${attackerUrl}/spa`, staticHtml: SPA_HTML, executionContext: WEB_REQUEST_CONTEXT,
-      useDefaultPlaywright: true, allowLoopbackForTest: true, playwrightOpts: { playwright: fake.playwright },
-    });
-    assert.deepEqual([webRefused.status, webRefused.refused, webRefused.reason], ['not_checked', true, 'headless_render_forbidden_in_web_request']);
-    assert.equal(fake.events.length, 0);
-
+    const webRefused = await renderUrlInWorker({ url: `${attackerUrl}/spa`, staticHtml: SPA_HTML, executionContext: WEB_REQUEST_CONTEXT, useDefaultPlaywright: true, allowLoopbackForTest: true, playwrightOpts: { playwright: fake.playwright } });
+    assert.deepEqual([webRefused.status, webRefused.refused, webRefused.reason, fake.events.length], ['not_checked', true, 'headless_render_forbidden_in_web_request', 0]);
     const hitsBefore = spaHits;
-    const workerRes = await renderUrlInWorker({
-      url: `${attackerUrl}/spa`, staticHtml: SPA_HTML, executionContext: WORKER_CONTEXT,
-      useDefaultPlaywright: true, allowLoopbackForTest: true, timeoutMs: 15_000,
-    });
-    if (!hasLocalChromium()) {
-      assert.equal(workerRes.status, 'not_checked');
-      assert.match(workerRes.reason, /^playwright_unavailable:/);
-      return;
-    }
-    assert.deepEqual([workerRes.status, workerRes.mode], ['rendered', 'headless_worker']);
-    assert.ok(spaHits > hitsBefore);
+    const workerRes = await renderUrlInWorker({ url: `${attackerUrl}/spa`, staticHtml: SPA_HTML, executionContext: WORKER_CONTEXT, useDefaultPlaywright: true, allowLoopbackForTest: true, timeoutMs: 15_000 });
+    if (!hasLocalChromium()) { assert.equal(workerRes.status, 'not_checked'); assert.match(workerRes.reason, /^playwright_unavailable:/); return; }
+    assert.deepEqual([workerRes.status, workerRes.mode, spaHits > hitsBefore], ['rendered', 'headless_worker', true]);
     assert.match(workerRes.html, /hydrated client application content/);
     assert.match(workerRes.html, /WebRTC=undefined/);
-
     const direct = createPlaywrightUrlRenderer({ allowLoopbackForTest: true });
     assert.match((await direct({ url: `${attackerUrl}/same-origin-redir`, timeoutMs: 15_000 })).html, /hydrated client application content/);
-
     victimHits = []; wsUpgradeHits = 0;
     for (const p of ['/redir-victim', '/boomerang']) {
       const r = await direct({ url: `${attackerUrl}${p}`, timeoutMs: 15_000 });
@@ -123,21 +99,24 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
     }
     const subRes = await direct({ url: `${attackerUrl}/subresource-ssrf`, timeoutMs: 15_000 });
     assert.ok(typeof subRes.html === 'string' && !subRes.html.includes(VICTIM_SECRET) && subRes.blockedRequests.length >= 3);
-
     const wsRes = await direct({ url: `${attackerUrl}/ws-ssrf`, timeoutMs: 15_000 });
     assert.ok(typeof wsRes.html === 'string' && wsRes.blockedRequests.some((b) => b.url.includes('/ws-probe')));
-    const pwRes = await direct({ url: `${attackerUrl}/popup-worker-ssrf`, timeoutMs: 15_000 });
-    assert.match(pwRes.html, /null,null,undefined,undefined/);
+    assert.match((await direct({ url: `${attackerUrl}/popup-worker-ssrf`, timeoutMs: 15_000 })).html, /null,null,undefined,undefined/);
     await direct({ url: `${attackerUrl}/anchor-popup`, timeoutMs: 15_000 });
     const postRes = await direct({ url: `${attackerUrl}/post-page`, timeoutMs: 15_000 });
     assert.deepEqual([postRes.html.includes('post-ok'), postTarget?.method, postTarget?.body, postTarget?.headers['content-type'], postTarget?.headers['content-length']], [true, 'GET', '', undefined, undefined]);
-    assert.deepEqual(victimHits, []);
-    assert.equal(wsUpgradeHits, 0);
+    assert.deepEqual([victimHits, wsUpgradeHits], [[], 0]);
+    const xorig = createPlaywrightUrlRenderer({ allowLoopbackForTest: true, _extraLoopbackOriginsForTest: [victimBase] });
+    assert.equal((await xorig({ url: `${attackerUrl}/redir-victim`, timeoutMs: 15_000 })).reason, 'cross_origin_redirect');
+    const xRes = await xorig({ url: `${attackerUrl}/xorig-page`, timeoutMs: 15_000 });
+    assert.ok(xRes.html.includes('xorig-ok|admin-ok') && !xRes.html.includes('b_injected'));
+    for (const hit of [xorigLand, adminHit]) {
+      assert.deepEqual([hit?.method, hit?.body, hit?.headers.authorization, hit?.headers['proxy-authorization'], hit?.headers['x-api-key'], hit?.headers['x-csrf-token'], hit?.headers.referer, hit?.headers.origin, hit?.headers.cookie, hit?.headers['content-type'], hit?.headers['content-length']], ['GET', '', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
+    }
   });
 
   it('Control 3: pre-launch SSRF, abort before/after launch, structured errors, and missing Playwright', async () => {
-    const fake = makeFakePlaywright();
-    const renderer = createPlaywrightUrlRenderer({ playwright: fake.playwright });
+    const fake = makeFakePlaywright(), renderer = createPlaywrightUrlRenderer({ playwright: fake.playwright });
     for (const badUrl of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1/', 'http://[::1]/', 'http://10.0.0.1/internal', 'file:///etc/passwd']) {
       const direct = await renderer({ url: badUrl });
       assert.deepEqual([direct.status, direct.refused], ['not_checked', true], badUrl);
@@ -145,56 +124,61 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
     const preAbort = new AbortController(); preAbort.abort();
     assert.equal((await createPlaywrightUrlRenderer({ playwright: fake.playwright, _dnsAdapter: PUBLIC_DNS })({ url: 'https://app.example.com/spa', signal: preAbort.signal })).reason, 'render_aborted');
     assert.equal(fake.events.length, 0);
-
-    const midAbort = new AbortController();
-    const midFake = makeFakePlaywright({ onLaunch: () => midAbort.abort() });
+    const midAbort = new AbortController(), midFake = makeFakePlaywright({ onLaunch: () => midAbort.abort() });
     assert.equal((await createPlaywrightUrlRenderer({ playwright: midFake.playwright, _dnsAdapter: PUBLIC_DNS })({ url: 'https://app.example.com/spa', signal: midAbort.signal })).reason, 'render_aborted');
     assert.ok(midFake.events.includes('browser.close'));
-
     for (const errFake of [makeFakePlaywright({ gotoErr: new Error('net::ERR_ABORTED') }), makeFakePlaywright({ contentErr: new Error('target closed') })]) {
       const directErr = await createPlaywrightUrlRenderer({ playwright: errFake.playwright, _dnsAdapter: PUBLIC_DNS })({ url: 'https://app.example.com/spa' });
-      assert.deepEqual([directErr.status, directErr.refused], ['not_checked', false]);
-      assert.match(directErr.reason, /^render_error:/);
-      assert.ok(errFake.events.includes('context.close') && errFake.events.includes('browser.close'));
+      assert.deepEqual([directErr.status, directErr.refused, /^render_error:/.test(directErr.reason), errFake.events.includes('context.close'), errFake.events.includes('browser.close')], ['not_checked', false, true, true, true]);
     }
     assert.match((await renderUrlForWorkerScan({ url: 'https://app.example.com/spa', staticHtml: SPA_HTML, playwright: null, _dnsAdapter: PUBLIC_DNS })).reason, /^playwright_unavailable:/);
   });
 
-  it('Control 4: route guard (3xx, credentials, data:/about:), byte cap, WebRTC strip, and API boundary', async () => {
-    const handlers = [];
+  it('Control 4: route guard (3xx, strict cross-origin allowlist, boomerang latch, cookieless ctx), byte cap, WebRTC strip, API boundary', async () => {
+    const handlers = [], cookielessCalls = [];
+    let activeHops = null, hopIdx = 0, disposed = 0;
+    const nextRes = () => { const h = activeHops[hopIdx++] || { s: 200 }; return { status: () => h.s, headers: () => (h.l ? { location: h.l } : {}) }; };
+    const dns = { lookup: async (host) => [{ address: host === 'app.example.com' || host === 'cdn.example.net' ? '93.184.216.34' : '10.0.0.5', family: 4 }] };
     const blocked = await installRenderRouteGuard({ route: async (_p, h) => handlers.push(h) }, 'https://app.example.com', {
-      _dnsAdapter: { lookup: async (host) => [{ address: host === 'app.example.com' ? '93.184.216.34' : '10.0.0.5', family: 4 }] },
+      _dnsAdapter: dns,
+      createCookielessRequest: async () => ({ fetch: async (u, o) => { cookielessCalls.push({ u, o }); return nextRes(); }, dispose: async () => { disposed += 1; } }),
     });
-    const dispatch = async (url, { nav = false, type = 'fetch', method = 'GET', headers = {}, hops = null, hopStatus = 200, hopLocation = null } = {}) => {
-      let action = null, hopIdx = 0;
-      const fetched = [];
-      const req = { url: () => url, method: () => method, headers: () => headers, isNavigationRequest: () => nav, resourceType: () => type, frame: () => ({ parentFrame: () => null }) };
-      await handlers[0]({
-        request: () => req, fallback: () => { action = 'fallback'; }, fulfill: async () => { action = 'fulfill'; }, abort: (c) => { action = `abort:${c}`; },
-        fetch: async (opts) => { fetched.push(opts); const h = hops ? (hops[hopIdx++] || { s: 200 }) : { s: hopStatus, l: hopLocation }; return { status: () => h.s, headers: () => (h.l ? { location: h.l } : {}) }; },
-      }, req);
+    const dispatch = async (url, { nav = false, type = 'fetch', method = 'GET', headers = {}, hops = null, hopStatus = 200, hopLocation = null, handler = handlers[0] } = {}) => {
+      let action = null; const fetched = [];
+      activeHops = hops || [{ s: hopStatus, l: hopLocation }]; hopIdx = 0;
+      const req = { url: () => url, method: () => method, headers: () => headers, postDataBuffer: () => Buffer.from('p=1'), isNavigationRequest: () => nav, resourceType: () => type, frame: () => ({ parentFrame: () => null }) };
+      await handler({ request: () => req, fallback: () => { action = 'fallback'; }, fulfill: async () => { action = 'fulfill'; }, abort: (c) => { action = `abort:${c}`; }, fetch: async (o) => { fetched.push(o); return nextRes(); } }, req);
       return { action, fetched };
     };
-    assert.equal((await dispatch('https://app.example.com/app.js')).action, 'fulfill');
-    assert.equal((await dispatch('https://user:pass@app.example.com/secret')).action, 'abort:blockedbyclient');
-    assert.equal((await dispatch('data:text/plain,ok')).action, 'fallback');
-    assert.equal((await dispatch('about:blank', { nav: true, type: 'document' })).action, 'fallback');
-    assert.equal((await dispatch('data:text/html,<h1>x</h1>', { nav: true, type: 'document' })).action, 'abort:blockedbyclient');
-    assert.equal((await dispatch('https://app.example.com/go', { nav: true, type: 'document', hopStatus: 302, hopLocation: 'http://169.254.169.254/latest' })).action, 'abort:blockedbyclient');
-    assert.equal(blocked.blockedRedirectReason, 'cross_origin_redirect');
-    assert.equal((await dispatch('http://127.0.0.1:8080/admin')).action, 'abort:blockedbyclient');
-    assert.equal((await dispatch('file:///etc/passwd')).action, 'abort:blockedbyclient');
+    assert.deepEqual([
+      (await dispatch('https://app.example.com/app.js')).action,
+      (await dispatch('https://user:pass@app.example.com/secret')).action,
+      (await dispatch('data:text/plain,ok')).action,
+      (await dispatch('about:blank', { nav: true, type: 'document' })).action,
+      (await dispatch('data:text/html,<h1>x</h1>', { nav: true, type: 'document' })).action,
+      (await dispatch('https://app.example.com/go', { nav: true, type: 'document', hopStatus: 302, hopLocation: 'http://169.254.169.254/latest' })).action,
+      blocked.blockedRedirectReason,
+      (await dispatch('http://127.0.0.1:8080/admin')).action,
+      (await dispatch('file:///etc/passwd')).action,
+    ], ['fulfill', 'abort:blockedbyclient', 'fallback', 'fallback', 'abort:blockedbyclient', 'abort:blockedbyclient', 'cross_origin_redirect', 'abort:blockedbyclient', 'abort:blockedbyclient']);
     const postDowngrade = await dispatch('https://app.example.com/submit', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '12', 'x-ok': '1' }, hops: [{ s: 302, l: '/done' }, { s: 200 }] });
     assert.deepEqual([postDowngrade.action, postDowngrade.fetched[1].method, postDowngrade.fetched[1].postData, postDowngrade.fetched[1].headers], ['fulfill', 'GET', '', { 'x-ok': '1' }]);
-
-    const timeoutErr = Object.assign(new Error('Navigation timeout'), { name: 'TimeoutError' });
-    const timeoutFake = makeFakePlaywright({ gotoErr: timeoutErr, onGoto: async (hs) => hs[0]({ request: () => ({ url: () => 'http://127.0.0.1/x', isNavigationRequest: () => false, resourceType: () => 'image', frame: () => ({ parentFrame: () => null }) }), abort: () => {} }) });
+    const secretHdrs = { accept: '*/*', 'accept-language': 'en', 'user-agent': 'UA', authorization: 'Bearer x', 'proxy-authorization': 'Basic y', cookie: 'sid=1', referer: 'https://app.example.com/', origin: 'https://app.example.com', 'x-api-key': 'k', 'content-type': 'text/plain; charset=utf-8' };
+    assert.equal((await dispatch('https://app.example.com/p', { method: 'POST', headers: secretHdrs, hops: [{ s: 307, l: 'https://cdn.example.net/r' }, { s: 200 }] })).action, 'fulfill');
+    assert.deepEqual(cookielessCalls.at(-1).o.headers, { accept: '*/*', 'accept-language': 'en', 'user-agent': 'UA', 'content-type': 'text/plain; charset=utf-8' });
+    assert.equal((await dispatch('https://app.example.com/p', { method: 'POST', headers: { ...secretHdrs, 'content-type': 'application/json' }, hops: [{ s: 307, l: 'https://cdn.example.net/r' }, { s: 200 }] })).action, 'fulfill');
+    assert.deepEqual(cookielessCalls.at(-1).o.headers, { accept: '*/*', 'accept-language': 'en', 'user-agent': 'UA' });
+    const cBefore = cookielessCalls.length, dBefore = disposed;
+    assert.equal((await dispatch('https://app.example.com/a', { method: 'POST', headers: secretHdrs, hops: [{ s: 302, l: 'https://cdn.example.net/b' }, { s: 302, l: 'https://app.example.com/admin' }, { s: 200 }] })).action, 'fulfill');
+    assert.deepEqual([cookielessCalls.length - cBefore, disposed - dBefore, cookielessCalls.at(-1).u, cookielessCalls.at(-1).o.headers], [2, 2, 'https://app.example.com/admin', { accept: '*/*', 'accept-language': 'en', 'user-agent': 'UA' }]);
+    const noCtxHandlers = [];
+    await installRenderRouteGuard({ route: async (_p, h) => noCtxHandlers.push(h) }, 'https://app.example.com', { _dnsAdapter: dns });
+    assert.equal((await dispatch('https://app.example.com/a', { hops: [{ s: 302, l: 'https://cdn.example.net/b' }, { s: 200 }], handler: noCtxHandlers[0] })).action, 'abort:blockedbyclient');
+    const timeoutFake = makeFakePlaywright({ gotoErr: Object.assign(new Error('Navigation timeout'), { name: 'TimeoutError' }), onGoto: async (hs) => hs[0]({ request: () => ({ url: () => 'http://127.0.0.1/x', isNavigationRequest: () => false, resourceType: () => 'image', frame: () => ({ parentFrame: () => null }) }), abort: () => {} }) });
     assert.equal((await createPlaywrightUrlRenderer({ playwright: timeoutFake.playwright, _dnsAdapter: PUBLIC_DNS })({ url: 'https://app.example.com/spa' })).reason, 'render_timeout');
-
     const bigFake = makeFakePlaywright({ content: LARGE_HTML });
     assert.equal((await renderUrlForWorkerScan({ url: 'https://app.example.com/spa', staticHtml: SPA_HTML, maxBytes: 256, playwright: bigFake.playwright, _dnsAdapter: PUBLIC_DNS })).reason, 'rendered_html_too_large');
-    assert.ok(bigFake.initScripts.includes(WEBRTC_STRIP_SCRIPT) && bigFake.events.includes('context.route') && bigFake.events.includes('context.on:page') && bigFake.events.includes('context.close') && bigFake.events.includes('browser.close'));
-
+    assert.ok(bigFake.initScripts.includes(WEBRTC_STRIP_SCRIPT) && ['context.route', 'context.on:page', 'context.close', 'browser.close'].every((e) => bigFake.events.includes(e)));
     for (let dir, stack = [path.join(__dirname, '..', 'website', 'app', 'api')]; (dir = stack.pop());) {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, e.name);
