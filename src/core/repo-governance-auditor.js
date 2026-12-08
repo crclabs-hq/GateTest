@@ -9,6 +9,7 @@ const PKG_VERSION = require('../../package.json').version;
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const REPO_GOV_PREDICATE_TYPE = 'https://gatetest.io/schemas/repo-governance-audit/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const TOOL_INFO_URI = 'https://gatetest.io';
@@ -37,19 +38,15 @@ const decodeStrictBase64 = (b64) => { if (typeof b64 !== 'string' || !b64 || b64
 const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* error-ok: fd cleanup */ void e; } } };
 
 function readRegularNoFollow(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || 2 * 1024 * 1024; let fd = null;
-  try {
-    fd = fs.openSync(path.resolve(filePath), fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (opts.canonicalRoot && !isInsideRoot(opts.canonicalRoot, fs.realpathSync(filePath))) return { ok: false, reason: 'realpath-escape' };
-    if (st.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes`, size: st.size };
-    const buf = fs.readFileSync(fd);
-    return { ok: true, buf, content: buf.toString('utf8'), bytes: st.size, sha256: sha256Hex(buf) };
-  } catch (err) {
-    const code = err && err.code ? err.code : 'read-error';
-    return { ok: false, reason: code === 'ELOOP' ? 'symlink-refused' : code };
-  } finally { closeQuiet(fd); }
+  const maxBytes = typeof opts.maxBytes === 'number' ? opts.maxBytes : 2 * 1024 * 1024;
+  const res = readRegularFileNoFollow(filePath, maxBytes, opts.canonicalRoot === undefined ? null : opts.canonicalRoot);
+  if (!res.ok) {
+    if (res.reason === 'file-too-large') return { ok: false, reason: `exceeds-${maxBytes}-bytes`, size: res.size };
+    if (res.reason === 'path-escape-refused') return { ok: false, reason: 'realpath-escape' };
+    if (res.reason === 'not-found') return { ok: false, reason: 'ENOENT' };
+    return { ok: false, reason: res.reason === 'symlink-refused' || res.reason === 'not-regular-file' ? res.reason : (res.code || 'read-error') };
+  }
+  return { ok: true, buf: res.buffer, content: res.content, bytes: res.bytes, sha256: sha256Hex(res.buffer) };
 }
 
 function writeAtomicNoFollow(filePath, content) {

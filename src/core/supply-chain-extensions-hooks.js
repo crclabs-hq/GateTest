@@ -11,6 +11,7 @@ const { parseJsonText } = require('./json-text');
 const { tsToEstree } = require('./ts-estree-adapter');
 const { typescriptStatus } = require('./typescript-parser');
 const { WALK_EXCLUDE_SET } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const { analyzeShellSource, analyzeJsSource, isPublicRawIp, parsePublicRawIpUrl } = require('./supply-chain-persistence');
 
 const MAX_FILE = 256 * 1024;
@@ -40,39 +41,24 @@ const hasCredentialPath = (text) => { const n = normPath(text); return CREDENTIA
 const cmdParts = (cmd) => { const w = (cmd.words || []).map((x) => x.value); const i = cmd.head ? Math.max(0, w.indexOf(cmd.head)) : 0; return { rawHead: w[i] || '', args: w.slice(i + 1) }; };
 
 function readFileNoFollow(filePath, rootReal, maxBytes = MAX_FILE) {
+  if (typeof rootReal !== 'string' || !rootReal.trim()) {
+    return { notChecked: true, reason: 'path_traversal', error: 'path_traversal: path resolves outside root directory' };
+  }
   const resolved = path.resolve(filePath);
   const lexRel = path.relative(rootReal, resolved);
   if (lexRel === '..' || lexRel.startsWith(`..${path.sep}`) || path.isAbsolute(lexRel)) {
     return { notChecked: true, reason: 'path_traversal', error: 'path_traversal: path resolves outside root directory' };
   }
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  let fd;
-  try {
-    fd = fs.openSync(resolved, flags);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { notChecked: true, reason: 'non_regular_file', error: 'not a regular file' };
-    if (st.size > maxBytes) return { notChecked: true, reason: 'size_limit', error: `exceeds size limit (${maxBytes} bytes)` };
-    const real = fs.realpathSync(resolved);
-    if (real !== rootReal && !real.startsWith(rootReal + path.sep)) {
-      return { notChecked: true, reason: 'path_traversal', error: 'path_traversal: path resolves outside root directory' };
-    }
-    const chunks = []; let total = 0; const buf = Buffer.allocUnsafe(Math.min(maxBytes + 1, 65536));
-    while (total <= maxBytes) {
-      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, (maxBytes + 1) - total), null);
-      if (n === 0) break;
-      total += n;
-      if (total > maxBytes) return { notChecked: true, reason: 'size_limit', error: `exceeds size limit (${maxBytes} bytes)` };
-      chunks.push(Buffer.from(buf.subarray(0, n)));
-    }
-    return { rel: path.relative(rootReal, real).replaceAll('\\', '/'), text: Buffer.concat(chunks, total).toString('utf8') };
-  } catch (err) {
-    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return { missing: true };
-    if (err && err.code === 'ELOOP') return { notChecked: true, reason: 'symlink_refused', error: 'symlink refused (O_NOFOLLOW)' };
-    if (err && err.code === 'ENXIO') return { notChecked: true, reason: 'non_regular_file', error: 'not a regular file (FIFO/device refused)' };
-    return { notChecked: true, reason: 'unreadable', error: err && err.message ? err.message : 'unreadable file' };
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
+  const res = readRegularFileNoFollow(resolved, maxBytes, rootReal);
+  if (!res.ok) {
+    if (res.code === 'ENOENT' || res.code === 'ENOTDIR') return { missing: true };
+    if (res.reason === 'symlink-refused') return { notChecked: true, reason: 'symlink_refused', error: 'symlink refused (O_NOFOLLOW)' };
+    if (res.reason === 'path-escape-refused') return { notChecked: true, reason: 'path_traversal', error: 'path_traversal: path resolves outside root directory' };
+    if (res.reason === 'not-regular-file' || res.code === 'ENXIO') return { notChecked: true, reason: 'non_regular_file', error: 'not a regular file' };
+    if (res.reason === 'file-too-large') return { notChecked: true, reason: 'size_limit', error: `exceeds size limit (${maxBytes} bytes)` };
+    return { notChecked: true, reason: 'unreadable', error: res.reason || 'unreadable file' };
   }
+  return { rel: lexRel.replaceAll('\\', '/'), text: res.content };
 }
 
 function addUniqueFinding(out, finding) {
@@ -382,7 +368,7 @@ function analyzeAgentHooks(projectRoot) {
     try { parsed = parseJsonText(loaded.text); } catch (err) { unparsedFiles.push({ file: rel, reason: err.message }); continue; }
     checkedTargets += 1;
     const cmds = [];
-    const rootNode = parsed && typeof parsed === 'object' ? (parsed.hooks && typeof parsed.hooks === 'object' ? parsed.hooks : (rel.startsWith('.github/hooks/') ? parsed : null)) : null;
+    const rootNode = parsed && typeof parsed === 'object' ? (parsed.hooks && typeof parsed.hooks === 'object' ? parsed.hooks : (path.posix.dirname(rel) === '.github/hooks' ? parsed : null)) : null;
     if (rootNode) collectHookCommands(rootNode, rel, cmds);
     for (const c of cmds) {
       const r = analyzeCommandPersistence(c.command, rel, c.hook);

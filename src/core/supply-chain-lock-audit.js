@@ -16,6 +16,7 @@ const { parsePnpmLock } = require('./lockfiles/pnpm-lock');
 const { parseYarnLock } = require('./lockfiles/yarn-lock');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const SUPPLY_CHAIN_PREDICATE_TYPE = 'https://gatetest.io/attestations/supply-chain-lock-audit/v1';
 const TARGET_MANIFESTS = new Set(['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'requirements.txt', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'composer.json', 'Gemfile', 'pom.xml']);
@@ -44,19 +45,14 @@ function safeEqualText(a, b) {
 }
 
 function readFileNoFollow(filePath, realRoot, maxBytes) {
-  let fd;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (stat.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes` };
-    if (!isInsideRoot(realRoot, fs.realpathSync(filePath))) return { ok: false, reason: 'path-escapes-root' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    return { ok: false, reason: err && err.code === 'ELOOP' ? 'symlink-refused' : (err && err.code) || 'read-error' };
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* error-ok: fd close */ } }
+  const res = readRegularFileNoFollow(filePath, maxBytes, realRoot);
+  if (!res.ok) {
+    if (res.reason === 'file-too-large') return { ok: false, reason: `exceeds-${maxBytes}-bytes` };
+    if (res.reason === 'path-escape-refused') return { ok: false, reason: 'path-escapes-root' };
+    if (res.reason === 'symlink-refused' || res.reason === 'not-regular-file') return { ok: false, reason: res.reason };
+    return { ok: false, reason: res.code || 'read-error' };
   }
+  return { ok: true, content: res.content };
 }
 
 const COMPOSER_PLATFORM_RE = /^(?:ext-|lib-|php(?:$|[-])|composer(?:-(?:plugin|runtime)-api)?$|hhvm$)/i;
