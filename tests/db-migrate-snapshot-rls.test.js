@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { takeSnapshot, evaluateRlsDumpPosture, isUnscopedReadQual, pgEnvFromUrl } = require('../website/app/lib/migrate/snapshot');
+const { takeSnapshot, evaluateRlsDumpPosture, isUnscopedReadQual, pgEnvFromUrl, urlFromPgEnv } = require('../website/app/lib/migrate/snapshot');
 const { snapshot } = require('../scripts/db-migrate');
 
 const PG_0016_QUAL = "(((COALESCE(current_setting('app.rls_enforce'::text, true), ''::text) <> 'strict'::text) AND (NULLIF(current_setting('app.tenant_id'::text, true), ''::text) IS NULL)) OR ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text) IS NOT NULL) AND (lower(COALESCE(customer_email, ''::text)) = lower(current_setting('app.tenant_id'::text, true)))))";
@@ -17,15 +17,9 @@ const PG_0016_QUAL = "(((COALESCE(current_setting('app.rls_enforce'::text, true)
 const safePolicy = (tablename = 'api_keys', extra = {}) => ({
   schemaname: 'public', tablename, policyname: `${tablename}_tenant_isolation`, permissive: 'PERMISSIVE', cmd: 'ALL', qual: PG_0016_QUAL, applies_to_role: true, ...extra,
 });
-
 const safePosture = (overrides = {}) => ({
-  bypassesRls: false,
-  roleName: 'gatetest',
-  rlsEnforce: '',
-  tenantId: '',
-  forcedTables: ['public.api_keys', 'public.scans'],
-  policies: [safePolicy('api_keys'), safePolicy('scans')],
-  ...overrides,
+  bypassesRls: false, roleName: 'gatetest', rlsEnforce: '', tenantId: '',
+  forcedTables: ['public.api_keys', 'public.scans'], policies: [safePolicy('api_keys'), safePolicy('scans')], ...overrides,
 });
 
 const dirs = [];
@@ -48,18 +42,15 @@ echo "; Archive created"; echo "215; 1259 16385 TABLE public api_keys gatetest"
 
 describe('isUnscopedReadQual', () => {
   it('accepts PostgreSQL deparsed 0016 policy and unconditional true', () => {
-    assert.equal(isUnscopedReadQual(PG_0016_QUAL), true);
-    assert.equal(isUnscopedReadQual('true'), true);
-    assert.equal(isUnscopedReadQual('(true)'), true);
+    for (const q of [PG_0016_QUAL, 'true', '(true)']) assert.equal(isUnscopedReadQual(q), true);
   });
-
   it('rejects deny-all, tenant-only, negated, extra-AND, quoted-ident, escape/dollar-quote, and CASE..END traps', () => {
     for (const q of [
       'false', '', null, "(lower(customer_email) = lower(current_setting('app.tenant_id'::text, true)))",
       "((COALESCE(current_setting('app.rls_enforce'::text, true), ''::text) <> 'strict'::text) AND (NULLIF(current_setting('app.tenant_id'::text, true), ''::text) IS NULL) AND (customer_email = 'admin@example.com'::text))",
       "(NOT (COALESCE(current_setting('app.rls_enforce'::text, true), ''::text) <> 'strict'::text))",
       '"a OR true OR b"', '"a"" OR true ""b"', "E'\\' OR true OR \\''", '$$ OR true OR $$',
-      'CASE WHEN x = 1 OR true OR y = 2 THEN false ELSE false END', '(CASE WHEN x = 1 OR true THEN false ELSE false END)', 'caféor(true)',
+      'CASE WHEN x = 1 OR true OR y = 2 THEN false ELSE false END', '(CASE WHEN x = 1 OR true THEN false ELSE false END)', 'caféor(true)', 'cafe\u0301or(true)',
     ]) assert.equal(isUnscopedReadQual(q), false, String(q));
   });
 });
@@ -69,27 +60,19 @@ describe('evaluateRlsDumpPosture', () => {
     assert.deepEqual(evaluateRlsDumpPosture(safePosture({ bypassesRls: true, rlsEnforce: 'strict' })), { ok: true, enableRowSecurity: false, forcedTables: [] });
     assert.deepEqual(evaluateRlsDumpPosture(safePosture({ forcedTables: [], policies: [] })), { ok: true, enableRowSecurity: false, forcedTables: [] });
   });
-
   it('CONTROL: non-bypass role with non-strict unscoped forced tables enables --enable-row-security', () => {
-    const r = evaluateRlsDumpPosture(safePosture());
-    assert.equal(r.ok, true);
-    assert.equal(r.enableRowSecurity, true);
-    assert.deepEqual(r.forcedTables, ['public.api_keys', 'public.scans']);
+    assert.deepEqual(evaluateRlsDumpPosture(safePosture()), { ok: true, enableRowSecurity: true, forcedTables: ['public.api_keys', 'public.scans'] });
   });
-
-  it('fails closed when app.rls_enforce is strict', () => {
+  it('fails closed when app.rls_enforce is strict or app.tenant_id is pinned (without echoing tenant)', () => {
     for (const rlsEnforce of ['strict', 'STRICT', ' strict ']) {
       const r = evaluateRlsDumpPosture(safePosture({ rlsEnforce }));
       assert.deepEqual([r.ok, r.code], [false, 'rls_partial_dump_refused']);
       assert.match(r.reason, /app\.rls_enforce='strict'/);
     }
-  });
-
-  it('fails closed when app.tenant_id is pinned and does not echo the tenant value', () => {
-    const r = evaluateRlsDumpPosture(safePosture({ tenantId: 'alice@secret.example' }));
-    assert.deepEqual([r.ok, r.code], [false, 'rls_partial_dump_refused']);
-    assert.match(r.reason, /app\.tenant_id/);
-    assert.doesNotMatch(r.reason, /alice@secret\.example/);
+    const t = evaluateRlsDumpPosture(safePosture({ tenantId: 'alice@secret.example' }));
+    assert.deepEqual([t.ok, t.code], [false, 'rls_partial_dump_refused']);
+    assert.match(t.reason, /app\.tenant_id/);
+    assert.doesNotMatch(t.reason, /alice@secret\.example/);
   });
 
   it('fails closed on PGOPTIONS, role mismatch, or persisted server/role defaults', () => {
@@ -135,9 +118,14 @@ describe('takeSnapshot + db-migrate --snapshot RLS integration', () => {
   const at = new Date(Date.UTC(2026, 11, 8, 1, 0, 0));
   const makeDb = (rlsDumpPosture) => ({ async serverVersionNum() { return 170002; }, rlsDumpPosture });
 
-  it('passes --enable-row-security when safe, aligns ?user=/?dbname=, and refuses any PGOPTIONS/?options=', async () => {
+  it('passes --enable-row-security when safe, aligns ?user=/IPv6/malformed-%, and refuses PGOPTIONS/?options=', async () => {
     const over = pgEnvFromUrl(`${URL}&user=first&user=other&dbname=altdb`, { PGOPTIONS: '-c statement_timeout=5000' });
     assert.deepEqual([over.PGUSER, over.PGDATABASE, over.PGOPTIONS], ['other', 'altdb', undefined]);
+    const ipv6 = pgEnvFromUrl('postgresql://u:p@[::1]:5432/db');
+    assert.deepEqual([ipv6.PGHOST, urlFromPgEnv(ipv6)], ['::1', 'postgresql://u:p@[::1]:5432/db']);
+    assert.equal(pgEnvFromUrl('postgresql://u%ZZ@localhost/db'), null);
+    const noUser = pgEnvFromUrl('postgresql://localhost/app');
+    assert.ok(noUser.PGUSER && noUser.PGUSER.length > 0, 'user-less URL populates OS PGUSER');
     const s1 = stubBin();
     const d1 = tmp('gt-rls-snap-');
     const r1 = await takeSnapshot({ url: URL, dir: d1, from: 16, to: 17, env: s1.env, now: at, db: makeDb(async () => safePosture()) });
@@ -164,25 +152,19 @@ describe('takeSnapshot + db-migrate --snapshot RLS integration', () => {
   });
 
   it('fails closed with zero dump files when posture is unsafe or posture query errors', async () => {
-    const s1 = stubBin();
-    const d1 = tmp('gt-rls-snap-');
+    const s1 = stubBin(); const d1 = tmp('gt-rls-snap-');
     const refused = await takeSnapshot({ url: URL, dir: d1, from: 16, to: 17, env: s1.env, now: at, db: makeDb(async () => safePosture({ rlsEnforce: 'strict' })) });
     assert.deepEqual([refused.ok, refused.code], [false, 'rls_partial_dump_refused']);
     assert.deepEqual(fs.readdirSync(d1), []);
     assert.equal(fs.existsSync(s1.log), false, 'pg_dump -Fc never ran');
-
-    const s2 = stubBin();
     const d2 = tmp('gt-rls-snap-');
-    const errored = await takeSnapshot({ url: URL, dir: d2, from: 16, to: 17, env: s2.env, now: at, db: makeDb(async () => { throw new Error('permission denied for table pg_policies'); }) });
+    const errored = await takeSnapshot({ url: URL, dir: d2, from: 16, to: 17, env: stubBin().env, now: at, db: makeDb(async () => { throw new Error('permission denied for table pg_policies'); }) });
     assert.deepEqual([errored.ok, errored.code], [false, 'dump_failed']);
     assert.match(errored.reason, /RLS posture/);
     assert.deepEqual(fs.readdirSync(d2), []);
   });
-
   it('scripts/db-migrate.js --snapshot maps rls_partial_dump_refused to exit 4 (deploy exit 20)', async () => {
-    const res = await snapshot(['--snapshot', '/d', '--from', '16', '--to', '17'], { DATABASE_URL: URL }, async () => ({
-      ok: false, code: 'rls_partial_dump_refused', reason: 'strict RLS enabled',
-    }));
+    const res = await snapshot(['--snapshot', '/d', '--from', '16', '--to', '17'], { DATABASE_URL: URL }, async () => ({ ok: false, code: 'rls_partial_dump_refused', reason: 'strict RLS enabled' }));
     assert.equal(res.code, 4);
     assert.match(res.lines[0], /rls_partial_dump_refused/);
   });

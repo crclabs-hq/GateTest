@@ -327,14 +327,21 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     }
     assert.deepEqual(fs.readdirSync(noInhDir), []);
 
-    // Negative control 3: forced-RLS table with USING (false) fails closed with 0 dump files written.
+    // Negative control 3: forced-RLS table with USING (false) fails closed even if search_path shadows pg_policies.
     const appDb2 = fromUrl(appUrl, appEnv);
-    await appDb2.query('CREATE TABLE public.rls_deny_ctl (id INT); ALTER TABLE public.rls_deny_ctl ENABLE ROW LEVEL SECURITY; ALTER TABLE public.rls_deny_ctl FORCE ROW LEVEL SECURITY; CREATE POLICY deny_all ON public.rls_deny_ctl FOR ALL USING (false);', []);
+    await appDb2.query("CREATE TABLE public.rls_deny_ctl (id INT); ALTER TABLE public.rls_deny_ctl ENABLE ROW LEVEL SECURITY; ALTER TABLE public.rls_deny_ctl FORCE ROW LEVEL SECURITY; CREATE POLICY deny_all ON public.rls_deny_ctl FOR ALL USING (false); CREATE SCHEMA evil; CREATE VIEW evil.pg_policies AS SELECT 'public'::name AS schemaname, 'rls_deny_ctl'::name AS tablename, 'fake'::name AS policyname, 'PERMISSIVE'::text AS permissive, ARRAY['public']::name[] AS roles, 'ALL'::text AS cmd, 'true'::text AS qual, 'true'::text AS with_check;", []);
     const denyDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-deny-')), 'pre');
     tempDirs.push(path.dirname(denyDir));
-    const denySnap = await takeSnapshot({ url: appUrl, dir: denyDir, from: 16, to: 17, env: appEnv });
-    assert.deepEqual([denySnap.ok, denySnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(denySnap));
-    assert.match(denySnap.reason, /public\.rls_deny_ctl/);
-    assert.deepEqual(fs.readdirSync(denyDir), []);
+    try {
+      assert.equal((await pg.runScript('ALTER ROLE mig_app SET search_path = evil, pg_catalog;')).code, 0);
+      await closePools();
+      const denySnap = await takeSnapshot({ url: appUrl, dir: denyDir, from: 16, to: 17, env: appEnv });
+      assert.deepEqual([denySnap.ok, denySnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(denySnap));
+      assert.match(denySnap.reason, /public\.rls_deny_ctl/);
+      assert.deepEqual(fs.readdirSync(denyDir), []);
+    } finally {
+      await pg.runScript('ALTER ROLE mig_app RESET search_path;');
+      await closePools();
+    }
   });
 });

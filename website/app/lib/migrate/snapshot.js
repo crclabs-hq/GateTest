@@ -32,6 +32,7 @@
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { POOLER_HOST, directHost, majorOfVersionNum, majorOfToolVersion } = require('../../../../scripts/migrate/lib/pg-tools');
@@ -43,35 +44,44 @@ const DEFAULT_KEEP = 5;
 
 /** libpq environment for a postgres:// URL (last query param wins, matching pg-connection-string). */
 function pgEnvFromUrl(url, base = process.env) {
-  let u;
+  let u; let host; let port; let user; let password; let database; let sslmode;
   try {
     u = new URL(url);
+    if (!/^postgres(ql)?:$/.test(u.protocol)) return null;
+    const q = u.searchParams;
+    const last = (k) => { const a = q.getAll(k); return a.length ? a[a.length - 1] : ''; };
+    host = (last('host') || decodeURIComponent(u.hostname)).replace(/^\[|\]$/g, '');
+    port = last('port') || u.port;
+    user = last('user') || decodeURIComponent(u.username);
+    password = last('password') || decodeURIComponent(u.password);
+    database = last('dbname') || decodeURIComponent(u.pathname.replace(/^\//, ''));
+    sslmode = last('sslmode');
   } catch {
     return null;
   }
-  if (!/^postgres(ql)?:$/.test(u.protocol)) return null;
+  if (!user) { try { user = os.userInfo().username || ''; } catch { /* error-ok: headless container without passwd entry */ } }
+  if (!database && user) database = user;
   const env = { ...base };
   for (const k of Object.keys(env)) if (k.startsWith('PG') || k === 'DATABASE_URL') delete env[k];
-  const q = u.searchParams;
-  const last = (k) => { const a = q.getAll(k); return a.length ? a[a.length - 1] : ''; };
   const set = (k, v) => { if (v) env[k] = v; };
-  set('PGHOST', last('host') || decodeURIComponent(u.hostname));
-  set('PGPORT', last('port') || u.port);
-  set('PGUSER', last('user') || decodeURIComponent(u.username));
-  set('PGPASSWORD', last('password') || decodeURIComponent(u.password));
-  set('PGDATABASE', last('dbname') || decodeURIComponent(u.pathname.replace(/^\//, '')));
-  set('PGSSLMODE', last('sslmode'));
+  set('PGHOST', host);
+  set('PGPORT', port);
+  set('PGUSER', user);
+  set('PGPASSWORD', password);
+  set('PGDATABASE', database);
+  set('PGSSLMODE', sslmode);
   return env;
 }
 
 /** Rebuild a clean option-free URL from `penv` so defaultDb() matches pg_dump's exact target & role. */
 function urlFromPgEnv(penv) {
-  const isSock = Boolean(penv.PGHOST && penv.PGHOST.startsWith('/'));
+  const rawHost = (penv.PGHOST || 'localhost').replace(/^\[|\]$/g, '');
+  const isSock = rawHost.startsWith('/');
   const auth = penv.PGUSER ? `${encodeURIComponent(penv.PGUSER)}${penv.PGPASSWORD ? `:${encodeURIComponent(penv.PGPASSWORD)}` : ''}@` : '';
-  const host = isSock ? 'localhost' : (penv.PGHOST || 'localhost').includes(':') ? `[${penv.PGHOST}]` : (penv.PGHOST || 'localhost');
+  const host = isSock ? 'localhost' : rawHost.includes(':') ? `[${rawHost}]` : rawHost;
   const port = !isSock && penv.PGPORT ? `:${encodeURIComponent(penv.PGPORT)}` : '';
   const qs = new URLSearchParams();
-  if (isSock) qs.set('host', penv.PGHOST);
+  if (isSock) qs.set('host', rawHost);
   if (isSock && penv.PGPORT) qs.set('port', penv.PGPORT);
   if (penv.PGSSLMODE) qs.set('sslmode', penv.PGSSLMODE);
   const q = qs.toString();
@@ -112,8 +122,8 @@ const UNSCOPED_CONJUNCTS = new Set([
   "coalesce(current_setting('app.tenant_id', true), '') = ''",
 ]);
 
-const WORD_LEFT = /[\p{L}\p{N}_$.\uD800-\uDFFF]/u;
-const WORD_RIGHT = /[\p{L}\p{N}_$\uD800-\uDFFF]/u;
+const WORD_LEFT = /[A-Za-z0-9_$.]|\P{ASCII}/u;
+const WORD_RIGHT = /[A-Za-z0-9_$]|\P{ASCII}/u;
 
 /** Skip a SQL single-quoted ('...'/E'...'), double-quoted ("..."), or dollar-quoted ($tag$...$tag$) literal. */
 function skipSqlLiteral(s, i) {
@@ -250,7 +260,7 @@ function evaluateRlsDumpPosture(posture) {
   return { ok: true, enableRowSecurity: true, forcedTables };
 }
 
-const RLS_ENFORCED_WHERE = "c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_has_role(current_user, c.relowner, 'USAGE'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
+const RLS_ENFORCED_WHERE = "c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
 
 /** The server facts through the app adapter: { versionNum, restorePoint, rlsDumpPosture }. Injected in tests. */
 function defaultDb(url, env) {
@@ -262,24 +272,24 @@ function defaultDb(url, env) {
       return Number(rows[0] && (rows[0].server_version_num ?? Object.values(rows[0])[0]));
     },
     async restorePoint() {
-      const rows = await adapter.query('SELECT now()::text AS ts, pg_current_wal_lsn()::text AS lsn', []);
+      const rows = await adapter.query('SELECT pg_catalog.now()::pg_catalog.text AS ts, pg_catalog.pg_current_wal_lsn()::pg_catalog.text AS lsn', []);
       return { ts: String(rows[0].ts), lsn: String(rows[0].lsn) };
     },
     async rlsDumpPosture() {
       const [role] = await adapter.query(
-        "SELECT rolsuper OR rolbypassrls AS bypasses_rls, current_user AS role_name, coalesce(current_setting('app.rls_enforce', true), '') AS rls_enforce, coalesce(current_setting('app.tenant_id', true), '') AS tenant_id FROM pg_roles WHERE rolname = current_user",
+        "SELECT rolsuper OR rolbypassrls AS bypasses_rls, current_user AS role_name, COALESCE(pg_catalog.current_setting('app.rls_enforce', true), '') AS rls_enforce, COALESCE(pg_catalog.current_setting('app.tenant_id', true), '') AS tenant_id FROM pg_catalog.pg_roles WHERE rolname = current_user",
         [],
       );
       const [gucRow] = await adapter.query(
-        "SELECT coalesce(array_agg(cfg), ARRAY[]::text[]) AS persisted_gucs FROM (SELECT unnest(s.setconfig) AS cfg FROM pg_db_role_setting s WHERE s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user)) AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) UNION SELECT name || '=' || coalesce(reset_val, '') AS cfg FROM pg_settings WHERE name IN ('app.rls_enforce', 'app.tenant_id')) g WHERE cfg ~* '^app\\.(rls_enforce|tenant_id)='",
+        "SELECT COALESCE(pg_catalog.array_agg(cfg), ARRAY[]::pg_catalog.text[]) AS persisted_gucs FROM (SELECT pg_catalog.unnest(s.setconfig) AS cfg FROM pg_catalog.pg_db_role_setting s WHERE s.setrole IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)) AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())) UNION SELECT name || '=' || COALESCE(reset_val, '') AS cfg FROM pg_catalog.pg_settings WHERE name IN ('app.rls_enforce', 'app.tenant_id')) g WHERE cfg ~* '^app\\.(rls_enforce|tenant_id)='",
         [],
       );
       const forcedTables = await adapter.query(
-        `SELECT n.nspname AS schemaname, c.relname AS tablename FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2`,
+        `SELECT n.nspname AS schemaname, c.relname AS tablename FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2`,
         [],
       );
       const policies = forcedTables.length === 0 ? [] : await adapter.query(
-        `SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::text[]) OR EXISTS (SELECT 1 FROM unnest(p.roles::text[]) AS r WHERE r <> 'public' AND pg_has_role(current_user, r, 'USAGE'))) AS applies_to_role FROM pg_policies p JOIN pg_namespace n ON n.nspname = p.schemaname JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2, 3`,
+        `SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::pg_catalog.text[]) OR EXISTS (SELECT 1 FROM pg_catalog.unnest(p.roles::pg_catalog.text[]) AS r WHERE r <> 'public' AND pg_catalog.pg_has_role(current_user, r, 'USAGE'))) AS applies_to_role FROM pg_catalog.pg_policies p JOIN pg_catalog.pg_namespace n ON n.nspname = p.schemaname JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2, 3`,
         [],
       );
       return {
@@ -402,4 +412,4 @@ function dumpAndVerify(file, penv, timeoutS, dir, keep, info) {
   return { ok: true, kind: 'dump', path: file, entries: entries.length, pruned: prune(dir, keep), ...info };
 }
 
-module.exports = { takeSnapshot, evaluateRlsDumpPosture, isUnscopedReadQual, pgEnvFromUrl, describeTarget, prune, DEFAULT_KEEP, DEFAULT_DUMP_TIMEOUT_S };
+module.exports = { takeSnapshot, evaluateRlsDumpPosture, isUnscopedReadQual, pgEnvFromUrl, urlFromPgEnv, describeTarget, prune, DEFAULT_KEEP, DEFAULT_DUMP_TIMEOUT_S };
