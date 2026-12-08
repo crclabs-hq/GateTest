@@ -53,8 +53,7 @@ function sanitizeErrorScanResult(scanResult, fallbackError) {
   return out;
 }
 
-function parseRowMetadata(row) {
-  const raw = row && row.metadata;
+function parseMetadataObject(raw) {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
   if (typeof raw === 'string' && raw.trim()) {
     try {
@@ -68,32 +67,53 @@ function parseRowMetadata(row) {
   return null;
 }
 
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+function resolvePaidFields(obj) {
+  if (hasOwn(obj, 'isPaidScan')) return obj.isPaidScan === true;
+  if (obj.paid === true && typeof obj.tier === 'string') {
+    return PAID_SCAN_TIERS.has(obj.tier.trim().toLowerCase());
+  }
+  return false;
+}
+
 /**
  * Canonical fail-closed paid-scan resolver (ADR-029, GT-F.266).
- * Missing or non-boolean `isPaidScan` values always fail closed to `false`.
+ * Missing, malformed, or non-boolean paid signals always fail closed to `false`
+ * without falling through to downstream fields.
  */
-function resolveIsPaidScan({ isPaidScan, row, metadata, scanResult } = {}) {
+function resolveIsPaidScan(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const { isPaidScan, row, metadata, scanResult } = input;
   if (isPaidScan !== undefined) return isPaidScan === true;
-  const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-    ? metadata
-    : parseRowMetadata(row);
-  if (meta) {
-    if (meta.isPaidScan !== undefined) return meta.isPaidScan === true;
-    if (meta.paid === true && typeof meta.tier === 'string') {
-      return PAID_SCAN_TIERS.has(meta.tier.trim().toLowerCase());
-    }
+
+  const hasRow = row !== undefined && row !== null;
+  if (hasRow) {
+    if (typeof row !== 'object' || Array.isArray(row)) return false;
+    if (row.isPaidScan !== undefined) return row.isPaidScan === true;
   }
-  if (scanResult && typeof scanResult === 'object') {
-    if (scanResult.isPaidScan !== undefined) return scanResult.isPaidScan === true;
-    if (scanResult.paid === true && typeof scanResult.tier === 'string') {
-      return PAID_SCAN_TIERS.has(scanResult.tier.trim().toLowerCase());
-    }
+
+  let meta = null;
+  if (metadata !== undefined) {
+    if (metadata === null) return false;
+    meta = parseMetadataObject(metadata);
+    if (!meta) return false;
+  } else if (hasRow && row.metadata !== undefined && row.metadata !== null) {
+    meta = parseMetadataObject(row.metadata);
+    if (!meta) return false;
+  }
+
+  if (meta && (hasOwn(meta, 'isPaidScan') || hasOwn(meta, 'paid') || hasOwn(meta, 'tier'))) {
+    return resolvePaidFields(meta);
+  }
+  if (scanResult && typeof scanResult === 'object' && !Array.isArray(scanResult)) {
+    return resolvePaidFields(scanResult);
   }
   return false;
 }
 
 const callbackOf = (row) => {
-  const meta = parseRowMetadata(row);
+  const meta = row && typeof row === 'object' && !Array.isArray(row) ? parseMetadataObject(row.metadata) : null;
   return meta ? meta.callback : null;
 };
 const parseOwnerRepo = (repo) => {
@@ -290,4 +310,4 @@ async function deliverDeadLetterCallback({ job, scanResult, fallbackError, sendC
   return { delivery, callback, failed: threw || d === 'undelivered', skipped: d === 'not_configured' };
 }
 
-module.exports = { CALLBACK_CHANNELS, CHANNEL_STATES, PAID_SCAN_TIERS, resolveIsPaidScan, sanitizeCallbackChannels, sanitizeErrorScanResult, resendUndeliveredVerdict, deliverDeadLetterCallback };
+module.exports = { CALLBACK_CHANNELS, CHANNEL_STATES, resolveIsPaidScan, sanitizeCallbackChannels, sanitizeErrorScanResult, resendUndeliveredVerdict, deliverDeadLetterCallback };

@@ -54,15 +54,22 @@ const unreadChangedScan = (over = {}) => baseScan({
 
 const unreadAmberScan = (over = {}) => baseScan({ unreadPaths: ['src/huge.js', 'vendor/bundle.js'], ...over });
 
-function runTickHarness({ job, scanResult, explicitCallbackArgs }) {
+function makeTickRoute({ jobs, scanResult, explicitCallbackArgs, delayByRepo = {} }) {
   const calls = { hookOpts: [], hookPayloads: [], verdicts: [], comments: [], githubOpts: [], githubComments: [] };
+  const queue = Array.isArray(jobs) ? [...jobs] : [jobs];
   const route = loadTsRoute('app/api/scan/worker/tick/route.ts', {
     'next/server': {
       NextResponse: { json: (body, init) => new Response(JSON.stringify(body), { status: (init && init.status) || 200 }) },
     },
     '@/app/lib/db': { getDb: () => () => Promise.resolve([]) },
     '@/app/lib/admin-auth-origin': { isAdminRequestSameOriginAsync: async () => true },
-    '@/app/lib/scan-executor': { runScan: async () => scanResult },
+    '@/app/lib/scan-executor': {
+      runScan: async (repoUrl) => {
+        const key = Object.keys(delayByRepo).find((k) => String(repoUrl || '').includes(k));
+        if (key && delayByRepo[key] > 0) await new Promise((r) => setTimeout(r, delayByRepo[key]));
+        return scanResult;
+      },
+    },
     '@/app/lib/gluecron-callback': { // retired-ok: existing module path
       retryTransient,
       sendGluecronCallback: async (opts) => { // retired-ok: existing export name
@@ -128,7 +135,7 @@ function runTickHarness({ job, scanResult, explicitCallbackArgs }) {
       ensureScanQueueTable: async () => {},
       withQueueEvents: (q) => q,
       reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
-      claimNextJob: async () => job,
+      claimNextJob: async () => (queue.length > 0 ? queue.shift() : null),
       markDone: async () => ({ twins: [] }),
       recordCallbackDelivery: async () => {},
     },
@@ -141,6 +148,11 @@ function runTickHarness({ job, scanResult, explicitCallbackArgs }) {
       },
     } : {}),
   });
+  return { route, calls };
+}
+
+function runTickHarness({ job, scanResult, explicitCallbackArgs }) {
+  const { route, calls } = makeTickRoute({ jobs: [job], scanResult, explicitCallbackArgs });
   const req = { headers: new Headers({ authorization: 'Bearer test' }), url: 'https://site.test/api/scan/worker/tick' };
   return route.POST(req).then(async (res) => ({ status: res.status, body: await res.json(), calls }));
 }
@@ -263,15 +275,29 @@ describe('GT-F.266 (ADR-029) — Paid unread-file free-rescan propagation', () =
     assert.doesNotMatch(resendComments[0].body, /Free re-scan offered:/);
   });
 
-  it('Control Pair 4 (Fail-closed invalid metadata): missing or non-boolean isPaidScan fails closed to false across resolver, tick & resend', async () => {
+  it('Control Pair 4 (Fail-closed invalid metadata & concurrency): malformed/unpaid row/metadata never falls open to scanResult; concurrent ticks stay isolated', async () => {
+    for (const badInput of [null, undefined, 'bad', 42, []]) assert.equal(resolveIsPaidScan(badInput), false);
+    const competingPaid = { isPaidScan: true };
     for (const bad of ['true', 1, null, {}, []]) {
-      assert.equal(resolveIsPaidScan({ isPaidScan: bad, scanResult: { isPaidScan: true } }), false);
-      assert.equal(resolveIsPaidScan({ row: { metadata: { isPaidScan: bad } }, scanResult: { isPaidScan: true } }), false);
+      assert.equal(resolveIsPaidScan({ isPaidScan: bad, scanResult: competingPaid }), false);
+      assert.equal(resolveIsPaidScan({ row: { isPaidScan: bad }, scanResult: competingPaid }), false);
+      assert.equal(resolveIsPaidScan({ row: { metadata: { isPaidScan: bad } }, scanResult: competingPaid }), false);
       assert.equal(resolveIsPaidScan({ scanResult: { isPaidScan: bad } }), false);
     }
-    assert.equal(resolveIsPaidScan({ row: { metadata: '{bad-json' } }), false);
-    assert.equal(resolveIsPaidScan({ row: { metadata: { paid: true, tier: 'free' } } }), false);
-    assert.equal(resolveIsPaidScan({ row: { metadata: { paid: 'true', tier: 'full' } } }), false);
+    const failClosedCases = [
+      { row: { isPaidScan: false }, scanResult: competingPaid },
+      { row: { metadata: { tier: 'free' } }, scanResult: competingPaid },
+      { row: { metadata: { paid: false } }, scanResult: competingPaid },
+      { row: { metadata: { paid: false, tier: 'full' } }, scanResult: competingPaid },
+      { row: { metadata: { paid: 'true', tier: 'full' } }, scanResult: competingPaid },
+      { row: { metadata: { paid: true, tier: 123 } }, scanResult: competingPaid },
+      { row: { metadata: '{bad-json' }, scanResult: competingPaid },
+      { row: { metadata: [] }, scanResult: competingPaid },
+      { metadata: 'invalid', scanResult: competingPaid },
+      { metadata: null, scanResult: competingPaid },
+    ];
+    for (const c of failClosedCases) assert.equal(resolveIsPaidScan(c), false);
+    assert.equal(resolveIsPaidScan({ row: { isPaidScan: true } }), true);
     assert.equal(resolveIsPaidScan({ row: { metadata: JSON.stringify({ isPaidScan: true }) } }), true);
 
     const invalidTick = await runTickHarness({
@@ -285,7 +311,7 @@ describe('GT-F.266 (ADR-029) — Paid unread-file free-rescan propagation', () =
     assert.equal(invalidTick.calls.verdicts[0].verdict.hostedVerdict.freeRescanOffered, false);
     assert.doesNotMatch(invalidTick.calls.comments[0].body, /Free re-scan offered:/);
 
-    const invalidResend = makeResendRow({ metadata: { isPaidScan: 'true' }, resultJson: unreadChangedScan({ isPaidScan: true }) });
+    const invalidResend = makeResendRow({ metadata: { paid: false, tier: 'full' }, resultJson: unreadChangedScan({ isPaidScan: true }) });
     const comments = [];
     await resendUndeliveredVerdict({
       eventId: EVENT_ID, repository: 'acme/app', sha: SHA, sql: () => [], queueStore: invalidResend.queueStore, env: RESEND_ENV, sleepImpl,
@@ -295,5 +321,19 @@ describe('GT-F.266 (ADR-029) — Paid unread-file free-rescan propagation', () =
     });
     assert.equal(comments[0].isPaidScan, false);
     assert.doesNotMatch(comments[0].body, /Free re-scan offered:/);
+
+    const freeJob = { id: 301, event_id: EVENT_ID, repository: 'acme/free', sha: SHA, ref: 'refs/heads/f', pull_request_number: 1, host: queueStoreLib.DEFAULT_HOST, attempts: 1, metadata: { eventId: EVENT_ID, isPaidScan: false } };
+    const paidJob = { id: 302, event_id: EVENT_ID, repository: 'acme/paid', sha: SHA, ref: 'refs/heads/p', pull_request_number: 2, host: queueStoreLib.DEFAULT_HOST, attempts: 1, metadata: { eventId: EVENT_ID, isPaidScan: true } };
+    const shared = makeTickRoute({ jobs: [freeJob, paidJob], scanResult: unreadChangedScan(), delayByRepo: { 'acme/free': 25, 'acme/paid': 5 } });
+    const req = () => ({ headers: new Headers({ authorization: 'Bearer test' }), url: 'https://site.test/api/scan/worker/tick' });
+    await Promise.all([shared.route.POST(req()), shared.route.POST(req())]);
+    const freeHook = shared.calls.hookOpts.find((o) => o.repository === 'acme/free');
+    const paidHook = shared.calls.hookOpts.find((o) => o.repository === 'acme/paid');
+    assert.equal(freeHook.isPaidScan, false);
+    assert.equal(paidHook.isPaidScan, true);
+    const freeComment = shared.calls.comments.find((c) => c.body.includes('acme/free'));
+    const paidComment = shared.calls.comments.find((c) => c.body.includes('acme/paid'));
+    assert.doesNotMatch(freeComment.body, /Free re-scan offered:/);
+    assert.match(paidComment.body, /Free re-scan offered:/);
   });
 });
