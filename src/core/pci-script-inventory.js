@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { guardedFetch } = require('./guarded-fetch');
 const { guardBrowser } = require('./ssrf-guard');
 const { launchBrowser } = require('./browser-launcher');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('./playwright-stability');
 const { registrableDomain } = require('../modules/estate-helpers');
 
 const MAX_SCRIPTS = 200;
@@ -78,15 +79,27 @@ async function captureRuntime(url, { hosted, playwright, timeoutMs = 20000 } = {
   if (!pw) {
     try { pw = require('playwright'); } catch { return { ok: false, reason: 'no browser engine installed' }; } // error-ok — absence is reported as not checked
   }
+  const effectiveTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : DEFAULT_PAGE_CALL_TIMEOUT_MS;
+  const deadlineMs = Date.now() + effectiveTimeout;
   let browser;
   try {
     browser = guardBrowser(await launchBrowser(pw.chromium, { headless: true }), hosted === true);
     const page = await browser.newPage();
-    await page.goto(url, { waitUntil: 'networkidle', timeout: timeoutMs });
+    await page.goto(url, { waitUntil: 'networkidle', timeout: effectiveTimeout });
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      return { ok: false, reason: `browser could not load the page: timed out after ${effectiveTimeout}ms` };
+    }
     /* global document */
-    const scripts = await page.evaluate(() => [...document.scripts].map((s) => ({
-      src: s.src || null, text: s.src ? null : s.textContent, integrity: s.integrity || null, crossorigin: s.getAttribute('crossorigin'),
-    })));
+    const scripts = await withPageTimeout(
+      () => page.evaluate(() => [...document.scripts].map((s) => ({
+        src: s.src || null, text: s.src ? null : s.textContent, integrity: s.integrity || null, crossorigin: s.getAttribute('crossorigin'),
+      }))),
+      remainingMs,
+      'pci-script-inventory:page.evaluate',
+    );
     return { ok: true, scripts };
   } catch (err) {
     return { ok: false, reason: `browser could not load the page: ${err.message}` };
@@ -144,7 +157,7 @@ async function inventoryPage(pageUrl, opts = {}) {
   const site = registrableDomain(new URL(finalUrl).hostname.toLowerCase());
 
   let found = parseScripts(html).map((s) => ({ ...s, origin: 'static' }));
-  const capture = opts.runtimeCapture || ((u) => captureRuntime(u, { hosted, playwright: opts.playwright }));
+  const capture = opts.runtimeCapture || ((u) => captureRuntime(u, { hosted, playwright: opts.playwright, ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) }));
   const rt = await capture(finalUrl);
   if (rt && rt.ok) {
     const seen = new Set(found.map((s) => (s.src ? new URL(s.src, finalUrl).href : `inline:${sha(s.text)}`)));

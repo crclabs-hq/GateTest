@@ -18,6 +18,7 @@ const path = require('path');
 const { botUserAgent } = require('./site-url');
 const { guardBrowser } = require('./ssrf-guard');
 const { launchBrowser } = require('./browser-launcher');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('./playwright-stability');
 
 function slugifyRoute(route) {
   const cleaned = String(route).replace(/^\/+/, '').replace(/\/+$/, '');
@@ -112,10 +113,18 @@ async function captureUrlScreenshot(opts = {}) {
       }
       await page.waitForTimeout(waitMs);
 
+      const callTimeoutMs = opts.timeoutMs === undefined ? DEFAULT_PAGE_CALL_TIMEOUT_MS : opts.timeoutMs;
       const type = format === 'png' ? 'png' : 'jpeg';
       const shotOpts = { fullPage, type };
       if (type === 'jpeg') shotOpts.quality = quality;
-      const buffer = await page.screenshot(shotOpts);
+      if (typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0) {
+        shotOpts.timeout = opts.timeoutMs;
+      }
+      const buffer = await withPageTimeout(
+        () => page.screenshot(shotOpts),
+        callTimeoutMs,
+        'screenshot-capture:page.screenshot',
+      );
 
       // Report the real captured dimensions: viewport for windowed shots,
       // document scroll extent for full-page.
@@ -123,10 +132,14 @@ async function captureUrlScreenshot(opts = {}) {
       let height = viewport.height;
       if (fullPage) {
         try {
-          const dims = await page.evaluate(() => ({
-            w: Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0),
-            h: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0),
-          }));
+          const dims = await withPageTimeout(
+            () => page.evaluate(() => ({
+              w: Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0),
+              h: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0),
+            })),
+            callTimeoutMs,
+            'screenshot-capture:page.evaluate',
+          );
           width = dims.w || width;
           height = dims.h || height;
         } catch { /* error-ok — dims stay viewport-approximate */ }

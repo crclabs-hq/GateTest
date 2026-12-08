@@ -11,7 +11,7 @@ const net = require('net');
 const path = require('path');
 const { resolveAndValidateUrl, isPrivateOrReservedIp, isMetadataHost, literalHostBlockReason, guardBrowser } = require('./ssrf-guard');
 const { launchBrowser } = require('./browser-launcher');
-const { stableGoto, installThirdPartyStubs } = require('./playwright-stability');
+const { stableGoto, installThirdPartyStubs, withPageTimeout } = require('./playwright-stability');
 
 const DEFAULT_TIMEOUT_MS = 15_000, DEFAULT_MAX_BYTES = 2 * 1024 * 1024, MAX_REDIRECT_HOPS = 5;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']), NON_NETWORK_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
@@ -23,7 +23,7 @@ const isLoopbackHost = (h) => LOOPBACK_HOSTS.has(h) || /^127\.(?:0|[1-9]\d{0,2})
 const isAllowedLoopbackOrigin = (origin, opts) => !opts.targetOrigin || origin === opts.targetOrigin
   || (Array.isArray(opts._extraLoopbackOriginsForTest) && opts._extraLoopbackOriginsForTest.includes(origin));
 const shortError = (err) => String(err && err.message ? err.message : err || 'unknown error').replace(/\s+/g, ' ').slice(0, 160);
-const isTimeoutError = (err) => Boolean(err && (err.name === 'TimeoutError' || /timeout|timed out/i.test(String(err.message || ''))));
+const isTimeoutError = (err) => Boolean(err && (err.code === 'PAGE_CALL_TIMEOUT' || err.name === 'TimeoutError' || /timeout|timed out/i.test(String(err.message || ''))));
 const failClosed = (reason, refused = false, extra = {}) => ({ status: 'not_checked', refused, reason, ...extra });
 
 function filterHopHeaders(rawHeaders, { crossedOrigin, downgradedToGet }) {
@@ -190,6 +190,7 @@ function createPlaywrightUrlRenderer(config = {}) {
     if (!pw || !pw.chromium || typeof pw.chromium.launch !== 'function') return failClosed('playwright_unavailable: package not installed');
     if (signal && signal.aborted) return failClosed('render_aborted');
     const effectiveTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
+    const deadlineMs = Date.now() + effectiveTimeout;
     const effectiveMaxBytes = Number.isInteger(maxBytes) && maxBytes > 0 ? maxBytes : defaultMaxBytes;
     const targetOrigin = preCheck.url.origin;
     let browser = null, context = null;
@@ -229,10 +230,12 @@ function createPlaywrightUrlRenderer(config = {}) {
       if (blockedRequests.blockedRedirectReason) return failClosed(blockedRequests.blockedRedirectReason, true, { blockedRequests });
       const finalUrl = typeof page.url === 'function' ? page.url() : preCheck.url.href;
       try { if (new URL(finalUrl).origin !== targetOrigin) return failClosed('cross_origin_redirect', true, { blockedRequests }); } catch { return failClosed('cross_origin_redirect', true, { blockedRequests }); }
-      const html = await page.content();
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) return failClosed('render_timeout');
+      const html = await withPageTimeout(() => page.content(), remainingMs, 'url-render-playwright:page.content');
       const byteLength = Buffer.byteLength(String(html || ''), 'utf8');
       return byteLength > effectiveMaxBytes ? failClosed('rendered_html_too_large', false, { byteLength, maxBytes: effectiveMaxBytes }) : { html, finalUrl, blockedRequests };
-    } catch (err) { return failClosed(signal && signal.aborted ? 'render_aborted' : `render_error: ${shortError(err)}`); } finally {
+    } catch (err) { return failClosed(signal && signal.aborted ? 'render_aborted' : (isTimeoutError(err) ? 'render_timeout' : `render_error: ${shortError(err)}`)); } finally {
       if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
       if (context && typeof context.close === 'function') { try { await context.close(); } catch { /* error-ok — closed */ } }
       if (browser && typeof browser.close === 'function') { try { await browser.close(); } catch { /* error-ok — closed */ } }
