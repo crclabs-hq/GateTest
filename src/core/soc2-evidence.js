@@ -82,9 +82,16 @@ function openRegularNoFollow(filePath, rootPrefix) {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) { closeQuiet(fd); return { ok: false, code: 'NOTFILE', reason: 'not-regular-file' }; }
     if (rootPrefix) {
+      if (typeof rootPrefix !== 'string' || !rootPrefix.trim() || rootPrefix.includes('\0')) { closeQuiet(fd); return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
+      const resolvedRoot = path.resolve(rootPrefix);
+      let realRoot;
+      try { realRoot = fs.realpathSync(resolvedRoot); } catch { closeQuiet(fd); return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
+      const sepRoot = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
       const real = fs.realpathSync(resolved);
-      if (!real.startsWith(rootPrefix)) { closeQuiet(fd); return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
-      if (real !== resolved) { closeQuiet(fd); return { ok: false, code: 'ELOOP', reason: 'symlink-refused' }; }
+      if (!real.startsWith(sepRoot)) { closeQuiet(fd); return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
+      const rel = path.relative(resolvedRoot, resolved);
+      const expected = (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) ? path.join(realRoot, rel) : resolved;
+      if (real !== expected) { closeQuiet(fd); return { ok: false, code: 'ELOOP', reason: 'symlink-refused' }; }
     }
     return { ok: true, fd, st };
   } catch (err) {

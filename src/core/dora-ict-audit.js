@@ -66,9 +66,16 @@ function readRegularFileNoFollow(filePath, maxBytes = MAX_MANIFEST_BYTES, rootPr
     if (!st.isFile()) return { ok: false, code: 'NOTFILE', reason: 'not-regular-file' };
     if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: 'file-too-large' };
     if (rootPrefix) {
+      if (typeof rootPrefix !== 'string' || !rootPrefix.trim() || rootPrefix.includes('\0')) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
+      const resolvedRoot = path.resolve(rootPrefix);
+      let realRoot;
+      try { realRoot = fs.realpathSync(resolvedRoot); } catch { return { ok: false, code: 'EACCES', reason: 'path-escape-refused' }; }
+      const sepRoot = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
       const real = fs.realpathSync(resolved);
-      if (!real.startsWith(rootPrefix)) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
-      if (real !== resolved) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
+      if (!real.startsWith(sepRoot)) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
+      const rel = path.relative(resolvedRoot, resolved);
+      const expected = (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) ? path.join(realRoot, rel) : resolved;
+      if (real !== expected) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
     }
     const buf = fs.readFileSync(fd);
     return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
