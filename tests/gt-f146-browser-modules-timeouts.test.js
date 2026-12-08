@@ -175,7 +175,9 @@ describe('GT-F.146 Part 3 — runtime hung-page timeout controls across all 6 br
         newPage: async () => ({
           goto: async (u) => { currentUrl = u; return { status: () => 200, headers: () => ({}) }; },
           title: async () => 'OK',
-          $$eval: async () => (currentUrl === 'https://example.com/' ? ['https://example.com/ok'] : []),
+          locator: (sel) => ({
+            evaluateAll: async () => (sel === 'a[href]' && currentUrl === 'https://example.com/' ? ['https://example.com/ok'] : []),
+          }),
           evaluate: () => (currentUrl === 'https://example.com/' ? never() : Promise.resolve([])),
         }),
         close: async () => {},
