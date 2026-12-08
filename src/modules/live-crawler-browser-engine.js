@@ -141,7 +141,7 @@ async function crawlWithBrowser(playwright, ctx) {
           },
         });
         const status = response?.status() || 0;
-        const body = await withPageTimeout(() => page.content(), evalTimeoutMs, 'live-crawler:page.content');
+        const body = await withPageTimeout(() => page.content(), evalTimeoutMs, 'live-crawler.page.content');
         recordBrowserTiming({ url, response, status, body, startedAt: pageStartedAt, pageTimings, pageMeter });
 
         // #806: same canonical-alias fold as the HTTP engine — one definition
@@ -150,7 +150,7 @@ async function crawlWithBrowser(playwright, ctx) {
           const canonicalHref = await withPageTimeout(
             () => page.evaluate(() => document.querySelector('link[rel~="canonical"]')?.getAttribute('href') || null),
             evalTimeoutMs,
-            'live-crawler:canonical',
+            'live-crawler.canonical',
           );
           const canonical = aliasTarget({ url, canonicalHref, aliasOf });
           if (canonical) {
@@ -180,7 +180,7 @@ async function crawlWithBrowser(playwright, ctx) {
         const textContent = await withPageTimeout(
           () => page.evaluate(() => document.body?.innerText?.trim() || ''),
           evalTimeoutMs,
-          'live-crawler:text-content',
+          'live-crawler.text-content',
         );
         if (textContent.length < 50 && !url.includes('api')) {
           errors.push({ url, type: 'empty-page',
@@ -198,7 +198,7 @@ async function crawlWithBrowser(playwright, ctx) {
           () => page.evaluate(() => Array.from(document.querySelectorAll('h1, h2'))
             .map((h) => (h.innerText || '').trim()).filter(Boolean)),
           evalTimeoutMs,
-          'live-crawler:headings',
+          'live-crawler.headings',
         );
         for (const type of errorContentTypes({ title, headings, visibleText: textContent })) {
           errors.push({ url, type, message: `Error pattern "${type}" visible on rendered page` });
@@ -211,7 +211,7 @@ async function crawlWithBrowser(playwright, ctx) {
               .map(img => img.src);
           }),
           evalTimeoutMs,
-          'live-crawler:broken-images',
+          'live-crawler.broken-images',
         );
         for (const imgSrc of broken) {
           brokenImages.push({ page: url, image: imgSrc, status: 'failed-to-render' });
@@ -224,7 +224,7 @@ async function crawlWithBrowser(playwright, ctx) {
             .filter((a) => /^(post|put|patch|delete)$/i.test(a.getAttribute('data-method') || a.getAttribute('data-turbo-method') || 'post'))
             .map((a) => a.href)),
           evalTimeoutMs,
-          'live-crawler:post-only-links',
+          'live-crawler.post-only-links',
         ));
 
         const renderedLinks = await withPageTimeout(
@@ -234,7 +234,7 @@ async function crawlWithBrowser(playwright, ctx) {
               .filter(href => href.startsWith(base) && !href.includes('#'));
           }, baseUrl),
           evalTimeoutMs,
-          'live-crawler:rendered-links',
+          'live-crawler.rendered-links',
         );
         for (const link of renderedLinks) {
           const normalised = normaliseCrawlUrl(link);
@@ -249,7 +249,7 @@ async function crawlWithBrowser(playwright, ctx) {
                 .filter(href => href.startsWith('http') && !href.startsWith(base));
             }, baseUrl),
             evalTimeoutMs,
-            'live-crawler:external-links',
+            'live-crawler.external-links',
           );
           for (const extLink of extLinks.filter((l) => !policy.check(l, { kind: 'external-link' })).slice(0, 20)) {
             if (crawlDeadlineTs && Date.now() > crawlDeadlineTs) { subrequestsNotRun.count += 1; continue; }
@@ -272,7 +272,7 @@ async function crawlWithBrowser(playwright, ctx) {
                 .length;
             }),
             evalTimeoutMs,
-            'live-crawler:mixed-content',
+            'live-crawler.mixed-content',
           );
           if (mixedCount > 0) {
             errors.push({ url, type: 'mixed-content',

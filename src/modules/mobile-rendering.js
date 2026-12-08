@@ -196,7 +196,7 @@ class MobileRenderingModule extends BaseModule {
         return out;
       }, minFontPx),
         evalTimeout,
-        'mobile-rendering:overflow-and-font',
+        'mobile-rendering.overflow-and-font',
       );
 
       if (findings.hasOverflow) {
@@ -207,7 +207,7 @@ class MobileRenderingModule extends BaseModule {
         const clipped = await withPageTimeout(
           () => page.evaluate(findClippedText, viewport.width),
           evalTimeout,
-          'mobile-rendering:clipped-text',
+          'mobile-rendering.clipped-text',
         );
         if (clipped.length > 0) stats.clipped.push({ route, viewport: viewport.name, width: viewport.width, samples: clipped });
       }

@@ -249,12 +249,12 @@ class PerformanceBudgetModule extends BaseModule {
           return nav ? { responseStart: nav.responseStart, requestStart: nav.requestStart } : null;
         }),
         evalTimeout,
-        'performance-budget:nav-timing',
+        'performance-budget.nav-timing',
       );
       const vitals = await withPageTimeout(
         () => page.evaluate(() => window.__gatetestVitals || { lcp: 0, cls: 0, clsShiftCount: 0 }),
         evalTimeout,
-        'performance-budget:vitals',
+        'performance-budget.vitals',
       );
 
       const ttfbMs = navTiming ? Math.max(0, navTiming.responseStart - navTiming.requestStart) : 0;

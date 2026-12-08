@@ -259,7 +259,7 @@ class RuntimeErrorsModule extends BaseModule {
     const readHeap = () => withPageTimeout(
       () => page.evaluate(() => (performance.memory ? performance.memory.usedJSHeapSize : null)),
       evalTimeout,
-      'runtime-errors:read-heap',
+      'runtime-errors.read-heap',
     ).catch(() => null); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
 
     const initialBytes = await readHeap();

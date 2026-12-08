@@ -225,7 +225,7 @@ class FormTestingModule extends BaseModule {
         }
         const links = await withPageTimeout(
           () => page.$$eval('a[href]', (anchors, base) => anchors.map((a) => a.href).filter((h) => h.startsWith(base) && !h.includes('#')), baseUrl),
-          evalTimeout, 'form-testing:discover-links',
+          evalTimeout, 'form-testing.discover-links',
         ).catch(() => []); // error-ok: best-effort link discovery; page forms are still checked below
         for (const link of links) if (!visited.has(link) && !queue.includes(link)) queue.push(link);
 
@@ -305,7 +305,7 @@ class FormTestingModule extends BaseModule {
         paymentSelectors: PAYMENT_ELEMENT_SELECTORS,
         captchaSelectors: CAPTCHA_SELECTORS,
       },
-    ), evalTimeout, 'form-testing:discover-forms');
+    ), evalTimeout, 'form-testing.discover-forms');
   }
 
   async _checkForm({ page, pageUrl, form, waitMs, timeout, stats }) {
@@ -337,7 +337,7 @@ class FormTestingModule extends BaseModule {
     const beforeUrl = page.url();
     let beforeHtmlLen;
     try {
-      beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing:before-html-len').catch(nonTimeout(0));
+      beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing.before-html-len').catch(nonTimeout(0));
     } catch (err) { stats.submitErrors.push({ label, pageUrl, error: diagnosticText(err) }); return; }
 
     const consoleErrors = [];
@@ -366,8 +366,8 @@ class FormTestingModule extends BaseModule {
       const afterUrl = page.url();
       let afterHtmlLen, bodyText;
       try {
-        afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing:after-html-len').catch(nonTimeout(0));
-        bodyText = await withPageTimeout(() => page.evaluate(() => document.body.innerText || ''), evalTimeout, 'form-testing:body-text').catch(nonTimeout(''));
+        afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing.after-html-len').catch(nonTimeout(0));
+        bodyText = await withPageTimeout(() => page.evaluate(() => document.body.innerText || ''), evalTimeout, 'form-testing.body-text').catch(nonTimeout(''));
       } catch (err) { stats.submitErrors.push({ label, pageUrl, error: diagnosticText(err) }); return; }
 
       const urlChanged = beforeUrl !== afterUrl;

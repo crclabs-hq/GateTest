@@ -157,7 +157,7 @@ class ChaosModule extends BaseModule {
       const bodyText = await withPageTimeout(
         () => page.evaluate(() => document.body?.textContent?.trim().length || 0),
         evalTimeoutMs,
-        'chaos:slow-network:body-text',
+        'chaos.slow-network.body-text',
       );
 
       // Check if page loaded at all
@@ -235,7 +235,7 @@ class ChaosModule extends BaseModule {
                  body.includes('undefined') || body.includes('application error');
         }),
         evalTimeoutMs,
-        'chaos:api-failures:error-screen',
+        'chaos.api-failures.error-screen',
       );
 
       if (hasErrorScreen && failedRequests.length > 0) {
@@ -287,7 +287,7 @@ class ChaosModule extends BaseModule {
         const hasContent = await withPageTimeout(
           () => page.evaluate(() => (document.body?.textContent?.trim().length || 0) > 20),
           evalTimeoutMs,
-          'chaos:offline:has-content',
+          'chaos.offline.has-content',
         );
 
         if (hasContent) {
@@ -340,7 +340,7 @@ class ChaosModule extends BaseModule {
       const hasContent = await withPageTimeout(
         () => page.evaluate(() => (document.body?.textContent?.trim().length || 0) > 50),
         evalTimeoutMs,
-        'chaos:missing-resources:has-content',
+        'chaos.missing-resources.has-content',
       );
 
       if (hasContent) {
