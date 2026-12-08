@@ -14,6 +14,7 @@ const BaseModule = require('./base-module');
 const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { auditSystemdUnitHardening } = require('../core/systemd-unit-hardening');
 
 // Binaries that are typically pre-installed system-wide
 const SYSTEM_BINARIES = new Set([
@@ -39,6 +40,25 @@ const HOME_BIN_PATTERNS = [
 const CLIENT_BINARIES = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'netcat', 'ssh', 'psql', 'redis-cli', 'mysql', 'pg_isready', 'telnet', 'docker', 'podman']);
 const USER_UNIT_TARGET_RE = /^WantedBy\s*=\s*(?:default|graphical-session|sway-session|hyprland-session|plasma-workspace|gnome-session|pipewire)\.target\s*$/m;
 const USER_UNIT_PATH_RE = /(?:^|\/)systemd\/user\//i;
+
+// Hardening codes surfaced from src/core/systemd-unit-hardening.js.
+// User= (SYSTEMD_MISSING_USER / SYSTEMD_ROOT_USER) and Restart= (SYSTEMD_RESTART_POLICY)
+// are omitted here because SystemdModule already emits systemd:runs-as-root / systemd:no-restart.
+const HARDENING_CODE_SLUG = {
+  SYSTEMD_INLINE_ENV_SECRET: 'hardening-inline-env-secret',
+  SYSTEMD_UNBOUNDED_CAPABILITIES: 'hardening-unbounded-capabilities',
+  SYSTEMD_NO_NEW_PRIVILEGES: 'hardening-no-new-privileges',
+  SYSTEMD_PRIVATE_TMP: 'hardening-private-tmp',
+  SYSTEMD_PROTECT_SYSTEM: 'hardening-protect-system',
+  SYSTEMD_PROTECT_HOME: 'hardening-protect-home',
+  SYSTEMD_PROTECT_KERNEL_TUNABLES: 'hardening-protect-kernel-tunables',
+  SYSTEMD_CAPABILITY_BOUNDING_SET: 'hardening-capability-bounding-set',
+  SYSTEMD_MEMORY_MAX: 'hardening-memory-max',
+};
+const ALWAYS_SURFACE_HARDENING = new Set([
+  'SYSTEMD_INLINE_ENV_SECRET',
+  'SYSTEMD_UNBOUNDED_CAPABILITIES',
+]);
 
 // The lines of `<unit>.d/*.conf` beside a unit, in file-name order.
 function readDropins(unitFile) {
@@ -207,6 +227,9 @@ class SystemdModule extends BaseModule {
       }
     }
 
+    // 7. Sandbox, capability, memory, and inline-secret hardening
+    this._checkHardening({ rel, file, content, dropinLines, get }, result);
+
     // All checks pass for this unit
     const hasErrors = result.checks.some(c => !c.passed && c.severity === 'error' && (c.fix || '').includes(rel));
     if (!hasErrors) {
@@ -245,6 +268,38 @@ class SystemdModule extends BaseModule {
       file,
       fix: `${rel}: ${explicitRoot ? `User=${user}` : 'no User= (a system unit then runs as root)'} on a service${explicitRoot ? '' : ' that listens on the network'}.\nA single bug in it is then a whole-machine compromise.\nFix: run it as an unprivileged account (User=<service user>) or DynamicUser=yes, with ProtectSystem=strict / NoNewPrivileges=true.`,
     });
+  }
+
+  _checkHardening({ rel, file, content, dropinLines, get }, result) {
+    const effective = dropinLines.length > 0 ? `${content}\n${dropinLines.join('\n')}` : content;
+    const audit = auditSystemdUnitHardening(rel, effective);
+    if (audit.status === 'NOT CHECKED') {
+      result.addCheck(`systemd:not-checked:${rel}`, true, {
+        severity: 'info',
+        notChecked: true,
+        file,
+        message: `${rel}: systemd hardening audit not checked (${audit.reason})`,
+      });
+      return;
+    }
+    const isOneshot = (get('Type') || '').toLowerCase() === 'oneshot';
+    const isUserUnit = (USER_UNIT_TARGET_RE.test(content) || USER_UNIT_PATH_RE.test(rel))
+      && !/^WantedBy\s*=.*multi-user\.target/m.test(content);
+    const seen = new Set();
+    for (const v of audit.violations) {
+      const slug = HARDENING_CODE_SLUG[v.code];
+      if (!slug) continue;
+      if ((isOneshot || isUserUnit) && !ALWAYS_SURFACE_HARDENING.has(v.code)) continue;
+      const checkName = `systemd:${slug}:${rel}`;
+      const dedupKey = `${checkName}:${v.message}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      result.addCheck(checkName, false, {
+        severity: 'warning',
+        file,
+        fix: `${rel}: [${v.code}] ${v.directive} — ${v.message}`,
+      });
+    }
   }
 
   _checkBinary(binary, rel, file, root, workingDir, result) {
