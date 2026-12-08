@@ -31,7 +31,13 @@ function assertWorkerExecutionContext(executionContext) {
   return { allowed: true, status: 'allowed', refused: false, executionContext: WORKER_CONTEXT };
 }
 
-function validateRenderTargetUrl(rawUrl) {
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+
+function isLoopbackHost(bareHost) {
+  return LOOPBACK_HOSTS.has(bareHost) || /^127\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/.test(bareHost);
+}
+
+function validateRenderTargetUrl(rawUrl, opts = {}) {
   if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) return { ok: false, reason: 'invalid_url' };
   let parsed;
   try {
@@ -45,6 +51,7 @@ function validateRenderTargetUrl(rawUrl) {
   const bareHost = host.replace(/^\[|\]$/g, '');
   if (!bareHost) return { ok: false, reason: 'invalid_url' };
   if (isMetadataHost(bareHost)) return { ok: false, reason: 'unsafe_metadata_host' };
+  if (opts.allowLoopbackForTest === true && isLoopbackHost(bareHost)) return { ok: true, url: parsed };
   if (literalHostBlockReason(host)) return { ok: false, reason: 'unsafe_private_host' };
   if (net.isIP(bareHost)) {
     return isPrivateOrReservedIp(bareHost) ? { ok: false, reason: 'unsafe_private_host' } : { ok: true, url: parsed };
@@ -146,6 +153,18 @@ function invokeRenderWithTimeout(renderFn, url, timeoutMs) {
 }
 
 function finalizeRenderedOutput(output, { maxBytes, durationMs, shell }) {
+  if (output && typeof output === 'object' && output.status === 'not_checked') {
+    return {
+      status: 'not_checked',
+      refused: Boolean(output.refused),
+      reason: typeof output.reason === 'string' && output.reason ? output.reason : 'render_error',
+      ...(output.byteLength !== undefined ? { byteLength: output.byteLength } : {}),
+      ...(output.maxBytes !== undefined ? { maxBytes: output.maxBytes } : {}),
+      renderedInWorker: false,
+      durationMs,
+      shellDetection: shell,
+    };
+  }
   const renderedHtml = typeof output === 'string'
     ? output
     : (output && typeof output === 'object' && typeof output.html === 'string' ? output.html : null);
@@ -168,10 +187,13 @@ async function renderUrlInWorker({
   staticHtml = '',
   executionContext,
   renderFn,
+  useDefaultPlaywright = false,
+  allowLoopbackForTest = false,
+  playwrightOpts = {},
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxBytes = DEFAULT_MAX_BYTES,
 } = {}) {
-  const urlCheck = validateRenderTargetUrl(url);
+  const urlCheck = validateRenderTargetUrl(url, { allowLoopbackForTest });
   if (!urlCheck.ok) return { status: 'not_checked', refused: true, reason: urlCheck.reason, renderedInWorker: false };
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return { status: 'not_checked', refused: true, reason: 'invalid_timeout', renderedInWorker: false };
@@ -194,12 +216,18 @@ async function renderUrlInWorker({
   if (!ctxCheck.allowed) {
     return { status: 'not_checked', refused: true, reason: ctxCheck.reason, renderedInWorker: false, shellDetection: shell };
   }
+  let effectiveRenderFn = renderFn;
   if (typeof renderFn !== 'function') {
-    return { status: 'not_checked', refused: false, reason: 'renderer_unavailable', renderedInWorker: false, shellDetection: shell };
+    if (useDefaultPlaywright === true) {
+      const { createPlaywrightUrlRenderer } = require('./url-render-playwright');
+      effectiveRenderFn = createPlaywrightUrlRenderer({ ...playwrightOpts, maxBytes, allowLoopbackForTest });
+    } else {
+      return { status: 'not_checked', refused: false, reason: 'renderer_unavailable', renderedInWorker: false, shellDetection: shell };
+    }
   }
   const startedAt = Date.now();
   try {
-    const output = await invokeRenderWithTimeout(renderFn, urlCheck.url.href, timeoutMs);
+    const output = await invokeRenderWithTimeout(effectiveRenderFn, urlCheck.url.href, timeoutMs);
     return finalizeRenderedOutput(output, { maxBytes, durationMs: Date.now() - startedAt, shell });
   } catch (err) {
     const durationMs = Date.now() - startedAt;
