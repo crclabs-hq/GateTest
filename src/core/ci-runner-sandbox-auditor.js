@@ -90,7 +90,9 @@ function sanitizeUrlForMessage(raw) {
 const isDockerSockMount = (val) => /(?:^|[:/\\])docker\.sock(?:$|:|\s)/i.test(String(val || ''));
 const isSharedHostMount = (val) => {
   const parts = String(val || '').trim().split(':');
-  const host = parts.length >= 2 ? parts[0].trim() : '';
+  const rawHost = parts.length >= 2 ? parts[0].trim() : '';
+  if (!rawHost) return false;
+  const host = path.posix.normalize(rawHost);
   return host === '/' || host === '/tmp' || host.startsWith('/tmp/');
 };
 
