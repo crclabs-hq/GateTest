@@ -6,14 +6,13 @@
  * wp-config.php audit (tokenizePhp), loopback-only GET/HEAD auth-guard checks, and Ed25519 DSSE.
  */
 
-const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const path = require('path');
 const url = require('url');
 const { tokenizePhp } = require('./ast-php-lexer');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
 
 const SCHEMA_VERSION = '1.0.0';
@@ -335,56 +334,28 @@ async function verifyStagingAuthGuards(routes, baseUrlOrFetcher, opts = {}) {
 
 function signStagingVerification(report, privateKeyPem, opts = {}) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError('Staging verification report must be a plain object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const reportSha256 = sha256Hex(canonicalJson(report));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(opts.subjectName || report.target || 'staging-verification'), digest: { sha256: reportSha256 } }],
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: STAGING_PREDICATE_TYPE,
-    predicate: { schemaVersion: SCHEMA_VERSION, issuedAt: opts.issuedAt || report.issuedAt || new Date().toISOString(), status: report.status || 'NOT CHECKED', reportSha256, report },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
+    keyId: typeof opts.keyId === 'string' && opts.keyId ? opts.keyId : undefined,
+    buildSubjects: () => [{ name: String(opts.subjectName || report.target || 'staging-verification'), digest: { sha256: reportSha256 } }],
+    buildPredicate: () => ({ schemaVersion: SCHEMA_VERSION, issuedAt: opts.issuedAt || report.issuedAt || new Date().toISOString(), status: report.status || 'NOT CHECKED', reportSha256, report }),
+  });
 }
 
 function verifyStagingVerification(envelope, publicKeyPem) {
   const blocked = (reason) => ({ ok: false, status: 'BLOCKED', reason });
   if (!publicKeyPem) return { ok: false, status: 'NOT CHECKED', reason: 'Trusted Ed25519 public key PEM is required' };
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return blocked('DSSE envelope must be a JSON object');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return blocked(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return blocked('DSSE payload is not valid canonical base64');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return blocked('DSSE envelope missing signatures');
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return blocked(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return blocked(`Invalid Ed25519 public key: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (!matching.length) return blocked(`No signature matches trusted keyId "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((e) => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) {
-    return blocked('DSSE Ed25519 signature verification failed');
-  }
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return blocked(`Invalid DSSE payload JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== STAGING_PREDICATE_TYPE) {
-    return blocked('DSSE statement _type or predicateType mismatch');
-  }
-  const pred = statement.predicate;
-  if (!pred || !pred.report || typeof pred.report !== 'object') return blocked('DSSE statement missing predicate report');
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: STAGING_PREDICATE_TYPE });
+  if (!res.ok) return blocked(res.reason);
+  const { statement, predicate: pred, keyId } = res;
+  if (!pred.report || typeof pred.report !== 'object') return blocked('DSSE statement missing predicate report');
   const recomputed = sha256Hex(canonicalJson(pred.report));
-  const subj = Array.isArray(statement.subject) ? statement.subject[0] : null;
+  const subj = statement.subject[0];
   if (!safeHexEqual(pred.reportSha256, recomputed) || !subj || !safeHexEqual(subj.digest && subj.digest.sha256, recomputed)) {
     return blocked('DSSE report digest mismatch');
   }
-  return { ok: true, status: 'PASSED', keyId: expectedKeyId, predicateType: statement.predicateType, report: pred.report, statement };
+  return { ok: true, status: 'PASSED', keyId, predicateType: statement.predicateType, report: pred.report, statement };
 }
 
 module.exports = {

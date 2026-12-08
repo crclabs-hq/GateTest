@@ -1,11 +1,9 @@
 'use strict';
 
 /** Offline Zero-Egress Executive Board Audit-Report Bundle Generator (CSP HTML, Markdown, Canonical JSON, Ed25519 DSSE v1). */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
@@ -15,13 +13,7 @@ const SCHEMA_VERSION = 'gatetest.sovereign-board-bundle/v1';
 const BUNDLE_PREDICATE_TYPE = 'https://gatetest.io/schemas/sovereign-board-bundle/v1';
 const CSP_POLICY = "default-src 'none'; style-src 'unsafe-inline';";
 const MAX_REPORT_BYTES = 8 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b)
-  && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
-const decodeStrictBase64 = (v) => (typeof v === 'string' && v.length > 0 && v.length % 4 === 0 && STRICT_B64_RE.test(v)
-  ? (() => { const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; })() : null);
+const KEY_PROBE_ENV = Object.freeze({ payloadType: DSSE_PAYLOAD_TYPE, payload: 'e30=', signatures: [{ keyid: '0'.repeat(64), sig: Buffer.alloc(64).toString('base64') }] });
 // One Markdown escape for every untrusted string: CR/LF collapse to a space (no injected blocks),
 // & < > become entities, and every Markdown metacharacter is backslash-escaped (no live links, images, headings or table breaks).
 const escapeMd = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[\\`*_{}[\]()#+\-.!|]/g, '\\$&');
@@ -44,21 +36,6 @@ const writeFileAtomic = (outPath, text, opts = {}) => canonicalWriteFileAtomic(
   text,
   typeof opts === 'number' ? { mode: opts, ensureDir: true } : { mode: 0o600, ensureDir: true, ...opts },
 );
-
-function verifyDsseEnvelopeSig(envelope, pubKey, expectedKeyId) {
-  if (typeof envelope.payloadType !== 'string' || !envelope.payloadType) return { ok: false, reason: 'DSSE envelope missing payloadType' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return { ok: false, reason: 'DSSE payload is not valid canonical base64' };
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, reason: 'DSSE envelope contains no signatures' };
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  for (const s of envelope.signatures) {
-    if (!s || typeof s !== 'object') continue;
-    if (typeof s.keyid === 'string' && s.keyid.trim() && !safeHexEqual(s.keyid.trim(), expectedKeyId)) continue;
-    const sigBuf = decodeStrictBase64(s.sig);
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)) return { ok: true, keyId: expectedKeyId, payloadBuf };
-  }
-  return { ok: false, reason: 'Ed25519 DSSE PAE signature verification failed against trusted public key' };
-}
 
 function extractFindings(doc, source) {
   const out = [];
@@ -155,13 +132,12 @@ function buildBoardReportBundle(inputDir, options = {}) {
   const organization = String(options.org || 'Sovereign Enterprise').trim() || 'Sovereign Enterprise';
   const generatedAt = options.generatedAt || new Date().toISOString();
   const reports = []; const findings = []; const notChecked = [];
-  let pubKey = null; let expectedKeyId = null; let rootReal = null;
+  let verifyKeyPem = null; let rootReal = null;
   if (options.verifyPublicKeyPem) {
-    try {
-      pubKey = crypto.createPublicKey(options.verifyPublicKeyPem);
-      if (pubKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 key, got "${pubKey.asymmetricKeyType}"`);
-      expectedKeyId = keyIdForPublicKey(pubKey);
-    } catch (err) { notChecked.push({ source: 'verifyPublicKeyPem', code: 'invalid-pubkey', reason: `Invalid Ed25519 public key: ${err.message}` }); }
+    const probe = verifyDsseStatement(KEY_PROBE_ENV, options.verifyPublicKeyPem);
+    if (probe.reason && (probe.reason.startsWith('Invalid public key') || probe.reason.startsWith('Expected ed25519'))) {
+      notChecked.push({ source: 'verifyPublicKeyPem', code: 'invalid-pubkey', reason: `Invalid Ed25519 public key: ${probe.reason}` });
+    } else verifyKeyPem = options.verifyPublicKeyPem;
   }
   if (typeof inputDir !== 'string' || !inputDir.trim() || inputDir.includes('\0')) {
     notChecked.push({ source: String(inputDir || ''), code: 'invalid-input-dir', reason: 'Input directory path is empty or invalid' });
@@ -187,9 +163,9 @@ function buildBoardReportBundle(inputDir, options = {}) {
       if (isDsse) {
         envelopes += 1;
         let payloadBuf = decodeStrictBase64(parsed.payload);
-        if (pubKey) {
-          const v = verifyDsseEnvelopeSig(parsed, pubKey, expectedKeyId);
-          if (v.ok) { signatureStatus = 'VERIFIED'; keyId = v.keyId; verifiedEnvelopes += 1; payloadBuf = v.payloadBuf; }
+        if (verifyKeyPem) {
+          const v = verifyDsseStatement(parsed, verifyKeyPem);
+          if (v.ok) { signatureStatus = 'VERIFIED'; keyId = v.keyId; verifiedEnvelopes += 1; }
           else {
             signatureStatus = 'INVALID'; invalidEnvelopes += 1; sigInvalid = true;
             findings.push({ ruleId: 'board-envelope-signature-invalid', severity: 'BLOCKED', title: 'Invalid or tampered DSSE envelope signature', message: v.reason, path: f.rel, line: null, source: f.rel });
@@ -232,37 +208,27 @@ function buildBoardReportBundle(inputDir, options = {}) {
   return { summary, markdown: renderMarkdown(summary), html: renderHtml(summary) };
 }
 
-function signBoardBundleEnvelope(bundleOrSummary, privateKeyPem) {
+function signBoardBundleEnvelope(bundleOrSummary, privateKeyPem, keyId) {
   const summary = bundleOrSummary && bundleOrSummary.summary ? bundleOrSummary.summary : bundleOrSummary;
   if (!summary || typeof summary !== 'object' || !summary.summaryDigestSha256) throw new TypeError('Valid board bundle summary is required');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got "${privKey.asymmetricKeyType}"`);
-  const stmt = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: String(summary.organization || 'board-bundle'), digest: { sha256: summary.summaryDigestSha256 } }], predicateType: BUNDLE_PREDICATE_TYPE, predicate: summary };
-  const payloadBuf = Buffer.from(canonicalJson(stmt), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(summary, privateKeyPem, {
+    predicateType: BUNDLE_PREDICATE_TYPE,
+    keyId: typeof keyId === 'string' && keyId.trim() ? keyId.trim() : undefined,
+    buildSubjects: (s) => [{ name: String(s.organization || 'board-bundle'), digest: { sha256: s.summaryDigestSha256 } }],
+  });
 }
 
 function verifyBoardBundleEnvelope(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return { ok: false, status: 'invalid', reason: 'Envelope must be a JSON object' };
-  if (!publicKeyPem) return { ok: false, status: 'not-checked', reason: 'No Ed25519 public key PEM provided' };
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, status: 'invalid', reason: `Unsupported payloadType "${envelope.payloadType}"` };
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, status: 'invalid', reason: `Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"` };
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return { ok: false, status: 'invalid', reason: `Invalid public key PEM: ${err.message}` }; }
-  const sigCheck = verifyDsseEnvelopeSig(envelope, pubKey, expectedKeyId);
-  if (!sigCheck.ok) return { ok: false, status: 'invalid', reason: sigCheck.reason };
-  let stmt;
-  try { stmt = JSON.parse(sigCheck.payloadBuf.toString('utf8')); } catch (err) { return { ok: false, status: 'invalid', reason: `Invalid payload JSON: ${err.message}` }; }
-  if (!stmt || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== BUNDLE_PREDICATE_TYPE || !stmt.predicate) return { ok: false, status: 'invalid', reason: 'Invalid board bundle in-toto statement' };
-  const { summaryDigestSha256, ...core } = stmt.predicate;
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: BUNDLE_PREDICATE_TYPE });
+  if (!res.ok) return { ok: false, status: res.status === 'not-checked' ? 'not-checked' : 'invalid', reason: res.reason };
+  const { statement: stmt, predicate, keyId } = res;
+  const { summaryDigestSha256, ...core } = predicate;
   const expectedDigest = sha256Hex(canonicalJson(core));
-  const subjDigest = Array.isArray(stmt.subject) && stmt.subject[0] && stmt.subject[0].digest && stmt.subject[0].digest.sha256;
-  if (!safeHexEqual(summaryDigestSha256, expectedDigest) || !safeHexEqual(subjDigest, expectedDigest)) return { ok: false, status: 'invalid', reason: 'Board bundle digest mismatch inside signed statement' };
-  return { ok: true, status: 'verified', keyId: expectedKeyId, verdict: stmt.predicate.verdict, grade: stmt.predicate.grade, postureScore: stmt.predicate.postureScore, statement: stmt, summary: stmt.predicate };
+  const subjDigest = stmt.subject[0] && stmt.subject[0].digest && stmt.subject[0].digest.sha256;
+  if (!safeHexEqual(summaryDigestSha256, expectedDigest) || !safeHexEqual(subjDigest, expectedDigest)) {
+    return { ok: false, status: 'invalid', reason: 'Board bundle digest mismatch inside signed statement' };
+  }
+  return { ok: true, status: 'verified', keyId, verdict: predicate.verdict, grade: predicate.grade, postureScore: predicate.postureScore, statement: stmt, summary: predicate };
 }
 
 function writeBoardReportBundle(bundle, outDir, options = {}) {
