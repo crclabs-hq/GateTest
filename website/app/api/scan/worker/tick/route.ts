@@ -240,7 +240,7 @@ export async function POST(req: NextRequest) {
     const workerShards = parseWorkerShardsConfig(process.env);
     if (workerShards.configured && !workerShards.ok) {
       return NextResponse.json(
-        { ok: false, state: "not_checked", code: "invalid_worker_shards", reason: workerShards.reason },
+        { ok: false, state: "not_checked", code: "invalid_worker_shards", reason: loggedFailure("scan-worker-tick:worker-shards", workerShards.reason || "invalid worker shards", "invalid worker shard configuration") },
         { status: 503 },
       );
     }
