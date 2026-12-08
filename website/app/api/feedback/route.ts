@@ -32,6 +32,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { getDb } from "@/app/lib/db";
 import { clientKey } from "@lib/client-ip";
 
@@ -108,6 +109,8 @@ const {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const MAX_BODY_BYTES = 64 * 1024;
+
 // Per-IP limit: the in-process bucket plus this IP's rows already in
 // feedback_events, so the count survives cold starts. A DB miss throws and
 // the limiter falls back to the in-process count rather than blocking.
@@ -174,12 +177,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(_rl.body, { status: _rl.status ?? 429, headers: _rl.headers as Record<string, string> });
   }
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ ok: false, error: "Invalid request body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { ok: false, error: read.status === 413 ? "Request body too large" : "Invalid request body" },
+      { status: read.status },
+    );
   }
+  const body = read.body;
 
   const validated = validateFeedbackBody(body);
   if (!validated.ok) {

@@ -11,6 +11,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareToken = require("@/app/lib/share-token") as {
@@ -19,9 +20,14 @@ const shareToken = require("@/app/lib/share-token") as {
 
 export const dynamic = "force-dynamic";
 
+const MAX_BODY_BYTES = 16 * 1024;
+
 export async function POST(req: NextRequest) {
-  let token = "";
-  try { token = String(((await req.json()) as { t?: unknown }).t || ""); } catch { /* error-ok — no body is an invalid token, answered below */ }
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok && read.status === 413) {
+    return NextResponse.json({ error: "Request body too large" }, { status: 413, headers: { "Cache-Control": "no-store" } });
+  }
+  const token = read.ok ? String((read.body as { t?: unknown }).t || "") : "";
   const verdict = shareToken.verifyShare(token);
   if (verdict.result) {
     return NextResponse.json({ result: verdict.result }, { headers: { "Cache-Control": "private, max-age=300" } });
