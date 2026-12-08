@@ -7,12 +7,12 @@
  */
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const { classifySpdxLicense } = require('./license-graph');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const NOTICE_PREDICATE_TYPE = 'https://gatetest.io/attestations/third-party-notices/v1';
 const MAX_SBOM_BYTES = 16 * 1024 * 1024;
@@ -27,7 +27,6 @@ const escapeMd = (v) => String(v == null ? '' : v).replace(/\\/g, '\\\\').replac
 const normalizeCategory = (cat) => (cat === 'permissive' || cat === 'weak-copyleft' || cat === 'strong-copyleft' ? cat : 'unknown');
 const notChecked = (reason) => ({ verdict: 'NOT CHECKED', exitCode: 2, reason, noticesMarkdown: null, attributionJson: null, dsse: null });
 const invalidDsse = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (e) { void e; } } };
 const decodeStrictBase64 = (b64) => {
   if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
   const buf = Buffer.from(b64, 'base64');
@@ -173,62 +172,29 @@ function generateNoticesFromSbomFile(sbomPath, opts = {}) {
   return generateThirdPartyNotices(parsed, opts);
 }
 
-function ensureRealOutputDir(outDir) {
-  if (typeof outDir !== 'string' || outDir.trim() === '' || outDir.includes('\0')) return { ok: false, reason: 'Invalid output directory path' };
-  const openDir = () => {
-    let fd = null;
-    try {
-      fd = fs.openSync(outDir, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-      return fs.fstatSync(fd).isDirectory() ? { ok: true } : { ok: false, reason: `Output path is not a directory: ${outDir}` };
-    } catch (err) {
-      const code = err && err.code;
-      return { ok: false, code, reason: code === 'ELOOP' ? `Refused symlinked output directory: ${outDir}` : `Cannot open output directory (${code}): ${outDir}` };
-    } finally { closeQuiet(fd); }
-  };
-  const first = openDir();
-  if (first.ok || first.code !== 'ENOENT') return first;
-  try { fs.mkdirSync(outDir, { recursive: true, mode: 0o755 }); } catch (err) { return { ok: false, reason: `Cannot create output directory (${err && err.code}): ${outDir}` }; }
-  return openDir();
-}
-
-function atomicWriteNoFollow(targetPath, content) {
-  let probeFd = null;
-  try {
-    probeFd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    if (!fs.fstatSync(probeFd).isFile()) return { ok: false, reason: `Refused non-regular output file: ${targetPath}` };
-  } catch (err) {
-    if (err && err.code === 'ELOOP') return { ok: false, reason: `Refused symlinked output file: ${targetPath}` };
-    if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Cannot inspect output file (${err && err.code}): ${targetPath}` };
-  } finally { closeQuiet(probeFd); }
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o644);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, targetPath);
-    return { ok: true };
-  } catch (err) {
-    closeQuiet(fd); try { fs.unlinkSync(tmpPath); } catch (e) { void e; }
-    return { ok: false, reason: `Atomic write failed for ${targetPath}: ${err.message}` };
-  }
-}
-
 /** Atomically write THIRD-PARTY-NOTICES.md, attribution JSON, and optional DSSE JSON with O_NOFOLLOW. */
 function writeThirdPartyNotices(result, outDir) {
   if (!result || typeof result.noticesMarkdown !== 'string' || !result.attributionJson) return { ok: false, exitCode: 2, reason: 'No generated notice bundle available to write', files: [] };
-  const dirCheck = ensureRealOutputDir(outDir);
-  if (!dirCheck.ok) return { ok: false, exitCode: 2, reason: dirCheck.reason, files: [] };
-  const resolvedOut = path.resolve(outDir);
+  if (typeof outDir !== 'string' || outDir.trim() === '' || outDir.includes('\0')) return { ok: false, exitCode: 2, reason: 'Invalid output directory path', files: [] };
+  const resolvedOut = path.resolve(outDir.trim());
   const targets = [
     { file: path.join(resolvedOut, 'THIRD-PARTY-NOTICES.md'), content: result.noticesMarkdown },
     { file: path.join(resolvedOut, 'third-party-attributions.json'), content: `${JSON.stringify(result.attributionJson, null, 2)}\n` },
     ...(result.dsse ? [{ file: path.join(resolvedOut, 'third-party-notices.dsse.json'), content: `${JSON.stringify(result.dsse, null, 2)}\n` }] : []),
   ];
   const files = [];
-  for (const t of targets) {
-    const w = atomicWriteNoFollow(t.file, t.content);
-    if (!w.ok) return { ok: false, exitCode: 2, reason: w.reason, files };
-    files.push(t.file);
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i];
+    try {
+      writeFileAtomic(t.file, t.content, { mode: 0o644, dirMode: 0o755, ensureDir: i === 0, label: path.basename(t.file) });
+      files.push(t.file);
+    } catch (err) {
+      const code = err && err.code;
+      const reason = code === 'ELOOP' ? `Refused symlinked output path: ${t.file}`
+        : (code === 'EISDIR' || code === 'ERR_NON_REGULAR_FILE' ? `Refused non-regular output file: ${t.file}`
+          : (code === 'ENOTDIR' ? `Output path is not a directory: ${outDir}` : `Atomic write failed for ${t.file}: ${err.message}`));
+      return { ok: false, exitCode: 2, reason, files };
+    }
   }
   return { ok: true, exitCode: 0, outDir: resolvedOut, files };
 }

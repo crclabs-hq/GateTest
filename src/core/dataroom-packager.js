@@ -13,9 +13,9 @@ const { writeConsoleSnapshot } = require('./sovereign-console-snapshot');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
 
 const DATAROOM_PREDICATE_TYPE = 'https://gatetest.io/attestations/sovereign-dataroom/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_LINE_RE = /^([0-9a-f]{64}) {2}([^\0\r\n]+)$/;
@@ -35,7 +35,6 @@ const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const escMd = (v) => String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
-const isContainedPath = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
 const isSafeFlatName = (n) => typeof n === 'string' && n.length > 0 && !n.includes('\0')
   && !n.includes('/') && !n.includes('\\') && n !== '.' && n !== '..' && path.basename(n) === n;
 
@@ -51,23 +50,35 @@ function decodeStrictBase64(b64) {
   return buf.toString('base64') === b64 ? buf : null;
 }
 
-function resolveDirNoFollow(dirPath, label, { create = false } = {}) {
+function resolveDirNoFollow(dirPath, label) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) return { ok: false, reason: `${label} must be a valid directory path` };
   const resolved = path.resolve(dirPath.trim());
-  let lstat = null;
-  try { lstat = fs.lstatSync(resolved); } catch (err) {
-    if (!err || err.code !== 'ENOENT') return { ok: false, reason: `${label} unavailable: ${err.code || err.message}` };
+  let st;
+  try { st = fs.lstatSync(resolved); } catch (err) {
+    return { ok: false, reason: err && err.code === 'ENOENT' ? `${label} does not exist: ${resolved}` : `${label} unavailable: ${(err && (err.code || err.message)) || 'unknown'}` };
   }
-  if (lstat) {
-    if (lstat.isSymbolicLink()) return { ok: false, reason: `Refusing symlink ${label}: ${resolved}` };
-    if (!lstat.isDirectory()) return { ok: false, reason: `${label} is not a directory: ${resolved}` };
-  } else if (create) {
-    fs.mkdirSync(resolved, { recursive: true });
-    if (fs.lstatSync(resolved).isSymbolicLink()) return { ok: false, reason: `Refusing symlink ${label}: ${resolved}` };
-  } else {
-    return { ok: false, reason: `${label} does not exist: ${resolved}` };
-  }
+  if (st.isSymbolicLink()) return { ok: false, reason: `Refusing symlink ${label}: ${resolved}` };
+  if (!st.isDirectory()) return { ok: false, reason: `${label} is not a directory: ${resolved}` };
   return { ok: true, realPath: fs.realpathSync(resolved), resolved };
+}
+
+function checkOutDirOutsideEvidence(outDir, evRealPath) {
+  if (typeof outDir !== 'string' || !outDir.trim() || outDir.includes('\0')) return { ok: false, reason: 'outDir must be a valid directory path' };
+  const resolved = path.resolve(outDir.trim());
+  const tail = [];
+  for (let anc = resolved; ;) {
+    try {
+      const st = fs.lstatSync(anc);
+      const isDarwinSys = tail.length > 0 && process.platform === 'darwin' && /^\/(?:tmp|var|etc)$/.test(anc) && fs.realpathSync(anc) === `/private${anc}`;
+      if (st.isSymbolicLink() && !isDarwinSys) return { ok: false, reason: `Refusing symlink outDir: ${resolved}` };
+      if (!isDarwinSys && !st.isDirectory()) return { ok: false, reason: `outDir is not a directory: ${resolved}` };
+      const intended = tail.length ? path.resolve(fs.realpathSync(anc), ...tail) : fs.realpathSync(anc);
+      return isWithinRealRoot(evRealPath, intended) ? { ok: false, reason: 'outDir must be distinct from and outside evidenceDir' } : { ok: true, resolved };
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT' || path.dirname(anc) === anc) return { ok: false, reason: `outDir unavailable: ${(err && (err.code || err.message)) || resolved}` };
+      tail.unshift(path.basename(anc)); anc = path.dirname(anc);
+    }
+  }
 }
 
 function readArtifactNoFollow(filePath, realRoot, maxBytes = MAX_ARTIFACT_BYTES) {
@@ -90,29 +101,12 @@ function readKeyPemNoFollow(pemOpt, pathOpt, label) {
   return res.ok ? { ok: true, pem: res.buf.toString('utf8') } : { ok: false, reason: `Unable to read ${label} "${resolved}": ${res.reason}` };
 }
 
-function atomicWriteNoFollow(realOutDir, fileName, content) {
-  if (!isSafeFlatName(fileName)) throw new Error(`Refusing unsafe output filename "${fileName}"`);
-  const target = path.join(realOutDir, fileName);
-  if (!isContainedPath(realOutDir, target)) throw new Error(`Output target escapes outDir: ${fileName}`);
-  try {
-    const st = fs.lstatSync(target);
-    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Refusing symlink or non-regular output target: ${fileName}`);
-  } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+const writeDataRoomFile = (outDir, fileName, content, opts = {}) => {
+  if (!isSafeFlatName(fileName)) throw Object.assign(new Error(`Refusing unsafe output filename "${fileName}"`), { code: 'EINVAL' });
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  const tmpPath = path.join(realOutDir, `.gt-dr-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-    for (let w = 0; w < buf.length;) w += fs.writeSync(fd, buf, w, buf.length - w);
-    fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, target);
-  } catch (err) {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-    fs.rmSync(tmpPath, { force: true });
-    throw err;
-  }
+  const target = writeFileAtomic(path.join(outDir, fileName), buf, { mode: 0o644, label: fileName, ...opts });
   return { path: target, bytes: buf.length, sha256: sha256Hex(buf) };
-}
+};
 
 function renderDataRoomIndex({ title, client, generatedAt, verdict, entries, missingArtifacts, notChecked, signed, keyId }) {
   return [
@@ -208,48 +202,52 @@ function packageDataRoom(evidenceDir, outDir, opts = {}) {
   }
   if (!candidateFiles.length) return failNotChecked(notChecked.length ? 'All evidence files were refused or unreadable' : 'Evidence directory contains no verifiable evidence artifacts');
 
-  const outRes = resolveDirNoFollow(outDir, 'outDir', { create: true });
-  if (!outRes.ok) return failNotChecked(outRes.reason);
-  if (outRes.realPath === evDir.realPath || isContainedPath(evDir.realPath, outRes.realPath)) return failNotChecked('outDir must be distinct from and outside evidenceDir');
+  const outCheck = checkOutDirOutsideEvidence(outDir, evDir.realPath);
+  if (!outCheck.ok) return failNotChecked(outCheck.reason);
 
   const generatedAt = typeof options.generatedAt === 'string' && options.generatedAt.trim() ? options.generatedAt.trim() : new Date().toISOString();
   const title = typeof options.title === 'string' && options.title.trim() ? options.title.trim() : 'GateTest Sovereign Technical Due Diligence Data Room';
   const client = typeof options.client === 'string' && options.client.trim() ? options.client.trim() : 'Unspecified Client';
   const copiedMap = new Map();
+  let realOutDir = null;
   for (const item of candidateFiles) {
-    const w = atomicWriteNoFollow(outRes.realPath, item.name, item.buf);
+    let w;
+    try { w = writeDataRoomFile(realOutDir || outCheck.resolved, item.name, item.buf, realOutDir ? { realRoot: realOutDir } : { ensureDir: true }); }
+    catch (err) { if (!realOutDir && err && ((err.code === 'ELOOP' && /parent directory/i.test(err.message)) || err.code === 'ENOTDIR')) return failNotChecked(err.message); throw err; }
+    if (!realOutDir) realOutDir = fs.realpathSync(outCheck.resolved);
     copiedMap.set(item.name, { file: item.name, bytes: w.bytes, sha256: w.sha256 });
   }
-  const consolePath = path.join(outRes.realPath, 'audit-console.html');
+  const writeOut = (name, body) => writeDataRoomFile(realOutDir, name, body, { realRoot: realOutDir });
+  const consolePath = path.join(realOutDir, 'audit-console.html');
   const snap = writeConsoleSnapshot({ evidenceDir: evDir.realPath, publicKeyPem: pubKeyRes.pem || undefined, generatedAt, outFile: consolePath });
   copiedMap.set('audit-console.html', { file: 'audit-console.html', bytes: snap.bytes, sha256: snap.sha256 });
 
   const verdict = (snap.verdict !== 'BLOCKED' && notChecked.length > 0) ? 'NOT CHECKED' : snap.verdict;
   const missingArtifacts = EXPECTED_ARTIFACTS.filter((name) => !copiedMap.has(name) && !notChecked.some((n) => n.file === name));
   const signerKeyId = privKeyRes.pem ? keyIdForPublicKey(crypto.createPublicKey(crypto.createPrivateKey(privKeyRes.pem))) : null;
-  const indexWritten = atomicWriteNoFollow(outRes.realPath, 'DATA-ROOM-INDEX.md', renderDataRoomIndex({
+  const indexWritten = writeOut('DATA-ROOM-INDEX.md', renderDataRoomIndex({
     title, client, generatedAt, verdict, entries: [...copiedMap.values()].sort((a, b) => cmpStr(a.file, b.file)),
     missingArtifacts, notChecked, signed: Boolean(privKeyRes.pem), keyId: signerKeyId,
   }));
   copiedMap.set('DATA-ROOM-INDEX.md', { file: 'DATA-ROOM-INDEX.md', bytes: indexWritten.bytes, sha256: indexWritten.sha256 });
 
   const includedFiles = [...copiedMap.values()].sort((a, b) => cmpStr(a.file, b.file));
-  const sumsWritten = atomicWriteNoFollow(outRes.realPath, 'SHA256SUMS', `${includedFiles.map((f) => `${f.sha256}  ${f.file}`).join('\n')}\n`);
+  const sumsWritten = writeOut('SHA256SUMS', `${includedFiles.map((f) => `${f.sha256}  ${f.file}`).join('\n')}\n`);
   const totalBytes = includedFiles.reduce((sum, f) => sum + f.bytes, 0);
   const manifest = {
     schemaVersion: 1, title, client, generatedAt, verdict, fileCount: includedFiles.length,
     totalBytes, sha256sumsDigest: sumsWritten.sha256, includedFiles, missingArtifacts, notChecked,
   };
-  const manifestWritten = atomicWriteNoFollow(outRes.realPath, 'dataroom-manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
+  const manifestWritten = writeOut('dataroom-manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
   let dssePath = null; let keyId = null;
   if (privKeyRes.pem) {
     const signed = signManifestDsse(manifest, privKeyRes.pem);
     keyId = signed.keyId;
-    dssePath = atomicWriteNoFollow(outRes.realPath, 'dataroom-manifest.dsse.json', `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
+    dssePath = writeOut('dataroom-manifest.dsse.json', `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
   }
   return {
     ok: verdict === 'PASSED' || verdict === 'ADVISORY', verdict, exitCode: exitCodeForVerdict(verdict),
-    outDir: outRes.realPath, generatedAt, consolePath, indexPath: indexWritten.path, sha256sumsPath: sumsWritten.path,
+    outDir: realOutDir, generatedAt, consolePath, indexPath: indexWritten.path, sha256sumsPath: sumsWritten.path,
     manifestPath: manifestWritten.path, dssePath, sha256sumsDigest: sumsWritten.sha256, fileCount: includedFiles.length,
     totalBytes, includedFiles, missingArtifacts, notChecked, signed: Boolean(dssePath), keyId, manifest,
   };
