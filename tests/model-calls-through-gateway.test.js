@@ -12,11 +12,10 @@ const ROOT = path.join(__dirname, '..');
 const SCAN_TREES = ['src', 'lib', 'bin', 'scripts', 'website/app', 'packages', 'vscode-extension'];
 const GATEWAY_AND_CONFIG = new Set(['src/core/ai-gateway.js', 'src/core/anthropic-config.js', 'website/app/lib/anthropic-config.js']);
 // ADR-030 §4 shrink-only ratchet: exact legacy direct provider call sites on live tree.
-const MAX_LEGACY_CALLERS = 17;
+const MAX_LEGACY_CALLERS = 13;
 const LEGACY_DIRECT_PROVIDER_CALLERS = Object.freeze([
-  'bin/gatetest-mcp.mjs', 'lib/ai-ci-fixer-claude.js', 'scripts/lib/judge/client.js',
-  'src/core/cli-fix-orchestrator.js',
-  'src/modules/agentic.js', 'src/modules/fake-fix-detector.js',
+  'bin/gatetest-mcp.mjs',
+  'src/modules/fake-fix-detector.js',
   'vscode-extension/engine/engine-worker.js',
   'website/app/api/admin/health/route.ts', 'website/app/api/scan/fix/route.ts',
   'website/app/api/scan/guidance/route.ts', 'website/app/api/scan/server-fix/route.ts',

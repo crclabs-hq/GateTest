@@ -30,12 +30,10 @@ const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const https = require('https');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
-const { recordAiUsage } = require('../core/ai-gateway');
+const { callModel, untrusted, scrubError } = require('../core/ai-gateway');
 
 const MODEL = CHEAP_MODEL;
 const MAX_INVESTIGATIONS = 3;
@@ -93,9 +91,15 @@ class AgenticModule extends BaseModule {
       message: `Agentic planning investigation across ${sourceFiles.length} file(s)...`,
     });
 
+    const rawFetch = config && (config._fetchImpl || config.fetchImpl);
+    const callOpts = {
+      fetchImpl: typeof rawFetch === 'function' ? rawFetch : undefined,
+      timeoutMs: config && config._timeoutMs,
+    };
+
     let plan;
     try {
-      plan = await this._planInvestigations(apiKey, memory, sourceFiles);
+      plan = await this._planInvestigations(apiKey, memory, sourceFiles, callOpts);
     } catch (err) {
       result.addCheck('agentic:plan-error', false, {
         severity: 'warning',
@@ -120,7 +124,7 @@ class AgenticModule extends BaseModule {
     });
 
     for (const inv of investigations) {
-      await this._executeInvestigation(apiKey, inv, projectRoot, result);
+      await this._executeInvestigation(apiKey, inv, projectRoot, result, callOpts);
     }
 
     result.addCheck('agentic:complete', true, {
@@ -136,23 +140,24 @@ class AgenticModule extends BaseModule {
       .filter((f) => !f.startsWith('.'));
   }
 
-  async _planInvestigations(apiKey, memory, sourceFiles) {
+  async _planInvestigations(apiKey, memory, sourceFiles, callOpts = {}) {
     const fingerprint = memory.fingerprint || {};
     const recurring = memory.recurring || [];
     const scanCount = memory.previous?.scans?.totalScans || 0;
 
-    const prompt = `You are the GateTest agentic investigator. Your job is to pick up to ${MAX_INVESTIGATIONS} targeted investigations that fixed-rule scanners would miss.
-
-You have access to codebase memory:
-- Languages detected: ${JSON.stringify(fingerprint.languages || {})}
-- Frameworks hinted: ${JSON.stringify(fingerprint.frameworks || [])}
-- Previous scans: ${scanCount}
-- Recurring issues (${recurring.length}): ${JSON.stringify(recurring.slice(0, 10))}
-
-Source files in this repo (${sourceFiles.length}):
-${sourceFiles.slice(0, 50).map((f) => `  - ${f}`).join('\n')}
-
-Pick up to ${MAX_INVESTIGATIONS} files where a focused, hypothesis-driven review would catch a bug. Prefer files that:
+    const promptParts = [
+      `You are the GateTest agentic investigator. Your job is to pick up to ${MAX_INVESTIGATIONS} targeted investigations that fixed-rule scanners would miss.\n\n`,
+      'You have access to codebase memory:\n',
+      `- Previous scans: ${scanCount}\n`,
+      '- Memory summary:\n',
+      untrusted('codebase_memory', JSON.stringify({
+        languages: fingerprint.languages || {},
+        frameworks: fingerprint.frameworks || [],
+        recurring: recurring.slice(0, 10),
+      })),
+      `\n\nSource files in this repo (${sourceFiles.length}):\n`,
+      untrusted('source_files', sourceFiles.slice(0, 50).map((f) => `  - ${f}`).join('\n')),
+      `\n\nPick up to ${MAX_INVESTIGATIONS} files where a focused, hypothesis-driven review would catch a bug. Prefer files that:
 - Handle auth, payments, or external APIs
 - Orchestrate state across multiple systems
 - Appear related to recurring issues in memory
@@ -164,15 +169,24 @@ Respond ONLY with JSON in this exact shape:
   "investigations": [
     { "file": "relative/path.ts", "hypothesis": "A specific testable hypothesis about a likely bug or weakness." }
   ]
-}`;
+}`,
+    ];
 
-    const raw = await this._callClaude(apiKey, prompt, 2048);
+    const raw = await this._callClaude(apiKey, promptParts, 2048, callOpts);
     return this._parseJsonResponse(raw) || { investigations: [] };
   }
 
-  async _executeInvestigation(apiKey, investigation, projectRoot, result) {
-    const absPath = path.join(projectRoot, investigation.file);
-    if (!fs.existsSync(absPath)) {
+  async _executeInvestigation(apiKey, investigation, projectRoot, result, callOpts = {}) {
+    let absPath = null;
+    try {
+      const realRoot = fs.realpathSync(projectRoot);
+      const realTarget = fs.realpathSync(path.resolve(realRoot, String(investigation.file || '')));
+      const relCheck = path.relative(realRoot, realTarget);
+      if (relCheck && relCheck !== '..' && !relCheck.startsWith(`..${path.sep}`) && !path.isAbsolute(relCheck) && fs.statSync(realTarget).isFile()) {
+        absPath = realTarget;
+      }
+    } catch { /* error-ok: missing, unreadable, or escaping symlink fails closed */ }
+    if (!absPath) {
       result.addCheck(`agentic:missing:${investigation.file}`, true, {
         severity: 'info',
         message: `Agentic: file disappeared before investigation — ${investigation.file}`,
@@ -194,15 +208,14 @@ Respond ONLY with JSON in this exact shape:
       return;
     }
 
-    const prompt = `You are investigating a specific hypothesis about a file.
-
-HYPOTHESIS: ${investigation.hypothesis}
-
-File: ${investigation.file}
-
-${content}
-
-Evaluate ONLY issues that relate to the hypothesis. Do NOT report general style or unrelated concerns.
+    const promptParts = [
+      'You are investigating a specific hypothesis about a file.\n\nHYPOTHESIS:\n',
+      untrusted('hypothesis', investigation.hypothesis),
+      '\n\nFile:\n',
+      untrusted('file_path', investigation.file),
+      '\n\n',
+      untrusted('file_content', content),
+      `\n\nEvaluate ONLY issues that relate to the hypothesis. Do NOT report general style or unrelated concerns.
 
 Respond ONLY with JSON:
 {
@@ -218,11 +231,12 @@ Respond ONLY with JSON:
   "verdict": "confirmed|refuted|partial"
 }
 
-If the hypothesis is refuted (no bug found), return findings: [] and verdict: "refuted".`;
+If the hypothesis is refuted (no bug found), return findings: [] and verdict: "refuted".`,
+    ];
 
     let raw;
     try {
-      raw = await this._callClaude(apiKey, prompt, 2048);
+      raw = await this._callClaude(apiKey, promptParts, 2048, callOpts);
     } catch (err) {
       result.addCheck(`agentic:api-error:${investigation.file}`, false, {
         severity: 'warning',
@@ -261,56 +275,30 @@ If the hypothesis is refuted (no bug found), return findings: [] and verdict: "r
     try { return JSON.parse(match[0]); } catch { return null; }
   }
 
-  _callClaude(apiKey, prompt, maxTokens) {
-    return new Promise((resolve, reject) => {
-      const body = JSON.stringify({
-        model: MODEL,
-        max_tokens: maxTokens,
-        messages: [{ role: 'user', content: prompt }],
-      });
-
-      const req = https.request(
-        {
-          hostname: anthropicEndpoint().hostname,
-          port: anthropicEndpoint().port,
-          path: anthropicApiPath('/v1/messages'),
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'anthropic-version': anthropicVersion(),
-            'x-api-key': apiKey,
-            'Content-Length': Buffer.byteLength(body),
-          },
-        },
-        (res) => {
-          const chunks = [];
-          res.on('data', (c) => chunks.push(c));
-          res.on('end', () => {
-            const raw = Buffer.concat(chunks).toString('utf-8');
-            try {
-              const response = JSON.parse(raw);
-              if (res.statusCode !== 200) {
-                reject(new Error(`API ${res.statusCode}: ${response.error?.message || raw}`));
-                return;
-              }
-              if (response && response.usage) recordAiUsage({ model: response.model || MODEL, usage: response.usage });
-              resolve(response.content?.[0]?.text || '');
-            } catch (err) {
-              reject(new Error(`Parse error: ${err.message}`));
-            }
-          });
-        },
-      );
-
-      req.on('error', reject);
-      req.setTimeout(TIMEOUT_MS, () => {
-        req.destroy();
-        reject(new Error(`Agentic call timed out after ${TIMEOUT_MS}ms`));
-      });
-
-      req.write(body);
-      req.end();
+  async _callClaude(apiKey, prompt, maxTokens, opts = {}) {
+    const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : TIMEOUT_MS;
+    const res = await callModel({
+      model: MODEL,
+      apiKey,
+      keySource: 'cli',
+      maxTokens,
+      timeoutMs,
+      messages: [{ role: 'user', content: prompt }],
+      fetchImpl: typeof opts.fetchImpl === 'function' ? opts.fetchImpl : undefined,
     });
+
+    if (!res.ok) {
+      if (res.code === 'TIMEOUT') throw new Error(`Agentic call timed out after ${timeoutMs}ms`);
+      if (res.code === 'PROVIDER_ERROR') throw new Error(`API ${res.httpStatus} (${res.reason})`);
+      throw new Error(res.reason || res.code || 'Agentic model call failed');
+    }
+    if (res.data && res.data.error) {
+      const rawMsg = typeof res.data.error === 'string'
+        ? res.data.error
+        : (res.data.error.message || res.data.error.type || 'unknown');
+      throw new Error(`API error (${scrubError(rawMsg, apiKey)})`);
+    }
+    return res.text || '';
   }
 }
 

@@ -7,7 +7,7 @@
  */
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { redactText } = require('./redact');
-const { apiUrl: anthropicApiUrl, headers: anthropicHeaders } = require('./anthropic-config');
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiUrl: anthropicApiUrl, apiVersion: anthropicVersion, headers: anthropicHeaders } = require('./anthropic-config');
 const { usdFor } = require('./budget-tracker');
 
 const aiUsageMeterStore = new AsyncLocalStorage();
@@ -86,8 +86,28 @@ function buildPrompt(parts, ...values) {
 
 function scrubError(raw, apiKey) {
   let msg = redactText(raw == null ? 'Unknown model error' : String(raw));
-  if (apiKey && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+  if (typeof apiKey === 'string') {
+    const trimmed = apiKey.trim();
+    if (trimmed && msg.includes(trimmed)) msg = msg.split(trimmed).join('[REDACTED:api_key]');
+    if (apiKey && apiKey !== trimmed && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+  }
   return msg.slice(0, 240);
+}
+
+function getHeaderIgnoreCase(headers, name) {
+  if (!headers) return null;
+  if (typeof headers.get === 'function') return headers.get(name);
+  if (typeof headers === 'object') {
+    const target = name.toLowerCase();
+    const key = Object.keys(headers).find((k) => k.toLowerCase() === target);
+    return key !== undefined ? headers[key] : null;
+  }
+  return null;
+}
+
+function getGatewayEndpointMeta() {
+  const ep = anthropicEndpoint();
+  return Object.freeze({ host: ep.hostname, port: ep.port, path: anthropicApiPath('/v1/messages'), version: anthropicVersion() });
 }
 
 function extractText(data) {
@@ -125,7 +145,7 @@ async function checkInjectedEndpoint(rawUrl) {
 async function callModel(opts = {}) {
   const {
     provider = 'anthropic', model, system, messages, apiKey,
-    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS,
+    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS, temperature,
   } = opts;
 
   if (process.env.GATETEST_OFFLINE === '1') {
@@ -145,6 +165,9 @@ async function callModel(opts = {}) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return { ok: false, status: 'not_checked', code: 'INVALID_MESSAGES', reason: 'messages must be a non-empty array' };
   }
+  if (temperature !== undefined && (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 1)) {
+    return { ok: false, status: 'not_checked', code: 'INVALID_TEMPERATURE', reason: 'temperature must be a finite number between 0 and 1' };
+  }
 
   const payload = {
     model,
@@ -152,6 +175,7 @@ async function callModel(opts = {}) {
     messages: messages.map((m) => ({ role: String(m.role || 'user'), content: buildPrompt(m.content) })),
   };
   if (system !== undefined && system !== null) payload.system = buildPrompt(system);
+  if (temperature !== undefined) payload.temperature = temperature;
 
   const url = anthropicApiUrl('/v1/messages');
   const reqHeaders = anthropicHeaders(trimmedKey);
@@ -161,13 +185,26 @@ async function callModel(opts = {}) {
 
   try {
     const { guardedFetch } = require('./guarded-fetch');
-    const fetchOpts = fetchImpl ? { fetchImpl, validate: checkInjectedEndpoint } : {};
+    const fetchOpts = typeof fetchImpl === 'function' ? { fetchImpl, validate: checkInjectedEndpoint } : {};
     const { response } = await guardedFetch(url, { method: 'POST', headers: reqHeaders, body, signal: controller.signal }, fetchOpts);
-    const rawText = typeof response.text === 'function' ? await response.text() : '';
+    const rawText = typeof response.text === 'function'
+      ? await response.text()
+      : (typeof response.json === 'function' ? JSON.stringify(await response.json()) : '');
     if (!response.ok) {
-      return { ok: false, status: 'error', code: 'PROVIDER_ERROR', httpStatus: response.status, reason: scrubError(rawText || `HTTP ${response.status}`, trimmedKey) };
+      const retryAfter = getHeaderIgnoreCase(response.headers, 'retry-after');
+      return {
+        ok: false, status: 'error', code: 'PROVIDER_ERROR', httpStatus: response.status,
+        ...(retryAfter != null ? { retryAfter: String(retryAfter) } : {}),
+        reason: scrubError(rawText || `HTTP ${response.status}`, apiKey),
+      };
     }
     const data = rawText ? JSON.parse(rawText) : {};
+    if (data && data.error) {
+      if (typeof data.error === 'string') data.error = scrubError(data.error, apiKey);
+      else if (typeof data.error === 'object' && data.error.message != null) {
+        data.error = { ...data.error, message: scrubError(data.error.message, apiKey) };
+      }
+    }
     if (data && data.usage) recordAiUsage({ model: data.model || model, usage: data.usage });
     if (keySource === 'server' && meter && typeof meter.record === 'function') {
       await meter.record({ provider, model, usage: data && data.usage });
@@ -175,10 +212,12 @@ async function callModel(opts = {}) {
     return { ok: true, status: 'passed', provider, model, data, text: extractText(data) };
   } catch (err) {
     const code = err && err.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';
-    return { ok: false, status: 'not_checked', code, reason: scrubError(err && err.message, trimmedKey) };
+    const rawErrCode = err && (err.code || (err.cause && err.cause.code));
+    const errorCode = typeof rawErrCode === 'string' && /^[A-Z0-9_]{1,32}$/.test(rawErrCode) ? rawErrCode : undefined;
+    return { ok: false, status: 'not_checked', code, ...(errorCode ? { errorCode } : {}), reason: scrubError(err && err.message, apiKey) };
   } finally {
     clearTimeout(timer);
   }
 }
 
-module.exports = { untrusted, trusted, buildPrompt, callModel, recordAiUsage, snapshotAiUsageMeter, runWithAiUsageMeter };
+module.exports = { untrusted, trusted, buildPrompt, callModel, scrubError, getGatewayEndpointMeta, recordAiUsage, snapshotAiUsageMeter, runWithAiUsageMeter };
