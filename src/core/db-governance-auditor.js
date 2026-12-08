@@ -13,6 +13,7 @@ const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } 
 const PKG_VERSION = require('../../package.json').version;
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const DB_GOVERNANCE_PREDICATE_TYPE = 'https://gatetest.io/schemas/db-governance-audit/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -31,7 +32,6 @@ const TENANT_COL_NAMES = new Set(['tenantid', 'orgid', 'organizationid', 'worksp
 const CREDENTIAL_URL_RE = /^(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|mssql|sqlserver|cockroachdb):\/\/[^/\s"'@]+:[^/\s"'@]+@[^\s"']+/i;
 const ENV_EXPR_RE = /^(?:env\s*\(\s*["'][^"']+["']\s*\)|\$\{[A-Za-z_][A-Za-z0-9_]*\})$/;
 const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-const WR_EXCL_NF = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
 
 const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
@@ -58,25 +58,10 @@ const readRegularFileNoFollow = (filePath, maxBytes = MAX_SCHEMA_BYTES, rootPref
   return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : r;
 };
 
-/** Atomically write a file via O_CREAT | O_EXCL | O_NOFOLLOW temp file + fsync + rename. */
-function atomicWriteNoFollow(targetPath, content) {
-  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) return { ok: false, reason: 'Invalid output path' };
-  const resolved = path.resolve(targetPath); const parentDir = path.dirname(resolved);
-  let dirFd = null; let probeFd = null; let fd = null;
-  try { fs.mkdirSync(parentDir, { recursive: true, mode: 0o755 }); dirFd = fs.openSync(parentDir, RDONLY_NF); if (!fs.fstatSync(dirFd).isDirectory()) return { ok: false, reason: `Parent path is not a directory: ${parentDir}` }; }
-  catch (err) { return { ok: false, reason: err && err.code === 'ELOOP' ? `Refused symlinked parent dir: ${parentDir}` : `Cannot access parent dir: ${err.message}` }; }
-  finally { closeQuiet(dirFd); }
-  try { probeFd = fs.openSync(resolved, RDONLY_NF); if (!fs.fstatSync(probeFd).isFile()) return { ok: false, reason: `Refused non-regular output file: ${resolved}` }; }
-  catch (err) { if (err && err.code === 'ELOOP') return { ok: false, reason: `Refused symlinked output file: ${resolved}` }; if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Cannot inspect output file: ${err.message}` }; }
-  finally { closeQuiet(probeFd); }
-  const tmpPath = `${resolved}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fd = fs.openSync(tmpPath, WR_EXCL_NF, 0o644);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, resolved);
-    return { ok: true, path: resolved };
-  } catch (err) { closeQuiet(fd); try { fs.unlinkSync(tmpPath); } catch (e) { void e; /* error-ok: best-effort temp cleanup */ } return { ok: false, reason: `Atomic write failed: ${err.message}` }; }
-}
+const atomicWriteNoFollow = (targetPath, content) => {
+  try { return { ok: true, path: writeFileAtomic(targetPath, content, { mode: 0o644, ensureDir: true, dirMode: 0o755 }) }; }
+  catch (err) { return { ok: false, code: (err && err.code) || 'EIO', reason: (err && err.message) || String(err) }; }
+};
 
 function parsePrismaSchema(content) {
   const lines = content.split(/\r?\n/); const models = []; const datasources = [];

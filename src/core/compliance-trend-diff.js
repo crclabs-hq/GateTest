@@ -7,16 +7,15 @@
  */
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const TREND_PREDICATE_TYPE = 'https://gatetest.io/attestations/compliance-trend-report/v1';
 const VALID_VERDICTS = Object.freeze(new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']));
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -171,27 +170,7 @@ const readRegularFileNoFollow = (filePath, maxBytes = MAX_SNAPSHOT_BYTES, rootPr
   return { ok: false, code: r.code, reason };
 };
 
-function writeFileAtomicNoFollow(destPath, content) {
-  const resolved = path.resolve(String(destPath));
-  const checkNoSym = () => {
-    try { if (fs.lstatSync(resolved).isSymbolicLink()) { const e = new Error(`Symlink destination refused by O_NOFOLLOW: ${resolved}`); e.code = 'ELOOP'; throw e; } } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
-  };
-  checkNoSym();
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  const tmpPath = path.join(fs.realpathSync(path.dirname(resolved)), `.gt-trend-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-  try { fs.writeFileSync(fd, Buffer.from(content, 'utf8')); fs.fsyncSync(fd); } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmpPath); } catch (uErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${uErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  try { checkNoSym(); fs.renameSync(tmpPath, resolved); } catch (err) {
-    try { fs.unlinkSync(tmpPath); } catch (uErr) { throw new Error(`Finalize failed (${err.message}); cleanup failed (${uErr.message})`); }
-    throw err;
-  }
-  return resolved;
-}
+const writeFileAtomicNoFollow = (destPath, content) => writeFileAtomic(destPath, content, { mode: 0o644, ensureDir: true, dirMode: 0o755, label: 'O_NOFOLLOW output' });
 
 function extractSnapshotFromDocument(doc, fallbackLabel) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;

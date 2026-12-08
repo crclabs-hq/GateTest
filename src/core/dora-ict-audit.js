@@ -10,6 +10,7 @@ const { isExcludedDir } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
 const { stripJsonc } = require('./jsonc');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const DORA_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/dora-ict-audit/v1';
 const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
@@ -45,15 +46,12 @@ const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-const WR_EXCL_NF = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
 
 const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\/+/, '');
 const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isNonNegNum = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
-const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; /* error-ok: descriptor cleanup */ } } };
 const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 const decodeStrictBase64 = (b64) => { if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null; const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null; };
 
@@ -62,29 +60,10 @@ const readRegularFileNoFollow = (filePath, maxBytes = MAX_MANIFEST_BYTES, rootPr
   return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : r;
 };
 
-/** Atomically write a file via O_CREAT | O_EXCL | O_NOFOLLOW temp file + fsync + rename. */
-function atomicWriteNoFollow(targetPath, content) {
-  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) return { ok: false, reason: 'Invalid output path' };
-  const resolved = path.resolve(targetPath); const parentDir = path.dirname(resolved);
-  let dirFd = null; let probeFd = null; let fd = null;
-  try { fs.mkdirSync(parentDir, { recursive: true, mode: 0o755 }); dirFd = fs.openSync(parentDir, RDONLY_NF); if (!fs.fstatSync(dirFd).isDirectory()) return { ok: false, reason: `Parent is not a directory: ${parentDir}` }; }
-  catch (err) { return { ok: false, reason: err && err.code === 'ELOOP' ? `Refused symlinked parent dir: ${parentDir}` : `Cannot access parent dir: ${err.message}` }; }
-  finally { closeQuiet(dirFd); }
-  try { probeFd = fs.openSync(resolved, RDONLY_NF); if (!fs.fstatSync(probeFd).isFile()) return { ok: false, reason: `Refused non-regular output file: ${resolved}` }; }
-  catch (err) { if (err && err.code === 'ELOOP') return { ok: false, reason: `Refused symlinked output file: ${resolved}` }; if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Cannot inspect output file: ${err.message}` }; }
-  finally { closeQuiet(probeFd); }
-  const tmpPath = `${resolved}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fd = fs.openSync(tmpPath, WR_EXCL_NF, 0o600);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, resolved);
-    return { ok: true, path: resolved };
-  } catch (err) {
-    closeQuiet(fd);
-    try { fs.rmSync(tmpPath, { force: true }); } catch (rmErr) { void rmErr; /* error-ok: temp cleanup */ }
-    return { ok: false, reason: `Failed atomic write: ${err.message}` };
-  }
-}
+const atomicWriteNoFollow = (targetPath, content) => {
+  try { return { ok: true, path: writeFileAtomic(targetPath, content, { mode: 0o600, ensureDir: true, dirMode: 0o755 }) }; }
+  catch (err) { return { ok: false, code: (err && err.code) || 'EIO', reason: (err && err.message) || String(err) }; }
+};
 
 function discoverManifests(targetDir) {
   const files = []; const notChecked = [];

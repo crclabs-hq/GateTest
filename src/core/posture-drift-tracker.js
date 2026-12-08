@@ -8,9 +8,9 @@ const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } 
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const DRIFT_PREDICATE_TYPE = 'https://gatetest.io/attestation/posture-drift/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024; const MAX_KEY_BYTES = 256 * 1024; const MS_PER_DAY = 86_400_000;
 const DEFAULT_MAX_BLOCKER_AGE_DAYS = 7; const DEFAULT_MAX_ADVISORY_AGE_DAYS = 30;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -18,7 +18,6 @@ const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED'])
 
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-const closeQuiet = (fd) => { try { fs.closeSync(fd); } catch (e) { void e; } };
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
 const escMd = (v) => String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const normPath = (p) => String(p || '').trim().replace(/^file:\/\//i, '').replace(/\\/g, '/').replace(/^(\.\/)+/, '') || '<unknown>';
@@ -36,21 +35,7 @@ const readRegularFileNoFollow = (filePath, maxBytes = MAX_SNAPSHOT_BYTES, rootRe
   return { ok: false, code: DRIFT_ERR_CODES[r.reason] || 'unreadable', reason };
 };
 
-function writeFileAtomicNoFollow(outPath, content) {
-  if (typeof outPath !== 'string' || !outPath.trim() || outPath.includes('\0')) throw new Error('Invalid output file path');
-  const resolved = path.resolve(outPath.trim());
-  const dir = path.dirname(resolved); fs.mkdirSync(dir, { recursive: true });
-  const dirStat = fs.lstatSync(dir);
-  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw new Error(`Symlink or non-directory parent refused: ${dir}`);
-  const realDir = fs.realpathSync(dir); const target = path.join(realDir, path.basename(resolved));
-  try { const st = fs.lstatSync(target); if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Symlink or non-regular output target refused: ${target}`); } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
-  const tmp = path.join(realDir, `.gt-drift-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`); let fd = null;
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmp, target); return target;
-  } catch (err) { if (fd !== null) closeQuiet(fd); try { fs.rmSync(tmp, { force: true }); } catch (e) { void e; } throw err; }
-}
+const writeFileAtomicNoFollow = (outPath, content) => writeFileAtomic(typeof outPath === 'string' ? outPath.trim() : outPath, content, { mode: 0o600, ensureDir: true, label: 'O_NOFOLLOW output' });
 
 function parsePublicKey(pem) {
   try {
