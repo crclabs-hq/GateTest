@@ -48,6 +48,7 @@
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, wrapUntrustedRoundTrip } = require('./prompt-injection-guard');
 const { scanCredentials } = require('./credential-formats');
 const { siteUrl } = require('./site-url');
+const { redactText } = require('../../../src/core/redact');
 
 // One customer-facing sentence for every refusal. The oracle rule: a customer
 // must not learn WHICH check fired (our own values vs a credential format vs a
@@ -297,13 +298,15 @@ function screenError(reason) {
 /** Text shown to a user (guidance, review findings): redact, never echo a value. */
 function redactForDisplay(text) {
   let out = typeof text === 'string' ? text : '';
+  if (!out) return '';
+  out = redactText(out);
   for (const f of scanCredentials(out, { deadline: Date.now() + SCREEN_BUDGET_MS }).found) out = out.split(f.match).join('[REDACTED]');
   return out;
 }
 
 /** One structured log line per screened-out artifact: ids and kind only. */
 function describeScreenForLog(file, screen) {
-  return JSON.stringify({ event: 'fix_output_screened', file: safePath(file).slice(0, 200), kind: screen.kind, ids: screen.ids });
+  return JSON.stringify({ event: 'fix_output_screened', file: redactText(safePath(file)).slice(0, 200), kind: screen.kind, ids: screen.ids });
 }
 
 module.exports = {

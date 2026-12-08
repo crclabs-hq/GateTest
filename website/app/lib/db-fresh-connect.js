@@ -11,6 +11,8 @@
  * the caller skips this for them (`driverFor`).
  */
 
+const { redactText } = require('../../../src/core/redact');
+
 const CONNECT_TIMEOUT_MS = 3000;
 
 /** The error text with credentials, hosts and addresses removed, bounded in length. */
@@ -23,6 +25,7 @@ function redactDbError(err, url) {
   } catch { /* an unparseable URL has nothing to strip */ }
   for (const s of secrets) text = text.split(s).join('[redacted]');
   text = text.replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted]').replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[redacted]');
+  text = redactText(text);
   text = text.replace(/\s+/g, ' ').trim();
   return text.slice(0, 160) || 'unknown error';
 }
