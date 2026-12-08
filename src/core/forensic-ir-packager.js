@@ -8,6 +8,7 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
 const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
+const { buildSarifReport } = require('./sarif-builder');
 
 const BUNDLE_SCHEMA = 'https://gatetest.io/schemas/forensic-custody-bundle/v1';
 const MAX_EVIDENCE_BYTES = 32 * 1024 * 1024;
@@ -226,17 +227,9 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const findings = Array.isArray(report.findings) ? report.findings : [];
-  const rules = [...new Set(findings.map((f) => f.rule))].sort(cmpAscii).map((id) => ({ id, shortDescription: { text: id } }));
-  return {
-    version: '2.1.0',
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
-    runs: [{
-      tool: { driver: { name: 'gatetest-forensic-bundle', informationUri: 'https://gatetest.io', rules } },
-      results: findings.map((f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKED' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.location || 'manifest' } } }] })),
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  name: 'gatetest-forensic-bundle', items: report.findings, sortRules: 'codepoint', versionFirst: true,
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKED' ? 'error' : 'warning', message: f.message, uri: f.location || 'manifest' }),
+});
 
 module.exports = { BUNDLE_SCHEMA, MAX_KEY_BYTES, MAX_BUNDLE_BYTES, buildForensicBundle, verifyForensicBundle, signDsse, verifyDsse, formatMarkdown, formatSarif, readFileNoFollow, writeFileAtomicNoFollow };

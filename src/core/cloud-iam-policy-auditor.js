@@ -8,6 +8,7 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { readRegularFileNoFollow } = require('./safe-fs');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/cloud-iam-audit/v1';
 const MAX_POLICY_BYTES = 1024 * 1024;
@@ -215,22 +216,11 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const rulesMap = new Map();
-  const results = report.findings.map((f) => {
-    const level = f.severity === 'blocking' ? 'error' : 'warning';
-    if (!rulesMap.has(f.rule)) rulesMap.set(f.rule, { id: f.rule, shortDescription: { text: f.message }, defaultConfiguration: { level }, help: { text: f.remediation } });
-    return {
-      ruleId: f.rule, level, message: { text: `${f.message} (${f.statement})` },
-      locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: 1 } } }],
-      properties: { cloud: f.cloud, statement: f.statement },
-    };
-  });
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0',
-    runs: [{ tool: { driver: { name: 'GateTest Cloud IAM Auditor', informationUri: 'https://gatetest.io', rules: [...rulesMap.values()].sort((a, b) => a.id.localeCompare(b.id)) } }, results, properties: { status: report.status, summary: report.summary } }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest Cloud IAM Auditor', items: report.findings, sortRules: 'locale',
+  runProperties: { status: report.status, summary: report.summary },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'blocking' ? 'error' : 'warning', message: `${f.message} (${f.statement})`, uri: f.file, line: 1, properties: { cloud: f.cloud, statement: f.statement }, ruleText: f.message, ruleDefaultLevel: true, ruleHelp: f.remediation }),
+});
 
 const signDsse = (report, privateKeyPem, opts = {}) => {
   const core = report && typeof report === 'object' ? { status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked || [] } : report;

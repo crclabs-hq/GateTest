@@ -11,6 +11,7 @@ const path = require('node:path');
 const { maskHcl, skipString, matchDelim, lineIndex, evalHclExpr } = require('./ast-hcl-lexer');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/tfstate-security-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -269,10 +270,10 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const ruleIds = [...new Set((report.findings || []).map((f) => f.rule))].sort(cmpAsc);
-  return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest', rules: ruleIds.map((id) => ({ id, shortDescription: { text: id } })) } }, results: (report.findings || []).map((f) => ({ ruleId: f.rule, level: f.verdict === 'BLOCKED' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line || 1 } } }] })) }] };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest', informationUri: null, items: report.findings, sortRules: 'codepoint',
+  mapItem: (f) => ({ ruleId: f.rule, level: f.verdict === 'BLOCKED' ? 'error' : 'warning', message: f.message, uri: f.file, line: f.line || 1 }),
+});
 
 const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
   predicateType: PREDICATE_TYPE,

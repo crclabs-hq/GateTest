@@ -7,12 +7,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PKG_VERSION = require('../../package.json').version;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 1024 * 1024;
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/container-runtime-audit/v1';
-const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 
 const RULES = Object.freeze({
   DOCKER_DEFAULTS: 'security:docker-daemon-unsafe-defaults',
@@ -209,23 +209,11 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const rulesMap = new Map();
-  const results = [];
-  for (const f of report.findings || []) {
-    const level = f.severity === 'blocking' ? 'error' : 'warning';
-    if (!rulesMap.has(f.rule)) rulesMap.set(f.rule, { id: f.rule, shortDescription: { text: `Container runtime hardening rule ${f.rule}` }, defaultConfiguration: { level } });
-    else if (level === 'error') rulesMap.get(f.rule).defaultConfiguration.level = 'error';
-    results.push({ ruleId: f.rule, level, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: Math.max(1, Number(f.line) || 1) } } }] });
-  }
-  return {
-    $schema: SARIF_SCHEMA, version: '2.1.0',
-    runs: [{
-      tool: { driver: { name: 'GateTest Container Runtime Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesMap.values()].sort((a, b) => a.id.localeCompare(b.id)) } },
-      results, properties: { status: report.status, summary: report.summary, notCheckedCount: (report.notChecked || []).length },
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest Container Runtime Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'locale', escalateRuleLevel: true,
+  runProperties: { status: report.status, summary: report.summary, notCheckedCount: (report.notChecked || []).length },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'blocking' ? 'error' : 'warning', message: f.message, uri: f.file, line: Math.max(1, Number(f.line) || 1), ruleText: `Container runtime hardening rule ${f.rule}`, ruleDefaultLevel: true }),
+});
 
 const signDsse = (report, privateKeyPem, opts = {}) => {
   const core = report && typeof report === 'object' ? { schema: report.schema, status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked } : report;

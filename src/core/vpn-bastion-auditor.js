@@ -11,6 +11,7 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
 const { writeFileAtomic } = require('./atomic-write');
+const { buildSarifReport } = require('./sarif-builder');
 
 const VPN_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/vpn-bastion-posture/v1';
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
@@ -195,16 +196,10 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const usedRules = [...new Set((report.findings || []).map((f) => f.rule))];
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0',
-    runs: [{
-      tool: { driver: { name: 'GateTest VPN Bastion Auditor', informationUri: 'https://gatetest.io', rules: usedRules.map((rule) => ({ id: rule, shortDescription: { text: (RULE_META[rule] && RULE_META[rule].title) || rule }, properties: { cwe: RULE_META[rule] ? RULE_META[rule].cwe : null } })) } },
-      results: (report.findings || []).map((f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: { text: `${f.message} [${f.evidence}]` }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }] })),
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest VPN Bastion Auditor', items: report.findings, sortRules: false,
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: `${f.message} [${f.evidence}]`, uri: f.file, line: f.line, ruleText: (RULE_META[f.rule] && RULE_META[f.rule].title) || f.rule, ruleProperties: { cwe: RULE_META[f.rule] ? RULE_META[f.rule].cwe : null } }),
+});
 
 const signDsse = (report, privateKeyPem, opts = {}) => {
   const digest = report && typeof report === 'object'
