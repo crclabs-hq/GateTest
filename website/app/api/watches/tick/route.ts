@@ -60,7 +60,11 @@ type ScanOutcome = ScanResult | null | { notChecked: string; notAttempted?: bool
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
-const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
+const { callModel, untrusted, scrubError } = require("../../../../../src/core/ai-gateway") as {
+  callModel: (opts: Record<string, unknown>) => Promise<{ ok: boolean; status: string; code?: string; httpStatus?: number; reason?: string; data?: Record<string, unknown>; text?: string }>;
+  untrusted: (label: string, value: unknown) => unknown;
+  scrubError: (raw: unknown, apiKey?: string) => string;
+};
 
 // Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — this tick fires
 // automatically on a schedule, on OUR Anthropic key. One daily ceiling
@@ -97,33 +101,21 @@ const MAX_DIAGNOSES_PER_TICK = 2;
 // Single-attempt, 15s-bounded Claude call. The watchdog must never let a
 // slow Anthropic response starve the scan loop — a missed diagnosis is
 // recoverable on the next tick, a blown function budget is not.
-async function askClaudeBounded(prompt: string, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<string> {
-  const apiKey = process.env.ANTHROPIC_API_KEY || "";
+async function askClaudeBounded(prompt: string, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void, sql?: unknown): Promise<string> {
+  const apiKey = (process.env.ANTHROPIC_API_KEY || "").trim();
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY not set");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const res = await fetch(anthropicApiUrl(), {
-      method: "POST",
-      headers: {
-        "x-api-key": apiKey,
-        "anthropic-version": anthropicVersion(),
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        model: CHEAP_MODEL,
-        max_tokens: 1024,
-        messages: [{ role: "user", content: prompt }],
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(`AI provider error ${res.status}`);
-    const data = await res.json() as { content?: Array<{ type: string; text: string }>; usage?: { input_tokens?: number; output_tokens?: number } };
-    if (onUsage) onUsage({ inputTokens: data.usage?.input_tokens || 0, outputTokens: data.usage?.output_tokens || 0 });
-    return data.content?.[0]?.text || "";
-  } finally {
-    clearTimeout(timer);
+  const gw = await callModel({
+    model: CHEAP_MODEL, maxTokens: 1024, timeoutMs: 15_000, apiKey, keySource: "server",
+    meter: { check: () => checkServerSpend(sql ? { sql } : {}) },
+    messages: [{ role: "user", content: untrusted("watch_diagnosis_prompt", prompt) }],
+  });
+  if (!gw.ok) {
+    if (gw.code === "PROVIDER_ERROR") throw new Error(`AI provider error ${gw.httpStatus ?? 0}`);
+    throw new Error(scrubError(gw.reason || gw.code, apiKey));
   }
+  const usage = gw.data?.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+  if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
+  return gw.text || "";
 }
 
 export const dynamic = "force-dynamic";
@@ -452,7 +444,7 @@ export async function GET(req: NextRequest) {
             scanResult: result,
             anomalies,
             recentHistory,
-            askClaude: (prompt: string) => askClaudeBounded(prompt, (u) => { diagUsage = u; }),
+            askClaude: (prompt: string) => askClaudeBounded(prompt, (u) => { diagUsage = u; }, sql),
           });
           if (diag.ok) {
             await recordServerSpend({

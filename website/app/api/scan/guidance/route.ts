@@ -13,7 +13,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { readJsonBody } from "@/app/lib/json-body";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _guidanceLimiter = dbLimiter({ namespace: "scan-guidance", preset: "scanFix", failMode: "closed" });
-import { httpsJsonRequest } from "../../../lib/github-app";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
 import { accountFromToken } from "@/app/lib/verified-account";
@@ -39,7 +38,10 @@ const { findByApiKey } = require("@/app/lib/mcp-subscription-store") as {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+const { callModel, untrusted } = require("../../../../../src/core/ai-gateway") as {
+  callModel: (opts: Record<string, unknown>) => Promise<{ ok: boolean; status: string; code?: string; httpStatus?: number; reason?: string; data?: Record<string, unknown>; text?: string }>;
+  untrusted: (label: string, value: unknown) => unknown;
+};
 
 // Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — guidance runs on OUR
 // Anthropic key with no per-request payment. One daily ceiling shared by
@@ -222,7 +224,8 @@ async function generateGuidanceForIssue(
   onUsage?: (u: { inputTokens: number; outputTokens: number }) => void,
   isAdmin = false
 ): Promise<GuidanceResult> {
-  if (!ANTHROPIC_API_KEY) {
+  const apiKey = (process.env.ANTHROPIC_API_KEY || ANTHROPIC_API_KEY).trim();
+  if (!apiKey) {
     return {
       aiGenerated: false,
       guidance: {
@@ -237,28 +240,20 @@ async function generateGuidanceForIssue(
 
   const prompt = buildGuidancePrompt(issue);
 
-  const body = JSON.stringify({
-    model: CHEAP_MODEL,
-    max_tokens: 1024,
-    messages: [{ role: "user", content: prompt }],
-  });
-
   try {
-    const res = await httpsJsonRequest({
-      hostname: anthropicEndpoint().hostname,
-      port: anthropicEndpoint().port,
-      path: anthropicApiPath("/v1/messages"),
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "anthropic-version": anthropicVersion(),
-        "x-api-key": ANTHROPIC_API_KEY,
-        "Content-Length": String(Buffer.byteLength(body)),
-      },
-    }, body);
+    const gw = await callModel({
+      model: CHEAP_MODEL,
+      maxTokens: 1024,
+      messages: [{ role: "user", content: untrusted("guidance_issue", prompt) }],
+      apiKey,
+      keySource: "server",
+      meter: { check: () => checkServerSpend({}) },
+    });
 
-    if (res.status !== 200) {
-      const classified = classifyAnthropicError(res.status, res.data);
+    if (!gw.ok) {
+      if (gw.code !== "PROVIDER_ERROR") throw new Error(gw.reason || gw.code || "AI gateway error");
+      const status = gw.httpStatus ?? 0;
+      const classified = classifyAnthropicError(status, gw.reason || "");
       const formatted = formatAnthropicError(classified);
       console.error("[scan/guidance] upstream AI error", classified.kind, classified.status, formatted);
       if (!isAdmin) {
@@ -292,11 +287,12 @@ async function generateGuidanceForIssue(
       };
     }
 
-    const usage = res.data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+    const resData = (gw.data || {}) as Record<string, unknown>;
+    if (resData.error) throw new Error("Provider returned error payload");
+    const usage = resData.usage as { input_tokens?: number; output_tokens?: number } | undefined;
     if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
 
-    const content = res.data.content as Array<{ type: string; text: string }>;
-    const text = content?.[0]?.text || "";
+    const text = gw.text || "";
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error("No JSON in response");
     const parsed = JSON.parse(jsonMatch[0]);
