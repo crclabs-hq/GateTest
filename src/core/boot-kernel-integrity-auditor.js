@@ -11,6 +11,7 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { writeFileAtomicNoFollow: canonicalWriteFileAtomicNoFollow } = require('./atomic-write');
 
 const BOOT_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/boot-kernel-integrity-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -61,21 +62,11 @@ function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_FILE_BYTES) {
   } finally { fs.closeSync(fd); }
 }
 
-function writeFileAtomicNoFollow(destPath, content, label = 'output') {
-  const resolved = path.resolve(String(destPath));
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW, 0o644); } catch (err) {
-    if (isSymlinkErr(err)) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    if (!fs.fstatSync(fd).isFile()) throw codedError(`${label} destination must be a regular file: ${resolved}`, 'EINVAL');
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-    return resolved;
-  } finally { fs.closeSync(fd); }
-}
+const writeFileAtomicNoFollow = (destPath, content, label = 'output') => canonicalWriteFileAtomicNoFollow(
+  destPath,
+  content,
+  typeof label === 'object' && label !== null ? { mode: 0o644, ensureDir: true, dirMode: 0o755, ...label } : { label, mode: 0o644, ensureDir: true, dirMode: 0o755 },
+);
 
 function classifyPolicyFile(filePath) {
   const base = path.basename(filePath);

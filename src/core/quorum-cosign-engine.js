@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 
 const QUORUM_VERIFICATION_SCHEMA = 'https://gatetest.io/schemas/quorum-cosign-verification/v1';
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -56,34 +57,19 @@ function readJsonFileAtomic(filePath, opts = {}) {
   catch (err) { return failRes('invalid-json', `Invalid JSON in ${filePath}: ${err.message}`); }
 }
 
-function writeFileAtomic(outPath, text, opts = {}) {
-  if (typeof outPath !== 'string' || !outPath.trim() || outPath.includes('\0')) throw new Error('Invalid output path');
-  const abs = path.resolve(outPath);
-  const dir = path.dirname(abs);
-  fs.mkdirSync(dir, { recursive: true });
-  if (opts.rootDir && !isWithinRoot(fs.realpathSync(path.resolve(opts.rootDir)), fs.realpathSync(dir))) {
-    const e = new Error(`Output path escapes allowed root: ${outPath}`); e.code = 'SYMLINK_REFUSED'; throw e;
-  }
+const writeFileAtomic = (outPath, text, opts = {}) => {
   try {
-    const existing = fs.lstatSync(abs);
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      const e = new Error(`Refusing to write to symlink or non-regular path: ${outPath}`); e.code = 'SYMLINK_REFUSED'; throw e;
-    }
-  } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd;
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
-    fs.writeFileSync(fd, text, 'utf8');
-    fs.closeSync(fd); fd = undefined;
-    fs.renameSync(tmp, abs);
+    const abs = canonicalWriteFileAtomic(outPath, text, {
+      mode: 0o600,
+      ensureDir: true,
+      realRoot: opts && (opts.realRoot || opts.rootDir) ? (opts.realRoot || opts.rootDir) : null,
+    });
     return { path: abs, sha256: sha256Hex(text) };
   } catch (err) {
-    if (fd !== undefined) closeQuiet(fd);
-    try { fs.rmSync(tmp, { force: true }); } catch (cleanErr) { void cleanErr; }
+    if (err && (err.code === 'ELOOP' || err.code === 'EISDIR' || err.code === 'ERR_PATH_ESCAPE')) err.code = 'SYMLINK_REFUSED';
     throw err;
   }
-}
+};
 
 function loadEd25519PrivateKey(signKeyPem) {
   if (!signKeyPem) throw new TypeError('Ed25519 signKeyPem is required');

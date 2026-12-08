@@ -7,6 +7,7 @@ const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 const PKG_VERSION = require('../../package.json').version;
 
 const FLEET_ROLLUP_PREDICATE_TYPE = 'https://gatetest.io/attestations/fleet-posture-rollup/v1';
@@ -49,23 +50,11 @@ function readRegularFileAtomic(filePath, maxBytes = MAX_REPORT_BYTES) {
   finally { closeSafe(fd); }
 }
 
-function writeFileAtomic(outPath, text) {
-  const abs = path.resolve(outPath);
-  try { if (fs.lstatSync(abs).isSymbolicLink()) { const e = new Error(`Refusing to overwrite symlink: ${outPath}`); e.code = 'ELOOP'; throw e; } }
-  catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd;
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-    fs.writeFileSync(fd, text, 'utf8'); fs.closeSync(fd); fd = undefined; fs.renameSync(tmp, abs);
-    return abs;
-  } catch (err) {
-    if (fd !== undefined) closeSafe(fd);
-    try { fs.rmSync(tmp, { force: true }); } catch (rmErr) { err.cleanupError = rmErr.code; }
-    throw err;
-  }
-}
+const writeFileAtomic = (outPath, text, opts = {}) => canonicalWriteFileAtomic(
+  outPath,
+  text,
+  typeof opts === 'number' ? { mode: opts, ensureDir: true } : { mode: 0o600, ensureDir: true, ...opts },
+);
 
 function parsePublicKey(publicKeyPem) {
   try {

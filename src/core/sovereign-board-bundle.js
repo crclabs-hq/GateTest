@@ -7,6 +7,7 @@ const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 const PKG_VERSION = require('../../package.json').version;
 
 const SCHEMA_VERSION = 'gatetest.sovereign-board-bundle/v1';
@@ -54,23 +55,11 @@ function readRegularFileAtomic(filePath, maxBytes = MAX_REPORT_BYTES, rootReal =
   finally { closeQuiet(fd); }
 }
 
-function writeFileAtomic(outPath, text) {
-  const abs = path.resolve(outPath);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd;
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
-    fs.writeFileSync(fd, text, 'utf8');
-    fs.closeSync(fd); fd = undefined;
-    fs.renameSync(tmp, abs);
-    return abs;
-  } catch (err) {
-    if (fd !== undefined) closeQuiet(fd);
-    try { fs.rmSync(tmp, { force: true }); } catch { /* error-ok: temp cleanup */ }
-    throw err;
-  }
-}
+const writeFileAtomic = (outPath, text, opts = {}) => canonicalWriteFileAtomic(
+  outPath,
+  text,
+  typeof opts === 'number' ? { mode: opts, ensureDir: true } : { mode: 0o600, ensureDir: true, ...opts },
+);
 
 function verifyDsseEnvelopeSig(envelope, pubKey, expectedKeyId) {
   if (typeof envelope.payloadType !== 'string' || !envelope.payloadType) return { ok: false, reason: 'DSSE envelope missing payloadType' };
