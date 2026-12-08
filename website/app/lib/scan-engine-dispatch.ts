@@ -55,6 +55,19 @@ const { licensedModulesForTier, entitlementMeta } = require("./licensed-entitlem
 const { tierExcludedModules } = require("./tier-exclusions") as {
   tierExcludedModules: (tier: string) => string[];
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isPaidRun } = require("./server-spend-guard") as { isPaidRun: () => boolean };
+type EngineSpendDecision = {
+  allowAiKey: boolean; guarded: boolean; blockedByCeiling: boolean; reason: string;
+  notCheckedCode: string | null; notCheckedReason: string | null;
+  spentMicros: number; ceilingMicros: number | null; reservation: Record<string, unknown> | null;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { decideEngineAiKeyAccess, settleEngineAiSpend, annotateBudgetBlockedModules } = require("./engine-spend-guard") as {
+  decideEngineAiKeyAccess: (opts: { tier: string; paidRun?: boolean; repo?: string }) => Promise<EngineSpendDecision>;
+  settleEngineAiSpend: (opts: { guardDecision: EngineSpendDecision; cliResult: Record<string, unknown> | null; owner: string; repo: string; tier: string; releaseReason?: string }) => Promise<Record<string, unknown>>;
+  annotateBudgetBlockedModules: (modules: ModuleResultEnvelope[], guardDecision: EngineSpendDecision) => ModuleResultEnvelope[];
+};
 
 export const CLI_ENGINE_TIERS: ReadonlySet<string> = new Set(["quick", "deterministic", "full", "scan_fix", "nuclear"]);
 
@@ -276,6 +289,11 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
   }
 
   if (cliEnabled) {
+    // GT-F.104: gate server-key AI access under the daily ceiling before spawning the engine child,
+    // and settle actual AI spend (or release any held reservation) in `finally`.
+    const spendDecision = await decideEngineAiKeyAccess({ tier, paidRun: isPaidRun(), repo: `${owner}/${repo}` });
+    let cliResultForSettlement: Record<string, unknown> | null = null;
+    let releaseReason = "no-ai-spend";
     try {
       // The engine runs in a child PROCESS with its own heap limit and a minimal environment (cli-engine-runner.js
       // runFullEngineInChild): a scan can neither hold the web process's event loop nor abort the process, and
@@ -283,8 +301,8 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { runFullEngineInChild: runFullEngine } = require("./cli-engine-runner") as CliEngineRunner;
       const cliResult = await runFullEngine({
-        // The child gets the AI key only when the tier's suite calls a model (every-push scans spend none).
-        allowAiKey: tier !== "deterministic" && tier !== "quick",
+        // The child gets the AI key only for AI-capable tiers when paid or within the daily server-key ceiling.
+        allowAiKey: spendDecision.allowAiKey,
         fileContents,
         suite: engineSuiteForTier(tier),
         deadlineMs,
@@ -299,6 +317,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
         ...(modules ? { modules } : {}),
         ...(input.diffScope && !modules ? { diffScope: input.diffScope } : {}),
       });
+      cliResultForSettlement = cliResult as unknown as Record<string, unknown>;
       // A run the time budget stopped before ANY module started is not a crash:
       // it has no modules because it never started them, and the engine said so
       // (`engineMeta.gateStatus === "NOT_CHECKED"`, GT-3.12). It is returned as it is: zero modules, not checked.
@@ -309,11 +328,15 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
         console.warn(`[engine-dispatch] not checked: the time budget ended before any module started for ${owner}/${repo} (${tier}, ${input.interactive === true ? "interactive" : "queue"})`);
       }
       if (cliResult.modules.length > 0 || budgetNotChecked || modules) {
+        const resultModules = annotateBudgetBlockedModules(cliResult.modules, spendDecision);
+        const aiSpendMeta = spendDecision.blockedByCeiling
+          ? { aiSpendGuard: { allowed: false, reason: spendDecision.reason, code: spendDecision.notCheckedCode, notCheckedReason: spendDecision.notCheckedReason } }
+          : {};
         return {
-          modules: cliResult.modules,
+          modules: resultModules,
           totalIssues: cliResult.totalIssues,
           engineUsed: "cli",
-          engineMeta: { ...(cliResult.engineMeta || {}), ...entitlementMeta(tier, licensedModules), tier },
+          engineMeta: { ...(cliResult.engineMeta || {}), ...entitlementMeta(tier, licensedModules), ...aiSpendMeta, tier },
           findings: cliResult.findings || [],
           findingSummary: cliResult.findingSummary || null,
           rootCause: cliResult.rootCause || null,
@@ -323,6 +346,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
       console.warn(`[engine-dispatch] CLI engine returned 0 modules for ${owner}/${repo} (${tier})`, cliResult.engineMeta || {});
       return engineNotChecked("engine:crashed", String(cliResult.engineMeta?.error || "the engine returned no modules"), tier, modules);
     } catch (err) { // error-ok — never run the same input on the web heap: every child failure is answered "not checked" with its reason (the queue retries only the transient ones)
+      releaseReason = "engine-failed";
       const reason = (err as { engineReason?: unknown } | null)?.engineReason;
       const known = typeof reason === "string" && reason in ENGINE_REASONS ? reason : "engine:crashed";
       const why = String((err as { threadKilled?: unknown } | null)?.threadKilled || (err instanceof Error ? err.message : err));
@@ -334,6 +358,15 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
         ...(typeof e?.childHeapMb === "number" ? { childHeapMb: e.childHeapMb } : {}),
       };
       return engineNotChecked(known, why, tier, modules, stop);
+    } finally {
+      await settleEngineAiSpend({
+        guardDecision: spendDecision,
+        cliResult: cliResultForSettlement,
+        owner,
+        repo,
+        tier,
+        releaseReason,
+      });
     }
   }
 
