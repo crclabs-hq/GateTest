@@ -6,8 +6,7 @@
  */
 
 const crypto = require('node:crypto');
-const { dssePae, DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 
 const ROE_PREDICATE_TYPE = 'https://gatetest.io/attestations/compliance-engagement-roe/v1';
 const SCHEMA_VERSION = '1.0.0';
@@ -58,29 +57,14 @@ const COMPLIANCE_FRAMEWORKS = Object.freeze([
   ]],
 ].map(([id, name, rows]) => ({ id, name, controls: rows.map(([controlId, title, evidenceKeys]) => ({ controlId, title, evidenceKeys })) })));
 
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const REPO_ID_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+$/;
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const failVerify = (reason, status = 'BLOCKED') => ({ ok: false, status, reason });
 const denyTarget = (reason) => ({ authorized: false, reason });
 const scopeSubjectName = (id) => `engagement/${id}`;
 const isValidDomainLabels = (host, min) => { const p = host.split('.'); return p.length >= min && p.every((l) => DNS_LABEL_RE.test(l)); };
-
-function safeEqualText(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length > 0 && bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function requireText(val, field) {
   if (typeof val !== 'string' || val.trim().length === 0) throw new Error(`${field} must be a non-empty string`);
@@ -209,7 +193,7 @@ function validateScopeStatement(statement, nowMs) {
   try { scope = createEngagementScope(rawScope); } catch (err) { return { err: `Invalid RoE scope: ${err.message}` }; }
   const subject = statement.subject[0];
   const expectedDigest = sha256Hex(canonicalJson(rawScope));
-  if (!subject || subject.name !== scopeSubjectName(scope.engagementId) || !subject.digest || !safeEqualText(subject.digest.sha256, expectedDigest)) {
+  if (!subject || subject.name !== scopeSubjectName(scope.engagementId) || !subject.digest || !safeHexEqual(subject.digest.sha256, expectedDigest)) {
     return { err: 'in-toto subject digest does not match signed RoE scope' };
   }
   if (nowMs < Date.parse(scope.validFrom)) return { err: `Engagement scope is not yet active (validFrom=${scope.validFrom})` };
@@ -234,7 +218,7 @@ function verifyEngagementScope(envelope, publicKeyPem, opts = {}) {
     expectedKeyId = keyIdForPublicKey(pubKey);
   } catch (err) { return failVerify(`Invalid public key PEM: ${err.message}`); }
 
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId));
+  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
   if (matching.length === 0) return failVerify('DSSE signature keyid does not match trusted public key');
   const pae = dssePae(envelope.payloadType, payloadBuf);
   let sigOk = false;

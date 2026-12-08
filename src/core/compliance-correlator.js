@@ -8,8 +8,7 @@
 
 const crypto = require('crypto');
 const { validateSarif210 } = require('./sarif-validator');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 
 const SCHEMA_VERSION = '1.0.0';
 const CORRELATED_PREDICATE_TYPE = 'https://gatetest.io/attestations/correlated-compliance-dossier/v1';
@@ -23,21 +22,13 @@ const CWE_RE = /\bCWE-(\d{1,6})\b/i;
 const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 const TARGET_LINE_RE = /^(.+?):(\d+)$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const escMd = (v) => String(v === undefined || v === null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const strTrim = (v, fb = null) => (typeof v === 'string' && v.trim() ? v.trim() : fb);
 const pushUnique = (arr, val) => { if (val !== undefined && val !== null && !arr.includes(val)) arr.push(val); };
 const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 function normalizeArtifactPath(raw) {
   if (typeof raw !== 'string') return '';
   let out = raw.trim().replace(/\\/g, '/');

@@ -9,8 +9,8 @@
  */
 
 const crypto = require('crypto');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey, verifyMergeAttestation } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { verifyMergeAttestation } = require('./merge-attestation');
 const { TRUST, disclosureSentence, totalOf } = require('./trust-context');
 
 const SCHEMA_VERSION = 'gatetest.eu-ai-act-conformity.v1';
@@ -19,7 +19,6 @@ const EU_AI_ACT_PREDICATE_TYPE = 'https://gatetest.io/attestations/eu-ai-act-con
 const VALID_RISK_TIERS = Object.freeze(['minimal', 'limited', 'gpai', 'high-risk']);
 const VALID_VERDICTS = Object.freeze(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const ARTICLE_ORDER = Object.freeze(['ART-11', 'ART-12', 'ART-14', 'ART-15', 'ART-53']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const MUTABLE_VERSION_RE = /^(?:latest|main|master|head|unpinned|unspecified|canary|nightly|\*|)$/i;
 const BOUNDARY_MODULE_RE = /(?:prompt[-_]?safety|agent[-_]?boundary|mcp[-_]?schema|mcp[-_]?pin|ai[-_]?guard)/i;
@@ -42,21 +41,8 @@ const EU_AI_ACT_ARTICLES = Object.freeze({
 });
 
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const escapeMd = (v) => String(v === null || v === undefined ? '' : v).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
 const failVerify = (reason, status = 'invalid') => ({ ok: false, status, reason });
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a.toLowerCase(), 'utf8'); const bb = Buffer.from(b.toLowerCase(), 'utf8');
-  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function isNotCheckedMarker(val) {
   if (val === null || val === undefined) return true;
