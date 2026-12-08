@@ -22,6 +22,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { recordDismissal, VALID_REASONS } from "@/app/lib/finding-feedback-store";
 import { clientIp } from "@lib/client-ip";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
@@ -31,6 +32,7 @@ import { ownerForDismissal } from "@/app/lib/noise-dismissals";
 import * as usageLedger from "@/app/lib/usage-ledger";
 
 const _dismissLimiter = dbLimiter({ namespace: "finding-dismiss", preset: "dismiss", failMode: "open" });
+const MAX_BODY_BYTES = 32 * 1024;
 
 /** The owner lookup reads usage_events, which a database that has never metered a call lacks. */
 async function ensureLedgerTable(): Promise<void> {
@@ -53,7 +55,14 @@ export async function POST(req: NextRequest) {
       headers: _rl.headers as Record<string, string>,
     });
   }
-  let body: {
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { ok: false, error: read.status === 413 ? "Request body too large" : "Invalid request body" },
+      { status: read.status },
+    );
+  }
+  const body = read.body as {
     scanId?: string;
     rule?: string;
     file?: string;
@@ -61,11 +70,6 @@ export async function POST(req: NextRequest) {
     reason?: string;
     comment?: string;
   };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ ok: false, error: "Invalid request body" }, { status: 400 });
-  }
 
   if (!body || typeof body.rule !== "string" || !body.rule.trim()) {
     return NextResponse.json(
