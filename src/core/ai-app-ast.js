@@ -9,7 +9,7 @@ const path = require('path');
 const { parseJsAst, loadTypeScript } = require('./cfg-taint-domain');
 const { tsToEstree } = require('./ts-estree-adapter');
 const { neutralizeJsx } = require('./jsx-neutralize');
-const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const JS_TS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
@@ -26,35 +26,6 @@ const FIRESTORE_METHODS = new Set(['add', 'set', 'update', 'delete']);
 const DB_RECEIVER_RE = /(?:^|\.)(?:[\w$]*(?:db|Db|DB|database|Database|pool|Pool|client|Client|conn|Conn|connection|prisma|supabase|sb|tx|trx|knex|pg|mysql|sqlite|firestore|drizzle))$/;
 const HTTP_REQ_RE = /^(?:req|request|res|response|ctx|c|router|app|window|document)$/;
 const AUTH_GUARD_RE = /(?:^|\.)(?:getServerSession|getSession|auth|getAuth|currentUser|requireAuth|requireUser|requireAdmin|requireSession|authenticate|ensureAuth|ensureAuthenticated|isAuthenticated|verifyIdToken|verifySessionCookie|verifyJwt|jwtVerify|verifyToken|verifyAccessToken|verifyAuth|checkAuth|assertAuth|protect|withAuth|withSession|validateSession|validateRequest|getKindeServerSession|getIronSession|clerkMiddleware)$|(?:^|\.)(?:auth\.getUser|auth\.getSession|jwt\.verify|passport\.authenticate|auth\(\)\.verifyIdToken|auth\(\)\.verifySessionCookie)$/;
-
-function remapAstLocations(root, sourceMap, hasBom) {
-  if (!root || (!sourceMap && !hasBom)) return root;
-  const visitedNodes = new WeakSet();
-  const visitedLocs = new WeakSet();
-  const mapPos = (pos) => {
-    if (!pos || typeof pos !== 'object') return pos;
-    const mapped = sourceMap ? resolveOriginalLocation(sourceMap, pos) : { line: pos.line, column: pos.column };
-    return { line: mapped.line, column: hasBom && mapped.line === 1 ? mapped.column + 1 : mapped.column };
-  };
-  const visit = (node) => {
-    if (!node || typeof node !== 'object' || visitedNodes.has(node)) return;
-    visitedNodes.add(node);
-    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
-      visitedLocs.add(node.loc);
-      node.loc.start = mapPos(node.loc.start);
-      node.loc.end = mapPos(node.loc.end);
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (const item of val) if (item && typeof item === 'object' && typeof item.type === 'string') visit(item);
-      } else if (val && typeof val === 'object' && typeof val.type === 'string') visit(val);
-    }
-  };
-  visit(root);
-  return root;
-}
 
 function lineOf(node) { return (node && node.loc && node.loc.start && node.loc.start.line) || 1; }
 function isFnNode(n) { return Boolean(n && (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression')); }
@@ -122,8 +93,7 @@ function parseFileToEstree(relPath, content, parseIndex) {
     }
     const fallback = parseJsAst(jsSrc, 'virtual.mjs');
     if (fallback.status === 'ok' && fallback.ast) {
-      const hasBom = wasTsStripped && typeof content === 'string' && content.startsWith('\uFEFF');
-      if (sourceMap || hasBom) remapAstLocations(fallback.ast, sourceMap, hasBom);
+      if (wasTsStripped) remapAstLocations(fallback.ast, sourceMap, src, { strippedCode: jsSrc, remapRanges: false });
       return { ok: true, ast: fallback.ast };
     }
     return { ok: false, reason: fallback.error || fallback.status, ast: null };

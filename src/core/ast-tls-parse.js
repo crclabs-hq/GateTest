@@ -7,7 +7,7 @@
  */
 
 const path = require('path');
-const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
@@ -124,35 +124,6 @@ function parseWithAcorn(code, ext) {
   }
 }
 
-function remapAstLocations(root, sourceMap) {
-  if (!root || !sourceMap) return root;
-  const visitedNodes = new WeakSet();
-  const visitedLocs = new WeakSet();
-  const stack = [root];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (!node || typeof node !== 'object' || visitedNodes.has(node)) continue;
-    visitedNodes.add(node);
-    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
-      visitedLocs.add(node.loc);
-      if (node.loc.start) node.loc.start = resolveOriginalLocation(sourceMap, node.loc.start);
-      if (node.loc.end) node.loc.end = resolveOriginalLocation(sourceMap, node.loc.end);
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'start' || key === 'end') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (let i = val.length - 1; i >= 0; i -= 1) {
-          if (val[i] && typeof val[i] === 'object' && !visitedNodes.has(val[i])) stack.push(val[i]);
-        }
-      } else if (val && typeof val === 'object' && val.type && !visitedNodes.has(val)) {
-        stack.push(val);
-      }
-    }
-  }
-  return root;
-}
-
 function parseProgram(code, filePath, options = {}) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
   if (JS_EXTS.has(ext) || !ext) {
@@ -172,7 +143,7 @@ function parseProgram(code, filePath, options = {}) {
       if (!stripped.ok) return { ok: false, reason: stripped.reason };
       const parsed = parseWithAcorn(stripped.code, ext);
       if (!parsed.ok) return parsed;
-      if (stripped.sourceMap) remapAstLocations(parsed.program, stripped.sourceMap);
+      remapAstLocations(parsed.program, stripped.sourceMap, code, { strippedCode: stripped.code, remapRanges: false });
       return { ok: true, program: parsed.program, sourceMap: stripped.sourceMap };
     }
     return { ok: false, reason: 'parser_unavailable' };

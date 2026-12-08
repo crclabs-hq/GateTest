@@ -12,7 +12,7 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
 const { repoRelative } = require('./repo-path');
 const { neutralizeJsx } = require('./jsx-neutralize');
-const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const SOURCE_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
@@ -27,34 +27,6 @@ const NON_REF_LABEL = new Set(['LabeledStatement', 'BreakStatement', 'ContinueSt
 
 let _acorn;
 function loadAcorn() { if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } } return _acorn; }
-function remapAstLocations(root, sourceMap, hasBom) {
-  if (!root || (!sourceMap && !hasBom)) return root;
-  const visitedNodes = new WeakSet();
-  const visitedLocs = new WeakSet();
-  const mapPos = (pos) => {
-    if (!pos || typeof pos !== 'object') return pos;
-    const mapped = sourceMap ? resolveOriginalLocation(sourceMap, pos) : { line: pos.line, column: pos.column };
-    return { line: mapped.line, column: hasBom && mapped.line === 1 ? mapped.column + 1 : mapped.column };
-  };
-  const visit = (node) => {
-    if (!node || typeof node !== 'object' || visitedNodes.has(node)) return;
-    visitedNodes.add(node);
-    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
-      visitedLocs.add(node.loc);
-      node.loc.start = mapPos(node.loc.start);
-      node.loc.end = mapPos(node.loc.end);
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (const item of val) if (item && typeof item === 'object' && typeof item.type === 'string') visit(item);
-      } else if (val && typeof val === 'object' && typeof val.type === 'string') visit(val);
-    }
-  };
-  visit(root);
-  return root;
-}
 function parsePackageSpec(spec) {
   if (typeof spec !== 'string') return null;
   const t = spec.trim();
@@ -105,8 +77,7 @@ function parseFileToEstree(code, ext) {
   if (!stripped.ok) return { ok: false, reason: stripped.reason, ast: null };
   const ast = tryAcornParse(acorn, stripped.code, ext);
   if (!ast) return { ok: false, reason: 'parse_error', ast: null };
-  const hasBom = typeof code === 'string' && code.startsWith('\uFEFF');
-  if (stripped.sourceMap || hasBom) remapAstLocations(ast, stripped.sourceMap, hasBom);
+  remapAstLocations(ast, stripped.sourceMap, prepared, { strippedCode: stripped.code, remapRanges: false });
   return { ok: true, ast, reason: null };
 }
 function walkAst(node, parent, parentKey, visit) {

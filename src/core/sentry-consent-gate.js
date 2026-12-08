@@ -5,7 +5,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const DEFAULT_REQUIRED_VERSION = '1.0', MAX_FILE_BYTES = 512 * 1024;
 const ALLOWED_EXTS = new Set(['.js', '.ts', '.mjs', '.cjs', '.mts', '.cts']), TS_EXTS = new Set(['.ts', '.mts', '.cts', '.tsx']);
@@ -59,34 +59,6 @@ function buildSentryReplayOptions(consentRecord, options) {
   return { consentStatus: d.status, replayEnabled: d.replayEnabled, replaysSessionSampleRate: d.replayEnabled ? clampRate(opts.replaysSessionSampleRate, 0.1) : 0, replaysOnErrorSampleRate: d.replayEnabled ? clampRate(opts.replaysOnErrorSampleRate, 1.0) : 0, sendDefaultPii: d.sendDefaultPii, maskAllText: true, blockAllMedia: true, reason: d.reason };
 }
 
-function remapAstLocations(root, sourceMap, hasBom) {
-  if (!root || (!sourceMap && !hasBom)) return root;
-  const visitedNodes = new WeakSet();
-  const visitedLocs = new WeakSet();
-  const mapPos = (pos) => {
-    if (!pos || typeof pos !== 'object') return pos;
-    const mapped = sourceMap ? resolveOriginalLocation(sourceMap, pos) : { line: pos.line, column: pos.column };
-    return { line: mapped.line, column: hasBom && mapped.line === 1 ? mapped.column + 1 : mapped.column };
-  };
-  const visit = (node) => {
-    if (!node || typeof node !== 'object' || visitedNodes.has(node)) return;
-    visitedNodes.add(node);
-    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
-      visitedLocs.add(node.loc);
-      node.loc.start = mapPos(node.loc.start);
-      node.loc.end = mapPos(node.loc.end);
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (const item of val) if (item && typeof item === 'object' && typeof item.type === 'string') visit(item);
-      } else if (val && typeof val === 'object' && typeof val.type === 'string') visit(val);
-    }
-  };
-  visit(root);
-  return root;
-}
 function tryAcornParse(code, ext) {
   const acorn = getAcorn();
   if (!acorn) return null;
@@ -99,13 +71,12 @@ function tryAcornParse(code, ext) {
 function parseSentryAst(filePath, sourceText) {
   if (!getAcorn()) return { ok: false, ast: null, reason: 'PARSER_UNAVAILABLE' };
   const ext = path.extname(filePath).toLowerCase();
-  const hasBom = typeof sourceText === 'string' && sourceText.startsWith('\uFEFF');
   const tryStrip = () => {
     const stripped = stripTypeScriptWithSourceMap(sourceText);
     if (!stripped.ok) return { ok: false, ast: null, reason: stripped.reason === 'parser_unavailable' ? 'PARSER_UNAVAILABLE' : 'PARSE_ERROR' };
     const ast = tryAcornParse(stripped.code, ext);
     if (!ast) return { ok: false, ast: null, reason: 'PARSE_ERROR' };
-    if (stripped.sourceMap || hasBom) remapAstLocations(ast, stripped.sourceMap, hasBom);
+    remapAstLocations(ast, stripped.sourceMap, sourceText, { strippedCode: stripped.code, remapRanges: false });
     return { ok: true, ast, reason: null };
   };
   if (TS_EXTS.has(ext)) {
