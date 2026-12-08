@@ -10,9 +10,9 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { writeFileAtomicNoFollow: canonicalWriteFileAtomicNoFollow } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const BOOT_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/boot-kernel-integrity-audit/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const VALID_STATUSES = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -28,21 +28,16 @@ const TPM_FILE_RE = /^.*(?:tpm|secureboot).*\.json$/i;
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const codedError = (msg, code) => Object.assign(new Error(msg), { code });
-const isSymlinkErr = (err) => Boolean(err && (err.code === 'ELOOP' || err.code === 'EMLINK'));
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+const pickRoot = (a) => (a === null || a === undefined ? null : (typeof a === 'object' && !Array.isArray(a) ? ((k) => (k ? (a[k] === null ? '' : normDarwin(a[k])) : null))(['rootDir', 'rootReal', 'realRoot'].find((k) => Object.prototype.hasOwnProperty.call(a, k) && a[k] !== undefined)) : normDarwin(a)));
 
-function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_FILE_BYTES) {
+function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_FILE_BYTES, rootDir = null) {
   const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (isSymlinkErr(err)) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw codedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
-    if (stat.size > maxBytes) throw codedError(`${label} exceeds size limit (${stat.size} > ${maxBytes} bytes)`, 'EFBIG');
-    return { path: resolved, content: fs.readFileSync(fd, 'utf8') };
-  } finally { fs.closeSync(fd); }
+  const r = readRegularFileNoFollow(normDarwin(typeof filePath === 'string' ? filePath : String(filePath)), maxBytes, pickRoot(rootDir));
+  if (r.ok) return { path: resolved, content: r.content };
+  const errs = { 'symlink-refused': [`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP'], 'not-regular-file': [`${label} must be a regular file: ${resolved}`, 'EINVAL'], 'file-too-large': [`${label} exceeds size limit (${r.size} > ${maxBytes} bytes)`, 'EFBIG'], 'path-escape-refused': [`${label} escapes allowed root directory: ${resolved}`, 'EACCES'] };
+  const [msg, code] = Object.prototype.hasOwnProperty.call(errs, r.reason) ? errs[r.reason] : [`Failed to read ${label}: ${r.reason || r.code || 'EIO'}`, r.code || 'EIO'];
+  throw codedError(msg, code);
 }
 
 const writeFileAtomicNoFollow = (destPath, content, label = 'output') => canonicalWriteFileAtomicNoFollow(
@@ -79,7 +74,7 @@ function collectPolicyFiles(targetPath) {
         if (!isExcludedDirAt(ancestors, entry.name)) walk(full, [...ancestors, entry.name]);
       } else if (entry.isFile()) {
         const kind = classifyPolicyFile(full);
-        if (kind) results.push({ absPath: full, relPath: path.relative(resolved, full).split(path.sep).join('/'), kind });
+        if (kind) results.push({ absPath: full, relPath: path.relative(resolved, full).split(path.sep).join('/'), kind, rootDir: resolved });
       }
     }
   };
@@ -167,7 +162,7 @@ function auditBootKernelIntegrity(targetPath, opts = {}) {
   const summary = { filesAudited: files.length, grubFiles: 0, selinuxFiles: 0, modprobeFiles: 0, tpmPolicies: 0, blocking: 0, advisory: 0 };
   const findings = [];
   for (const item of files) {
-    const { content } = readFileNoFollow(item.absPath, item.relPath, MAX_FILE_BYTES);
+    const { content } = readFileNoFollow(item.absPath, item.relPath, MAX_FILE_BYTES, item.rootDir);
     if (item.kind === 'grub') { summary.grubFiles += 1; auditGrub(content, item.relPath, findings); }
     else if (item.kind === 'selinux') { summary.selinuxFiles += 1; auditSelinux(content, item.relPath, findings); }
     else if (item.kind === 'modprobe') { summary.modprobeFiles += 1; auditModprobe(content, item.relPath, findings); }
