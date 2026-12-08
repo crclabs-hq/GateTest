@@ -91,20 +91,34 @@ const RAN = {
 // The clock is the CPU time of the thread that runs the module (tests/helpers/bounded-work.js), not the wall clock: a loaded machine or a
 // saturated shared CI runner stretches wall time (4x input "cost 11x" at load 47 with no slow path) and takes nothing off CPU time. The
 // scratch repo is written before the clock starts; the sampler keeps the minimum over many samples. `maxEscalation: 1` keeps the 900 KB
-// window (the climb would double it). The bound is bounded-work's k^1.5 for k = 4, that is 8x, which is the old 8x without its 25 ms floor
-// (CPU time of 100+ ms work needs none); a quadratic path is x16 and stays far over it.
-const growth = async (name, shape, label) => {
+// window (the climb would double it), and `runs: 3, maxRounds: 6` bounds sampling rounds on ~90 ms end-to-end module runs so CI jitter
+// cannot multiply wall time past the 60 s per-file timeout while still confirming any near-miss or quadratic path (x16 >> x8).
+const growth = async (name, shape, label, t = null) => {
   const long = (size) => SHAPES[shape](size);
   const roots = []; const results = {};
+  const cleanup = () => {
+    while (roots.length) removeTempDir(roots.pop());
+  };
+  if (t && typeof t.after === 'function') t.after(cleanup);
+  const onTermSignal = (sig) => {
+    cleanup();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
+  process.once('SIGTERM', onTermSignal);
+  process.once('SIGINT', onTermSignal);
   const makeWork = (size) => {
     const files = { [FILE[name]]: BODY[name] ? BODY[name](long(size)) : `${PREFIX[name]()}const x = ${long(size)};\n` };
     const root = writeScratch(name, files); roots.push(root);
     return async () => { const r = mkResult(); await RUNNERS[name](root, r); results[size] = r; };
   };
   try {
-    const m = await assertNotSuperlinear(assert, label, makeWork, { sizes: [SMALL, BIG], maxEscalation: 1 });
+    const m = await assertNotSuperlinear(assert, label, makeWork, { sizes: [SMALL, BIG], maxEscalation: 1, runs: 3, maxRounds: 6 });
     return { m, r: results[BIG] };
-  } finally { for (const root of roots) removeTempDir(root); }
+  } finally {
+    process.off('SIGTERM', onTermSignal);
+    process.off('SIGINT', onTermSignal);
+    cleanup();
+  }
 };
 
 // One test per shape for each named module: the whole file's work is the modules it names.
@@ -112,8 +126,8 @@ const defineGrowthTests = (describe, it, title, names) => {
   describe(title, () => {
     for (const name of names) {
       for (const shape of Object.keys(SHAPES)) {
-        it(`${name}: ${shape}`, async () => {
-          const { m, r } = await growth(name, shape, `${name}: ${shape}`);
+        it(`${name}: ${shape}`, async (t) => {
+          const { m, r } = await growth(name, shape, `${name}: ${shape}`, t);
           assert.ok(RAN[name](r), `${name} did not run on the file: ${r.checks.map((c) => c.name).join()}`);
           assert.ok(r.checks.length > 0, `${name} recorded no check`);
           assert.ok(!noteTooLarge(r), `${name} skipped the file as too large`);

@@ -69,12 +69,19 @@ describe('the anchored regexes still fire on their real line and stay quiet besi
     assert.strictEqual(await run("Bun.serve({ port: 3000, hostname: '127.0.0.1', fetch(req) { return new Response('x'); } });\n"), 0);
   });
 
-  it('execIdentBefore reads `\\b([\\w$]+)<tail>` as the regex did', () => {
+  it('execIdentBefore reads `\\b([\\w$]+)<tail>` as the regex did (including non-zero from, `$` runs, and whitespace)', () => {
     const tail = /\s*\.\s*listen\s*\(/;
     const old = /\b([\w$]+)\s*\.\s*listen\s*\(/;
-    for (const line of ['app.listen(3000)', '$app.listen(3000)', 'a$b . listen (1)', 'x.y.listen(1)', 'listen(3000)', 'foo().listen(1)', '$.listen(1)', 'é1.listen(1)']) {
+    for (const line of ['app.listen(3000)', '$app.listen(3000)', 'a$b . listen (1)', 'x.y.listen(1)', 'listen(3000)', 'foo().listen(1)', '$.listen(1)', '$$.listen(1)', '$$ app.listen(1)', 'é1.listen(1)']) {
       const a = old.exec(line); const b = execIdentBefore(line, tail);
       assert.deepStrictEqual(b && [b.index, b[0], b[1]], a && [a.index, a[0], a[1]], line);
+    }
+    const eqTail = /\s*=\s*1/;
+    const eqOld = /\b([\w$]+)\s*=\s*1/g;
+    for (const [line, from] of [['foo = 1', 1], ['foo$ = 1', 3], ['$$ a = 1', 0], ['a = b = 1', 0], ['a = 1; b = 1', 2]]) {
+      eqOld.lastIndex = from;
+      const a = eqOld.exec(line); const b = execIdentBefore(line, eqTail, from);
+      assert.deepStrictEqual(b && [b.index, b[0], b[1]], a && [a.index, a[0], a[1]], `${line} @ ${from}`);
     }
   });
 
