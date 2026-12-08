@@ -125,7 +125,7 @@ describe('takeSnapshot + db-migrate --snapshot RLS integration', () => {
     assert.deepEqual([ipv6.PGHOST, urlFromPgEnv(ipv6)], ['::1', 'postgresql://u:p@[::1]:5432/db']);
     assert.equal(pgEnvFromUrl('postgresql://u%ZZ@localhost/db'), null);
     const noUser = pgEnvFromUrl('postgresql://localhost/app');
-    assert.ok(noUser.PGUSER && noUser.PGUSER.length > 0, 'user-less URL populates OS PGUSER');
+    assert.ok(noUser.PGUSER && noUser.PGUSER.length > 0 && noUser.PGPORT === '5432', 'omitted user/port default cleanly');
     const s1 = stubBin();
     const d1 = tmp('gt-rls-snap-');
     const r1 = await takeSnapshot({ url: URL, dir: d1, from: 16, to: 17, env: s1.env, now: at, db: makeDb(async () => safePosture()) });

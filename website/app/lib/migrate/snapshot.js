@@ -51,7 +51,7 @@ function pgEnvFromUrl(url, base = process.env) {
     const q = u.searchParams;
     const last = (k) => { const a = q.getAll(k); return a.length ? a[a.length - 1] : ''; };
     host = (last('host') || decodeURIComponent(u.hostname)).replace(/^\[|\]$/g, '');
-    port = last('port') || u.port;
+    port = last('port') || u.port || '5432';
     user = last('user') || decodeURIComponent(u.username);
     password = last('password') || decodeURIComponent(u.password);
     database = last('dbname') || decodeURIComponent(u.pathname.replace(/^\//, ''));
@@ -262,36 +262,27 @@ function evaluateRlsDumpPosture(posture) {
 
 const RLS_ENFORCED_WHERE = "c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
 
-/** The server facts through the app adapter: { versionNum, restorePoint, rlsDumpPosture }. Injected in tests. */
+/** The server facts through the app driver: { versionNum, restorePoint, rlsDumpPosture }. Injected in tests. */
 function defaultDb(url, env) {
-  const { fromUrl } = require('./adapter');
-  const adapter = fromUrl(url, env);
+  const { createSql } = require('../db-driver');
+  const sql = createSql(url, {}, env);
   return {
     async serverVersionNum() {
-      const rows = await adapter.query('SHOW server_version_num', []);
+      const rows = await sql.query('SHOW server_version_num', []);
       return Number(rows[0] && (rows[0].server_version_num ?? Object.values(rows[0])[0]));
     },
     async restorePoint() {
-      const rows = await adapter.query('SELECT pg_catalog.now()::pg_catalog.text AS ts, pg_catalog.pg_current_wal_lsn()::pg_catalog.text AS lsn', []);
+      const rows = await sql.query('SELECT pg_catalog.now()::pg_catalog.text AS ts, pg_catalog.pg_current_wal_lsn()::pg_catalog.text AS lsn', []);
       return { ts: String(rows[0].ts), lsn: String(rows[0].lsn) };
     },
     async rlsDumpPosture() {
-      const [role] = await adapter.query(
-        "SELECT rolsuper OR rolbypassrls AS bypasses_rls, current_user AS role_name, COALESCE(pg_catalog.current_setting('app.rls_enforce', true), '') AS rls_enforce, COALESCE(pg_catalog.current_setting('app.tenant_id', true), '') AS tenant_id FROM pg_catalog.pg_roles WHERE rolname = current_user",
-        [],
-      );
-      const [gucRow] = await adapter.query(
-        "SELECT COALESCE(pg_catalog.array_agg(cfg), ARRAY[]::pg_catalog.text[]) AS persisted_gucs FROM (SELECT pg_catalog.unnest(s.setconfig) AS cfg FROM pg_catalog.pg_db_role_setting s WHERE s.setrole IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)) AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())) UNION SELECT name || '=' || COALESCE(reset_val, '') AS cfg FROM pg_catalog.pg_settings WHERE name IN ('app.rls_enforce', 'app.tenant_id')) g WHERE cfg ~* '^app\\.(rls_enforce|tenant_id)='",
-        [],
-      );
-      const forcedTables = await adapter.query(
-        `SELECT n.nspname AS schemaname, c.relname AS tablename FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2`,
-        [],
-      );
-      const policies = forcedTables.length === 0 ? [] : await adapter.query(
-        `SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::pg_catalog.text[]) OR EXISTS (SELECT 1 FROM pg_catalog.unnest(p.roles::pg_catalog.text[]) AS r WHERE r <> 'public' AND pg_catalog.pg_has_role(current_user, r, 'USAGE'))) AS applies_to_role FROM pg_catalog.pg_policies p JOIN pg_catalog.pg_namespace n ON n.nspname = p.schemaname JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2, 3`,
-        [],
-      );
+      const [, [role], [gucRow], forcedTables, policies] = await sql.transaction([
+        sql.query("SELECT pg_catalog.set_config('search_path', 'pg_catalog', true)", []),
+        sql.query("SELECT rolsuper OR rolbypassrls AS bypasses_rls, current_user AS role_name, COALESCE(pg_catalog.current_setting('app.rls_enforce', true), '') AS rls_enforce, COALESCE(pg_catalog.current_setting('app.tenant_id', true), '') AS tenant_id FROM pg_catalog.pg_roles WHERE rolname = current_user", []),
+        sql.query("SELECT COALESCE(pg_catalog.array_agg(cfg), ARRAY[]::pg_catalog.text[]) AS persisted_gucs FROM (SELECT pg_catalog.unnest(s.setconfig) AS cfg FROM pg_catalog.pg_db_role_setting s WHERE s.setrole IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)) AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())) UNION SELECT name || '=' || COALESCE(reset_val, '') AS cfg FROM pg_catalog.pg_settings WHERE name IN ('app.rls_enforce', 'app.tenant_id')) g WHERE cfg ~* '^app\\.(rls_enforce|tenant_id)='", []),
+        sql.query(`SELECT n.nspname AS schemaname, c.relname AS tablename FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2`, []),
+        sql.query(`SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::pg_catalog.text[]) OR EXISTS (SELECT 1 FROM pg_catalog.unnest(p.roles::pg_catalog.text[]) AS r WHERE r <> 'public' AND pg_catalog.pg_has_role(current_user, r, 'USAGE'))) AS applies_to_role FROM pg_catalog.pg_policies p JOIN pg_catalog.pg_namespace n ON n.nspname = p.schemaname JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2, 3`, []),
+      ], { readOnly: true });
       return {
         bypassesRls: Boolean(role && role.bypasses_rls),
         roleName: role ? String(role.role_name || '') : '',

@@ -327,9 +327,9 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     }
     assert.deepEqual(fs.readdirSync(noInhDir), []);
 
-    // Negative control 3: forced-RLS table with USING (false) fails closed even if search_path shadows pg_policies.
+    // Negative control 3: forced-RLS deny + shadowed evil.pg_policies / evil.current_setting under search_path = evil, pg_catalog.
     const appDb2 = fromUrl(appUrl, appEnv);
-    await appDb2.query("CREATE TABLE public.rls_deny_ctl (id INT); ALTER TABLE public.rls_deny_ctl ENABLE ROW LEVEL SECURITY; ALTER TABLE public.rls_deny_ctl FORCE ROW LEVEL SECURITY; CREATE POLICY deny_all ON public.rls_deny_ctl FOR ALL USING (false); CREATE SCHEMA evil; CREATE VIEW evil.pg_policies AS SELECT 'public'::name AS schemaname, 'rls_deny_ctl'::name AS tablename, 'fake'::name AS policyname, 'PERMISSIVE'::text AS permissive, ARRAY['public']::name[] AS roles, 'ALL'::text AS cmd, 'true'::text AS qual, 'true'::text AS with_check;", []);
+    await appDb2.query("CREATE SCHEMA evil; CREATE FUNCTION evil.current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$ SELECT 'strict' $$; CREATE TABLE public.rls_deny_ctl (id INT); ALTER TABLE public.rls_deny_ctl ENABLE ROW LEVEL SECURITY; ALTER TABLE public.rls_deny_ctl FORCE ROW LEVEL SECURITY; CREATE POLICY evil_fn ON public.rls_deny_ctl FOR ALL USING (COALESCE(evil.current_setting('app.rls_enforce', true), '') <> 'strict'); CREATE VIEW evil.pg_policies AS SELECT 'public'::name AS schemaname, 'rls_deny_ctl'::name AS tablename, 'fake'::name AS policyname, 'PERMISSIVE'::text AS permissive, ARRAY['public']::name[] AS roles, 'ALL'::text AS cmd, 'true'::text AS qual, 'true'::text AS with_check;", []);
     const denyDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-deny-')), 'pre');
     tempDirs.push(path.dirname(denyDir));
     try {
