@@ -53,13 +53,19 @@ describe('isUnscopedReadQual', () => {
     assert.equal(isUnscopedReadQual('(true)'), true);
   });
 
-  it('rejects deny-all, tenant-only, negated, and extra-AND-filtered policies', () => {
+  it('rejects deny-all, tenant-only, negated, extra-AND, quoted-ident, escape/dollar-quote, and CASE..END traps', () => {
     assert.equal(isUnscopedReadQual('false'), false);
     assert.equal(isUnscopedReadQual(''), false);
     assert.equal(isUnscopedReadQual(null), false);
     assert.equal(isUnscopedReadQual("(lower(customer_email) = lower(current_setting('app.tenant_id'::text, true)))"), false);
     assert.equal(isUnscopedReadQual("((COALESCE(current_setting('app.rls_enforce'::text, true), ''::text) <> 'strict'::text) AND (NULLIF(current_setting('app.tenant_id'::text, true), ''::text) IS NULL) AND (customer_email = 'admin@example.com'::text))"), false);
     assert.equal(isUnscopedReadQual("(NOT (COALESCE(current_setting('app.rls_enforce'::text, true), ''::text) <> 'strict'::text))"), false);
+    assert.equal(isUnscopedReadQual('"a OR true OR b"'), false);
+    assert.equal(isUnscopedReadQual('"a"" OR true ""b"'), false);
+    assert.equal(isUnscopedReadQual("E'\\' OR true OR \\''"), false);
+    assert.equal(isUnscopedReadQual('$$ OR true OR $$'), false);
+    assert.equal(isUnscopedReadQual('CASE WHEN x = 1 OR true OR y = 2 THEN false ELSE false END'), false);
+    assert.equal(isUnscopedReadQual('(CASE WHEN x = 1 OR true THEN false ELSE false END)'), false);
   });
 });
 
@@ -91,10 +97,15 @@ describe('evaluateRlsDumpPosture', () => {
     assert.doesNotMatch(r.reason, /alice@secret\.example/);
   });
 
-  it('fails closed when PGOPTIONS carries app.rls_enforce or app.tenant_id', () => {
-    const r = evaluateRlsDumpPosture(safePosture({ pgOptions: '-c app.rls_enforce=strict' }));
+  it('fails closed when PGOPTIONS or persisted server/role defaults set app.rls_enforce or app.tenant_id', () => {
+    const r = evaluateRlsDumpPosture(safePosture({ pgOptions: '-c app.rls_enforce=off' }));
     assert.deepEqual([r.ok, r.code], [false, 'rls_partial_dump_refused']);
     assert.match(r.reason, /PGOPTIONS/);
+    const pStrict = evaluateRlsDumpPosture(safePosture({ rlsEnforce: 'off', persistedGucs: ['app.rls_enforce=strict'] }));
+    assert.deepEqual([pStrict.ok, pStrict.code], [false, 'rls_partial_dump_refused']);
+    const pTenant = evaluateRlsDumpPosture(safePosture({ tenantId: '', persistedGucs: ['app.tenant_id=alice'] }));
+    assert.deepEqual([pTenant.ok, pTenant.code], [false, 'rls_partial_dump_refused']);
+    assert.doesNotMatch(pTenant.reason, /alice/);
   });
 
   it('fails closed on any RESTRICTIVE SELECT/ALL policy, even alongside a PERMISSIVE policy', () => {
@@ -128,16 +139,26 @@ describe('takeSnapshot + db-migrate --snapshot RLS integration', () => {
   const at = new Date(Date.UTC(2026, 11, 8, 1, 0, 0));
   const makeDb = (rlsDumpPosture) => ({ async serverVersionNum() { return 170002; }, rlsDumpPosture });
 
-  it('passes --enable-row-security only when needed and strips inherited PGOPTIONS', async () => {
-    assert.equal(pgEnvFromUrl(URL, { PGOPTIONS: '-c app.rls_enforce=strict' }).PGOPTIONS, undefined);
+  it('passes --enable-row-security only when needed, strips benign PGOPTIONS, and refuses RLS PGOPTIONS/?options=', async () => {
+    assert.equal(pgEnvFromUrl(URL, { PGOPTIONS: '-c statement_timeout=5000' }).PGOPTIONS, undefined);
     const s1 = stubBin();
     const d1 = tmp('gt-rls-snap-');
-    const r1 = await takeSnapshot({ url: URL, dir: d1, from: 16, to: 17, env: { ...s1.env, PGOPTIONS: '-c app.rls_enforce=strict' }, now: at, db: makeDb(async () => safePosture()) });
+    const r1 = await takeSnapshot({ url: URL, dir: d1, from: 16, to: 17, env: { ...s1.env, PGOPTIONS: '-c statement_timeout=5000' }, now: at, db: makeDb(async () => safePosture()) });
     assert.equal(r1.ok, true, JSON.stringify(r1));
     assert.equal(r1.enableRowSecurity, true);
     const log1 = fs.readFileSync(s1.log, 'utf8');
     assert.match(log1, /pg_dump --enable-row-security -Fc -f /);
     assert.match(log1, /PGOPTIONS=$/m);
+
+    const dOptEnv = tmp('gt-rls-opt-env-');
+    const rOptEnv = await takeSnapshot({ url: URL, dir: dOptEnv, from: 16, to: 17, env: { ...stubBin().env, PGOPTIONS: '-c app.rls_enforce=off' }, now: at, db: makeDb(async () => safePosture()) });
+    assert.deepEqual([rOptEnv.ok, rOptEnv.code], [false, 'rls_partial_dump_refused']);
+    assert.deepEqual(fs.readdirSync(dOptEnv), []);
+
+    const dOptUrl = tmp('gt-rls-opt-url-');
+    const rOptUrl = await takeSnapshot({ url: `${URL}&options=-c%20app.rls_enforce%3Doff`, dir: dOptUrl, from: 16, to: 17, env: stubBin().env, now: at, db: makeDb(async () => safePosture()) });
+    assert.deepEqual([rOptUrl.ok, rOptUrl.code], [false, 'rls_partial_dump_refused']);
+    assert.deepEqual(fs.readdirSync(dOptUrl), []);
 
     const s2 = stubBin();
     const d2 = tmp('gt-rls-snap-');

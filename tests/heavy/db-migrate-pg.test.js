@@ -296,7 +296,7 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     assert.deepEqual((await scratch.query('SELECT id FROM api_keys ORDER BY id', [])).map((r) => r.id), ['k1', 'k2']);
     assert.deepEqual((await scratch.query('SELECT id FROM scans ORDER BY id', [])).map((r) => r.id), ['s1', 's2']);
 
-    // Negative control 1: role-level app.rls_enforce = 'strict' fails closed with 0 dump files written.
+    // Negative control 1: role-level app.rls_enforce = 'strict' fails closed (even if ?options=-c app.rls_enforce=off tries to mask it).
     const strictDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-strict-')), 'pre');
     tempDirs.push(path.dirname(strictDir));
     try {
@@ -304,13 +304,29 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
       await closePools();
       const strictSnap = await takeSnapshot({ url: appUrl, dir: strictDir, from: 16, to: 17, env: appEnv });
       assert.deepEqual([strictSnap.ok, strictSnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(strictSnap));
+      const maskedUrl = `${appUrl}&options=${encodeURIComponent('-c app.rls_enforce=off')}`;
+      const maskedSnap = await takeSnapshot({ url: maskedUrl, dir: strictDir, from: 16, to: 17, env: { ...ENV, DATABASE_URL: maskedUrl } });
+      assert.deepEqual([maskedSnap.ok, maskedSnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(maskedSnap));
       assert.deepEqual(fs.readdirSync(strictDir), []);
     } finally {
       await pg.runScript('ALTER ROLE mig_app RESET app.rls_enforce;');
       await closePools();
     }
 
-    // Negative control 2: forced-RLS table with USING (false) fails closed with 0 dump files written.
+    // Negative control 2: NOINHERIT member of table owner lacks USAGE on owner role/policy -> fails closed.
+    const mkNoInh = await pg.runScript('CREATE ROLE mig_owner NOLOGIN; CREATE ROLE mig_noinh LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT mig_owner TO mig_noinh; CREATE DATABASE mig_h_noinh OWNER mig_owner;');
+    assert.equal(mkNoInh.code, 0, mkNoInh.err);
+    const noInhSu = fromUrl(pg.urlFor('mig_h_noinh'), ENV);
+    await noInhSu.query('GRANT USAGE ON SCHEMA public TO mig_noinh; CREATE TABLE public.t_noinh (id INT); ALTER TABLE public.t_noinh OWNER TO mig_owner; ALTER TABLE public.t_noinh ENABLE ROW LEVEL SECURITY; CREATE POLICY p_own ON public.t_noinh FOR ALL TO mig_owner USING (true); GRANT SELECT ON public.t_noinh TO mig_noinh;', []);
+    const noInhDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-noinh-')), 'pre');
+    tempDirs.push(path.dirname(noInhDir));
+    const noInhUrl = `postgresql://mig_noinh@localhost/mig_h_noinh?host=${encodeURIComponent(pg.socketDir)}`;
+    const noInhSnap = await takeSnapshot({ url: noInhUrl, dir: noInhDir, from: 16, to: 17, env: { ...ENV, DATABASE_URL: noInhUrl } });
+    assert.deepEqual([noInhSnap.ok, noInhSnap.code], [false, 'rls_partial_dump_refused'], JSON.stringify(noInhSnap));
+    assert.match(noInhSnap.reason, /public\.t_noinh/);
+    assert.deepEqual(fs.readdirSync(noInhDir), []);
+
+    // Negative control 3: forced-RLS table with USING (false) fails closed with 0 dump files written.
     const appDb2 = fromUrl(appUrl, appEnv);
     await appDb2.query('CREATE TABLE public.rls_deny_ctl (id INT); ALTER TABLE public.rls_deny_ctl ENABLE ROW LEVEL SECURITY; ALTER TABLE public.rls_deny_ctl FORCE ROW LEVEL SECURITY; CREATE POLICY deny_all ON public.rls_deny_ctl FOR ALL USING (false);', []);
     const denyDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-deny-')), 'pre');

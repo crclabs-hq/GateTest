@@ -97,17 +97,44 @@ const UNSCOPED_CONJUNCTS = new Set([
   "coalesce(current_setting('app.tenant_id', true), '') = ''",
 ]);
 
-/** Strip balanced outer parentheses, respecting single-quoted SQL string literals. */
+/** Skip a SQL single-quoted ('...'/E'...'), double-quoted ("..."), or dollar-quoted ($tag$...$tag$) literal. */
+function skipSqlLiteral(s, i) {
+  const ch = s[i];
+  if (ch === "'" || ch === '"') {
+    const esc = ch === "'" && i > 0 && (s[i - 1] === 'E' || s[i - 1] === 'e') && (i === 1 || !/[a-z0-9_$]/i.test(s[i - 2]));
+    for (let j = i + 1; j < s.length; j += 1) {
+      if (esc && s[j] === '\\') j += 1;
+      else if (s[j] === ch && s[j + 1] === ch) j += 1;
+      else if (s[j] === ch) return j;
+    }
+    return s.length;
+  }
+  if (ch === '$') {
+    const m = s.slice(i).match(/^\$(?:[a-z_][a-z0-9_]*)?\$/i);
+    if (m) {
+      const end = s.indexOf(m[0], i + m[0].length);
+      return end === -1 ? s.length : end + m[0].length - 1;
+    }
+  }
+  return -1;
+}
+
+function matchWordAt(s, i, word) {
+  const len = word.length;
+  if (s.slice(i, i + len).toUpperCase() !== word) return false;
+  return (i === 0 || !/[a-z0-9_$.]/i.test(s[i - 1])) && (i + len >= s.length || !/[a-z0-9_$]/i.test(s[i + len]));
+}
+
+/** Strip balanced outer parentheses, respecting SQL string, identifier, and dollar-quoted literals. */
 function stripOuterParens(raw) {
   let s = String(raw || '').trim();
   while (s.startsWith('(') && s.endsWith(')')) {
-    let depth = 0; let inStr = false; let wrapsWhole = true;
+    let depth = 0; let wrapsWhole = true;
     for (let i = 0; i < s.length; i += 1) {
-      const ch = s[i];
-      if (inStr) { if (ch === "'" && s[i + 1] === "'") i += 1; else if (ch === "'") inStr = false; continue; }
-      if (ch === "'") inStr = true;
-      else if (ch === '(') depth += 1;
-      else if (ch === ')' && --depth === 0 && i < s.length - 1) { wrapsWhole = false; break; }
+      const end = skipSqlLiteral(s, i);
+      if (end !== -1) { if (end >= s.length) return s; i = end; continue; }
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') { depth -= 1; if (depth === 0 && i < s.length - 1) { wrapsWhole = false; break; } }
     }
     if (!wrapsWhole || depth !== 0) break;
     s = s.slice(1, -1).trim();
@@ -115,25 +142,27 @@ function stripOuterParens(raw) {
   return s;
 }
 
-/** Split an SQL boolean expression on a top-level keyword (`OR` or `AND`). */
+/** Split an SQL boolean expression on a top-level keyword (`OR` or `AND`), respecting literals, parens, and CASE..END. */
 function splitTopLevelKeyword(raw, keyword) {
   const s = stripOuterParens(raw);
   const kw = keyword.toUpperCase();
   const len = kw.length;
   const parts = [];
-  let depth = 0; let inStr = false; let start = 0;
+  let depth = 0; let caseDepth = 0; let start = 0;
   for (let i = 0; i < s.length; i += 1) {
-    const ch = s[i];
-    if (inStr) { if (ch === "'" && s[i + 1] === "'") i += 1; else if (ch === "'") inStr = false; continue; }
-    if (ch === "'") inStr = true;
-    else if (ch === '(') depth += 1;
-    else if (ch === ')') depth -= 1;
-    else if (depth === 0 && s.slice(i, i + len).toUpperCase() === kw && i > 0 && /[\s)]/.test(s[i - 1]) && i + len < s.length && /[\s(]/.test(s[i + len])) {
+    const end = skipSqlLiteral(s, i);
+    if (end !== -1) { if (end >= s.length) return []; i = end; continue; }
+    if (s[i] === '(') depth += 1;
+    else if (s[i] === ')') { depth -= 1; if (depth < 0) return []; }
+    else if (matchWordAt(s, i, 'CASE')) { caseDepth += 1; i += 3; }
+    else if (matchWordAt(s, i, 'END')) { caseDepth -= 1; if (caseDepth < 0) return []; i += 2; }
+    else if (depth === 0 && caseDepth === 0 && i > 0 && i + len < s.length && matchWordAt(s, i, kw)) {
       parts.push(s.slice(start, i).trim());
       start = i + len;
       i += len - 1;
     }
   }
+  if (depth !== 0 || caseDepth !== 0) return [];
   parts.push(s.slice(start).trim());
   return parts.length === 1 ? parts : parts.flatMap((p) => splitTopLevelKeyword(p, keyword));
 }
@@ -168,6 +197,18 @@ function evaluateRlsDumpPosture(posture) {
   if (String(posture.tenantId || '') !== '') {
     return refuse(`refusing pg_dump --enable-row-security for NOBYPASSRLS role "${role}": session/role pins app.tenant_id, which would omit other tenants from ${forcedTables.join(', ')}`);
   }
+  for (const cfg of Array.isArray(posture.persistedGucs) ? posture.persistedGucs : []) {
+    const eq = String(cfg || '').indexOf('=');
+    if (eq === -1) continue;
+    const name = String(cfg).slice(0, eq).trim().toLowerCase();
+    const val = String(cfg).slice(eq + 1).replace(/^(['"])(.*)\1$/, '$2');
+    if (name === 'app.rls_enforce' && val.trim().toLowerCase() === 'strict') {
+      return refuse(`refusing pg_dump --enable-row-security for NOBYPASSRLS role "${role}": persisted server/role/database default sets app.rls_enforce='strict'`);
+    }
+    if (name === 'app.tenant_id' && val !== '') {
+      return refuse(`refusing pg_dump --enable-row-security for NOBYPASSRLS role "${role}": persisted server/role/database default pins app.tenant_id`);
+    }
+  }
   const policies = Array.isArray(posture.policies) ? posture.policies : [];
   for (const table of forcedTables) {
     const readPolicies = policies.filter((p) => p && normalizeTableName(p) === table
@@ -184,7 +225,7 @@ function evaluateRlsDumpPosture(posture) {
   return { ok: true, enableRowSecurity: true, forcedTables };
 }
 
-const RLS_ENFORCED_WHERE = "c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_has_role(current_user, c.relowner, 'MEMBER'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
+const RLS_ENFORCED_WHERE = "c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_has_role(current_user, c.relowner, 'USAGE'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
 
 /** The server facts through the app adapter: { versionNum, restorePoint, rlsDumpPosture }. Injected in tests. */
 function defaultDb(url, env) {
@@ -204,12 +245,16 @@ function defaultDb(url, env) {
         "SELECT rolsuper OR rolbypassrls AS bypasses_rls, current_user AS role_name, coalesce(current_setting('app.rls_enforce', true), '') AS rls_enforce, coalesce(current_setting('app.tenant_id', true), '') AS tenant_id FROM pg_roles WHERE rolname = current_user",
         [],
       );
+      const [gucRow] = await adapter.query(
+        "SELECT coalesce(array_agg(cfg), ARRAY[]::text[]) AS persisted_gucs FROM (SELECT unnest(s.setconfig) AS cfg FROM pg_db_role_setting s WHERE s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user)) AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) UNION SELECT name || '=' || coalesce(reset_val, '') AS cfg FROM pg_settings WHERE name IN ('app.rls_enforce', 'app.tenant_id')) g WHERE cfg ~* '^app\\.(rls_enforce|tenant_id)='",
+        [],
+      );
       const forcedTables = await adapter.query(
         `SELECT n.nspname AS schemaname, c.relname AS tablename FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2`,
         [],
       );
       const policies = forcedTables.length === 0 ? [] : await adapter.query(
-        `SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::text[]) OR EXISTS (SELECT 1 FROM unnest(p.roles::text[]) AS r WHERE r <> 'public' AND pg_has_role(current_user, r, 'MEMBER'))) AS applies_to_role FROM pg_policies p JOIN pg_namespace n ON n.nspname = p.schemaname JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2, 3`,
+        `SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::text[]) OR EXISTS (SELECT 1 FROM unnest(p.roles::text[]) AS r WHERE r <> 'public' AND pg_has_role(current_user, r, 'USAGE'))) AS applies_to_role FROM pg_policies p JOIN pg_namespace n ON n.nspname = p.schemaname JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2, 3`,
         [],
       );
       return {
@@ -217,6 +262,7 @@ function defaultDb(url, env) {
         roleName: role ? String(role.role_name || '') : '',
         rlsEnforce: role ? String(role.rls_enforce || '') : '',
         tenantId: role ? String(role.tenant_id || '') : '',
+        persistedGucs: Array.isArray(gucRow && gucRow.persisted_gucs) ? gucRow.persisted_gucs : [],
         forcedTables: forcedTables.map((t) => `${t.schemaname}.${t.tablename}`),
         policies,
       };
@@ -293,7 +339,10 @@ async function takeSnapshot({ url, dir, from, to, keep = DEFAULT_KEEP, env = pro
     } catch (err) {
       return { ok: false, code: 'dump_failed', reason: `could not inspect RLS posture before pg_dump: ${String(err && err.message).slice(0, 160)}` };
     }
-    const decision = evaluateRlsDumpPosture({ ...posture, pgOptions: penv.PGOPTIONS || '' });
+    let urlOptions = '';
+    try { urlOptions = new URL(url).searchParams.get('options') || ''; } catch { /* error-ok: url validated by pgEnvFromUrl */ }
+    const pgOptions = [posture && posture.pgOptions, urlOptions, env && env.PGOPTIONS, process.env.PGOPTIONS, penv.PGOPTIONS].filter(Boolean).join(' ');
+    const decision = evaluateRlsDumpPosture({ ...posture, pgOptions });
     if (!decision.ok) return { ok: false, code: decision.code, reason: decision.reason };
     enableRowSecurity = decision.enableRowSecurity;
   }
