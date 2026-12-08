@@ -20,6 +20,7 @@ const { deliver, mailConfigured } = require('./mail-transport');
 const { SITE_URL, SUPPORT_EMAIL } = require('./site-url');
 const { completenessOf, partialPhrase } = require('./health-score');
 const { gradeBandColor } = require('./scan-grade');
+const { sanitizeColor } = require('../../../src/core/template-escape');
 // Read from the generated stats, never typed (the MCP server is the source).
 const MCP_TOOL_COUNT = require('../data/site-stats.json').mcpTools.count;
 
@@ -152,13 +153,13 @@ function buildDigestEmailHtml(digest) {
     </table>
 
     ${grade ? `
-    <div style="margin-top:20px;padding:14px 18px;background:#09090b;border:1px solid ${gradeColor}40;border-radius:12px;">
+    <div style="margin-top:20px;padding:14px 18px;background:#09090b;border:1px solid ${sanitizeColor(gradeColor)}40;border-radius:12px;">
       <span style="font-size:13px;color:#64748b;">Health grade: </span>
-      <span style="font-size:20px;font-weight:800;color:${gradeColor};">${escapeHtml(grade)}</span>
+      <span style="font-size:20px;font-weight:800;color:${sanitizeColor(gradeColor)};">${escapeHtml(grade)}</span>
       ${score != null ? `<span style="font-size:13px;color:#64748b;"> &nbsp;·&nbsp; ${score}/100</span>` : ''}
-      ${band.qualifier ? `<span style="font-size:13px;font-weight:600;color:${gradeColor};"> &nbsp;·&nbsp; ${escapeHtml(band.qualifier)}</span>` : ''}
+      ${band.qualifier ? `<span style="font-size:13px;font-weight:600;color:${sanitizeColor(gradeColor)};"> &nbsp;·&nbsp; ${escapeHtml(band.qualifier)}</span>` : ''}
     </div>` : (gradeNote ? `
-    <div style="margin-top:20px;padding:14px 18px;border:1px solid ${gradeColor}40;border-radius:12px;font-size:13px;color:${gradeColor};">${escapeHtml(gradeNote)}</div>` : '')}
+    <div style="margin-top:20px;padding:14px 18px;border:1px solid ${sanitizeColor(gradeColor)}40;border-radius:12px;font-size:13px;color:${sanitizeColor(gradeColor)};">${escapeHtml(gradeNote)}</div>` : '')}
   </td></tr>
 
   <tr><td height="12"></td></tr>
