@@ -8,6 +8,7 @@ const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } 
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 
 const FRAMEWORKS = Object.freeze(['SOC2', 'ISO27001', 'DORA', 'NIS2', 'HIPAA', 'PCI_DSS_4', 'NIST_SSDF', 'NIST_800_53', 'EU_AI_ACT', 'EU_CRA']);
 const FRAMEWORK_SET = new Set(FRAMEWORKS);
@@ -16,7 +17,6 @@ const CROSSWALK_SCHEMA_VERSION = '1.0.0';
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const INVALID_SIG_RULE = 'crosswalk-envelope-signature-invalid';
 const MAX_FILE_BYTES = 16 * 1024 * 1024; const MAX_WALK_DEPTH = 8; const MAX_WALK_FILES = 500;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const FORMULA_TRIGGER_RE = /^[\t\r=+\-@]|^\s+[=+\-@\t\r]/;
 const tokenizeSeq = (s) => (typeof s === 'string' ? s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean) : []);
@@ -35,7 +35,6 @@ const CROSSWALK_DOMAINS = Object.freeze([
 ].map((d) => Object.freeze({ ...d, tokenPats: d.prefixes.map(tokenizeSeq).filter((p) => p.length > 0) })));
 
 const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
-const closeQuiet = (fd) => { try { fs.closeSync(fd); } catch { /* error-ok: fd cleanup */ } };
 const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const safeHexEqual = (a, b) => { if (typeof a !== 'string' || typeof b !== 'string' || !/^[0-9a-f]+$/i.test(a) || !/^[0-9a-f]+$/i.test(b)) return false; const ba = Buffer.from(a.toLowerCase(), 'utf8'); const bb = Buffer.from(b.toLowerCase(), 'utf8'); return ba.length === bb.length && crypto.timingSafeEqual(ba, bb); };
 const decodeStrictBase64 = (v) => { if (typeof v !== 'string' || !v.length || v.length % 4 !== 0 || !STRICT_B64_RE.test(v)) return null; const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; };
@@ -54,16 +53,7 @@ const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix
   return r.ok ? { ok: true, abs: path.resolve(filePath), buffer: r.buffer, bytes: r.bytes } : { ok: false, code: CW_ERR_CODES[r.reason] || 'file-unreadable', reason: `${r.code || r.reason}: ${filePath}` };
 };
 
-function writeFileAtomic(outPath, text) {
-  const abs = path.resolve(outPath);
-  try { if (fs.lstatSync(abs).isSymbolicLink()) throw Object.assign(new Error(`Symlink refused: ${outPath}`), { code: 'ELOOP' }); } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`; let fd;
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-    fs.writeFileSync(fd, text, 'utf8'); fs.closeSync(fd); fd = undefined; fs.renameSync(tmp, abs); return abs;
-  } catch (err) { if (fd !== undefined) closeQuiet(fd); try { fs.rmSync(tmp, { force: true }); } catch { /* error-ok: temp cleanup */ } throw err; }
-}
+const writeFileAtomic = (outPath, text) => canonicalWriteFileAtomic(outPath, text, { mode: 0o600, ensureDir: true, label: 'crosswalk output' });
 
 function verifyDsseEd25519(envelope, publicKeyPem) {
   let pubKey; let expectedKeyId;

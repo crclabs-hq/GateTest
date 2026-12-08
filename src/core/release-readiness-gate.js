@@ -11,6 +11,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
+const { writeFileAtomic } = require('./atomic-write');
 
 const RELEASE_GATE_PREDICATE_TYPE = 'https://gatetest.io/schemas/release-readiness-gate/v1';
 const SCHEMA_VERSION = '1.0.0';
@@ -74,34 +75,11 @@ function readFileNoFollow(filePath, realRoot = null, maxBytes = MAX_ARTIFACT_BYT
     return isSymlinkErr(err) ? { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' } : { ok: false, code: (err && err.code) || 'READ_ERR', reason: err ? (err.code || err.message) : 'read error' };
   } finally { closeSafe(fd); }
 }
-function writeFileAtomicNoFollow(targetPath, content) {
-  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) throw new Error('Invalid output file path');
-  const resolved = path.resolve(targetPath.trim());
-  const parentDir = path.dirname(resolved);
-  fs.mkdirSync(parentDir, { recursive: true });
-  let checkFd = null;
-  try {
-    checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(checkFd).isFile()) throw new Error(`Refusing non-regular output target: ${resolved}`);
-  } catch (err) {
-    if (isSymlinkErr(err)) throw new Error(`Refusing symlink output target: ${resolved}`);
-    if (err && err.code !== 'ENOENT') throw err;
-  } finally { closeSafe(checkFd); }
+const writeFileAtomicNoFollow = (targetPath, content) => {
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  const tmpPath = path.join(parentDir, `.gt-rg-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-    for (let w = 0; w < buf.length;) w += fs.writeSync(fd, buf, w, buf.length - w);
-    fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, resolved);
-  } catch (err) {
-    closeSafe(fd);
-    try { fs.rmSync(tmpPath, { force: true }); } catch { /* error-ok: best-effort temp cleanup */ }
-    throw err;
-  }
+  const resolved = writeFileAtomic(typeof targetPath === 'string' ? targetPath.trim() : targetPath, buf, { mode: 0o644, ensureDir: true, label: 'release gate output' });
   return { path: resolved, bytes: buf.length, sha256: sha256Hex(buf) };
-}
+};
 function openReleaseDirNoFollow(dirPath) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) return { ok: false, reason: 'Release directory path must be a non-empty string' };
   const resolved = path.resolve(dirPath.trim());

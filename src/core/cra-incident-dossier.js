@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { writeFileAtomic } = require('./atomic-write');
 
 const CRA_ARTICLE14_REGULATION = 'Regulation (EU) 2024/2847 — Article 14';
 const CRA_NOTIFICATION_SCHEMA_VERSION = '1.0.0';
@@ -283,38 +284,17 @@ function verifyCraIncidentDossier(dsseEnvelope, publicKeyPem) {
   };
 }
 
-function writeFileAtomicNoFollow(realOutDir, destPath, content, label) {
-  assertNotSymlink(destPath, label);
-  const realParent = fs.realpathSync(path.dirname(destPath));
-  const prefix = realOutDir.endsWith(path.sep) ? realOutDir : `${realOutDir}${path.sep}`;
-  if (realParent !== realOutDir && !realParent.startsWith(prefix)) throw new Error(`Destination escapes outDir containment for ${label}: ${destPath}`);
-  const tmpPath = path.join(realParent, `.cra-notify-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-  try { fs.writeFileSync(fd, Buffer.from(content, 'utf8')); fs.fsyncSync(fd); } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmpPath); } catch (unlinkErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${unlinkErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  assertNotSymlink(destPath, label);
-  fs.renameSync(tmpPath, destPath);
-  return destPath;
-}
-
 /** Atomically write dossier JSON, Markdown brief, and optional DSSE envelope to `outDir`, refusing symlinks. */
 function writeCraIncidentDossier(result, outDir) {
   if (!isPlainObject(result) || !isPlainObject(result.dossier) || typeof result.markdownBrief !== 'string') throw new TypeError('writeCraIncidentDossier requires a built dossier result object');
   if (!isNonEmptyStr(outDir)) throw new Error('outDir is required');
   const resolvedOut = path.resolve(outDir.trim());
-  const existing = assertNotSymlink(resolvedOut, 'outDir');
-  if (existing && !existing.isDirectory()) throw new Error(`outDir exists and is not a directory: ${resolvedOut}`);
-  if (!existing) fs.mkdirSync(resolvedOut, { recursive: true, mode: 0o755 });
-  const verified = assertNotSymlink(resolvedOut, 'outDir');
-  if (!verified || !verified.isDirectory()) throw new Error(`outDir is not a regular directory: ${resolvedOut}`);
+  writeFileAtomic(path.join(resolvedOut, 'cra-article14-dossier.json'), `${JSON.stringify(result.dossier, null, 2)}\n`, { mode: 0o644, dirMode: 0o755, ensureDir: true, label: 'cra-article14-dossier.json' });
   const realOutDir = fs.realpathSync(resolvedOut);
-  const dossierPath = writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, 'cra-article14-dossier.json'), `${JSON.stringify(result.dossier, null, 2)}\n`, 'cra-article14-dossier.json');
-  const briefPath = writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, 'cra-article14-brief.md'), result.markdownBrief, 'cra-article14-brief.md');
-  const dssePath = result.dsse ? writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, 'cra-article14-dossier.dsse.json'), `${JSON.stringify(result.dsse, null, 2)}\n`, 'cra-article14-dossier.dsse.json') : null;
+  const dossierPath = path.join(realOutDir, 'cra-article14-dossier.json');
+  const writeOut = (name, content) => writeFileAtomic(path.join(realOutDir, name), content, { mode: 0o644, realRoot: realOutDir, label: name });
+  const briefPath = writeOut('cra-article14-brief.md', result.markdownBrief);
+  const dssePath = result.dsse ? writeOut('cra-article14-dossier.dsse.json', `${JSON.stringify(result.dsse, null, 2)}\n`) : null;
   return { outDir: realOutDir, dossierPath, briefPath, dssePath, writtenFiles: dssePath ? [dossierPath, briefPath, dssePath] : [dossierPath, briefPath] };
 }
 
