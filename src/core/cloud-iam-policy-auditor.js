@@ -7,11 +7,11 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/cloud-iam-audit/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_POLICY_BYTES = 1024 * 1024;
 const MAX_FILES = 2000;
 const IGNORED_JSON = new Set(['package.json', 'package-lock.json', 'tsconfig.json', 'jsconfig.json', 'npm-shrinkwrap.json', 'composer.json', '.eslintrc.json', '.gatetest.json']);
@@ -30,21 +30,6 @@ const toPosixRel = (root, abs) => {
   const rel = path.relative(root, abs);
   return (rel && !rel.startsWith('..') ? rel : path.basename(abs)).split(path.sep).join('/');
 };
-
-function readRegularFileNoFollow(filePath, maxBytes = MAX_POLICY_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: `exceeds-size-limit (${st.size} > ${maxBytes})` };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    return { ok: false, reason: err && err.code === 'ELOOP' ? 'symlink-refused' : (err.message || 'read-error') };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; } }
-  }
-}
 
 function collectJsonFiles(targetPath, opts = {}) {
   const absTarget = path.resolve(targetPath);

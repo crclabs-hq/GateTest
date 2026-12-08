@@ -11,6 +11,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 
 const BASELINE_RATCHET_PREDICATE_TYPE = 'https://gatetest.io/schemas/security-baseline-ratchet/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -34,37 +35,20 @@ function decodeStrictBase64(b64) {
   const buf = Buffer.from(b64, 'base64');
   return buf.toString('base64') === b64 ? buf : null;
 }
-function readRegularFileNoFollow(filePath, maxBytes = MAX_JSON_BYTES) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, reason: 'invalid file path' };
-  const resolved = path.resolve(filePath.trim());
-  let fd = null;
-  try {
-    fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, reason: `exceeds ${maxBytes} byte cap` };
-    return { ok: true, buf: fs.readFileSync(fd), path: resolved };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, reason: 'symlink refused via O_NOFOLLOW' };
-    if (err && err.code === 'ENOENT') return { ok: false, reason: 'file does not exist' };
-    return { ok: false, reason: err ? (err.code || err.message) : 'read error' };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-  }
-}
+const formatReadErr = (r, maxBytes) => (r.reason === 'symlink-refused' ? 'symlink refused via O_NOFOLLOW' : (r.reason === 'file-too-large' ? `exceeds ${maxBytes} byte cap` : r.reason));
 function readJsonInput(input, label) {
   if (typeof input === 'string') {
-    const raw = readRegularFileNoFollow(input, MAX_JSON_BYTES);
-    if (!raw.ok) return { ok: false, reason: `Unable to read ${label}: ${raw.reason}` };
-    try { return { ok: true, value: JSON.parse(raw.buf.toString('utf8')) }; } catch (err) { return { ok: false, reason: `Malformed JSON in ${label}: ${err.message}` }; }
+    const raw = readFileNoFollowCore(input.trim(), MAX_JSON_BYTES);
+    if (!raw.ok) return { ok: false, reason: `Unable to read ${label}: ${formatReadErr(raw, MAX_JSON_BYTES)}` };
+    try { return { ok: true, value: JSON.parse(raw.content) }; } catch (err) { return { ok: false, reason: `Malformed JSON in ${label}: ${err.message}` }; }
   }
   return (input && typeof input === 'object' && !Array.isArray(input)) ? { ok: true, value: input } : { ok: false, reason: `Missing or invalid ${label} input` };
 }
 function readKeyPemInput(pemOpt, pathOpt, label) {
   if (typeof pemOpt === 'string' && pemOpt.trim()) return { ok: true, pem: pemOpt };
   if (typeof pathOpt !== 'string' || !pathOpt.trim()) return { ok: true, pem: null };
-  const raw = readRegularFileNoFollow(pathOpt, MAX_KEY_BYTES);
-  return raw.ok ? { ok: true, pem: raw.buf.toString('utf8') } : { ok: false, reason: `Unable to read ${label}: ${raw.reason}` };
+  const raw = readFileNoFollowCore(pathOpt.trim(), MAX_KEY_BYTES);
+  return raw.ok ? { ok: true, pem: raw.content } : { ok: false, reason: `Unable to read ${label}: ${formatReadErr(raw, MAX_KEY_BYTES)}` };
 }
 
 function writeBaselineFileNoFollow(filePath, payloadObj) {

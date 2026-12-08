@@ -17,21 +17,16 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 
 const MAX_FILE_BYTES = 256 * 1024;
 const LICENSE_FILE_RE = /^(?:licen[cs]e|copying|unlicense)(?:[-_.].*)?$/i;
 
-function readRegularFileNoFollow(filePath, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: `exceeds ${maxBytes} byte cap (${st.size} bytes)` };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) { return { ok: false, reason: (err && err.code) || 'read-error' }; }
-  finally { if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: fd close cleanup */ } } }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  if (r.ok) return { ok: true, content: r.content };
+  return { ok: false, reason: r.reason === 'file-too-large' ? `exceeds ${maxBytes} byte cap (${r.size} bytes)` : (r.reason === 'symlink-refused' ? 'ELOOP' : r.reason) };
+};
 
 /**
  * Licence texts to SPDX ids. Each entry: every `all` phrase present. `head`

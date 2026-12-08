@@ -7,11 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
-const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_FILES = 2000;
 const MAX_DEPTH = 20;
 const MAX_RETENTION_DAYS = 2555;
@@ -38,19 +38,6 @@ const REGION_ALLOW = Object.freeze({
   NZ: /^(?:nz(?:-[a-z0-9-]+)?|ap-southeast-6|newzealand[a-z0-9-]*|auckland|wellington)$/i,
   SOVEREIGN: /^(?:sovereign[a-z0-9-]*|on-?prem[a-z0-9-]*|airgap[a-z0-9-]*|local[a-z0-9-]*|gov-[a-z0-9-]+)$/i,
 });
-
-function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(path.resolve(filePath), fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'Not a regular file' };
-    if (st.size > maxBytes) return { ok: false, reason: `Exceeds size ceiling (${st.size} > ${maxBytes} bytes)` };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    return { ok: false, reason: err && err.code === 'ELOOP' ? 'Symlink refused (O_NOFOLLOW)' : (err.message || String(err)) };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) { void e; } } }
-}
 
 function writeFileNoFollow(filePath, content) {
   const abs = path.resolve(filePath);
