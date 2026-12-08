@@ -285,6 +285,9 @@ const IGNORED = [
       // Node's own extra-CA variable, read (never set) by src/core/tls-intercept.js
       // to tell a local intercepting proxy's certificate from the site's.
       'NODE_EXTRA_CA_CERTS',
+      // libpq's own startup options variable, read (never set) by website/app/lib/migrate/snapshot.js
+      // to fail closed when session/role GUC overrides could diverge from pg_dump.
+      'PGOPTIONS',
       // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
       // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
       'GATETEST_E2E_FAKE_UPSTREAMS',
