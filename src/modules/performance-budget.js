@@ -34,11 +34,10 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
 const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
@@ -49,24 +48,6 @@ const DEFAULT_BUDGETS = {
   clsScore: 0.1,
   pageWeightBytes: 2 * 1024 * 1024,
 };
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
-}
 
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);

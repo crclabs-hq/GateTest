@@ -56,13 +56,12 @@
 
 'use strict';
 
-const path = require('path');
 const { failureDetails } = require('../core/diagnostic');
 const BaseModule = require('./base-module');
 const { compareScreenshots } = require('../core/visual-diff-engine');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 
 const ENGINES = ['chromium', 'firefox', 'webkit'];
 const REFERENCE_ENGINE = 'chromium';
@@ -75,24 +74,6 @@ const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
 function firstLine(text) {
   const s = typeof text === 'string' ? text : String(text || '');
   return s.split(/\r?\n/)[0].slice(0, 300);
-}
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
 }
 
 class CrossBrowserModule extends BaseModule {

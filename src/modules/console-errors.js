@@ -39,11 +39,10 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 
 // Matched against the error/warning TEXT. Deliberately narrow (specific
@@ -88,24 +87,6 @@ const NOISY_ALLOWLIST = [
 
 const DEFAULT_MAX_PAGES = 15;
 const DEFAULT_WAIT_MS = 500;
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
-}
 
 function isNoisy(text) {
   return NOISY_ALLOWLIST.some((re) => re.test(text));
