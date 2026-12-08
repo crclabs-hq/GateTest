@@ -40,9 +40,13 @@ Flags:
   --compare-baselines     Compare each case's result to its stored baseline
                           and report drift. Cases with no baseline are
                           flagged so you can run --capture-baselines.
+  --compare-run <path>    Compare this suite run against a prior JSON report
+                          (regressions, fixes, findings delta, p95 latency)
+  --out <path>            Write the JSON suite report atomically to <path>
   --json                  Emit JSON instead of markdown
   --strict                Exit 1 if any case fails, any manifest is invalid,
-                          or any case drifts from its baseline. Use in CI.
+                          any case drifts from its baseline, or --compare-run
+                          detects suite regressions. Use in CI.
   --help, -h              Show this usage
 
 Painkiller by default: without --strict this CLI never exits non-zero on
@@ -66,14 +70,32 @@ function parseArgs(argv) {
     repeatForDeterminism: false,
     captureBaselines: false,
     compareBaselines: false,
+    compareRunPath: null,
+    outPath: null,
     strict: false,
     json: false,
     help: false,
     errors: [],
   };
   const args = argv.slice();
+  const takeRequiredValue = (flag, inlineVal) => {
+    const v = inlineVal !== undefined ? inlineVal : args.shift();
+    if (typeof v !== "string" || !v.trim() || (inlineVal === undefined && v.startsWith("-"))) {
+      out.errors.push(`${flag} requires a value`);
+      return null;
+    }
+    return v.trim();
+  };
   while (args.length > 0) {
     const a = args.shift();
+    if (a && a.startsWith("--compare-run=")) {
+      out.compareRunPath = takeRequiredValue("--compare-run", a.slice("--compare-run=".length));
+      continue;
+    }
+    if (a && a.startsWith("--out=")) {
+      out.outPath = takeRequiredValue("--out", a.slice("--out=".length));
+      continue;
+    }
     switch (a) {
       case "--corpus": out.corpusRoot = args.shift() || out.corpusRoot; break;
       case "--gatetest-bin": out.gatetestBin = args.shift() || out.gatetestBin; break;
@@ -87,6 +109,8 @@ function parseArgs(argv) {
       case "--determinism": out.repeatForDeterminism = true; break;
       case "--capture-baselines": out.captureBaselines = true; break;
       case "--compare-baselines": out.compareBaselines = true; break;
+      case "--compare-run": out.compareRunPath = takeRequiredValue("--compare-run"); break;
+      case "--out": out.outPath = takeRequiredValue("--out"); break;
       case "--strict": out.strict = true; break;
       case "--json": out.json = true; break;
       case "--help":
@@ -98,8 +122,8 @@ function parseArgs(argv) {
   return out;
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
+async function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
   if (args.help) {
     process.stdout.write(USAGE + "\n");
     return 0;
@@ -122,19 +146,28 @@ async function main() {
       json: args.json,
       captureBaselines: args.captureBaselines,
       compareBaselines: args.compareBaselines,
+      compareRunPath: args.compareRunPath,
+      outPath: args.outPath,
       strict: args.strict,
     });
   } catch (err) {
     process.stderr.write(`[gatetest-reliability] fatal: ${err && err.stack ? err.stack : String(err)}\n`);
     return 2;
   }
+  if (result.exitCode === 2 && result.summary && result.summary.error) {
+    process.stderr.write(`[gatetest-reliability] ${result.summary.error}\n`);
+  }
   process.stdout.write(result.output + "\n");
   return result.exitCode;
 }
 
-main()
-  .then((code) => process.exit(code))
-  .catch((err) => {
-    process.stderr.write(`[gatetest-reliability] crash: ${err && err.stack ? err.stack : String(err)}\n`);
-    process.exit(2);
-  });
+if (require.main === module) {
+  main()
+    .then((code) => process.exit(code))
+    .catch((err) => {
+      process.stderr.write(`[gatetest-reliability] crash: ${err && err.stack ? err.stack : String(err)}\n`);
+      process.exit(2);
+    });
+}
+
+module.exports = { parseArgs, main, USAGE };
