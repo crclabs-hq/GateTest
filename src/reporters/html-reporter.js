@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 const { GATE_LABELS } = require('../core/gate-status');
+const { serializeJavascript, sanitizeColor } = require('../core/template-escape');
 
 class HtmlReporter {
   constructor(runner, config) {
@@ -152,7 +153,7 @@ class HtmlReporter {
         }).join('');
 
         return `<div class="category">
-          <div class="category-header" style="border-color:${esc(cat.color)}">
+          <div class="category-header" style="border-color:${sanitizeColor(cat.color)}">
             <span class="category-icon">${esc(cat.icon)}</span>
             <span class="category-label">${esc(cat.label)}</span>
             <span class="category-count">${cat.items.length} issue${cat.items.length !== 1 ? 's' : ''}</span>
@@ -299,7 +300,7 @@ class HtmlReporter {
   <div class="topbar">
     <div>
       <h1><span>Gate</span>Test</h1>
-      <div class="topbar-time">${summary.timestamp} &middot; ${summary.duration}ms</div>
+      <div class="topbar-time">${esc(summary.timestamp)} &middot; ${esc(summary.duration)}ms</div>
     </div>
     <div class="badge">${badge}</div>
   </div>
@@ -343,12 +344,12 @@ class HtmlReporter {
           const maxIssues = Math.max(...chartData.map(x => x.issues), 1);
           const h = Math.max(Math.round((d.issues / maxIssues) * 70), 4);
           const color = d.issues === 0 ? 'var(--green)' : d.issues < 50 ? 'var(--yellow)' : 'var(--red)';
-          return `<div class="chart-bar" style="height:${h}px;background:${color}">
-            <div class="tooltip">${d.issues} issues at ${d.label}</div>
+          return `<div class="chart-bar" style="height:${h}px;background:${sanitizeColor(color)}">
+            <div class="tooltip">${Number(d.issues) || 0} issues at ${esc(d.label)}</div>
           </div>`;
         }).join('')}
       </div>
-      <div class="chart-labels">${chartData.map(d => `<span>${d.label}</span>`).join('')}</div>
+      <div class="chart-labels">${chartData.map(d => `<span>${esc(d.label)}</span>`).join('')}</div>
     </div>` : ''}
 
     <!-- Modules -->
@@ -378,8 +379,8 @@ class HtmlReporter {
 
   <script>
     // State management
-    const STORAGE_KEY = 'gatetest-fixed-' + ${JSON.stringify(summary.timestamp)};
-    const totalIssues = ${totalIssues};
+    const STORAGE_KEY = 'gatetest-fixed-' + ${serializeJavascript(summary.timestamp)};
+    const totalIssues = ${Number(totalIssues) || 0};
     const checkboxes = document.querySelectorAll('.issue-check');
     const fixedCountEl = document.getElementById('fixed-count');
     const fixedValueEl = document.getElementById('fixed-value');

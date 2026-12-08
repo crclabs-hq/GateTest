@@ -11,6 +11,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { escapeHtml, canonicalJson, loadEvidence, renderDashboardHtml } = require('./sovereign-console');
 const { loadComplianceEvidence } = require('./sovereign-console-compliance');
+const { sanitizeColor } = require('./template-escape');
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_KEY_BYTES = 64 * 1024;
@@ -209,7 +210,7 @@ function renderPortalIndexHtml(portalData) {
     : repos.map((r) => {
       const rTone = verdictColor(r.verdict);
       return `<tr><td><a href="./repos/${escapeHtml(r.slug)}/index.html" class="repo-link">${escapeHtml(r.slug)}</a><div class="muted"><code>${escapeHtml(r.digestSha256.slice(0, 12))}</code></div></td>`
-        + `<td><span class="pill" style="border-color:${rTone};color:${rTone}">${escapeHtml(r.verdict)}</span></td>`
+        + `<td><span class="pill" style="border-color:${sanitizeColor(rTone)};color:${sanitizeColor(rTone)}">${escapeHtml(r.verdict)}</span></td>`
         + `<td>${escapeHtml(r.attestationStatus)}</td>`
         + `<td>${escapeHtml(r.sbomCount)} SBOM · ${escapeHtml(r.aibomCount)} AIBOM</td>`
         + `<td>CRA: ${escapeHtml(r.craStatus)} · AI Act: ${escapeHtml(r.aiActStatus)} · Fleet: ${escapeHtml(r.fleetStatus)}</td>`
@@ -229,7 +230,7 @@ function renderPortalIndexHtml(portalData) {
 <style>
   :root{color-scheme:dark}body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;background:#0b1120;color:#e2e8f0}
   main{max-width:1200px;margin:0 auto;padding:32px 24px 56px}header{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid #1e293b;padding-bottom:16px;margin-bottom:24px;gap:16px;flex-wrap:wrap}
-  h1{margin:0;font-size:24px}.badge{display:inline-block;padding:6px 14px;border-radius:999px;font-weight:700;font-size:13px;background:#1e293b;border:1px solid ${tone};color:${tone}}
+  h1{margin:0;font-size:24px}.badge{display:inline-block;padding:6px 14px;border-radius:999px;font-weight:700;font-size:13px;background:#1e293b;border:1px solid ${sanitizeColor(tone)};color:${sanitizeColor(tone)}}
   .pill{display:inline-block;padding:3px 10px;border-radius:999px;font-weight:600;font-size:12px;background:#0f172a;border:1px solid #475569}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:24px}.card{background:#111827;border:1px solid #1f2937;border-radius:10px;padding:16px}
   .label{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#94a3b8;margin-bottom:8px}.val{font-size:22px;font-weight:700;margin-bottom:4px}.muted{color:#94a3b8;font-size:13px}
