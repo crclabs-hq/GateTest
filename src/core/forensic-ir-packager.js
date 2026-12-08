@@ -2,14 +2,14 @@
 
 /** Offline Forensic IR Playbook, Evidence Chain-of-Custody & Tamper-Evident Bundle Packager (Ed25519 DSSE v1). */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
 
 const BUNDLE_SCHEMA = 'https://gatetest.io/schemas/forensic-custody-bundle/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_EVIDENCE_BYTES = 32 * 1024 * 1024;
 const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
@@ -24,51 +24,36 @@ const DEFAULT_CONTAINMENT = Object.freeze([
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const codedErr = (msg, code) => Object.assign(new Error(msg), { code });
 const cmpAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-const isWithinRoot = (rootReal, cand) => cand === rootReal || cand.startsWith(rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`);
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
-function openNoFollow(filePath, flags, mode, label) {
-  const resolved = path.resolve(String(filePath));
-  try { return { resolved, fd: fs.openSync(resolved, flags | O_NOFOLLOW, mode) }; } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw codedErr(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-}
+const readFileNoFollow = (filePath, label = 'file', maxBytes = MAX_BUNDLE_BYTES, rootPrefix = null) => {
+  const resolved = typeof filePath === 'string' && filePath.trim() && !filePath.includes('\0') ? path.resolve(filePath) : String(filePath);
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, rootPrefix === undefined || rootPrefix === null ? null : normDarwin(rootPrefix));
+  if (r.ok) return { path: resolved, content: r.content };
+  if (r.reason === 'symlink-refused') throw codedErr(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
+  if (r.reason === 'not-regular-file') throw codedErr(`${label} must be a regular file: ${resolved}`, 'EINVAL');
+  if (r.reason === 'file-too-large') throw codedErr(`${label} exceeds limit (${r.size} > ${maxBytes}B)`, 'EFBIG');
+  if (r.reason === 'path-escape-refused') throw codedErr(`${label} escapes root directory: ${resolved}`, 'EACCES');
+  throw codedErr(`Failed to read ${label} (${r.code || 'EIO'}): ${resolved}`, r.code || 'EIO');
+};
 
-function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_BUNDLE_BYTES) {
-  const { resolved, fd } = openNoFollow(filePath, fs.constants.O_RDONLY, undefined, label);
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw codedErr(`${label} must be a regular file: ${resolved}`, 'EINVAL');
-    if (st.size > maxBytes) throw codedErr(`${label} exceeds limit (${st.size} > ${maxBytes}B)`, 'EFBIG');
-    return { path: resolved, content: fs.readFileSync(fd, 'utf8') };
-  } finally { fs.closeSync(fd); }
-}
+const writeFileAtomicNoFollow = (destPath, content, labelOrOpts = 'output') => {
+  const o = labelOrOpts && typeof labelOrOpts === 'object' ? labelOrOpts : { label: typeof labelOrOpts === 'string' && labelOrOpts.trim() ? labelOrOpts : 'output' };
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, content, {
+    mode: o.mode !== undefined ? o.mode : 0o644, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'output', ...rootOpt,
+  });
+};
 
-function writeFileAtomicNoFollow(destPath, content, label = 'output') {
-  const resolved = path.resolve(String(destPath));
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  const { fd } = openNoFollow(resolved, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC, 0o644, label);
-  try {
-    if (!fs.fstatSync(fd).isFile()) throw codedErr(`${label} destination must be a regular file: ${resolved}`, 'EINVAL');
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-    return resolved;
-  } finally { fs.closeSync(fd); }
-}
-
-function hashFileNoFollow(filePath, maxBytes = MAX_EVIDENCE_BYTES) {
-  const { resolved, fd } = openNoFollow(filePath, fs.constants.O_RDONLY, undefined, 'evidence');
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw codedErr(`Not a regular file: ${resolved}`, 'EINVAL');
-    if (st.size > maxBytes) throw codedErr(`File exceeds limit (${st.size} > ${maxBytes}B)`, 'EFBIG');
-    const hash = crypto.createHash('sha256');
-    const buf = Buffer.allocUnsafe(65536);
-    let total = 0;
-    let n = 0;
-    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) { hash.update(n === buf.length ? buf : buf.subarray(0, n)); total += n; }
-    return { sha256: hash.digest('hex'), bytes: total };
-  } finally { fs.closeSync(fd); }
+function hashFileNoFollow(filePath, maxBytes = MAX_EVIDENCE_BYTES, rootPrefix = null) {
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, rootPrefix === undefined || rootPrefix === null ? null : normDarwin(rootPrefix));
+  if (r.ok) return { sha256: sha256Hex(r.buffer), bytes: r.bytes };
+  if (r.reason === 'symlink-refused') throw codedErr(`Symlink refused by O_NOFOLLOW for evidence: ${filePath}`, 'ELOOP');
+  if (r.reason === 'not-regular-file') throw codedErr(`Not a regular file: ${filePath}`, 'EINVAL');
+  if (r.reason === 'file-too-large') throw codedErr(`File exceeds limit (${r.size} > ${maxBytes}B)`, 'EFBIG');
+  throw codedErr(`Failed to read evidence (${r.code || 'EIO'}): ${filePath}`, r.code || 'EIO');
 }
 
 function walkEvidenceDir(evidenceDir) {
@@ -83,11 +68,11 @@ function walkEvidenceDir(evidenceDir) {
       if (e.isDirectory()) {
         if (isExcludedDirAt(ancestors, e.name)) continue;
         const realChild = fs.realpathSync(full);
-        if (isWithinRoot(rootReal, realChild)) walk(realChild, [...ancestors, e.name]);
+        if (isWithinRealRoot(rootReal, realChild)) walk(realChild, [...ancestors, e.name]);
       } else if (e.isFile()) {
         const realFile = fs.realpathSync(full);
-        if (!isWithinRoot(rootReal, realFile)) continue;
-        const d = hashFileNoFollow(realFile);
+        if (!isWithinRealRoot(rootReal, realFile)) continue;
+        const d = hashFileNoFollow(realFile, MAX_EVIDENCE_BYTES, rootReal);
         artifacts.push({ path: path.relative(rootReal, realFile).split(path.sep).join('/'), sha256: d.sha256, bytes: d.bytes });
       }
     }
@@ -201,13 +186,13 @@ function verifyForensicBundle(bundleOrEnvelope, evidenceDir, opts = {}) {
     for (const art of manifest.artifacts) {
       const rel = isObj(art) && typeof art.path === 'string' ? art.path : '';
       const targetAbs = rel && !path.isAbsolute(rel) && !rel.split('/').includes('..') ? path.resolve(rootReal, rel) : null;
-      if (!targetAbs || !isWithinRoot(rootReal, targetAbs)) {
+      if (!targetAbs || !isWithinRealRoot(rootReal, targetAbs)) {
         findings.push({ rule: 'data-integrity:forensic-digest-mismatch', severity: 'BLOCKED', location: rel || 'artifact', message: `Unsafe artifact path "${rel}".` });
         continue;
       }
       checkedArtifacts += 1;
       let actual;
-      try { actual = hashFileNoFollow(targetAbs); } catch (err) {
+      try { actual = hashFileNoFollow(targetAbs, MAX_EVIDENCE_BYTES, rootReal); } catch (err) {
         findings.push({ rule: 'data-integrity:forensic-digest-mismatch', severity: 'BLOCKED', location: rel, message: `Evidence artifact missing or unreadable (${err.code || err.message}): "${rel}".` });
         continue;
       }
