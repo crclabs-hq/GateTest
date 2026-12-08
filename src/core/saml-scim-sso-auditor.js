@@ -12,6 +12,7 @@ const { standingFor } = require('./rule-standing');
 const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
+const { buildSarifReport } = require('./sarif-builder');
 
 const SSO_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestation/saml-scim-sso-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -225,12 +226,10 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const seen = new Set();
-  const rules = report.findings.filter((f) => !seen.has(f.rule) && seen.add(f.rule)).map((f) => ({ id: f.rule, shortDescription: { text: f.rule }, defaultConfiguration: { level: f.severity === 'error' ? 'error' : 'warning' } }));
-  const results = report.findings.map((f) => ({ ruleId: f.rule, level: f.severity === 'error' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }] }));
-  return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'gatetest-sso-audit', informationUri: 'https://gatetest.io', rules } }, results }] };
-}
+const formatSarif = (report) => buildSarifReport({
+  name: 'gatetest-sso-audit', items: report.findings, sortRules: false,
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'error' ? 'error' : 'warning', message: f.message, uri: f.file, line: f.line, ruleDefaultLevel: true }),
+});
 
 function auditSamlScimSso(targetPath, opts = {}) {
   const nowMs = opts.nowIso ? Date.parse(String(opts.nowIso)) : Date.now();

@@ -12,9 +12,9 @@ const { writeFileAtomic } = require('./atomic-write');
 const { tokenizePhp } = require('./ast-php-lexer');
 const { findMatchingDelim, splitTopLevelArgs } = require('./ast-php-taint');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/wp-config-hardening/v1';
-const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const PKG_VERSION = require('../../package.json').version;
 const MAX_FILE_BYTES = 512 * 1024;
 
@@ -234,18 +234,11 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const ruleIds = [...new Set(report.findings.map((f) => f.rule))].sort();
-  return {
-    $schema: SARIF_SCHEMA,
-    version: '2.1.0',
-    runs: [{
-      tool: { driver: { name: 'GateTest WordPress Hardening Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: ruleIds.map((id) => ({ id, shortDescription: { text: (RULES[id] && RULES[id].summary) || id }, help: { text: (RULES[id] && RULES[id].remediation) || '' } })) } },
-      results: report.findings.map((f) => ({ ruleId: f.rule, level: f.standing === 'blocking' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }], properties: { standing: f.standing, cwe: f.cwe } })),
-      properties: { status: report.status, summary: report.summary, digest: report.digest },
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest WordPress Hardening Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'codepoint',
+  runProperties: { status: report.status, summary: report.summary, digest: report.digest },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.standing === 'blocking' ? 'error' : 'warning', message: f.message, uri: f.file, line: f.line, properties: { standing: f.standing, cwe: f.cwe }, ruleText: (RULES[f.rule] && RULES[f.rule].summary) || f.rule, ruleHelp: (RULES[f.rule] && RULES[f.rule].remediation) || '' }),
+});
 
 const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
   predicateType: PREDICATE_TYPE,
