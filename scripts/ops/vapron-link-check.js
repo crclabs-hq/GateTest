@@ -25,13 +25,13 @@ const EVAL_TIMEOUT_MS = 15000;
 
     // ── Links ──────────────────────────────────────────────────────────────────
     links = await withCallTimeout(
-      page.$$eval('a', els => els.map(el => ({
+      page.locator('a').evaluateAll(els => els.map(el => ({
         text: el.innerText?.trim().slice(0, 60) || '[no text]',
         href: el.getAttribute('href'),
         visible: el.offsetParent !== null,
       }))),
       EVAL_TIMEOUT_MS,
-      '$$eval links',
+      'evaluateAll links',
     );
 
     for (const link of links) {
@@ -46,7 +46,7 @@ const EVAL_TIMEOUT_MS = 15000;
 
     // ── Buttons ────────────────────────────────────────────────────────────────
     buttons = await withCallTimeout(
-      page.$$eval('button, [role="button"], input[type="submit"], input[type="button"]', els => els.map(el => ({
+      page.locator('button, [role="button"], input[type="submit"], input[type="button"]').evaluateAll(els => els.map(el => ({
         text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 60),
         disabled: el.disabled || el.getAttribute('aria-disabled') === 'true',
         hasClick: el.onclick !== null || el.getAttribute('data-action') !== null,
@@ -54,7 +54,7 @@ const EVAL_TIMEOUT_MS = 15000;
         visible: el.offsetParent !== null,
       }))),
       EVAL_TIMEOUT_MS,
-      '$$eval buttons',
+      'evaluateAll buttons',
     );
 
     for (const btn of buttons) {
@@ -68,12 +68,12 @@ const EVAL_TIMEOUT_MS = 15000;
 
     // ── Nav links ──────────────────────────────────────────────────────────────
     navLinks = await withCallTimeout(
-      page.$$eval('nav a, header a', els => els.map(el => ({
+      page.locator('nav a, header a').evaluateAll(els => els.map(el => ({
         text: el.innerText?.trim(),
         href: el.getAttribute('href'),
       }))),
       EVAL_TIMEOUT_MS,
-      '$$eval nav links',
+      'evaluateAll nav links',
     );
 
     for (const link of navLinks) {

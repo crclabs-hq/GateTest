@@ -16,7 +16,7 @@ function observeAbandonedRejection(promise) {
 
 /**
  * Bounded deadline wrapper for Playwright calls that do not accept a per-call
- * `{ timeout }` option (such as `page.evaluate` and `page.$$eval`).
+ * `{ timeout }` option (such as `page.evaluate` and `locator.evaluateAll`).
  *
  * Function name matches `WRAPPER_RE = /timeout|deadline/i` in
  * `src/core/untrusted-page-timeout.js` (GT-F.146).
