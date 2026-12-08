@@ -46,8 +46,11 @@ describe('GT-F.121 archiveFinishedScanQueueRows fail-closed controls', () => {
     const errRes = await archiveFinishedScanQueueRows(async () => { throw new Error('db unreachable'); });
     assert.deepEqual([errRes.status, errRes.moved, errRes.hasMore], ['NOT CHECKED', 0, false]);
 
-    const ok = await archiveFinishedScanQueueRows(async () => [{ id: 10 }, { id: 11 }], { olderThanHours: 192, batchLimit: 2 });
-    assert.deepEqual([ok.status, ok.moved, ok.hasMore], ['PASSED', 2, true]);
+    const ok = await archiveFinishedScanQueueRows(
+      async () => [{ moved_count: 2, inserted_count: 1 }],
+      { olderThanHours: 192, batchLimit: 2 },
+    );
+    assert.deepEqual([ok.status, ok.moved, ok.inserted, ok.hasMore], ['PASSED', 2, 1, true]);
   });
 });
 
@@ -117,6 +120,12 @@ pgSuite('GT-F.121 real PostgreSQL 16 migration 0019, bounded archiver, and FORCE
     `;
     assert.deepEqual([archRel.relrowsecurity, archRel.relforcerowsecurity], [true, true]);
 
+    const [idCol] = await ownerSql`
+      SELECT column_default FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'scan_queue_archive' AND column_name = 'id'
+    `;
+    assert.equal(idCol && idCol.column_default, null, 'scan_queue_archive.id must drop scan_queue_id_seq default');
+
     const [archCol] = await ownerSql`
       SELECT data_type, is_nullable FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'scan_queue_archive' AND column_name = 'archived_at'
@@ -146,17 +155,24 @@ pgSuite('GT-F.121 real PostgreSQL 16 migration 0019, bounded archiver, and FORCE
         ('keep-running-b',     'tenant-b/r',   ${sha(6)}, 'merjax', 'running',     NOW() - INTERVAL '10 days', 'tenant-b', 3)
     `;
 
-    // Batch 1 (limit 2): moves oldest 2 eligible rows and signals hasMore=true.
+    // Pre-seed arch-done-a into scan_queue_archive to prove ON CONFLICT (id) DO NOTHING keeps hasMore=true.
+    await ownerSql`
+      INSERT INTO public.scan_queue_archive (id, event_id, repository, sha, host, status, completed_at, tenant_id, shard_key)
+      SELECT id, event_id, repository, sha, host, status, completed_at, tenant_id, shard_key
+      FROM public.scan_queue WHERE event_id = 'arch-done-a'
+    `;
+
+    // Batch 1 (limit 2): moves 2 hot rows (1 conflict + 1 new insert) and still signals hasMore=true.
     const b1 = await archiveFinishedScanQueueRows(ownerSql, { olderThanHours: MIN_ARCHIVE_AGE_HOURS, batchLimit: 2 });
-    assert.deepEqual(b1, { status: 'PASSED', moved: 2, hasMore: true, olderThanHours: 192, batchLimit: 2 });
+    assert.deepEqual(b1, { status: 'PASSED', moved: 2, inserted: 1, hasMore: true, olderThanHours: 192, batchLimit: 2 });
 
     // Batch 2 (limit 2): moves final 1 eligible row and signals hasMore=false.
     const b2 = await archiveFinishedScanQueueRows(ownerSql, { olderThanHours: MIN_ARCHIVE_AGE_HOURS, batchLimit: 2 });
-    assert.deepEqual(b2, { status: 'PASSED', moved: 1, hasMore: false, olderThanHours: 192, batchLimit: 2 });
+    assert.deepEqual(b2, { status: 'PASSED', moved: 1, inserted: 1, hasMore: false, olderThanHours: 192, batchLimit: 2 });
 
-    // Batch 3 (limit 2): nothing left eligible -> moved=0, hasMore=false.
+    // Batch 3 (limit 2): nothing left eligible -> moved=0, inserted=0, hasMore=false.
     const b3 = await archiveFinishedScanQueueRows(ownerSql, { olderThanHours: MIN_ARCHIVE_AGE_HOURS, batchLimit: 2 });
-    assert.deepEqual(b3, { status: 'PASSED', moved: 0, hasMore: false, olderThanHours: 192, batchLimit: 2 });
+    assert.deepEqual(b3, { status: 'PASSED', moved: 0, inserted: 0, hasMore: false, olderThanHours: 192, batchLimit: 2 });
 
     const remaining = await ownerSql`SELECT event_id, status FROM public.scan_queue ORDER BY event_id`;
     assert.deepEqual(

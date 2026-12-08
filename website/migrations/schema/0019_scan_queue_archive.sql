@@ -8,6 +8,8 @@
 --#
 CREATE TABLE IF NOT EXISTS scan_queue_archive (LIKE public.scan_queue INCLUDING DEFAULTS INCLUDING CONSTRAINTS)
 --#
+ALTER TABLE public.scan_queue_archive ALTER COLUMN id DROP DEFAULT
+--#
 ALTER TABLE public.scan_queue_archive ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 --#
 CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_queue_archive_id ON scan_queue_archive (id)

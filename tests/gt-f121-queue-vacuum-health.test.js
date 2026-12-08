@@ -268,21 +268,21 @@ describe('GT-F.121 archiveFinishedScanQueueRows (unit control pairs)', () => {
     assert.deepEqual([badShape.status, badShape.moved, badShape.hasMore], ['NOT CHECKED', 0, false]);
   });
 
-  it('control: valid mocked move returns PASSED with accurate moved count and hasMore flag', async () => {
+  it('control: valid mocked move returns PASSED with accurate moved/inserted counts and hasMore flag', async () => {
     const calls = [];
     const fakeSql = async (strings, ...values) => {
       calls.push({ sql: strings.join('?'), values });
-      return calls.length === 1 ? [{ id: 1 }, { id: 2 }] : [{ id: 3 }];
+      return calls.length === 1 ? [{ moved_count: 2, inserted_count: 1 }] : [{ moved_count: 1, inserted_count: 1 }];
     };
 
     const first = await archiveFinishedScanQueueRows(fakeSql, { olderThanHours: 192, batchLimit: 2 });
-    assert.deepEqual(first, { status: 'PASSED', moved: 2, hasMore: true, olderThanHours: 192, batchLimit: 2 });
+    assert.deepEqual(first, { status: 'PASSED', moved: 2, inserted: 1, hasMore: true, olderThanHours: 192, batchLimit: 2 });
     assert.deepEqual(calls[0].values, [192, 2]);
     assert.match(calls[0].sql, /FOR UPDATE SKIP LOCKED/);
     assert.match(calls[0].sql, /ON CONFLICT \(id\) DO NOTHING/);
 
     const second = await archiveFinishedScanQueueRows(fakeSql, { olderThanHours: 240, batchLimit: 2 });
-    assert.deepEqual(second, { status: 'PASSED', moved: 1, hasMore: false, olderThanHours: 240, batchLimit: 2 });
+    assert.deepEqual(second, { status: 'PASSED', moved: 1, inserted: 1, hasMore: false, olderThanHours: 240, batchLimit: 2 });
     assert.deepEqual(calls[1].values, [240, 2]);
   });
 });

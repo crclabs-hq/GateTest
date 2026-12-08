@@ -22,11 +22,11 @@ const MAX_ARCHIVE_BATCH_LIMIT = 5000;
 const ARCHIVE_ELIGIBLE_STATUSES = Object.freeze(['done', 'dead', 'not_checked']);
 
 function blockedResult(reason) {
-  return { status: 'BLOCKED', moved: 0, hasMore: false, reason };
+  return { status: 'BLOCKED', moved: 0, inserted: 0, hasMore: false, reason };
 }
 
 function notCheckedResult(reason) {
-  return { status: 'NOT CHECKED', moved: 0, hasMore: false, reason };
+  return { status: 'NOT CHECKED', moved: 0, inserted: 0, hasMore: false, reason };
 }
 
 /**
@@ -94,33 +94,41 @@ async function archiveFinishedScanQueueRows(sql, opts = {}) {
           q.attempts, q.last_error, q.result_json, q.created_at, q.started_at, q.completed_at,
           q.next_run_at, q.triggered_by, q.metadata, q.base_sha, q.runtime_status,
           q.runtime_payload, q.runtime_completed_at, q.tenant_id, q.shard_key
-      )
-      INSERT INTO public.scan_queue_archive (
-        id, event_id, repository, sha, ref, pull_request_number, host, status,
-        attempts, last_error, result_json, created_at, started_at, completed_at,
-        next_run_at, triggered_by, metadata, base_sha, runtime_status,
-        runtime_payload, runtime_completed_at, tenant_id, shard_key, archived_at
+      ),
+      inserted AS (
+        INSERT INTO public.scan_queue_archive (
+          id, event_id, repository, sha, ref, pull_request_number, host, status,
+          attempts, last_error, result_json, created_at, started_at, completed_at,
+          next_run_at, triggered_by, metadata, base_sha, runtime_status,
+          runtime_payload, runtime_completed_at, tenant_id, shard_key, archived_at
+        )
+        SELECT
+          moved.id, moved.event_id, moved.repository, moved.sha, moved.ref,
+          moved.pull_request_number, moved.host, moved.status, moved.attempts,
+          moved.last_error, moved.result_json, moved.created_at, moved.started_at,
+          moved.completed_at, moved.next_run_at, moved.triggered_by, moved.metadata,
+          moved.base_sha, moved.runtime_status, moved.runtime_payload,
+          moved.runtime_completed_at, moved.tenant_id, moved.shard_key, NOW()
+        FROM moved
+        ON CONFLICT (id) DO NOTHING
+        RETURNING id
       )
       SELECT
-        moved.id, moved.event_id, moved.repository, moved.sha, moved.ref,
-        moved.pull_request_number, moved.host, moved.status, moved.attempts,
-        moved.last_error, moved.result_json, moved.created_at, moved.started_at,
-        moved.completed_at, moved.next_run_at, moved.triggered_by, moved.metadata,
-        moved.base_sha, moved.runtime_status, moved.runtime_payload,
-        moved.runtime_completed_at, moved.tenant_id, moved.shard_key, NOW()
-      FROM moved
-      ON CONFLICT (id) DO NOTHING
-      RETURNING id
+        (SELECT COUNT(*)::int FROM moved) AS moved_count,
+        (SELECT COUNT(*)::int FROM inserted) AS inserted_count
     `;
 
-    if (!Array.isArray(rows)) {
+    const row = Array.isArray(rows) && rows.length === 1 && rows[0] && typeof rows[0] === 'object' ? rows[0] : null;
+    const moved = row && row.moved_count !== null && row.moved_count !== undefined ? Number(row.moved_count) : NaN;
+    const inserted = row && row.inserted_count !== null && row.inserted_count !== undefined ? Number(row.inserted_count) : NaN;
+    if (!Number.isInteger(moved) || moved < 0 || !Number.isInteger(inserted) || inserted < 0) {
       return notCheckedResult('not checked: unreadable archival query result');
     }
 
-    const moved = rows.length;
     return {
       status: 'PASSED',
       moved,
+      inserted,
       hasMore: moved === batchLimit,
       olderThanHours,
       batchLimit,
