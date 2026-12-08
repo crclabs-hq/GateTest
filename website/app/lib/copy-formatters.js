@@ -43,21 +43,22 @@ function formatFindingsAsMarkdown(opts) {
     title = null,
   } = opts || {};
 
-  if (!Array.isArray(findings) || findings.length === 0 || !findings.some(Boolean)) return '';
+  if (!Array.isArray(findings) || findings.length === 0) return '';
+  const valid = findings.filter(Boolean);
+  if (valid.length === 0) return '';
 
   const lines = [];
   const headerCount =
-    typeof totalCount === 'number' && Number.isFinite(totalCount) && totalCount > findings.length
-      ? `${findings.length} of ${totalCount}`
-      : `${findings.length}`;
+    typeof totalCount === 'number' && Number.isFinite(totalCount) && totalCount > valid.length
+      ? `${valid.length} of ${totalCount}`
+      : `${valid.length}`;
   const cleanTitle = title ? singleLine(title) : '';
   lines.push(cleanTitle ? `# ${cleanTitle}` : `# GateTest findings — ${headerCount}`);
   const cleanRepo = repoUrl ? singleLine(repoUrl) : '';
   if (cleanRepo) lines.push(`Repo: ${cleanRepo}`);
   lines.push('');
 
-  for (const f of findings) {
-    if (!f) continue;
+  for (const f of valid) {
     const sev = singleLine(f.severity || 'finding').toUpperCase() || 'FINDING';
     const cleanMod = singleLine(f.module);
     const mod = cleanMod ? inlineCode(cleanMod) : '`unknown`';

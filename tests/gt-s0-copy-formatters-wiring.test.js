@@ -45,6 +45,14 @@ describe('GT-S.0 formatFindingsAsMarkdown control pairs', () => {
     assert.equal(formatFindingsAsMarkdown(null), '');
   });
 
+  it('counts only valid non-nullish findings in headerCount and emits matching checklist rows', () => {
+    const validFinding = { severity: 'error', module: 'secrets', file: 'src/auth.ts', line: 42, message: 'hardcoded token' };
+    const unfiltered = formatFindingsAsMarkdown({ findings: [validFinding, null, undefined] });
+    assert.match(unfiltered, /^# GateTest findings — 1\n\n- \[ \] \*\*ERROR\*\* `secrets` `src\/auth\.ts:42` — hardcoded token$/);
+    const filtered = formatFindingsAsMarkdown({ findings: [validFinding, null], totalCount: 2 });
+    assert.match(filtered, /^# GateTest findings — 1 of 2\n\n- \[ \] \*\*ERROR\*\* `secrets` `src\/auth\.ts:42` — hardcoded token$/);
+  });
+
   it('escapes backticks in paths/modules and collapses newlines to prevent markdown breakout', () => {
     const out = formatFindingsAsMarkdown({
       findings: [
