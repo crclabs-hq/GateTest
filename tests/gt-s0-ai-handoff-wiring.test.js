@@ -9,14 +9,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadComponent, render, React } = require('./helpers/render-tsx');
-const {
-  SUPPORTED_FORMATS,
-  FORMAT_LABELS,
-  FORMAT_FILENAMES,
-  buildFindings,
-  counts,
-  formatHandoff,
-} = require('../website/app/lib/ai-handoff.js');
+const { FORBIDDEN } = require('./helpers/vendor-names');
+const { SUPPORTED_FORMATS, FORMAT_FILENAMES, buildFindings, counts, formatHandoff } = require('../website/app/lib/ai-handoff.js');
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -46,8 +40,7 @@ const CLEAN_MODULES = [
 describe('GT-S.0 AI handoff formatter contract (positive & negative controls)', () => {
   it('POSITIVE: all 6 SUPPORTED_FORMATS produce non-empty valid payloads with accurate filenames & counts', () => {
     const findings = buildFindings(REALISTIC_MODULES);
-    const tally = counts(findings);
-    assert.deepEqual(tally, { total: 4, error: 2, warning: 1, info: 1 });
+    assert.deepEqual(counts(findings), { total: 4, error: 2, warning: 1, info: 1 });
     const opts = { repoUrl: 'https://github.com/acme/service', tier: 'full' };
     for (const fmt of SUPPORTED_FORMATS) {
       const res = formatHandoff(fmt, findings, opts);
@@ -74,56 +67,75 @@ describe('GT-S.0 AI handoff formatter contract (positive & negative controls)', 
   });
 });
 
-describe('GT-S.0 <AiHandoffExport /> rendered behaviour & controls', () => {
+describe('GT-S.0 <AiHandoffExport /> rendered behaviour, vendor neutrality & fail-closed controls', () => {
   const mod = loadComponent('app/components/AiHandoffExport.tsx');
-  const AiHandoffExport = mod.default;
-  const { sanitizeFilename } = mod;
+  const { default: AiHandoffExport, sanitizeFilename, websiteFormatLabel, buildWebsiteHandoff } = mod;
+  const { nextTabIndex } = loadComponent('app/components/report/report-logic.ts');
 
-  it('POSITIVE: renders export panel with all 6 format tabs, count, copy & download actions', () => {
-    const html = render(
-      React.createElement(AiHandoffExport, {
-        modules: REALISTIC_MODULES,
-        repoUrl: 'https://github.com/acme/service',
-        tier: 'full',
-      }),
-    );
-    assert.match(html, /data-ai-handoff-export/);
-    assert.match(html, /role="tablist"/);
-    assert.match(html, /role="tabpanel"/);
-    assert.match(html, /4 findings/);
-    assert.match(html, /Copy export/);
-    assert.match(html, /Download gatetest-findings\.claude\.md/);
+  it('POSITIVE: renders vendor-neutral export panel with all 6 format tabs, count, copy & download actions', () => {
+    const html = render(React.createElement(AiHandoffExport, { modules: REALISTIC_MODULES, repoUrl: 'https://github.com/acme/service', tier: 'full' }));
+    for (const re of [/data-ai-handoff-export/, /role="tablist"/, /role="tabpanel"/, /4 findings/, /Copy export/, /Download gatetest-findings\.agent\.md/]) {
+      assert.match(html, re);
+    }
+    assert.doesNotMatch(html, FORBIDDEN, 'rendered website HTML must contain zero vendor/model names');
+    for (const fmt of SUPPORTED_FORMATS) assert.ok(html.includes(websiteFormatLabel(fmt)), `missing tab label ${websiteFormatLabel(fmt)}`);
+  });
+
+  it('POSITIVE: website exports across ALL 6 formats contain zero vendor/model names in label, filename, or content', () => {
+    const findings = buildFindings(REALISTIC_MODULES);
+    const opts = { repoUrl: 'https://github.com/acme/service', tier: 'full' };
     for (const fmt of SUPPORTED_FORMATS) {
-      assert.ok(html.includes(FORMAT_LABELS[fmt]), `missing tab label ${FORMAT_LABELS[fmt]}`);
+      const label = websiteFormatLabel(fmt);
+      const res = buildWebsiteHandoff(fmt, findings, opts);
+      assert.doesNotMatch(label, FORBIDDEN, `${fmt} label leaked vendor name: ${label}`);
+      assert.doesNotMatch(res.filename, FORBIDDEN, `${fmt} filename leaked vendor name: ${res.filename}`);
+      assert.doesNotMatch(res.content, FORBIDDEN, `${fmt} content leaked vendor name`);
     }
   });
 
-  it('NEGATIVE: hides the export panel completely when modules have zero findings', () => {
+  it('NEGATIVE: hides panel on empty/clean modules and fails closed without throwing on malformed DB rows', () => {
     assert.equal(render(React.createElement(AiHandoffExport, { modules: CLEAN_MODULES })), '');
     assert.equal(render(React.createElement(AiHandoffExport, { modules: [] })), '');
+    const malformed = [{ name: 'sec', status: 'failed', details: [Object.create(null)] }];
+    assert.equal(render(React.createElement(AiHandoffExport, { modules: malformed })), '');
   });
 
-  it('POSITIVE & NEGATIVE: sanitizeFilename keeps valid filenames and neutralizes unsafe characters', () => {
+  it('POSITIVE & NEGATIVE: sanitizeFilename handles valid names, non-strings, leading hyphens/dots, and unsafe chars', () => {
     for (const fmt of SUPPORTED_FORMATS) {
-      assert.equal(sanitizeFilename(FORMAT_FILENAMES[fmt]), FORMAT_FILENAMES[fmt]);
+      const fn = buildWebsiteHandoff(fmt, buildFindings(REALISTIC_MODULES), {}).filename;
+      assert.equal(sanitizeFilename(fn), fn);
     }
+    for (const bad of [null, undefined, 123, {}, '---', '...']) assert.equal(sanitizeFilename(bad), 'gatetest-findings.txt');
+    const dashFlag = sanitizeFilename('-rf');
+    assert.equal(dashFlag, 'rf');
+    assert.doesNotMatch(dashFlag, /^[-._]/);
     const unsafe = sanitizeFilename('../../evil<script> name?.md');
-    assert.match(unsafe, /^[a-zA-Z0-9._-]+$/);
+    assert.match(unsafe, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/);
     assert.doesNotMatch(unsafe, /\.\.|\/|<|>/);
-    assert.equal(sanitizeFilename('...'), 'gatetest-findings.md');
+  });
+
+  it('POSITIVE: tablist keyboard contract supports ArrowRight, ArrowLeft, Home, and End', () => {
+    assert.equal(nextTabIndex('ArrowRight', 5, 6), 0);
+    assert.equal(nextTabIndex('ArrowLeft', 0, 6), 5);
+    assert.equal(nextTabIndex('Home', 4, 6), 0);
+    assert.equal(nextTabIndex('End', 1, 6), 5);
+    assert.equal(nextTabIndex('Enter', 1, 6), null);
   });
 });
 
-describe('GT-S.0 component safety, honesty, typing, and report page wiring', () => {
+describe('GT-S.0 component safety, honesty, typing, CSS imports, and report page wiring', () => {
   const component = read('website/app/components/AiHandoffExport.tsx');
   const dts = read('website/app/lib/ai-handoff.d.ts');
   const statusPage = read('website/app/scan/status/page.tsx');
   const dashboardPage = read('website/app/dashboard/page.tsx');
 
-  it('handles clipboard rejection honestly, cleans up timers/object URLs, and uses zero hardcoded colors', () => {
-    for (const re of [/navigator\.clipboard\.writeText/, /Copy blocked/, /mountedRef/, /clearTimeout/, /URL\.createObjectURL/, /URL\.revokeObjectURL/, /sanitizeFilename\(/]) {
-      assert.match(component, re);
-    }
+  it('guards clipboard/download/URL/Blob APIs, cleans up DOM/timers/URLs, imports report CSS, and uses zero hardcoded colors', () => {
+    for (const re of [
+      /navigator\.clipboard\.writeText/, /Copy blocked/, /Download blocked/, /typeof Blob === "function"/,
+      /typeof URL\.createObjectURL === "function"/, /typeof URL\.revokeObjectURL === "function"/,
+      /finally\s*\{\s*link\?\.remove\(\);/, /nextTabIndex\(/, /mountedRef/, /clearTimeout/,
+      /import "\.\/report\/report\.css";/, /import "\.\/report\/report-rows\.css";/,
+    ]) assert.match(component, re);
     assert.doesNotMatch(component, /(?<!&)#(?:[0-9a-fA-F]{3,8})(?![\w-])|rgba?\(|hsla?\(/);
     assert.doesNotMatch(component, /\b(?:text|bg|border)-(?:red|orange|amber|yellow|rose|green|emerald|lime)-\d{2,3}\b/);
   });
@@ -136,10 +148,7 @@ describe('GT-S.0 component safety, honesty, typing, and report page wiring', () 
   });
 
   it('wires <AiHandoffExport /> alongside <FindingsPanel /> in both hosted report pages', () => {
-    for (const [label, src] of [
-      ['website/app/scan/status/page.tsx', statusPage],
-      ['website/app/dashboard/page.tsx', dashboardPage],
-    ]) {
+    for (const [label, src] of [['website/app/scan/status/page.tsx', statusPage], ['website/app/dashboard/page.tsx', dashboardPage]]) {
       assert.match(src, /import AiHandoffExport from "@\/app\/components\/AiHandoffExport";/, `${label}: missing import`);
       assert.match(src, /<FindingsPanel\b[\s\S]*?<AiHandoffExport\b/, `${label}: must render alongside FindingsPanel`);
       assert.match(src, /<AiHandoffExport[^>]*modules=\{/, `${label}: missing modules prop`);

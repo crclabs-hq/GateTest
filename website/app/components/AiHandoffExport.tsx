@@ -2,13 +2,12 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
-  SUPPORTED_FORMATS,
-  FORMAT_LABELS,
-  buildFindings,
-  formatHandoff,
-  type HandoffFormat,
-  type HandoffModuleInput,
+  SUPPORTED_FORMATS, FORMAT_LABELS, buildFindings, formatHandoff,
+  type HandoffFinding, type HandoffFormat, type HandoffFormatOptions, type HandoffModuleInput, type HandoffResult,
 } from "@/app/lib/ai-handoff";
+import { nextTabIndex } from "./report/report-logic";
+import "./report/report.css";
+import "./report/report-rows.css";
 
 export interface AiHandoffExportProps {
   modules: readonly HandoffModuleInput[];
@@ -17,43 +16,71 @@ export interface AiHandoffExportProps {
   className?: string;
 }
 
-type CopyState = "idle" | "copied" | "blocked";
-const COPY_RESET_MS = 2000;
+type ActionState = "idle" | "copied" | "copy-blocked" | "download-blocked";
+const STATUS_RESET_MS = 2000;
 const REVOKE_URL_MS = 1000;
 
+/** Vendor-neutral display label for hosted website surfaces. */
+export function websiteFormatLabel(fmt: HandoffFormat): string {
+  return fmt === "claude-code" ? "AI Coding Agent" : FORMAT_LABELS[fmt];
+}
+
+/** Build a vendor-neutral website handoff payload for the selected format. */
+export function buildWebsiteHandoff(
+  fmt: HandoffFormat,
+  findings: readonly HandoffFinding[],
+  opts: HandoffFormatOptions,
+): HandoffResult {
+  const raw = formatHandoff(fmt, findings, opts);
+  if (fmt !== "claude-code") return raw;
+  return {
+    ...raw,
+    filename: "gatetest-findings.agent.md",
+    content: raw.content.replace(/^# GateTest scan — handoff to [^\n]+/, "# GateTest scan — handoff to your AI coding agent"),
+  };
+}
+
 /** Restrict a generated export filename to safe local filesystem characters. */
-export function sanitizeFilename(name: string): string {
-  const cleaned = name.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.{2,}/g, ".").replace(/^[._]+/, "");
-  return cleaned || "gatetest-findings.md";
+export function sanitizeFilename(name: unknown): string {
+  if (typeof name !== "string") return "gatetest-findings.txt";
+  const cleaned = name.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.{2,}/g, ".").replace(/^[._-]+/, "");
+  return cleaned || "gatetest-findings.txt";
 }
 
 export default function AiHandoffExport({ modules, repoUrl, tier, className }: AiHandoffExportProps) {
   const baseId = useId();
   const [format, setFormat] = useState<HandoffFormat>(SUPPORTED_FORMATS[0]);
-  const [copyState, setCopyState] = useState<CopyState>("idle");
+  const [actionState, setActionState] = useState<ActionState>("idle");
   const [showPreview, setShowPreview] = useState(false);
 
   const mountedRef = useRef(true);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeUrlRef = useRef<string | null>(null);
 
-  const findings = useMemo(() => buildFindings(modules), [modules]);
-  const handoff = useMemo(
-    () => (findings.length > 0 ? formatHandoff(format, findings, { repoUrl, tier }) : null),
-    [format, findings, repoUrl, tier],
-  );
+  const findings = useMemo(() => {
+    try { return buildFindings(modules); } catch { return []; }
+  }, [modules]);
+
+  const handoff = useMemo(() => {
+    if (findings.length === 0) return null;
+    try { return buildWebsiteHandoff(format, findings, { repoUrl, tier }); } catch { return null; }
+  }, [format, findings, repoUrl, tier]);
+
+  function revokeActiveUrl() {
+    if (activeUrlRef.current === null) return;
+    const url = activeUrlRef.current;
+    activeUrlRef.current = null;
+    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
       if (revokeTimerRef.current !== null) clearTimeout(revokeTimerRef.current);
-      if (activeUrlRef.current !== null) {
-        URL.revokeObjectURL(activeUrlRef.current);
-        activeUrlRef.current = null;
-      }
+      revokeActiveUrl();
     };
   }, []);
 
@@ -61,34 +88,38 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
 
   const headingId = `${baseId}-heading`;
   const panelId = `${baseId}-panel`;
-  const formatLabel = FORMAT_LABELS[format];
+  const selectedIdx = Math.max(0, SUPPORTED_FORMATS.indexOf(format));
+  const formatLabel = websiteFormatLabel(format);
   const safeFilename = sanitizeFilename(handoff.filename);
 
+  function scheduleStatusReset() {
+    if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => {
+      statusTimerRef.current = null;
+      if (mountedRef.current) setActionState("idle");
+    }, STATUS_RESET_MS);
+  }
+
   function selectFormat(next: HandoffFormat) {
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
+    if (statusTimerRef.current !== null) {
+      clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = null;
     }
-    setCopyState("idle");
+    setActionState("idle");
     setFormat(next);
   }
 
   function handleTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    const idx = SUPPORTED_FORMATS.indexOf(format);
-    const nextIdx =
-      e.key === "ArrowRight" ? (idx + 1) % SUPPORTED_FORMATS.length
-      : e.key === "ArrowLeft" ? (idx - 1 + SUPPORTED_FORMATS.length) % SUPPORTED_FORMATS.length
-      : -1;
-    if (nextIdx >= 0) {
-      e.preventDefault();
-      selectFormat(SUPPORTED_FORMATS[nextIdx]);
-      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx]?.focus();
-    }
+    const nextIdx = nextTabIndex(e.key, selectedIdx, SUPPORTED_FORMATS.length);
+    if (nextIdx === null) return;
+    e.preventDefault();
+    selectFormat(SUPPORTED_FORMATS[nextIdx]);
+    e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx]?.focus();
   }
 
   async function handleCopy() {
     if (!handoff) return;
-    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
     let ok = false;
     if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       try {
@@ -99,46 +130,53 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
       }
     }
     if (!mountedRef.current) return;
-    setCopyState(ok ? "copied" : "blocked");
-    copyTimerRef.current = setTimeout(() => {
-      copyTimerRef.current = null;
-      if (mountedRef.current) setCopyState("idle");
-    }, COPY_RESET_MS);
+    setActionState(ok ? "copied" : "copy-blocked");
+    scheduleStatusReset();
   }
 
   function handleDownload() {
-    if (!handoff || typeof document === "undefined" || typeof URL === "undefined") return;
-    if (revokeTimerRef.current !== null) {
-      clearTimeout(revokeTimerRef.current);
-      revokeTimerRef.current = null;
+    if (!handoff) return;
+    if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
+    const canDownload = typeof document !== "undefined" && typeof Blob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function";
+    if (!canDownload) {
+      setActionState("download-blocked");
+      scheduleStatusReset();
+      return;
     }
-    if (activeUrlRef.current !== null) {
-      URL.revokeObjectURL(activeUrlRef.current);
-      activeUrlRef.current = null;
+    if (revokeTimerRef.current !== null) { clearTimeout(revokeTimerRef.current); revokeTimerRef.current = null; }
+    revokeActiveUrl();
+    let link: HTMLAnchorElement | null = null;
+    try {
+      const url = URL.createObjectURL(new Blob([handoff.content], { type: handoff.mimeType }));
+      activeUrlRef.current = url;
+      link = document.createElement("a");
+      link.href = url;
+      link.download = safeFilename;
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+      revokeTimerRef.current = setTimeout(() => {
+        if (activeUrlRef.current === url) revokeActiveUrl();
+        revokeTimerRef.current = null;
+      }, REVOKE_URL_MS);
+    } catch {
+      revokeActiveUrl();
+      if (mountedRef.current) { setActionState("download-blocked"); scheduleStatusReset(); }
+    } finally {
+      link?.remove();
     }
-    const blob = new Blob([handoff.content], { type: handoff.mimeType });
-    const url = URL.createObjectURL(blob);
-    activeUrlRef.current = url;
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = safeFilename;
-    link.rel = "noopener";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    revokeTimerRef.current = setTimeout(() => {
-      if (activeUrlRef.current === url) {
-        URL.revokeObjectURL(url);
-        activeUrlRef.current = null;
-      }
-      revokeTimerRef.current = null;
-    }, REVOKE_URL_MS);
   }
 
   const copyAriaLabel =
-    copyState === "copied" ? `${formatLabel} export copied to clipboard`
-    : copyState === "blocked" ? `Clipboard access blocked for ${formatLabel} export`
+    actionState === "copied" ? `${formatLabel} export copied to clipboard`
+    : actionState === "copy-blocked" ? `Clipboard access blocked for ${formatLabel} export`
     : `Copy ${formatLabel} export to clipboard`;
+
+  const statusText =
+    actionState === "copy-blocked" ? "Clipboard access was blocked by your browser. Use Download or Preview to grab the text."
+    : actionState === "download-blocked" ? "Download was blocked by your browser. Use Copy export or Preview to grab the text."
+    : actionState === "copied" ? `${formatLabel} export copied to clipboard.`
+    : `Ready as ${safeFilename} (${handoff.mimeType}).`;
 
   return (
     <section
@@ -151,17 +189,11 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
         Copy or download {findings.length} finding{findings.length === 1 ? "" : "s"} formatted for your coding agent,
         editor, or issue tracker.
       </p>
-      <div
-        className="rp-tabs"
-        role="tablist"
-        aria-label="Export format"
-        onKeyDown={handleTabKeyDown}
-        style={{ padding: "0 0 10px", marginBottom: 14 }}
-      >
-        {SUPPORTED_FORMATS.map((fmt) => (
+      <div className="rp-tabs" role="tablist" aria-label="Export format" onKeyDown={handleTabKeyDown} style={{ padding: "0 0 10px", marginBottom: 14 }}>
+        {SUPPORTED_FORMATS.map((fmt, idx) => (
           <button
             key={fmt}
-            id={`${baseId}-tab-${fmt}`}
+            id={`${baseId}-tab-${idx}`}
             type="button"
             role="tab"
             aria-selected={format === fmt}
@@ -170,29 +202,23 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
             onClick={() => selectFormat(fmt)}
             className="rp-tab"
           >
-            {FORMAT_LABELS[fmt]}
+            {websiteFormatLabel(fmt)}
           </button>
         ))}
       </div>
-      <div id={panelId} role="tabpanel" aria-labelledby={`${baseId}-tab-${format}`}>
+      <div id={panelId} role="tabpanel" aria-labelledby={`${baseId}-tab-${selectedIdx}`}>
         <div className="rp-acts-row">
           <button type="button" onClick={handleCopy} aria-label={copyAriaLabel} className="btn-primary rp-btn">
-            {copyState === "copied" ? "Copied" : copyState === "blocked" ? "Copy blocked" : "Copy export"}
+            {actionState === "copied" ? "Copied" : actionState === "copy-blocked" ? "Copy blocked" : "Copy export"}
           </button>
           <button type="button" onClick={handleDownload} aria-label={`Download ${safeFilename}`} className="btn-secondary rp-btn">
-            Download {safeFilename}
+            {actionState === "download-blocked" ? "Download blocked" : `Download ${safeFilename}`}
           </button>
           <button type="button" onClick={() => setShowPreview((v) => !v)} aria-expanded={showPreview} className="btn-secondary rp-btn">
             {showPreview ? "Hide preview" : "Preview"}
           </button>
         </div>
-        <p className="rp-help" role="status" aria-live="polite">
-          {copyState === "blocked"
-            ? "Clipboard access was blocked by your browser. Use Download or Preview to grab the text."
-            : copyState === "copied"
-              ? `${formatLabel} export copied to clipboard.`
-              : `Ready as ${safeFilename} (${handoff.mimeType}).`}
-        </p>
+        <p className="rp-help" role="status" aria-live="polite">{statusText}</p>
         {showPreview && (
           <pre className="rp-cmd" style={{ maxHeight: 280, overflow: "auto" }}>
             <code>{handoff.content}</code>
