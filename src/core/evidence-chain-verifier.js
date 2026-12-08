@@ -8,8 +8,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
 
 const EVIDENCE_CHAIN_SCHEMA = 'gatetest.evidence-chain-verification.v1';
@@ -19,27 +18,12 @@ const DEFAULT_MAX_ENVELOPES = 500;
 const DEFAULT_MAX_DEPTH = 12;
 const ENVELOPE_SUFFIXES = Object.freeze(['.dsse.json', '.attestation.json', '.sig.json']);
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosixRel = (rootReal, absPath) => path.relative(rootReal, absPath).split(path.sep).join('/');
 const isEnvelopeFilename = (name) => ENVELOPE_SUFFIXES.some((s) => String(name || '').toLowerCase().endsWith(s));
 const fail = (code, reason) => ({ ok: false, code, reason });
 const envelopeFail = (verdict, code, message) => ({ verdict, ok: false, verifiedSigners: [], verifiedSubjects: [], issues: [{ code, message }] });
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a.toLowerCase(), 'utf8');
-  const bufB = Buffer.from(b.toLowerCase(), 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function decodeStrictBase64(value) {
-  if (typeof value !== 'string' || !value.length || value.length % 4 !== 0 || !STRICT_B64_RE.test(value)) return null;
-  const buf = Buffer.from(value, 'base64');
-  return buf.toString('base64') === value ? buf : null;
-}
 
 function parseIsoMs(value) {
   if (typeof value !== 'string' || !value.trim()) return null;

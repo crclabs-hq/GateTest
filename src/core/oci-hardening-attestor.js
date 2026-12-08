@@ -2,8 +2,8 @@
 
 /**
  * Offline OCI / Dockerfile / Docker Compose Hardening & Provenance Attestor.
- * Reuses `k8s-iac-prover`, `ast-dockerfile`, `walk-excludes`, `report-provenance`,
- * and `merge-attestation` for deterministic four-state verdicts and Ed25519 DSSE v1.
+ * Reuses `k8s-iac-prover`, `ast-dockerfile`, `walk-excludes`, and
+ * `dsse-envelope` for deterministic four-state verdicts and Ed25519 DSSE v1.
  */
 
 const crypto = require('node:crypto');
@@ -14,11 +14,9 @@ const { readRegularFileNoFollow } = require('./safe-fs');
 const { parseDockerfileAst } = require('./ast-dockerfile');
 const { scanDockerfile, scanK8sManifest } = require('./k8s-iac-prover');
 const { classifyOciFileName, perDockerfileIgnoreName, testOnlyDockerfiles } = require('./oci-image-role');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 
 const OCI_ATTESTATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/oci-hardening-provenance/v1';
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const OCI_RULES = Object.freeze({
   'oci:unpinned-base-image': { standing: 'BLOCKED', severity: 'error', cwe: 'CWE-829', cis: 'CIS-DOCKER-4.1' },
@@ -27,7 +25,6 @@ const OCI_RULES = Object.freeze({
   'oci:remote-pipe-to-shell': { standing: 'BLOCKED', severity: 'error', cwe: 'CWE-829', cis: 'CIS-DOCKER-4.7' },
   'oci:missing-dockerignore': { standing: 'ADVISORY', severity: 'warning', cwe: 'CWE-200', cis: 'CIS-DOCKER-4.9' },
 });
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const byAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const isContainedInRoot = (root, target) => { const r = path.relative(root, target); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); };
 
@@ -124,7 +121,7 @@ function auditOciBuildDir(targetDir, opts = {}) {
   const notChecked = [];
   const buildEmpty = (reason) => {
     const summary = { filesInspected: 0, dockerfiles: 0, composeFiles: 0, dockerignores: 0, blocked: 0, advisory: 0, notChecked: notChecked.length };
-    const inventoryDigest = sha256(canonicalJson([]));
+    const inventoryDigest = sha256Hex(canonicalJson([]));
     const dirLabel = String(targetDir || '');
     return {
       verdict: 'NOT CHECKED', exitCode: 2, reason, targetDir: dirLabel, inventoryDigest, files: [], findings: [], notChecked, summary, dsse: null,
@@ -172,7 +169,7 @@ function auditOciBuildDir(targetDir, opts = {}) {
         const read = readRegularFileNoFollow(full, maxFileBytes, realRoot);
         if (!read.ok) { notChecked.push({ path: rel, reason: read.reason === 'symlink-refused' ? 'symlink-rejected' : read.reason }); continue; }
         if (kind === 'dockerignore') dockerignoreDirs.add(`${relDir}/${entry.name.toLowerCase()}`);
-        collected.push({ path: rel, dir: relDir, kind, bytes: read.bytes, sha256: sha256(read.buffer), content: read.content });
+        collected.push({ path: rel, dir: relDir, kind, bytes: read.bytes, sha256: sha256Hex(read.buffer), content: read.content });
       }
     }
   }
@@ -196,7 +193,7 @@ function auditOciBuildDir(targetDir, opts = {}) {
   const advisory = findings.filter((f) => f.standing === 'ADVISORY').length;
   const verdict = blocked > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED');
   const inventory = collected.map(({ path: p, kind, bytes, sha256: h }) => ({ path: p, kind, bytes, sha256: h }));
-  const inventoryDigest = sha256(canonicalJson(inventory));
+  const inventoryDigest = sha256Hex(canonicalJson(inventory));
   const summary = { filesInspected, dockerfiles: dockerfiles.length, composeFiles: composeFiles.length, dockerignores: dockerignoreDirs.size, blocked, advisory, notChecked: notChecked.length, nonProductionImages: nonProduction.length };
 
   let dsse = null; let keyId = null;
@@ -217,12 +214,6 @@ function auditOciBuildDir(targetDir, opts = {}) {
   };
 }
 
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
 function verifyOciAttestation(dsseEnvelope, publicKeyPem) {
   const fail = (reason) => ({ verified: false, ok: false, status: 'invalid', reason });
   if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope)) return fail('DSSE envelope must be an object');
@@ -239,12 +230,7 @@ function verifyOciAttestation(dsseEnvelope, publicKeyPem) {
     expectedKeyId = keyIdForPublicKey(pubKey);
   } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
 
-  const keyIdBuf = Buffer.from(expectedKeyId, 'utf8');
-  const matching = dsseEnvelope.signatures.filter((e) => {
-    if (!e || typeof e.keyid !== 'string') return false;
-    const b = Buffer.from(e.keyid, 'utf8');
-    return b.length === keyIdBuf.length && crypto.timingSafeEqual(b, keyIdBuf);
-  });
+  const matching = dsseEnvelope.signatures.filter((e) => e && safeHexEqual(e.keyid, expectedKeyId));
   if (matching.length === 0) return fail(`No DSSE signature matches trusted keyId "${expectedKeyId}"`);
 
   const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);

@@ -9,32 +9,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 
 const BASELINE_RATCHET_PREDICATE_TYPE = 'https://gatetest.io/schemas/security-baseline-ratchet/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_JSON_BYTES = 20 * 1024 * 1024;
 const MAX_KEY_BYTES = 256 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const escMd = (v) => String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
 const normalizeText = (raw) => String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
 const normalizeArtifactUri = (u) => (typeof u === 'string' && u.trim() ? (u.trim().replace(/^file:\/\//i, '').replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/{2,}/g, '/') || '<unknown>') : '<unknown>');
 
-function safeEqualText(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8');
-  return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 const formatReadErr = (r, maxBytes) => (r.reason === 'symlink-refused' ? 'symlink refused via O_NOFOLLOW' : (r.reason === 'file-too-large' ? `exceeds ${maxBytes} byte cap` : r.reason));
 function readJsonInput(input, label) {
   if (typeof input === 'string') {
@@ -160,7 +147,7 @@ function validateSnapshotObject(snap) {
     if (!/^[0-9a-f]{64}$/.test(fp) || !Number.isInteger(count) || count < 1) return { ok: false, malformed: true, reason: `Invalid fingerprint count for "${fp}"` };
   }
   const recomputed = sha256Hex(canonicalJson({ schema: BASELINE_RATCHET_PREDICATE_TYPE, fingerprintCounts: snap.fingerprintCounts, entries: snap.entries }));
-  return safeEqualText(recomputed, snap.baselineDigestSha256)
+  return safeHexEqual(recomputed, snap.baselineDigestSha256)
     ? { ok: true, snapshot: snap }
     : { ok: false, malformed: false, reason: 'baseline-digest-mismatch', detail: 'Baseline digest does not match entries/fingerprintCounts' };
 }
@@ -178,7 +165,7 @@ function verifyBaselineEnvelope(envelope, publicKeyPem) {
     expectedKeyId = keyIdForPublicKey(pubKey);
   } catch (err) { return bad(`Invalid Ed25519 public key: ${err.message}`); }
   const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId));
+  const matched = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
   if (!matched.length || !matched.some((s) => { const b = decodeStrictBase64(s.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) {
     return bad('DSSE Ed25519 signature verification failed');
   }
@@ -188,7 +175,7 @@ function verifyBaselineEnvelope(envelope, publicKeyPem) {
   const sc = validateSnapshotObject(stmt.predicate);
   if (!sc.ok) return bad(sc.detail || sc.reason);
   const subjDigest = Array.isArray(stmt.subject) && stmt.subject[0] && stmt.subject[0].digest && stmt.subject[0].digest.sha256;
-  return safeEqualText(subjDigest, sc.snapshot.baselineDigestSha256) ? { ok: true, keyId: expectedKeyId, snapshot: sc.snapshot } : bad('Subject digest mismatch');
+  return safeHexEqual(subjDigest, sc.snapshot.baselineDigestSha256) ? { ok: true, keyId: expectedKeyId, snapshot: sc.snapshot } : bad('Subject digest mismatch');
 }
 
 const emptyEval = (verdict, reason, detail, signature, currentCount = 0) => ({

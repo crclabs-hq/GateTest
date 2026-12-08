@@ -5,70 +5,27 @@
  *
  * Emits an offline-verifiable asymmetric Ed25519 DSSE v1 envelope wrapping an
  * in-toto Statement v1. Auditors verify merge receipts using ONLY the public key.
- * Reuses `canonicalJson` and `buildProvenance` from `src/core/report-provenance.js`.
+ * Reuses `buildProvenance` from `src/core/report-provenance.js` and canonical
+ * DSSE/JSON/base64 helpers from `src/core/dsse-envelope.js`.
  */
 
 const crypto = require('crypto');
 const path = require('path');
-const { canonicalJson, buildProvenance } = require('./report-provenance');
+const { buildProvenance } = require('./report-provenance');
+const {
+  DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE,
+  canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey,
+} = require('./dsse-envelope');
 
-const DSSE_PAYLOAD_TYPE = 'application/vnd.in-toto+json';
-const IN_TOTO_STATEMENT_TYPE = 'https://in-toto.io/Statement/v1';
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/merge-verdict/v1';
 const ATTESTATION_SCHEMA = PREDICATE_TYPE;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT_CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-
-function sha256(data) {
-  return crypto.createHash('sha256').update(data).digest('hex');
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) {
-    return null;
-  }
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function toPublicKeyObject(publicKeyPemOrObj) {
   if (publicKeyPemOrObj && typeof publicKeyPemOrObj === 'object' && publicKeyPemOrObj.type === 'public') {
     return publicKeyPemOrObj;
   }
   return crypto.createPublicKey(publicKeyPemOrObj);
-}
-
-/**
- * Official DSSE v1 Pre-Authentication Encoding (PAE):
- * `DSSEv1 ${ptBuf.length} ${payloadType} ${bodyBuf.length} ${bodyBuf}`
- */
-function dssePae(payloadType, payloadBuf) {
-  if (typeof payloadType !== 'string' || payloadType.length === 0) {
-    throw new TypeError('DSSE payloadType must be a non-empty string');
-  }
-  const ptBuf = Buffer.from(payloadType, 'utf8');
-  const bodyBuf = Buffer.isBuffer(payloadBuf)
-    ? payloadBuf
-    : (payloadBuf instanceof Uint8Array ? Buffer.from(payloadBuf) : Buffer.from(String(payloadBuf), 'utf8'));
-  return Buffer.concat([
-    Buffer.from(`DSSEv1 ${ptBuf.length} `, 'ascii'),
-    ptBuf,
-    Buffer.from(` ${bodyBuf.length} `, 'ascii'),
-    bodyBuf,
-  ]);
-}
-
-/** Deterministic SHA-256 hex fingerprint of SPKI DER public key bytes. */
-function keyIdForPublicKey(publicKeyPemOrObj) {
-  const der = toPublicKeyObject(publicKeyPemOrObj).export({ type: 'spki', format: 'der' });
-  return sha256(der);
 }
 
 /** Generate an Ed25519 keypair in PEM format with a SHA-256 SPKI fingerprint keyId. */
@@ -136,11 +93,11 @@ function buildMergeAttestation(summary, opts = {}) {
 
   const bomDigests = {};
   if (opts.sbom && typeof opts.sbom === 'object') {
-    bomDigests.sbomSha256 = sha256(canonicalJson(opts.sbom));
+    bomDigests.sbomSha256 = sha256Hex(canonicalJson(opts.sbom));
     bomDigests.sbomComponents = Array.isArray(opts.sbom.components) ? opts.sbom.components.length : 0;
   }
   if (opts.aibom && typeof opts.aibom === 'object') {
-    bomDigests.aibomSha256 = sha256(canonicalJson(opts.aibom));
+    bomDigests.aibomSha256 = sha256Hex(canonicalJson(opts.aibom));
     bomDigests.aibomComponents = Array.isArray(opts.aibom.components) ? opts.aibom.components.length : 0;
   }
 
@@ -194,7 +151,7 @@ function buildMergeAttestation(summary, opts = {}) {
         warnings: counts.warnings,
         sha256: provenance.findings.sha256,
       },
-      policyHash: sha256(canonicalJson(policy)),
+      policyHash: sha256Hex(canonicalJson(policy)),
       policy,
       bomDigests: Object.keys(bomDigests).length > 0 ? bomDigests : null,
       engine: provenance.engine,

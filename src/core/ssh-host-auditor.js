@@ -6,13 +6,11 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/ssh-host-hardening/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const WEAK_SSH_ALGOS = new Set([
   'arcfour', 'arcfour128', 'arcfour256', '3des-cbc', 'aes128-cbc', 'aes192-cbc', 'aes256-cbc', 'blowfish-cbc',
@@ -42,18 +40,11 @@ const SYSCTL_BAD = Object.freeze({
   'net.ipv4.tcp_syncookies': ['0', 'BLOCKING', 'TCP SYN cookies disabled (net.ipv4.tcp_syncookies = 0); expected 1'],
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const stripHashComment = (line) => { const idx = line.indexOf('#'); return (idx === -1 ? line : line.slice(0, idx)).trim(); };
 const makeFinding = (rule, file, line, message, severity) => ({
   rule, severity: severity || RULE_META[rule].severity, category: RULE_META[rule].category,
   file, line, message, remediation: RULE_META[rule].remediation,
 });
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function readRegularUtf8(absPath) {
   let fd = null;
