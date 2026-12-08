@@ -10,7 +10,7 @@ const { createPolicy } = require('./live-crawler-politeness');
 const { sameOrigin, parseCookiesForBrowser } = require('./live-crawler-auth');
 const { guardBrowserContext } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
-const { stableGoto, installThirdPartyStubs } = require('../core/playwright-stability');
+const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
 
 
@@ -52,6 +52,9 @@ async function crawlWithBrowser(playwright, ctx) {
   // URLs the policy declined to request: kept in `visited` (never retried) but not charged to the page budget.
   let skippedPages = 0;
   const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard, meter);
+  const evalTimeoutMs = typeof pageTimeout === 'number' && Number.isFinite(pageTimeout) && pageTimeout > 0
+    ? Math.min(pageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS)
+    : DEFAULT_PAGE_CALL_TIMEOUT_MS;
 
   let budgetExhausted = false;
 
@@ -138,13 +141,17 @@ async function crawlWithBrowser(playwright, ctx) {
           },
         });
         const status = response?.status() || 0;
-        const body = await page.content();
+        const body = await withPageTimeout(() => page.content(), evalTimeoutMs, 'live-crawler:page.content');
         recordBrowserTiming({ url, response, status, body, startedAt: pageStartedAt, pageTimings, pageMeter });
 
         // #806: same canonical-alias fold as the HTTP engine — one definition
         // (aliasTarget), fed the rendered DOM's canonical link.
         if (status < 400) {
-          const canonicalHref = await page.evaluate(() => document.querySelector('link[rel~="canonical"]')?.getAttribute('href') || null);
+          const canonicalHref = await withPageTimeout(
+            () => page.evaluate(() => document.querySelector('link[rel~="canonical"]')?.getAttribute('href') || null),
+            evalTimeoutMs,
+            'live-crawler:canonical',
+          );
           const canonical = aliasTarget({ url, canonicalHref, aliasOf });
           if (canonical) {
             aliasOf.set(url, canonical);
@@ -171,7 +178,11 @@ async function crawlWithBrowser(playwright, ctx) {
           errors.push({ url, status, type: 'http-error', message: `HTTP ${status}` });
         }
 
-        const textContent = await page.evaluate(() => document.body?.innerText?.trim() || '');
+        const textContent = await withPageTimeout(
+          () => page.evaluate(() => document.body?.innerText?.trim() || ''),
+          evalTimeoutMs,
+          'live-crawler:text-content',
+        );
         if (textContent.length < 50 && !url.includes('api')) {
           errors.push({ url, type: 'empty-page',
             message: `Page appears blank after JS execution (${textContent.length} chars of visible text)` });
@@ -184,43 +195,63 @@ async function crawlWithBrowser(playwright, ctx) {
 
         // Same rule as the HTTP engine (errorContentTypes): the title, the
         // rendered h1/h2 text, or a short page.
-        const headings = await page.evaluate(() => Array.from(document.querySelectorAll('h1, h2'))
-          .map((h) => (h.innerText || '').trim()).filter(Boolean));
+        const headings = await withPageTimeout(
+          () => page.evaluate(() => Array.from(document.querySelectorAll('h1, h2'))
+            .map((h) => (h.innerText || '').trim()).filter(Boolean)),
+          evalTimeoutMs,
+          'live-crawler:headings',
+        );
         for (const type of errorContentTypes({ title, headings, visibleText: textContent })) {
           errors.push({ url, type, message: `Error pattern "${type}" visible on rendered page` });
         }
 
-        const broken = await page.evaluate(() => {
-          return Array.from(document.querySelectorAll('img'))
-            .filter(img => img.src && (!img.complete || img.naturalWidth === 0))
-            .map(img => img.src);
-        });
+        const broken = await withPageTimeout(
+          () => page.evaluate(() => {
+            return Array.from(document.querySelectorAll('img'))
+              .filter(img => img.src && (!img.complete || img.naturalWidth === 0))
+              .map(img => img.src);
+          }),
+          evalTimeoutMs,
+          'live-crawler:broken-images',
+        );
         for (const imgSrc of broken) {
           brokenImages.push({ page: url, image: imgSrc, status: 'failed-to-render' });
         }
 
         // A link the page marks as non-GET (data-method, data-turbo-method, hx-post...) is never requested.
-        policy.markPostOnly(await page.evaluate(() => Array.from(document.querySelectorAll(
-          'a[href][data-method], a[href][data-turbo-method], a[href][hx-post], a[href][hx-put], a[href][hx-patch], a[href][hx-delete]'))
-          .filter((a) => /^(post|put|patch|delete)$/i.test(a.getAttribute('data-method') || a.getAttribute('data-turbo-method') || 'post'))
-          .map((a) => a.href)));
+        policy.markPostOnly(await withPageTimeout(
+          () => page.evaluate(() => Array.from(document.querySelectorAll(
+            'a[href][data-method], a[href][data-turbo-method], a[href][hx-post], a[href][hx-put], a[href][hx-patch], a[href][hx-delete]'))
+            .filter((a) => /^(post|put|patch|delete)$/i.test(a.getAttribute('data-method') || a.getAttribute('data-turbo-method') || 'post'))
+            .map((a) => a.href)),
+          evalTimeoutMs,
+          'live-crawler:post-only-links',
+        ));
 
-        const renderedLinks = await page.evaluate((base) => {
-          return Array.from(document.querySelectorAll('a[href]'))
-            .map(a => a.href)
-            .filter(href => href.startsWith(base) && !href.includes('#'));
-        }, baseUrl);
+        const renderedLinks = await withPageTimeout(
+          () => page.evaluate((base) => {
+            return Array.from(document.querySelectorAll('a[href]'))
+              .map(a => a.href)
+              .filter(href => href.startsWith(base) && !href.includes('#'));
+          }, baseUrl),
+          evalTimeoutMs,
+          'live-crawler:rendered-links',
+        );
         for (const link of renderedLinks) {
           const normalised = normaliseCrawlUrl(link);
           if (!visited.has(normalised) && !queue.includes(normalised)) queue.push(normalised);
         }
 
         if (checkExternal) {
-          const extLinks = await page.evaluate((base) => {
-            return Array.from(document.querySelectorAll('a[href]'))
-              .map(a => a.href)
-              .filter(href => href.startsWith('http') && !href.startsWith(base));
-          }, baseUrl);
+          const extLinks = await withPageTimeout(
+            () => page.evaluate((base) => {
+              return Array.from(document.querySelectorAll('a[href]'))
+                .map(a => a.href)
+                .filter(href => href.startsWith('http') && !href.startsWith(base));
+            }, baseUrl),
+            evalTimeoutMs,
+            'live-crawler:external-links',
+          );
           for (const extLink of extLinks.filter((l) => !policy.check(l, { kind: 'external-link' })).slice(0, 20)) {
             if (crawlDeadlineTs && Date.now() > crawlDeadlineTs) { subrequestsNotRun.count += 1; continue; }
             const linkResult = await checkExternalLink(extLink);
@@ -235,11 +266,15 @@ async function crawlWithBrowser(playwright, ctx) {
         }
 
         if (url.startsWith('https://')) {
-          const mixedCount = await page.evaluate(() => {
-            return Array.from(document.querySelectorAll('[src^="http:"], [href^="http:"]'))
-              .filter(el => !el.getAttribute('href')?.startsWith('http://localhost'))
-              .length;
-          });
+          const mixedCount = await withPageTimeout(
+            () => page.evaluate(() => {
+              return Array.from(document.querySelectorAll('[src^="http:"], [href^="http:"]'))
+                .filter(el => !el.getAttribute('href')?.startsWith('http://localhost'))
+                .length;
+            }),
+            evalTimeoutMs,
+            'live-crawler:mixed-content',
+          );
           if (mixedCount > 0) {
             errors.push({ url, type: 'mixed-content',
               message: `${mixedCount} HTTP resource(s) on HTTPS page (mixed content)` });
@@ -247,7 +282,7 @@ async function crawlWithBrowser(playwright, ctx) {
         }
 
       } catch (err) {
-        const isTimeout = err && (err.name === 'TimeoutError' || /timeout.*exceeded/i.test(err.message || ''));
+        const isTimeout = err && (err.code === 'PAGE_CALL_TIMEOUT' || err.name === 'TimeoutError' || /timeout.*exceeded/i.test(err.message || ''));
         if (isTimeout && timedOutPages) {
           const elapsedMs = Date.now() - pageStartedAt;
           timedOutPages.push({ url, elapsedMs, message: `Page load timed out after ${elapsedMs}ms (budget ${pageTimeout}ms)` });

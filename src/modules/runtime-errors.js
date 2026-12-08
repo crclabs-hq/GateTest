@@ -34,7 +34,7 @@ const { failureDetails } = require('../core/diagnostic');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
-const { stableGoto, installThirdPartyStubs } = require('../core/playwright-stability');
+const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 const { accessBlock, pageTitle } = require('./live-access');
 
 const HYDRATION_HINTS = [
@@ -248,12 +248,19 @@ class RuntimeErrorsModule extends BaseModule {
    * `undefined` on other engines or when precise memory info isn't
    * exposed, in which case this is a silent no-op (not a finding).
    */
-  async _checkIdleMemoryGrowth(page, cfg) {
+  async _checkIdleMemoryGrowth(page, cfg = {}) {
     const idleMs = typeof cfg.memoryCheckMs === 'number' ? cfg.memoryCheckMs : 4000;
     const growthThresholdPct = typeof cfg.memoryGrowthThresholdPct === 'number' ? cfg.memoryGrowthThresholdPct : 15;
     const growthMinBytes = typeof cfg.memoryGrowthMinBytes === 'number' ? cfg.memoryGrowthMinBytes : 2 * 1024 * 1024;
+    const evalTimeout = typeof cfg.timeoutMs === 'number' && Number.isFinite(cfg.timeoutMs) && cfg.timeoutMs > 0
+      ? Math.min(cfg.timeoutMs, DEFAULT_PAGE_CALL_TIMEOUT_MS)
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
 
-    const readHeap = () => page.evaluate(() => (performance.memory ? performance.memory.usedJSHeapSize : null)).catch(() => null); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
+    const readHeap = () => withPageTimeout(
+      () => page.evaluate(() => (performance.memory ? performance.memory.usedJSHeapSize : null)),
+      evalTimeout,
+      'runtime-errors:read-heap',
+    ).catch(() => null); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
 
     const initialBytes = await readHeap();
     if (typeof initialBytes !== 'number') return null; // performance.memory unavailable in this browser

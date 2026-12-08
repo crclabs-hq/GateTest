@@ -40,6 +40,7 @@ const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
 const DEFAULT_RUNS = 3;
 const DEFAULT_BUDGETS = {
@@ -207,6 +208,9 @@ class PerformanceBudgetModule extends BaseModule {
   }
 
   async _measureOnce(browser, url, timeout) {
+    const evalTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
+      ? Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS)
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     const context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
       userAgent: botUserAgent('PerformanceBudget'),
@@ -239,11 +243,19 @@ class PerformanceBudgetModule extends BaseModule {
       // Let async LCP/CLS observers flush their final buffered entries.
       await page.waitForTimeout(500);
 
-      const navTiming = await page.evaluate(() => {
-        const nav = performance.getEntriesByType('navigation')[0];
-        return nav ? { responseStart: nav.responseStart, requestStart: nav.requestStart } : null;
-      });
-      const vitals = await page.evaluate(() => window.__gatetestVitals || { lcp: 0, cls: 0, clsShiftCount: 0 });
+      const navTiming = await withPageTimeout(
+        () => page.evaluate(() => {
+          const nav = performance.getEntriesByType('navigation')[0];
+          return nav ? { responseStart: nav.responseStart, requestStart: nav.requestStart } : null;
+        }),
+        evalTimeout,
+        'performance-budget:nav-timing',
+      );
+      const vitals = await withPageTimeout(
+        () => page.evaluate(() => window.__gatetestVitals || { lcp: 0, cls: 0, clsShiftCount: 0 }),
+        evalTimeout,
+        'performance-budget:vitals',
+      );
 
       const ttfbMs = navTiming ? Math.max(0, navTiming.responseStart - navTiming.requestStart) : 0;
 

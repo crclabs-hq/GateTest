@@ -46,6 +46,7 @@ const { botUserAgent, FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
 const PAYMENT_FIELD_PATTERNS = [
   /card.?number/i, /cc.?number/i, /cardnum/i, /\bcvv\b/i, /\bcvc\b/i,
@@ -168,7 +169,8 @@ class FormTestingModule extends BaseModule {
     const maxPages = moduleCfg.maxPages || DEFAULT_MAX_PAGES;
     const maxFormsPerPage = moduleCfg.maxFormsPerPage || DEFAULT_MAX_FORMS_PER_PAGE;
     const waitMs = typeof moduleCfg.waitMs === 'number' ? moduleCfg.waitMs : DEFAULT_WAIT_MS;
-    const timeout = moduleCfg.timeout || 20000;
+    const timeout = typeof moduleCfg.timeout === 'number' && Number.isFinite(moduleCfg.timeout) && moduleCfg.timeout > 0 ? moduleCfg.timeout : 20000;
+    const evalTimeout = Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS);
 
     const stats = {
       formsChecked: 0,
@@ -223,14 +225,16 @@ class FormTestingModule extends BaseModule {
         }
         stats.pagesLoaded++;
 
-        const links = await page.$$eval('a[href]', (anchors, base) =>
-          anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
+        const links = await withPageTimeout(
+          () => page.$$eval('a[href]', (anchors, base) =>
+            anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl),
+          evalTimeout, 'form-testing:discover-links',
         ).catch(() => []);
         for (const link of links) {
           if (!visited.has(link) && !queue.includes(link)) queue.push(link);
         }
 
-        const forms = await this._discoverForms(page);
+        const forms = await this._discoverForms(page, evalTimeout);
         for (const form of forms.slice(0, maxFormsPerPage)) {
           await this._checkForm({ page, pageUrl: url, form, waitMs, timeout, stats });
         }
@@ -242,8 +246,9 @@ class FormTestingModule extends BaseModule {
     return stats;
   }
 
-  async _discoverForms(page) {
-    return page.evaluate(
+  async _discoverForms(page, timeout) {
+    const evalTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS) : DEFAULT_PAGE_CALL_TIMEOUT_MS;
+    return withPageTimeout(() => page.evaluate(
       ({ paymentFieldPatterns, paymentAutocomplete, paymentSelectors, captchaSelectors }) => {
         function reFromStrings(list) {
           return list.map((p) => new RegExp(p.source, p.flags));
@@ -298,7 +303,7 @@ class FormTestingModule extends BaseModule {
         paymentSelectors: PAYMENT_ELEMENT_SELECTORS,
         captchaSelectors: CAPTCHA_SELECTORS,
       },
-    );
+    ), evalTimeout, 'form-testing:discover-forms');
   }
 
   async _checkForm({ page, pageUrl, form, waitMs, timeout, stats }) {
@@ -325,8 +330,9 @@ class FormTestingModule extends BaseModule {
       return; // nothing to submit — not a finding either way
     }
 
+    const evalTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS) : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     const beforeUrl = page.url();
-    const beforeHtmlLen = await page.evaluate(() => document.body.innerHTML.length).catch(() => 0);
+    const beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing:before-html-len').catch(() => 0);
 
     const consoleErrors = [];
     const onPageError = (err) => consoleErrors.push(err.message || String(err));
@@ -352,8 +358,8 @@ class FormTestingModule extends BaseModule {
       stats.submitErrors.push({ label, pageUrl, message: consoleErrors[0] });
     } else {
       const afterUrl = page.url();
-      const afterHtmlLen = await page.evaluate(() => document.body.innerHTML.length).catch(() => 0);
-      const bodyText = await page.evaluate(() => document.body.innerText || '').catch(() => '');
+      const afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing:after-html-len').catch(() => 0);
+      const bodyText = await withPageTimeout(() => page.evaluate(() => document.body.innerText || ''), evalTimeout, 'form-testing:body-text').catch(() => '');
 
       const urlChanged = beforeUrl !== afterUrl;
       const domChanged = Math.abs(afterHtmlLen - beforeHtmlLen) > 30;
