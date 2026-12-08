@@ -260,8 +260,6 @@ function evaluateRlsDumpPosture(posture) {
   return { ok: true, enableRowSecurity: true, forcedTables };
 }
 
-const RLS_ENFORCED_WHERE = "c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
-
 /** The server facts through the app driver: { versionNum, restorePoint, rlsDumpPosture }. Injected in tests. */
 function defaultDb(url, env) {
   const { createSql } = require('../db-driver');
@@ -280,8 +278,8 @@ function defaultDb(url, env) {
         sql.query("SELECT pg_catalog.set_config('search_path', 'pg_catalog', true)", []),
         sql.query("SELECT rolsuper OR rolbypassrls AS bypasses_rls, current_user AS role_name, COALESCE(pg_catalog.current_setting('app.rls_enforce', true), '') AS rls_enforce, COALESCE(pg_catalog.current_setting('app.tenant_id', true), '') AS tenant_id FROM pg_catalog.pg_roles WHERE rolname = current_user", []),
         sql.query("SELECT COALESCE(pg_catalog.array_agg(cfg), ARRAY[]::pg_catalog.text[]) AS persisted_gucs FROM (SELECT pg_catalog.unnest(s.setconfig) AS cfg FROM pg_catalog.pg_db_role_setting s WHERE s.setrole IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)) AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())) UNION SELECT name || '=' || COALESCE(reset_val, '') AS cfg FROM pg_catalog.pg_settings WHERE name IN ('app.rls_enforce', 'app.tenant_id')) g WHERE cfg ~* '^app\\.(rls_enforce|tenant_id)='", []),
-        sql.query(`SELECT n.nspname AS schemaname, c.relname AS tablename FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2`, []),
-        sql.query(`SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::pg_catalog.text[]) OR EXISTS (SELECT 1 FROM pg_catalog.unnest(p.roles::pg_catalog.text[]) AS r WHERE r <> 'public' AND pg_catalog.pg_has_role(current_user, r, 'USAGE'))) AS applies_to_role FROM pg_catalog.pg_policies p JOIN pg_catalog.pg_namespace n ON n.nspname = p.schemaname JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE ${RLS_ENFORCED_WHERE} ORDER BY 1, 2, 3`, []),
+        sql.query("SELECT n.nspname AS schemaname, c.relname AS tablename FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1, 2", []),
+        sql.query("SELECT p.schemaname, p.tablename, p.policyname, p.permissive, p.cmd, p.qual, ('public' = ANY(p.roles::pg_catalog.text[]) OR EXISTS (SELECT 1 FROM pg_catalog.unnest(p.roles::pg_catalog.text[]) AS r WHERE r <> 'public' AND pg_catalog.pg_has_role(current_user, r, 'USAGE'))) AS applies_to_role FROM pg_catalog.pg_policies p JOIN pg_catalog.pg_namespace n ON n.nspname = p.schemaname JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename WHERE c.relkind IN ('r', 'p') AND (c.relforcerowsecurity OR (c.relrowsecurity AND NOT pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE'))) AND n.nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1, 2, 3", []),
       ], { readOnly: true });
       return {
         bypassesRls: Boolean(role && role.bypasses_rls),
