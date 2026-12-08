@@ -39,7 +39,7 @@ function makeFakePlaywright({ content = SSR_HTML, gotoErr = null, contentErr = n
 }
 
 describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + SSRF controls', () => {
-  let attacker, victim, attackerUrl, victimPort, spaHits = 0, victimHits = [], wsUpgradeHits = 0;
+  let attacker, victim, attackerUrl, victimPort, spaHits = 0, victimHits = [], wsUpgradeHits = 0, postTarget = null;
 
   before(async () => {
     victim = http.createServer((req, res) => {
@@ -52,16 +52,18 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
     await new Promise((r) => victim.listen(0, '127.0.0.1', r));
     victimPort = victim.address().port;
     const victimBase = `http://127.0.0.1:${victimPort}`;
-    const redirects = { '/same-origin-redir': '/spa', '/redir-victim': `${victimBase}/secret`, '/boomerang': `${victimBase}/bounce-back`, '/bounce': `${victimBase}/secret` };
+    const redirects = { '/same-origin-redir': '/spa', '/redir-victim': `${victimBase}/secret`, '/boomerang': `${victimBase}/bounce-back`, '/bounce': `${victimBase}/secret`, '/post-redir': '/post-target' };
     const pages = {
       '/ssr': SSR_HTML,
       '/subresource-ssrf': '<!doctype html><html><body><div id="root">safe rendered page content without leaked victim secrets at all</div><img src="/bounce"><iframe src="/bounce"></iframe><div id="leak"></div><script>fetch("/bounce").then(r=>r.text()).then(t=>{document.getElementById("leak").textContent=t;}).catch(()=>{});</script></body></html>',
       '/ws-ssrf': `<!doctype html><html><body><div id="root">websocket probe page content rendered inside scan worker cleanly</div><script>try{new WebSocket("ws://127.0.0.1:${victimPort}/ws-probe");}catch{}</script></body></html>`,
       '/popup-worker-ssrf': `<!doctype html><html><body><div id="out"></div><script>const r1=window.open("/redir-victim","_blank"),r2=window.open("${victimBase}/popup","_blank");try{new Worker("/w.js");}catch{}try{new SharedWorker("/w.js");}catch{}const f=document.createElement("iframe");document.body.appendChild(f);try{f.contentWindow.open("${victimBase}/if-pop","_blank");}catch{}try{new f.contentWindow.Worker("/w.js");}catch{}document.getElementById("out").textContent=[String(r1),String(r2),typeof Worker,typeof SharedWorker].join(",");</script></body></html>`,
       '/anchor-popup': '<!doctype html><html><body><a id="p" href="/redir-victim" target="_blank">p</a><script>document.getElementById("p").click();</script></body></html>',
+      '/post-page': '<!doctype html><html><body><div id="p"></div><script>fetch("/post-redir",{method:"POST",headers:{"content-type":"application/json"},body:"{\\"a\\":1}"}).then(r=>r.text()).then(t=>{document.getElementById("p").textContent=t;});</script></body></html>',
     };
     attacker = http.createServer((req, res) => {
       if (req.url === '/spa') { spaHits += 1; res.writeHead(200, { 'content-type': 'text/html' }); res.end(SPA_HTML); return; }
+      if (req.url === '/post-target') { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => { postTarget = { method: req.method, headers: req.headers, body: Buffer.concat(c).toString('utf8') }; res.writeHead(200, { 'content-type': 'text/plain' }); res.end('post-ok'); }); return; }
       if (req.url === '/w.js') { res.writeHead(200, { 'content-type': 'application/javascript' }); res.end(`new WebSocket("ws://127.0.0.1:${victimPort}/worker-ws");`); return; }
       if (redirects[req.url]) { res.writeHead(302, { location: redirects[req.url] }); res.end(); return; }
       if (pages[req.url]) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(pages[req.url]); return; }
@@ -127,6 +129,8 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
     const pwRes = await direct({ url: `${attackerUrl}/popup-worker-ssrf`, timeoutMs: 15_000 });
     assert.match(pwRes.html, /null,null,undefined,undefined/);
     await direct({ url: `${attackerUrl}/anchor-popup`, timeoutMs: 15_000 });
+    const postRes = await direct({ url: `${attackerUrl}/post-page`, timeoutMs: 15_000 });
+    assert.deepEqual([postRes.html.includes('post-ok'), postTarget?.method, postTarget?.body, postTarget?.headers['content-type'], postTarget?.headers['content-length']], [true, 'GET', '', undefined, undefined]);
     assert.deepEqual(victimHits, []);
     assert.equal(wsUpgradeHits, 0);
   });

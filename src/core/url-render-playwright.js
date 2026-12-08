@@ -133,7 +133,9 @@ async function installRenderRouteGuard(context, targetOrigin, opts = {}) {
             fetchOpts.headers = Object.fromEntries(Object.entries(req.headers()).filter(([k]) => !drop.has(k.toLowerCase())));
           }
         }
-        response = await route.fetch(fetchOpts);
+        response = downgradedToGet && context && context.request && typeof context.request.fetch === 'function'
+          ? await context.request.fetch(currentUrl.href, { method: hopMethod, headers: fetchOpts.headers, maxRedirects: 0 })
+          : await route.fetch(fetchOpts);
         const status = typeof response.status === 'function' ? response.status() : 200;
         const headers = typeof response.headers === 'function' ? response.headers() : {};
         const location = headers && (headers.location || headers.Location);
