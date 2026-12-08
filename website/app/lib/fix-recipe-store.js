@@ -33,6 +33,9 @@
 
 const crypto = require('crypto');
 const { assertSchema } = require('./migrate/require-schema');
+const { TENANT_SCOPE_REQUIRED, normalizeTenantId, withTenantQuery } = require('./tenant-rls');
+
+const TENANT_RLS_SCHEMA_VERSION = 16;
 
 // ---------------------------------------------------------------------------
 // Schema: owned by website/migrations/schema (ADR-003). A database behind it
@@ -142,8 +145,9 @@ function applyRecipe(content, recipe) {
  * @param {string} opts.afterContent
  * @param {number} [opts.confidenceDelta=0]
  */
-async function recordRecipe({ sql, module: mod, issue, filePath, beforeContent, afterContent, confidenceDelta = 0 }) {
+async function recordRecipe({ sql, module: mod, issue, filePath, beforeContent, afterContent, confidenceDelta = 0, tenantId }) {
   if (typeof sql !== 'function') throw new Error('recordRecipe: sql is required');
+  const tenant = tenantId !== undefined ? normalizeTenantId(tenantId) : null;
   await ensureRecipeTable(sql);
 
   const findingType = extractFindingType(issue);
@@ -154,6 +158,21 @@ async function recordRecipe({ sql, module: mod, issue, filePath, beforeContent, 
   const beforeHash = sha256(beforeSnippet);
   const baseConfidence = 0.5;
   const delta = Math.max(-0.4, Math.min(0.4, confidenceDelta || 0));
+
+  if (tenant !== null) {
+    await assertSchema(TENANT_RLS_SCHEMA_VERSION);
+    await withTenantQuery(sql, tenant, (tx) => tx`
+      INSERT INTO fix_recipes
+        (module, finding_type, file_extension, before_hash, before_snippet, after_snippet, confidence, tenant_id)
+      VALUES (${mod}, ${findingType}, ${ext}, ${beforeHash}, ${beforeSnippet}, ${afterSnippet}, ${baseConfidence + delta}, ${tenant})
+      ON CONFLICT (module, finding_type, file_extension, before_hash)
+      DO UPDATE SET
+        usage_count  = fix_recipes.usage_count + 1,
+        confidence   = LEAST(0.95, fix_recipes.confidence + 0.05 + ${delta}),
+        last_used_at = NOW()
+    `);
+    return;
+  }
 
   await sql`
     INSERT INTO fix_recipes
@@ -175,14 +194,32 @@ async function recordRecipe({ sql, module: mod, issue, filePath, beforeContent, 
  * @param {string} opts.module
  * @param {string} opts.issue
  * @param {string} opts.filePath
+ * @param {string} [opts.tenantId]
  * @returns {Promise<{before_snippet:string, after_snippet:string, confidence:number}|null>}
  */
-async function lookupRecipe({ sql, module: mod, issue, filePath }) {
+async function lookupRecipe({ sql, module: mod, issue, filePath, tenantId }) {
   if (typeof sql !== 'function') throw new Error('lookupRecipe: sql is required');
+  const tenant = tenantId !== undefined ? normalizeTenantId(tenantId) : null;
   await ensureRecipeTable(sql);
 
   const findingType = extractFindingType(issue);
   const ext = fileExtension(filePath);
+
+  if (tenant !== null) {
+    await assertSchema(TENANT_RLS_SCHEMA_VERSION);
+    const rows = await withTenantQuery(sql, tenant, (tx) => tx`
+      SELECT before_snippet, after_snippet, confidence, usage_count, tenant_id
+      FROM fix_recipes
+      WHERE LOWER(tenant_id) = ${tenant}
+        AND module = ${mod}
+        AND finding_type = ${findingType}
+        AND file_extension = ${ext}
+        AND confidence >= ${MIN_CONFIDENCE_TO_APPLY}
+      ORDER BY confidence DESC, usage_count DESC
+      LIMIT 5
+    `, { readOnly: true });
+    return rows.length > 0 ? rows[0] : null;
+  }
 
   const rows = await sql`
     SELECT before_snippet, after_snippet, confidence, usage_count
@@ -197,6 +234,24 @@ async function lookupRecipe({ sql, module: mod, issue, filePath }) {
   return rows.length > 0 ? rows[0] : null;
 }
 
+/** List recipes owned by one tenant inside a transaction-scoped RLS boundary. */
+async function listRecipesForTenant(sql, tenantId, opts = {}) {
+  if (typeof sql !== 'function') throw new Error('listRecipesForTenant: sql is required');
+  const tenant = normalizeTenantId(tenantId);
+  await ensureRecipeTable(sql);
+  await assertSchema(TENANT_RLS_SCHEMA_VERSION);
+  const limit = Math.max(1, Math.min(200, Number(opts && opts.limit) || 50));
+  const rows = await withTenantQuery(sql, tenant, (tx) => tx`
+    SELECT id, module, finding_type, file_extension, before_snippet, after_snippet,
+           confidence, usage_count, tenant_id, created_at, last_used_at
+    FROM fix_recipes
+    WHERE LOWER(tenant_id) = ${tenant}
+    ORDER BY confidence DESC, usage_count DESC, id DESC
+    LIMIT ${limit}
+  `, { readOnly: true });
+  return rows || [];
+}
+
 /**
  * Try to fix content using stored recipes for each issue.
  *
@@ -205,9 +260,11 @@ async function lookupRecipe({ sql, module: mod, issue, filePath }) {
  * @param {string} opts.content
  * @param {string} opts.filePath
  * @param {Array<{module: string, issue: string}>} opts.issueObjects
+ * @param {string} [opts.tenantId]
  * @returns {Promise<string|null>}
  */
-async function tryRecipeFix({ sql, content, filePath, issueObjects }) {
+async function tryRecipeFix({ sql, content, filePath, issueObjects, tenantId }) {
+  if (tenantId !== undefined) normalizeTenantId(tenantId);
   if (!issueObjects || issueObjects.length === 0) return null;
   if (typeof sql !== 'function') return null;
 
@@ -216,12 +273,13 @@ async function tryRecipeFix({ sql, content, filePath, issueObjects }) {
 
   for (const { module: mod, issue } of issueObjects) {
     try {
-      const recipe = await lookupRecipe({ sql, module: mod, issue, filePath });
+      const recipe = await lookupRecipe({ sql, module: mod, issue, filePath, ...(tenantId !== undefined ? { tenantId } : {}) });
       if (!recipe) { unhandled.push(issue); continue; }
       const fixed = applyRecipe(current, recipe);
       if (fixed === null) { unhandled.push(issue); continue; }
       current = fixed;
-    } catch {
+    } catch (err) {
+      if (err && err.code === TENANT_SCOPE_REQUIRED) throw err;
       unhandled.push(issue);
     }
   }
@@ -237,12 +295,17 @@ async function tryRecipeFix({ sql, content, filePath, issueObjects }) {
  * @param {Function} sql
  * @param {Array<{file:string, original:string, fixed:string, issues:string[]}>} fixes
  * @param {string} [moduleHint]
+ * @param {string} [tenantId]
  */
-async function recordSuccessfulFixes(sql, fixes, moduleHint = 'unknown') {
+async function recordSuccessfulFixes(sql, fixes, moduleHint = 'unknown', tenantId) {
+  if (tenantId !== undefined) normalizeTenantId(tenantId);
   if (typeof sql !== 'function') return { recorded: 0, failed: 0, errors: [] };
   const results = await Promise.allSettled(fixes.flatMap(({ file, original, fixed, issues }) =>
     issues.map(issue =>
-      recordRecipe({ sql, module: moduleHint, issue, filePath: file, beforeContent: original, afterContent: fixed })
+      recordRecipe({
+        sql, module: moduleHint, issue, filePath: file, beforeContent: original, afterContent: fixed,
+        ...(tenantId !== undefined ? { tenantId } : {}),
+      })
     )
   ));
   const errors = results.filter(r => r.status === 'rejected').map(r => r.reason);
@@ -250,13 +313,30 @@ async function recordSuccessfulFixes(sql, fixes, moduleHint = 'unknown') {
 }
 
 /**
- * Aggregate stats for the /admin/learning dashboard.
+ * Aggregate stats for the /admin/learning dashboard (or scoped to one tenant).
  *
  * @param {Function} sql
+ * @param {{ tenantId?: string }} [opts]
  */
-async function getRecipeStats(sql) {
+async function getRecipeStats(sql, opts = {}) {
   if (typeof sql !== 'function') throw new Error('getRecipeStats: sql is required');
+  const tenant = opts && opts.tenantId !== undefined ? normalizeTenantId(opts.tenantId) : null;
   await ensureRecipeTable(sql);
+  if (tenant !== null) {
+    await assertSchema(TENANT_RLS_SCHEMA_VERSION);
+    const rows = await withTenantQuery(sql, tenant, (tx) => tx`
+      SELECT
+        COUNT(*)                                          AS total_recipes,
+        COUNT(DISTINCT module)                            AS modules_covered,
+        COUNT(DISTINCT file_extension)                    AS extensions_covered,
+        SUM(usage_count)                                  AS total_applications,
+        ROUND(AVG(confidence)::numeric, 3)                AS avg_confidence,
+        COUNT(*) FILTER (WHERE confidence >= 0.8)         AS high_confidence_recipes
+      FROM fix_recipes
+      WHERE LOWER(tenant_id) = ${tenant}
+    `, { readOnly: true });
+    return rows[0] || {};
+  }
   const rows = await sql`
     SELECT
       COUNT(*)                                          AS total_recipes,
@@ -274,6 +354,7 @@ module.exports = {
   ensureRecipeTable,
   recordRecipe,
   lookupRecipe,
+  listRecipesForTenant,
   applyRecipe,
   tryRecipeFix,
   recordSuccessfulFixes,

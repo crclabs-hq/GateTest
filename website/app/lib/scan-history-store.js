@@ -24,8 +24,10 @@ const crypto = require('crypto');
 
 const { assertSchema, requireSchema } = require('./migrate/require-schema');
 const { completenessOf } = require('./health-score');
+const { normalizeTenantId, withTenantQuery } = require('./tenant-rls');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
+const TENANT_RLS_SCHEMA_VERSION = 16;
 
 /**
  * Migration 0008 added scan_history.visibility; 0009 added repo_visibility_marks (a repository the host said went
@@ -125,23 +127,14 @@ async function ensureScanHistoryTable(sql) {
  * @returns {Promise<{id: number|null}>}
  */
 async function saveScanResult(opts) {
-  const {
-    sql,
-    repoUrl,
-    tier,
-    totalIssues,
-    totalModules,
-    durationMs = null,
-    modules = [],
-    visibility,
-    visibilityObservedAt,
-  } = opts;
+  const { sql, repoUrl, tier, totalIssues, totalModules, durationMs = null, modules = [], visibility, visibilityObservedAt, tenantId } = opts;
 
   if (typeof sql !== 'function') throw new Error('saveScanResult: sql is required');
   if (!repoUrl) throw new Error('saveScanResult: repoUrl is required');
   if (!tier) throw new Error('saveScanResult: tier is required');
   if (typeof totalIssues !== 'number') throw new Error('saveScanResult: totalIssues must be a number');
   if (typeof totalModules !== 'number') throw new Error('saveScanResult: totalModules must be a number');
+  const tenant = tenantId !== undefined ? normalizeTenantId(tenantId) : null;
 
   const repoHash = hashRepoUrl(repoUrl);
 
@@ -161,6 +154,14 @@ async function saveScanResult(opts) {
 
   const json = JSON.stringify(moduleSummary);
   const stored = storedVisibilityAt(visibility, visibilityObservedAt);
+  if (tenant !== null) {
+    await assertSchema(TENANT_RLS_SCHEMA_VERSION);
+    const rows = await withTenantQuery(sql, tenant, (tx) => tx`
+      INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility, visibility_observed_at, tenant_id)
+      VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb, ${stored.visibility}, ${stored.observedAt}, ${tenant})
+      RETURNING id`);
+    return { id: rows && rows[0] ? rows[0].id : null };
+  }
   const rows = (await visibilityColumnReady())
     ? await sql`
     INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility, visibility_observed_at)
@@ -186,22 +187,19 @@ async function saveScanResult(opts) {
  * swallowed. A scan with no module list is not recorded (a row with no
  * summary could not be told from a full scan by the digest).
  */
-async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, visibilityObservedAt, log = console }) {
+async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, visibilityObservedAt, tenantId, log = console }) {
   try {
     if (!scanResult || !Array.isArray(scanResult.modules) || scanResult.modules.length === 0) {
       log.warn('[scan-history] not recorded: scan result carries no module list');
       return { recorded: false, reason: 'no-modules' };
     }
     const { id } = await saveScanResult({
-      sql,
-      repoUrl,
-      tier: tier || 'deterministic',
+      sql, repoUrl, tier: tier || 'deterministic',
       totalIssues: Number(scanResult.totalIssues) || 0,
       totalModules: Number(scanResult.totalModules) || scanResult.modules.length,
       durationMs: Number.isFinite(Number(scanResult.duration)) ? Math.round(Number(scanResult.duration)) : null,
-      modules: scanResult.modules,
-      visibility,
-      visibilityObservedAt,
+      modules: scanResult.modules, visibility, visibilityObservedAt,
+      ...(tenantId !== undefined ? { tenantId } : {}),
     });
     return { recorded: true, id };
   } catch (err) { // error-ok: history is a read model; the scan already finished and is reported regardless
@@ -212,28 +210,43 @@ async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility,
 }
 
 /**
- * Return scan history for a repo, newest first.
+ * Return scan history for a repo, newest first (RLS-scoped when opts.tenantId is supplied).
  *
  * @param {Function} sql - tagged-template SQL function
  * @param {string} repoUrl - cleartext URL; hashed before lookup
  * @param {number} [limit] - default 20
+ * @param {{ tenantId?: string }} [opts]
  * @returns {Promise<Array<{id, tier, total_issues, total_modules, duration_ms, scanned_at, module_summary}>>}
  */
-async function getRepoHistory(sql, repoUrl, limit = 20) {
+async function getRepoHistory(sql, repoUrl, limit = 20, opts) {
   if (typeof sql !== 'function') throw new Error('getRepoHistory: sql is required');
   if (!repoUrl) throw new Error('getRepoHistory: repoUrl is required');
-
+  const tenant = opts && opts.tenantId !== undefined ? normalizeTenantId(opts.tenantId) : null;
   const repoHash = hashRepoUrl(repoUrl);
-
   await ensureScanHistoryTable(sql);
-
+  if (tenant !== null) {
+    await assertSchema(TENANT_RLS_SCHEMA_VERSION);
+    const rows = await withTenantQuery(sql, tenant, (tx) => tx`
+      SELECT id, tier, total_issues, total_modules, duration_ms, scanned_at, module_summary, tenant_id
+      FROM scan_history WHERE repo_hash = ${repoHash} AND LOWER(tenant_id) = ${tenant}
+      ORDER BY scanned_at DESC LIMIT ${limit}`, { readOnly: true });
+    return rows || [];
+  }
   const rows = await sql`
     SELECT id, tier, total_issues, total_modules, duration_ms, scanned_at, module_summary
-    FROM scan_history
-    WHERE repo_hash = ${repoHash}
-    ORDER BY scanned_at DESC
-    LIMIT ${limit}
-  `;
+    FROM scan_history WHERE repo_hash = ${repoHash} ORDER BY scanned_at DESC LIMIT ${limit}`;
+  return rows || [];
+}
+
+/** List scan history rows belonging to one tenant inside a transaction-scoped RLS boundary. */
+async function listScanHistoryForTenant(sql, tenantId, limit = 20) {
+  if (typeof sql !== 'function') throw new Error('listScanHistoryForTenant: sql is required');
+  const tenant = normalizeTenantId(tenantId);
+  await ensureScanHistoryTable(sql);
+  await assertSchema(TENANT_RLS_SCHEMA_VERSION);
+  const rows = await withTenantQuery(sql, tenant, (tx) => tx`
+    SELECT id, repo_hash, tier, total_issues, total_modules, duration_ms, scanned_at, module_summary, tenant_id
+    FROM scan_history WHERE LOWER(tenant_id) = ${tenant} ORDER BY scanned_at DESC LIMIT ${limit}`, { readOnly: true });
   return rows || [];
 }
 
@@ -453,28 +466,10 @@ async function publicRepoNames(sql, names, host = 'github.com') {
 }
 
 module.exports = {
-  markRepoNotPublic,
-  publicRepoNames,
-  repoUrlIsRepo,
-  getPublicScanStats,
-  REPO_HASH_SALT,
-  VISIBILITY_SCHEMA_VERSION,
-  storedVisibility,
-  storedVisibilityAt,
-  hashRepoUrl,
-  normaliseRepoUrl,
-  visibilityColumnReady,
-  ensureScanHistoryTable,
-  saveScanResult,
-  recordCompletedScan,
-  getRepoHistory,
-  normaliseModuleStatus,
-  countModuleStatuses,
-  completenessOfStoredModules,
-  SCAN_HOSTS,
-  hostDomainOf,
-  canonicalScanHost,
-  repoUrlFor,
-  getLatestScanForRepo,
-  isPublicRepo,
+  markRepoNotPublic, publicRepoNames, repoUrlIsRepo, getPublicScanStats,
+  REPO_HASH_SALT, VISIBILITY_SCHEMA_VERSION, storedVisibility, storedVisibilityAt,
+  hashRepoUrl, normaliseRepoUrl, visibilityColumnReady, ensureScanHistoryTable,
+  saveScanResult, recordCompletedScan, getRepoHistory, listScanHistoryForTenant,
+  normaliseModuleStatus, countModuleStatuses, completenessOfStoredModules,
+  SCAN_HOSTS, hostDomainOf, canonicalScanHost, repoUrlFor, getLatestScanForRepo, isPublicRepo,
 };
