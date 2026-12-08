@@ -16,6 +16,7 @@
  */
 
 const path = require('path');
+const { loadAcorn } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
@@ -26,13 +27,6 @@ const WEAK_SECRET_VALUE_RE = /^(?:changeme|secret|default|password|keyboard cat|
 const COOKIE_SETTER_RE = /^(?:setCookie|cookie|set)$/;
 
 const UNKNOWN = Symbol('unknown');
-
-let _acorn;
-
-function loadAcorn() {
-  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
-  return _acorn;
-}
 
 function parseAcorn(code, ext) {
   const acorn = loadAcorn();

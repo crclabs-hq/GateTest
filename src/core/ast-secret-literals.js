@@ -12,18 +12,12 @@
  */
 
 const path = require('path');
+const { loadAcorn } = require('./js-parser-loader');
 const { stripStringsAndComments } = require('./source-strip');
 const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 const UNKNOWN = Symbol('unknown');
-
-let _acorn;
-
-function loadAcorn() {
-  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
-  return _acorn;
-}
 
 function parseProgram(code, filePath, parseIndex) {
   const ext = path.extname(String(filePath || '')).toLowerCase();

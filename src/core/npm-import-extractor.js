@@ -12,6 +12,7 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
 const { repoRelative } = require('./repo-path');
 const { neutralizeJsx } = require('./jsx-neutralize');
+const { loadAcorn } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const SOURCE_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
@@ -25,8 +26,6 @@ const NON_REF_DECL = new Set(['ImportSpecifier', 'ImportDefaultSpecifier', 'Impo
 const NON_REF_ID = new Set(['FunctionDeclaration', 'FunctionExpression', 'ClassDeclaration', 'ClassExpression']);
 const NON_REF_LABEL = new Set(['LabeledStatement', 'BreakStatement', 'ContinueStatement']);
 
-let _acorn;
-function loadAcorn() { if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } } return _acorn; }
 function parsePackageSpec(spec) {
   if (typeof spec !== 'string') return null;
   const t = spec.trim();
