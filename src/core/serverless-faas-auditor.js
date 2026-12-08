@@ -6,15 +6,13 @@
  * Wrangler (wrangler.toml), and Vercel (vercel.json) with Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments, stripYamlComment } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const FAAS_PREDICATE_TYPE = 'https://gatetest.io/schemas/serverless-faas-audit/v1';
 const MAX_MANIFEST_BYTES = 1024 * 1024, MAX_WALK_DEPTH = 16;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SECRET_KEY_RE = /(?:^|_)(?:API_?KEY|SECRET(?:_?KEY)?|PASSWORD|PASSWD|TOKEN|PRIVATE_?KEY|AUTH_?TOKEN|ACCESS_?KEY|SIGNING_?KEY|CLIENT_?SECRET)(?:$|_)/i;
 const CONN_KEY_RE = /(?:^|_)(?:DATABASE_URL|DB_URL|CONNECTION_STRING|REDIS_URL|MONGO(?:DB)?_URI)(?:$|_)/i;
 const CRED_URL_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/\s:@${}]+:[^/\s@${}]+@[^\s]+$/i;
@@ -30,10 +28,7 @@ const RULES = Object.freeze({
   'auth-bypass:faas-unauthenticated-function-url': defRule('auth-bypass:faas-unauthenticated-function-url', 'FaasUnauthenticatedFunctionUrl', 'BLOCKING', 'Unauthenticated function URL, unprotected write/admin route, or credentialed wildcard CORS', 'Enforce AWS_IAM or explicit authorizers and restrict CORS origins when credentials are enabled.'),
   'security:faas-eol-runtime': defRule('security:faas-eol-runtime', 'FaasEolRuntime', 'ADVISORY', 'Serverless function targets an end-of-life runtime', 'Upgrade function runtime to an actively maintained LTS release (e.g. nodejs22.x or python3.12).'),
 });
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const addFinding = (out, rule, file, line, message) => out.push({ rule, severity: RULES[rule].severity, file, line: Math.max(1, line || 1), message, remediation: RULES[rule].remediation });
-const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? ((buf) => (buf.toString('base64') === b64 ? buf : null))(Buffer.from(b64, 'base64')) : null);
 
 function readTextSafe(filePath, opts = {}) {
   const maxBytes = opts.maxBytes || MAX_MANIFEST_BYTES;
@@ -254,31 +249,16 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subjects = (report.files || []).length ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: report.target || 'serverless-target', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: FAAS_PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('Invalid DSSE envelope');
-  if (!publicKeyPem) return fail('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail(!payloadBuf ? 'Malformed base64 DSSE payload' : 'Missing DSSE signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); } catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => { const b = e && decodeStrictBase64(e.sig); if (!b || b.length !== 64) return false; try { return crypto.verify(null, pae, pubKey, b); } catch { return false; /* error-ok: signature rejected */ } });
-  if (!matched) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== FAAS_PREDICATE_TYPE) return fail('Statement type or predicateType mismatch');
-  const report = statement.predicate;
-  return !report || typeof report.status !== 'string' ? fail('Statement missing audit status') : { ok: true, status: 'verified', auditStatus: report.status, keyId: matched.keyid || keyIdForPublicKey(pubKey), statement, report };
-}
+const signDsse = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: FAAS_PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => ((r.files || []).length
+    ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } }))
+    : [{ name: r.target || 'serverless-target', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: FAAS_PREDICATE_TYPE, requireKeyIdMatch: false, requireStatus: true });
+  return res.ok ? { ...res, auditStatus: res.report.status } : res;
+};
 
 module.exports = { FAAS_PREDICATE_TYPE, RULES, readTextSafe, auditServerless, formatMarkdown, formatSarif, signDsse, verifyDsse };

@@ -6,14 +6,12 @@
  * with O_NOFOLLOW bounded reads, four-state honesty, SARIF 2.1.0, Markdown, and Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const PREDICATE_TYPE = 'https://gatetest.io/schemas/package-registry-policy/v1';
 const MAX_CONFIG_BYTES = 512 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const ENV_PLACEHOLDER_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)$/;
 const MAVEN_ENCRYPTED_RE = /^\{[A-Za-z0-9+/=\\-]+\}$/;
 const EMBEDDED_CREDS_RE = /^https?:\/\/([^/\s@:]+):([^/\s@]+)@/i;
@@ -27,18 +25,11 @@ const RULES = Object.freeze({
   'dependencies:npm-scripts-unrestricted': defRule('dependencies:npm-scripts-unrestricted', 'NpmScriptsUnrestricted', 'ADVISORY', 'Package lifecycle scripts are explicitly enabled in registry config', 'Set ignore-scripts=true in .npmrc or enableScripts: false in .yarnrc.yml for supply-chain defense.'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
 const addHit = (out, rule, ecosystem, file, line, message) => out.push({ rule, severity: RULES[rule].severity, ecosystem, file, line, message, remediation: RULES[rule].remediation });
 const unquote = (val) => { const s = String(val || '').trim(); return s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'")) ? s.slice(1, -1) : s; };
 const isEnvPlaceholder = (val) => ENV_PLACEHOLDER_RE.test(String(val || '').trim());
 const stripXmlComments = (text) => String(text || '').replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '));
 const lineAt = (text, idx) => text.slice(0, idx).split('\n').length;
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
 const isLoopbackHost = (raw) => {
   const h = String(raw || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split(':')[0];
   return h === 'localhost' || h === '::1' || h === '127.0.0.1' || /^127\.\d+\.\d+\.\d+$/.test(h);
@@ -255,40 +246,16 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subjects = (report.files || []).length ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: report.target || 'package-registry', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: PREDICATE_TYPE, predicate: report };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('Invalid DSSE envelope');
-  if (!publicKeyPem) return fail('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('Malformed base64 DSSE payload');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Missing DSSE signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); }
-  catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => {
-    const sigBuf = e && decodeStrictBase64(e.sig);
-    if (!sigBuf || sigBuf.length !== 64) return false;
-    try { return crypto.verify(null, pae, pubKey, sigBuf); } catch { return false; /* error-ok: signature rejected */ }
-  });
-  if (!matched) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return fail('Statement type or predicateType mismatch');
-  const report = statement.predicate;
-  if (!report || typeof report.status !== 'string') return fail('Statement missing audit status');
-  return { ok: true, status: 'verified', reportStatus: report.status, keyId: matched.keyid || keyIdForPublicKey(pubKey), statement, report };
-}
+const signDsse = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => ((r.files || []).length
+    ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } }))
+    : [{ name: r.target || 'package-registry', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE, requireKeyIdMatch: false, requireStatus: true });
+  return res.ok ? { ...res, reportStatus: res.report.status } : res;
+};
 
 module.exports = { PREDICATE_TYPE, RULES, readTextSafe, auditRegistryContent, auditPackageRegistryPolicy, formatMarkdown, formatSarif, signDsse, verifyDsse };
