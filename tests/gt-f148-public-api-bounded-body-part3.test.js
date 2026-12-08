@@ -309,7 +309,7 @@ describe('GT-F.148 Part 3: runtime HTTP 413 enforcement & valid-payload controls
         runEngineForTier: async () => ({ engineUsed: 'cli', modules: [{ name: 'syntax', status: 'passed', issues: 0, checks: [] }] }),
         hostedModulesForTier: () => ['syntax'],
       },
-      '@/app/lib/gluecron-client': {
+      '@/app/lib/gluecron-client': { // retired-ok: literal compatibility module specifier
         loadRepoFiles: async () => ({ paths: ['index.js'], fileContents: [{ path: 'index.js', content: 'const a = 1;' }], readCoverage: null }),
         withoutServerCredential: async (_h, _t, fn) => fn(),
         gatePublicMerjaxRepo: async () => ({ state: 'public', ref: 'HEAD' }),
