@@ -30,6 +30,7 @@
 
 const crypto = require('crypto');
 const { signShare, verifyShare } = require('./share-token');
+const { TenantScopeError, normalizeTenantId, withTenantQuery } = require('./tenant-rls');
 
 /** The httpOnly cookie that holds a pending claim between Save and sign-in. */
 const CLAIM_COOKIE = 'gatetest_claim';
@@ -103,21 +104,37 @@ function claimRowId(scanId, email) {
   return `claim_${scanId}_${who}`;
 }
 
+/** Normalize and validate the claim owner email via canonical tenant-rls rules. */
+function normalizeClaimOwner(email) {
+  try {
+    const owner = normalizeTenantId(email);
+    return owner.includes('@') ? owner : '';
+  } catch (err) {
+    if (err instanceof TenantScopeError) return '';
+    throw err;
+  }
+}
+
 /**
  * The store, over a Neon-style tagged-template `sql`. Both calls answer a
  * three-way verdict and never throw: a database failure is `db_unavailable`,
- * never "not saved" and never "saved".
+ * never "not saved" and never "saved". Every query executes inside a
+ * per-transaction tenant RLS scope (`withTenantQuery`), never session-scoped.
  */
 function createClaimStore(sql) {
   async function save(claim, email) {
-    const owner = typeof email === 'string' ? email.trim().toLowerCase() : '';
-    if (!owner.includes('@')) return { ok: false, reason: 'no_email' };
+    const owner = normalizeClaimOwner(email);
+    if (!owner) return { ok: false, reason: 'no_email' };
     const id = claimRowId(claim.scanId, owner);
     const results = JSON.stringify({ source: 'claim', ...claim });
     try {
-      await sql`INSERT INTO scans (id, session_id, customer_email, repo_url, tier, status, completed_at, results, summary, score, modules_run, duration_ms)
-        VALUES (${id}, ${`claim_${claim.scanId}`}, ${owner}, ${claim.repoUrl}, ${FREE_TIER}, 'completed', ${claim.scannedAt}, ${results}::jsonb, ${claim.summary}, ${claim.score}, ${claim.modulesRun}, ${claim.durationMs})
-        ON CONFLICT (id) DO NOTHING`;
+      await withTenantQuery(
+        sql,
+        owner,
+        (tx) => tx`INSERT INTO scans (id, session_id, customer_email, repo_url, tier, status, completed_at, results, summary, score, modules_run, duration_ms)
+          VALUES (${id}, ${`claim_${claim.scanId}`}, ${owner}, ${claim.repoUrl}, ${FREE_TIER}, 'completed', ${claim.scannedAt}, ${results}::jsonb, ${claim.summary}, ${claim.score}, ${claim.modulesRun}, ${claim.durationMs})
+          ON CONFLICT (id) DO NOTHING`,
+      );
       return { ok: true, id };
     } catch {
       return { ok: false, reason: 'db_unavailable' };
@@ -126,10 +143,14 @@ function createClaimStore(sql) {
 
   /** 'saved' | 'not_saved' | 'cannot_tell' for this scan and account. */
   async function state(scanId, email) {
-    const owner = typeof email === 'string' ? email.trim().toLowerCase() : '';
-    if (!SCAN_ID_RE.test(String(scanId)) || !owner.includes('@')) return 'not_saved';
+    const owner = normalizeClaimOwner(email);
+    if (!SCAN_ID_RE.test(String(scanId)) || !owner) return 'not_saved';
     try {
-      const rows = await sql`SELECT id FROM scans WHERE id = ${claimRowId(scanId, owner)} LIMIT 1`;
+      const rows = await withTenantQuery(
+        sql,
+        owner,
+        (tx) => tx`SELECT id FROM scans WHERE id = ${claimRowId(scanId, owner)} AND LOWER(customer_email) = ${owner} LIMIT 1`,
+      );
       return Array.isArray(rows) && rows.length > 0 ? 'saved' : 'not_saved';
     } catch {
       return 'cannot_tell';
