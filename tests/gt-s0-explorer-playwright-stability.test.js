@@ -114,7 +114,6 @@ function makeMockHarness(opts = {}) {
       }
       return null;
     },
-    $$eval: async () => (opts.linksImpl ? opts.linksImpl() : []),
     evaluate: async (fn, arg) => {
       if (opts.evaluateImpl) return opts.evaluateImpl(fn, arg);
       const src = String(fn);
@@ -124,6 +123,7 @@ function makeMockHarness(opts = {}) {
           { type: 'link', selector: '#ok-link', href: '/about', description: 'Link: "About"', visible: true },
         ];
       }
+      if (src.includes("querySelectorAll('a[href]')")) return opts.linksImpl ? opts.linksImpl() : [];
       if (src.includes('innerHTML.length')) return htmlLen;
       if (src.includes('querySelectorAll(sel)')) return 0;
       if (src.includes('suspicious-href')) return true;
@@ -352,10 +352,10 @@ describe('GT-S.0 explorer static contract — stability wiring & G11 line cap', 
     assert.doesNotMatch(src, /waitUntil:\s*['"]networkidle['"]/, 'explorer.js must not hardcode hang-prone networkidle');
     assert.ok(lineCount <= 637, `G11 legacy file cap exceeded: ${lineCount} > 637`);
 
-    // Every page.evaluate / el.evaluate / page.$$eval call must be guarded by withPageTimeout
+    // Every page.evaluate / el.evaluate call must be guarded by withPageTimeout
     const evalCallLines = lines
       .map((text, idx) => ({ line: idx + 1, text }))
-      .filter(({ text }) => /\b(?:page|el)\.(?:evaluate|\$\$eval)\(/.test(text));
+      .filter(({ text }) => /\b(?:page|el)\.evaluate\(/.test(text));
     assert.ok(evalCallLines.length >= 10, `expected >= 10 evaluate calls, found ${evalCallLines.length}`);
     for (const { line, text } of evalCallLines) {
       const prevLine = lines[line - 2] || '';

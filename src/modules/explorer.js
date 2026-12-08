@@ -204,8 +204,7 @@ class ExplorerModule extends BaseModule {
 
               // 3. EXTRACT INTERNAL LINKS FOR CRAWLING
               const links = await withPageTimeout(
-                () => page.$$eval('a[href]', (anchors, base) => anchors
-                  .map(a => a.href)
+                () => page.evaluate((base) => Array.from(document.querySelectorAll('a[href]'), a => a.href)
                   .filter(href => href.startsWith(base) && !href.includes('#')), baseUrl),
                 evalTimeoutMs,
                 'explorer.extract-links',
