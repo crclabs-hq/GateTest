@@ -80,7 +80,7 @@ function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootPrefix
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return { ok: false, code: 'NOTFILE', reason: 'not-regular-file' };
     if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: 'file-too-large' };
-    if (rootPrefix) {
+    if (rootPrefix !== null && rootPrefix !== undefined) {
       if (typeof rootPrefix !== 'string' || !rootPrefix.trim() || rootPrefix.includes('\0')) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
       const resolvedRoot = path.resolve(rootPrefix);
       let realRoot;
@@ -89,7 +89,7 @@ function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootPrefix
       const real = fs.realpathSync(resolved);
       if (!real.startsWith(sepRoot)) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
       const rel = path.relative(resolvedRoot, resolved);
-      const expected = (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) ? path.join(realRoot, rel) : resolved;
+      const expected = (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) ? path.join(realRoot, rel) : resolved;
       if (real !== expected) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
     }
     const buf = fs.readFileSync(fd);

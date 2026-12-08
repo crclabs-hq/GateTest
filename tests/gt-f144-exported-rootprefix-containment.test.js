@@ -2,7 +2,7 @@
 
 /**
  * [GT-F.144] Control-pair regression tests for exported API-boundary rootPrefix containment
- * across all 9 hardened src/core/ file-reading functions:
+ * across all 9 hardened src/core/ file-reading functions (+ soc2 hashRegularFileNoFollow):
  *  - safeReadFile(filePath, allowedRootPrefix) in src/core/audit-evidence-redactor.js
  *  - readRegularFileNoFollow(filePath, maxBytes, rootPrefix) in 8 compliance/governance auditors
  */
@@ -27,83 +27,30 @@ const soc2Evidence = require('../src/core/soc2-evidence');
 const ROOT = path.resolve(__dirname, '..');
 
 const TARGETS = [
-  {
-    file: 'src/core/audit-evidence-redactor.js',
-    kind: 'redactor',
-    invoke: (filePath, rootPrefix) => auditEvidenceRedactor.safeReadFile(filePath, rootPrefix),
-    extractText: (res) => res.text,
-  },
-  {
-    file: 'src/core/db-governance-auditor.js',
-    kind: 'auditor',
-    invoke: (filePath, rootPrefix) => dbGovernanceAuditor.readRegularFileNoFollow(filePath, 65536, rootPrefix),
-    extractText: (res) => res.content,
-  },
-  {
-    file: 'src/core/dora-ict-audit.js',
-    kind: 'auditor',
-    invoke: (filePath, rootPrefix) => doraIctAudit.readRegularFileNoFollow(filePath, 65536, rootPrefix),
-    extractText: (res) => res.content,
-  },
-  {
-    file: 'src/core/eu-ai-act-audit.js',
-    kind: 'auditor',
-    invoke: (filePath, rootPrefix) => euAiActAudit.readRegularFileNoFollow(filePath, 65536, rootPrefix),
-    extractText: (res) => res.content,
-  },
-  {
-    file: 'src/core/hipaa-safeguards-audit.js',
-    kind: 'auditor',
-    invoke: (filePath, rootPrefix) => hipaaSafeguardsAudit.readRegularFileNoFollow(filePath, 65536, rootPrefix),
-    extractText: (res) => res.content,
-  },
-  {
-    file: 'src/core/iso27001-annex-a-audit.js',
-    kind: 'auditor',
-    invoke: (filePath, rootPrefix) => iso27001AnnexAAudit.readRegularFileNoFollow(filePath, 65536, rootPrefix),
-    extractText: (res) => res.content,
-  },
-  {
-    file: 'src/core/nist-ssdf-audit.js',
-    kind: 'auditor',
-    invoke: (filePath, rootPrefix) => nistSsdfAudit.readRegularFileNoFollow(filePath, 65536, rootPrefix),
-    extractText: (res) => res.content,
-  },
-  {
-    file: 'src/core/pci-dss-v4-audit.js',
-    kind: 'auditor',
-    invoke: (filePath, rootPrefix) => pciDssV4Audit.readRegularFileNoFollow(filePath, 65536, rootPrefix),
-    extractText: (res) => res.content,
-  },
-  {
-    file: 'src/core/soc2-evidence.js',
-    kind: 'auditor',
-    invoke: (filePath, rootPrefix) => soc2Evidence.readRegularFileNoFollow(filePath, 65536, rootPrefix),
-    extractText: (res) => res.content,
-  },
+  { file: 'src/core/audit-evidence-redactor.js', kind: 'redactor', invoke: (p, r) => auditEvidenceRedactor.safeReadFile(p, r), extractText: (res) => res.text },
+  { file: 'src/core/db-governance-auditor.js', kind: 'auditor', invoke: (p, r) => dbGovernanceAuditor.readRegularFileNoFollow(p, 65536, r), extractText: (res) => res.content },
+  { file: 'src/core/dora-ict-audit.js', kind: 'auditor', invoke: (p, r) => doraIctAudit.readRegularFileNoFollow(p, 65536, r), extractText: (res) => res.content },
+  { file: 'src/core/eu-ai-act-audit.js', kind: 'auditor', invoke: (p, r) => euAiActAudit.readRegularFileNoFollow(p, 65536, r), extractText: (res) => res.content },
+  { file: 'src/core/hipaa-safeguards-audit.js', kind: 'auditor', invoke: (p, r) => hipaaSafeguardsAudit.readRegularFileNoFollow(p, 65536, r), extractText: (res) => res.content },
+  { file: 'src/core/iso27001-annex-a-audit.js', kind: 'auditor', invoke: (p, r) => iso27001AnnexAAudit.readRegularFileNoFollow(p, 65536, r), extractText: (res) => res.content },
+  { file: 'src/core/nist-ssdf-audit.js', kind: 'auditor', invoke: (p, r) => nistSsdfAudit.readRegularFileNoFollow(p, 65536, r), extractText: (res) => res.content },
+  { file: 'src/core/pci-dss-v4-audit.js', kind: 'auditor', invoke: (p, r) => pciDssV4Audit.readRegularFileNoFollow(p, 65536, r), extractText: (res) => res.content },
+  { file: 'src/core/soc2-evidence.js', kind: 'auditor', invoke: (p, r) => soc2Evidence.readRegularFileNoFollow(p, 65536, r), extractText: (res) => res.content },
 ];
 
 describe('GT-F.144 exported rootPrefix containment across all 9 src/core API boundaries', () => {
-  let rawBase;
-  let realBase;
-  let symBase;
-  let projRaw;
-  let projReal;
-  let projViaSym;
-  let evilRaw;
-  let evilReal;
-  let legitFileRaw;
-  let legitFileReal;
-  let legitNestedRaw;
-  let legitFileViaSym;
-  let evilFileRaw;
-  let evilFileReal;
-  let escapeLeafSym;
-  let escapeDirSymFile;
-  let innerDirSymFile;
+  let rawBase; let realBase; let symBase;
+  let projRaw; let projReal; let projViaSym;
+  let evilRaw; let evilReal;
+  let legitFileRaw; let legitFileReal; let legitNestedRaw; let legitFileViaSym;
+  let dotFileRaw; let dotFileViaSym; let dotDirFileRaw; let dotDirFileViaSym;
+  let evilFileRaw; let evilFileReal;
+  let escapeLeafSym; let escapeDirSymFile; let innerDirSymFile;
 
   const LEGIT_BODY = '{"contained":true}\n';
   const NESTED_BODY = '{"nested":true}\n';
+  const DOT_BODY = '{"dotPrefix":true}\n';
+  const DOTDIR_BODY = '{"dotDirPrefix":true}\n';
   const EVIL_BODY = '{"secret":"sibling-escape"}\n';
 
   before(() => {
@@ -121,17 +68,24 @@ describe('GT-F.144 exported rootPrefix containment across all 9 src/core API bou
     evilReal = path.join(actualRoot, 'proj-evil');
 
     fs.mkdirSync(path.join(projReal, 'nested'), { recursive: true });
+    fs.mkdirSync(path.join(projReal, '..dotdir'), { recursive: true });
     fs.mkdirSync(evilReal, { recursive: true });
 
     legitFileRaw = path.join(projRaw, 'file.json');
     legitFileReal = path.join(projReal, 'file.json');
     legitNestedRaw = path.join(projRaw, 'nested', 'file.json');
     legitFileViaSym = path.join(projViaSym, 'file.json');
+    dotFileRaw = path.join(projRaw, '..dot.json');
+    dotFileViaSym = path.join(projViaSym, '..dot.json');
+    dotDirFileRaw = path.join(projRaw, '..dotdir', 'file.json');
+    dotDirFileViaSym = path.join(projViaSym, '..dotdir', 'file.json');
     evilFileRaw = path.join(evilRaw, 'file.json');
     evilFileReal = path.join(evilReal, 'file.json');
 
     fs.writeFileSync(legitFileReal, LEGIT_BODY, 'utf8');
     fs.writeFileSync(path.join(projReal, 'nested', 'file.json'), NESTED_BODY, 'utf8');
+    fs.writeFileSync(path.join(projReal, '..dot.json'), DOT_BODY, 'utf8');
+    fs.writeFileSync(path.join(projReal, '..dotdir', 'file.json'), DOTDIR_BODY, 'utf8');
     fs.writeFileSync(evilFileReal, EVIL_BODY, 'utf8');
 
     escapeLeafSym = path.join(projReal, 'escape.json');
@@ -153,18 +107,15 @@ describe('GT-F.144 exported rootPrefix containment across all 9 src/core API bou
   for (const target of TARGETS) {
     describe(target.file, () => {
       it('rejects sibling directory bypass when rootPrefix lacks trailing path.sep', () => {
-        const resRaw = target.invoke(evilFileRaw, projRaw);
-        assert.equal(resRaw.ok, false);
-        assert.equal(resRaw.reason, 'path-escape-refused');
-        if (target.kind === 'auditor') assert.equal(resRaw.code, 'EACCES');
-
-        const resReal = target.invoke(evilFileReal, projReal);
-        assert.equal(resReal.ok, false);
-        assert.equal(resReal.reason, 'path-escape-refused');
-        if (target.kind === 'auditor') assert.equal(resReal.code, 'EACCES');
+        for (const [fileArg, rootArg] of [[evilFileRaw, projRaw], [evilFileReal, projReal]]) {
+          const res = target.invoke(fileArg, rootArg);
+          assert.equal(res.ok, false);
+          assert.equal(res.reason, 'path-escape-refused');
+          if (target.kind === 'auditor') assert.equal(res.code, 'EACCES');
+        }
       });
 
-      it('accepts legitimate contained files with or without trailing sep and via symlinked ancestor', () => {
+      it('accepts contained files (incl. ..-prefixed names) with/without trailing sep & via symlinked ancestor', () => {
         for (const [fileArg, rootArg, expectedBody] of [
           [legitFileReal, projReal, LEGIT_BODY],
           [legitFileReal, `${projReal}${path.sep}`, LEGIT_BODY],
@@ -174,6 +125,10 @@ describe('GT-F.144 exported rootPrefix containment across all 9 src/core API bou
           [legitFileViaSym, projViaSym, LEGIT_BODY],
           [legitFileViaSym, `${projViaSym}${path.sep}`, LEGIT_BODY],
           [legitFileReal, projViaSym, LEGIT_BODY],
+          [dotFileRaw, projRaw, DOT_BODY],
+          [dotFileViaSym, projViaSym, DOT_BODY],
+          [dotDirFileRaw, projRaw, DOTDIR_BODY],
+          [dotDirFileViaSym, projViaSym, DOTDIR_BODY],
         ]) {
           const res = target.invoke(fileArg, rootArg);
           assert.equal(res.ok, true, `expected ok:true for file=${fileArg} root=${rootArg}, got ${JSON.stringify(res)}`);
@@ -181,7 +136,7 @@ describe('GT-F.144 exported rootPrefix containment across all 9 src/core API bou
         }
       });
 
-      it('rejects escaping leaf symlink, escaping directory symlink, and invalid roots', () => {
+      it('rejects escaping leaf symlink, escaping dir symlink, and internal dir symlink', () => {
         const leafRes = target.invoke(escapeLeafSym, projReal);
         assert.equal(leafRes.ok, false);
         assert.equal(leafRes.reason, 'symlink-refused');
@@ -190,22 +145,53 @@ describe('GT-F.144 exported rootPrefix containment across all 9 src/core API bou
         assert.equal(dirEscapeRes.ok, false);
         assert.equal(dirEscapeRes.reason, 'path-escape-refused');
 
-        if (target.kind === 'auditor') {
-          const innerSymRes = target.invoke(innerDirSymFile, projReal);
-          assert.equal(innerSymRes.ok, false);
-          assert.equal(innerSymRes.reason, 'symlink-refused');
+        const innerSymRes = target.invoke(innerDirSymFile, projReal);
+        assert.equal(innerSymRes.ok, false);
+        assert.equal(innerSymRes.reason, 'symlink-refused');
+        if (target.kind === 'auditor') assert.equal(innerSymRes.code, 'ELOOP');
+      });
+
+      it('fails closed on falsy/invalid non-null rootPrefix while keeping null/undefined opt-out', () => {
+        for (const badRoot of ['', '   ', false, 0, Number.NaN, 123, {}, path.join(realBase, 'no-such-root'), `${projReal}\0`]) {
+          for (const candidate of [legitFileReal, evilFileReal]) {
+            const res = target.invoke(candidate, badRoot);
+            assert.equal(res.ok, false, `expected fail-closed for badRoot=${String(badRoot)}`);
+            assert.equal(res.reason, 'path-escape-refused');
+            if (target.kind === 'auditor') assert.equal(res.code, 'EACCES');
+          }
         }
-
-        const missingRootRes = target.invoke(legitFileReal, path.join(realBase, 'no-such-root'));
-        assert.equal(missingRootRes.ok, false);
-        assert.equal(missingRootRes.reason, 'path-escape-refused');
-
-        const nulRootRes = target.invoke(legitFileReal, `${projReal}\0`);
-        assert.equal(nulRootRes.ok, false);
-        assert.equal(nulRootRes.reason, 'path-escape-refused');
+        for (const optOut of [null, undefined]) {
+          const res = target.invoke(legitFileReal, optOut);
+          assert.equal(res.ok, true, `expected opt-out ok:true for root=${String(optOut)}`);
+          assert.equal(target.extractText(res), LEGIT_BODY);
+        }
       });
     });
   }
+
+  it('soc2-evidence.hashRegularFileNoFollow enforces identical rootPrefix containment & symlink refusal', () => {
+    const okRes = soc2Evidence.hashRegularFileNoFollow(dotFileViaSym, projViaSym);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.sha256, soc2Evidence.sha256Hex(Buffer.from(DOT_BODY, 'utf8')));
+
+    const siblingRes = soc2Evidence.hashRegularFileNoFollow(evilFileReal, projReal);
+    assert.equal(siblingRes.ok, false);
+    assert.equal(siblingRes.code, 'EACCES');
+    assert.equal(siblingRes.reason, 'path-escape-refused');
+
+    const falsyRes = soc2Evidence.hashRegularFileNoFollow(evilFileReal, '');
+    assert.equal(falsyRes.ok, false);
+    assert.equal(falsyRes.code, 'EACCES');
+    assert.equal(falsyRes.reason, 'path-escape-refused');
+
+    const innerSymRes = soc2Evidence.hashRegularFileNoFollow(innerDirSymFile, projReal);
+    assert.equal(innerSymRes.ok, false);
+    assert.equal(innerSymRes.code, 'ELOOP');
+    assert.equal(innerSymRes.reason, 'symlink-refused');
+
+    const optOutRes = soc2Evidence.hashRegularFileNoFollow(legitFileReal, null);
+    assert.equal(optOutRes.ok, true);
+  });
 
   it('path-prefix-allowlist reports 0 findings (unparsed=0) across all 9 files while catching unhardened control', () => {
     const vulnerable = [
