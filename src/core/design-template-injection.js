@@ -29,17 +29,30 @@ const SCRIPT_ESCAPER_RE = /^(?:(?:escape|esc)(?:Js|JS|Script)(?:String)?|(?:js|J
 const DIAG_FUNCS = setOf('warnOnce errorOnce logOnce deprecate invariant Error TypeError RangeError SyntaxError ReferenceError URIError EvalError AggregateError');
 const DIAG_RECEIVERS = setOf('console logger log'), DIAG_METHODS = setOf('log warn error info debug trace assert fatal');
 const ERROR_CTOR_RE = /^(?:[A-Z][A-Za-z0-9]*)?Error$/;
+const SOURCE_MAP_RE = /\/\/# sourceMappingURL=data:application\/json;(?:charset=utf-8;)?base64,([A-Za-z0-9+/=]+)\s*$/;
 const CSS_PROP_RE = /(?:^|[\s;{])(?:--[a-zA-Z0-9_-]+|font-family|font-size|background(?:-image|-color)?|color|content|src|cursor|animation|transition)\s*:[^;{}]*$/i;
 const CSS_DISTINCT_PROP_RE = /(?:^|[\s;{])(?:--[a-zA-Z0-9_-]+|font-family|font-size|background-image|background-color)\s*:/i;
 const STYLE_OPEN_RE = /<style(?=[\s>])[^>]*>/gi, STYLE_CLOSE_RE = /<\/style(?=[\s>])/gi, SCRIPT_OPEN_RE = /<script(?=[\s>])[^>]*>/gi, SCRIPT_CLOSE_RE = /<\/script(?=[\s>])/gi;
 const NON_CSS_KEYWORD_RE = /^(?:const|let|var|return|throw|export|import|function|class|if|else|for|while|switch|case|try|catch|finally|new|typeof|await|yield|query|mutation|subscription|fragment)\b/;
 const CSS_DECL_TOK_RE = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[();]/g;
 
-let _acorn, _stripTs;
+let _acorn, _stripTs, _SourceMap;
 function getParsers() {
   if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
-  if (_stripTs === undefined) { try { const m = require('module'); _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null; } catch { _stripTs = null; } }
-  return { acorn: _acorn, stripTs: _stripTs };
+  if (_stripTs === undefined) {
+    try {
+      const m = require('module');
+      _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null;
+      _SourceMap = typeof m.SourceMap === 'function' ? m.SourceMap : null;
+    } catch { _stripTs = null; _SourceMap = null; }
+  }
+  return { acorn: _acorn, stripTs: _stripTs, SourceMap: _SourceMap };
+}
+function extractInlineSourceMap(code, SourceMap) {
+  if (!SourceMap || typeof code !== 'string') return null;
+  const m = SOURCE_MAP_RE.exec(code);
+  if (!m) return null;
+  try { return new SourceMap(JSON.parse(Buffer.from(m[1], 'base64').toString('utf8'))); } catch { return null; }
 }
 function parseWithAcorn(code, ext) {
   const { acorn } = getParsers(); if (!acorn) return { ok: false, reason: 'parser_unavailable' };
@@ -47,10 +60,13 @@ function parseWithAcorn(code, ext) {
   try { return { ok: true, code, program: acorn.parse(code, { ...o, sourceType: ext === '.cjs' ? 'script' : 'module' }) }; }
   catch { try { return { ok: true, code, program: acorn.parse(code, { ...o, sourceType: 'script' }) }; } catch { return { ok: false, reason: 'parse_error' }; } }
 }
-function stripTypeScript(stripTs, source) {
-  try { return stripTs(source, { mode: 'strip' }); }
+function stripTypeScript(stripTs, SourceMap, source) {
+  try { return { code: stripTs(source, { mode: 'strip' }), sourceMap: null }; }
   catch (err) {
-    if (err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') return stripTs(source, { mode: 'transform' });
+    if (err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
+      const code = stripTs(source, { mode: 'transform', sourceMap: true });
+      return { code, sourceMap: extractInlineSourceMap(code, SourceMap) };
+    }
     throw err;
   }
 }
@@ -59,14 +75,19 @@ function parseSource(source, opts) {
   if (typeof opts.parseIndex?.parse === 'function') {
     const e = opts.parseIndex.parse(filePath, source);
     if (e && e.ok === false) return { ok: false, reason: String(e.reason || 'parse_error') };
-    if (e?.ok && e.dialect === 'estree' && e.ast) return { ok: true, code: source, program: e.ast };
+    if (e?.ok && e.dialect === 'estree' && e.ast) return { ok: true, code: source, program: e.ast, sourceMap: null };
   }
   if (Buffer.byteLength(source, 'utf8') > MAX_SOURCE_BYTES) return { ok: false, reason: 'file_too_large' };
-  const { stripTs } = getParsers();
-  if (TS_EXTS.has(ext)) { if (!stripTs) return { ok: false, reason: 'parser_unavailable' }; try { return parseWithAcorn(stripTypeScript(stripTs, source), ext); } catch { return { ok: false, reason: 'parse_error' }; } }
+  const { stripTs, SourceMap } = getParsers();
+  if (TS_EXTS.has(ext)) {
+    if (!stripTs) return { ok: false, reason: 'parser_unavailable' };
+    try { const s = stripTypeScript(stripTs, SourceMap, source), r = parseWithAcorn(s.code, ext); return r.ok ? { ...r, sourceMap: s.sourceMap } : r; }
+    catch { return { ok: false, reason: 'parse_error' }; }
+  }
   const direct = parseWithAcorn(source, ext);
   if (direct.ok || ext || !stripTs) return direct;
-  try { return parseWithAcorn(stripTypeScript(stripTs, source), '.ts'); } catch { return direct; }
+  try { const s = stripTypeScript(stripTs, SourceMap, source), r = parseWithAcorn(s.code, '.ts'); return r.ok ? { ...r, sourceMap: s.sourceMap } : direct; }
+  catch { return direct; }
 }
 const unwrap = (n) => { let c = n; while (c && (c.type === 'ChainExpression' || c.type === 'AwaitExpression')) c = c.expression || c.argument; return c; };
 const propKeyName = (p) => (!p.computed && p.key?.type === 'Identifier' ? p.key.name : (p.key?.type === 'Literal' ? String(p.key.value) : null));
@@ -355,6 +376,16 @@ function bindPattern(pat, init, scope, ctx, isBlockLocal, state = null) {
   else if (state?.kind === 'param') { if (REQ_ROOTS.has(n)) clearBinding(scope, n); else markTainted(scope, n); }
   else if (curInit) bindTarget(n, curInit, scope); else clearBinding(scope, n);
 }
+function resolveLocation(expr, sourceMap) {
+  const genLine = expr.loc?.start?.line || 1, genCol = expr.loc?.start?.column || 0;
+  if (sourceMap && typeof sourceMap.findEntry === 'function') {
+    const entry = sourceMap.findEntry(genLine - 1, genCol);
+    if (entry && typeof entry.originalLine === 'number' && entry.originalLine >= 0) {
+      return { line: entry.originalLine + 1, column: typeof entry.originalColumn === 'number' && entry.originalColumn >= 0 ? entry.originalColumn : genCol };
+    }
+  }
+  return { line: genLine, column: genCol };
+}
 function inspectTemplate(node, scope, ctx) {
   if (!node.expressions?.length) return;
   const quasis = node.quasis.map((q) => (q.value?.cooked ?? q.value?.raw ?? ''));
@@ -362,12 +393,12 @@ function inspectTemplate(node, scope, ctx) {
     before += quasis[i];
     const expr = node.expressions[i], context = detectTemplateContext(before, quasis.slice(i + 1).join('__EXPR__'));
     if (context && isTaintedExpr(expr, scope, context)) {
-      const line = expr.loc?.start?.line || 1;
+      const { line, column } = resolveLocation(expr, ctx.sourceMap);
       const raw = typeof expr.start === 'number' && typeof expr.end === 'number' ? ctx.code.slice(expr.start, expr.end).trim().slice(0, 80) : (exprKey(expr) || expr.type);
       const dedupKey = `${RULE_ID}\0${line}\0${context}\0${raw}`;
       if (!ctx.seen.has(dedupKey)) {
         ctx.seen.add(dedupKey);
-        ctx.findings.push({ ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line, column: expr.loc?.start?.column || 0, context, expression: raw, message: `Unvalidated/unescaped value "${raw}" interpolated into ${context} template string` });
+        ctx.findings.push({ ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line, column, context, expression: raw, message: `Unvalidated/unescaped value "${raw}" interpolated into ${context} template string` });
       }
     }
     walkNode(expr, scope, ctx);
@@ -450,7 +481,7 @@ function analyzeDesignTemplateInjection(source, options) {
   if (typeof source !== 'string') return { status: 'not_checked', checked: false, unparsed: true, reason: 'invalid_source', findings: [] };
   const parsed = parseSource(source, options && typeof options === 'object' ? options : {});
   if (!parsed.ok) return { status: 'not_checked', checked: false, unparsed: true, reason: parsed.reason, findings: [] };
-  const ctx = { code: parsed.code, findings: [], seen: new Set() }; walkNode(parsed.program, makeScope(null), ctx);
+  const ctx = { code: parsed.code, sourceMap: parsed.sourceMap || null, findings: [], seen: new Set() }; walkNode(parsed.program, makeScope(null), ctx);
   return { status: ctx.findings.length > 0 ? 'found' : 'clean', checked: true, unparsed: false, reason: null, findings: ctx.findings };
 }
 module.exports = { analyzeDesignTemplateInjection, RULE_ID, MAX_SOURCE_BYTES };

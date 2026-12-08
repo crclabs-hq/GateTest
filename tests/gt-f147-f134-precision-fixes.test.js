@@ -7,7 +7,12 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const { analyzeDesignTemplateInjection: runTemplate, RULE_ID } = require('../src/core/design-template-injection');
+const { scanZoobiconSecurityRules } = require('../src/core/zoobicon-security-wiring');
+const SecurityModule = require('../src/modules/security');
 const { analyzeSlopDesignSignals: runSlop } = require('../src/core/slop-design-signals');
 
 describe('GT-F.147 precision hardening control pairs', () => {
@@ -128,7 +133,7 @@ describe('GT-F.147 precision hardening control pairs', () => {
     ].join('\n'), { filePath: 'src/theme-renderer.ts' });
     assert.deepEqual([tsUnsafe.status, tsUnsafe.checked, tsUnsafe.unparsed], ['found', true, false]);
     assert.equal(tsUnsafe.findings.length, 1);
-    assert.equal(tsUnsafe.findings[0].context, 'html-style-block');
+    assert.deepEqual([tsUnsafe.findings[0].context, tsUnsafe.findings[0].line, tsUnsafe.findings[0].column], ['html-style-block', 4, 70]);
 
     const tsSafe = runTemplate([
       'enum ThemeMode { Light = "light", Dark = "dark" }',
@@ -141,6 +146,41 @@ describe('GT-F.147 precision hardening control pairs', () => {
 
     const tsBroken = runTemplate('enum Broken { A = 1; function ( { <style>${x}</style>', { filePath: 'src/broken.ts' });
     assert.deepEqual([tsBroken.status, tsBroken.checked, tsBroken.unparsed, tsBroken.reason, tsBroken.findings.length], ['not_checked', false, true, 'parse_error', 0]);
+  });
+
+  it('Bug D2: preserves original TS line numbers after enum so gatetest-pattern-ok inline suppression works via security wiring', () => {
+    const scanTs = (content) => {
+      const root = makeTempDir('gt-f147-enum-');
+      try {
+        const full = path.join(root, 'src/theme.ts');
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content, 'utf8');
+        const checks = [];
+        scanZoobiconSecurityRules(new SecurityModule(), root, { addCheck(name, passed, meta = {}) { checks.push({ name, passed, ...meta }); } });
+        return checks.filter((c) => !c.passed && c.name.startsWith('security:design-template-injection:'));
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    };
+    const unsuppressed = scanTs([
+      'enum Mode { Light = "light", Dark = "dark" }',
+      'export class C { constructor(public readonly mode: Mode) {} }',
+      'export function render(font: string): string {',
+      '  return `<style>body { font-family: ${font}; }</style>`;',
+      '}',
+    ].join('\n'));
+    assert.equal(unsuppressed.length, 1);
+    assert.equal(unsuppressed[0].line, 4);
+
+    const suppressed = scanTs([
+      'enum Mode { Light = "light", Dark = "dark" }',
+      'export class C { constructor(public readonly mode: Mode) {} }',
+      'export function render(font: string): string {',
+      '  // gatetest-pattern-ok',
+      '  return `<style>body { font-family: ${font}; }</style>`;',
+      '}',
+    ].join('\n'));
+    assert.equal(suppressed.length, 0);
   });
 });
 
