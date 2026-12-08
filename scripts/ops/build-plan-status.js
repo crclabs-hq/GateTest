@@ -13,6 +13,23 @@ const { execFileSync } = require('node:child_process');
 const { PLAN_PATH } = require('../../src/core/build-plan');
 const { RECEIPTS_DIR, loadPlanReceipts, parseGitPlanCommits, deriveLivePlanStatus } = require('../../src/core/build-plan-live');
 
+const MAX_LIMIT = 10000;
+const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^:-]{1,128}$/;
+
+function validateLimit(raw) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_LIMIT) throw new Error(`--limit must be an integer in 1..${MAX_LIMIT}, got ${JSON.stringify(raw)}`);
+  return n;
+}
+
+function validateSince(since) {
+  const parts = typeof since === 'string' ? since.split('..') : [];
+  if (typeof since !== 'string' || !SAFE_GIT_REF_RE.test(since) || since.startsWith('-') || since.includes('@{') || since.includes('...') || parts.length > 2 || parts.some((p) => !p || p.startsWith('-'))) {
+    throw new Error(`unsafe git ref/range for --since: ${JSON.stringify(since)}`);
+  }
+  return since;
+}
+
 function parseArgs(argv) {
   const opts = { json: false, drift: false, compact: false, limit: 200, since: null, cwd: process.cwd() };
   const take = (a, i) => (a.includes('=') ? [a.slice(a.indexOf('=') + 1), i] : [argv[i + 1], i + 1]);
@@ -21,16 +38,9 @@ function parseArgs(argv) {
     if (a === '--json') opts.json = true;
     else if (a === '--drift') opts.drift = true;
     else if (a === '--compact') opts.compact = true;
-    else if (a === '--limit' || a.startsWith('--limit=')) {
-      const [raw, next] = take(a, i); i = next;
-      const n = Number(raw);
-      if (!Number.isInteger(n) || n < 1) throw new Error(`--limit must be a positive integer, got ${JSON.stringify(raw)}`);
-      opts.limit = n;
-    } else if (a === '--since' || a.startsWith('--since=')) {
-      const [raw, next] = take(a, i); i = next;
-      if (!raw || raw.startsWith('-')) throw new Error('--since requires a git ref or range');
-      opts.since = raw;
-    } else if (a === '--cwd' || a.startsWith('--cwd=')) {
+    else if (a === '--limit' || a.startsWith('--limit=')) { const [raw, next] = take(a, i); i = next; opts.limit = validateLimit(raw); }
+    else if (a === '--since' || a.startsWith('--since=')) { const [raw, next] = take(a, i); i = next; opts.since = validateSince(raw); }
+    else if (a === '--cwd' || a.startsWith('--cwd=')) {
       const [raw, next] = take(a, i); i = next;
       if (!raw || raw.startsWith('-')) throw new Error('--cwd requires a directory path');
       opts.cwd = path.resolve(raw);
@@ -39,19 +49,35 @@ function parseArgs(argv) {
   return opts;
 }
 
-function readGitLog(cwd, { limit, since }) {
-  const range = since ? (since.includes('..') ? since : `${since}..HEAD`) : null;
-  const args = ['log', '--first-parent', '-n', String(limit), '--format=%H%x09%cs%x09%s'];
-  if (range) args.push(range);
-  return { range: range || `HEAD (last ${limit})`, text: execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) };
+function readGitLog(cwd, { limit = 200, since = null } = {}) {
+  const safeLimit = validateLimit(limit);
+  const safeSince = since !== null && since !== undefined ? validateSince(since) : null;
+  const range = safeSince ? (safeSince.includes('..') ? safeSince : `${safeSince}..HEAD`) : null;
+  const args = ['log', '--first-parent', '-n', String(safeLimit), '--format=%H%x09%cs%x09%s', ...(range ? [range] : []), '--'];
+  return { range: range || `HEAD (last ${safeLimit})`, text: execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) };
+}
+
+/** Canonical formatter matching docs/plans/build-plan.json (2-space top-level, compact single-line array rows). */
+function formatBuildPlan(plan) {
+  const keys = Object.keys(plan);
+  const rows = keys.map((k, i) => {
+    const v = plan[k];
+    const c = i < keys.length - 1 ? ',' : '';
+    if (!Array.isArray(v)) return `  ${JSON.stringify(k)}: ${JSON.stringify(v)}${c}`;
+    if (!v.length) return `  ${JSON.stringify(k)}: []${c}`;
+    return `  ${JSON.stringify(k)}: [\n${v.map((el, j) => `    ${JSON.stringify(el)}${j < v.length - 1 ? ',' : ''}`).join('\n')}\n  ]${c}`;
+  });
+  return `{\n${rows.join('\n')}\n}\n`;
 }
 
 function compactReceipts(cwd, effectivePlan, receiptFiles) {
   if (!receiptFiles.length) return [];
   const planPath = path.join(cwd, PLAN_PATH);
   const tmpPath = `${planPath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(effectivePlan, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmpPath, planPath);
+  try { fs.writeFileSync(tmpPath, formatBuildPlan(effectivePlan), 'utf8'); fs.renameSync(tmpPath, planPath); } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch (e) { if (e && e.code !== 'ENOENT') throw err; }
+    throw err;
+  }
   const dir = path.join(cwd, RECEIPTS_DIR);
   for (const file of receiptFiles) fs.unlinkSync(path.join(dir, file));
   return receiptFiles;
@@ -68,10 +94,7 @@ function formatText(out) {
   if (problems.length) lines.push('problems:', ...problems.map((p) => `  - ${p}`));
   if (drift.length) {
     lines.push(`unrecorded merged PR drift (${drift.length} item(s)):`);
-    for (const d of drift) {
-      const refs = d.unrecordedCommits.map((c) => `${c.pr ? `#${c.pr} ` : ''}${c.shortSha} (${c.date})`).join(', ');
-      lines.push(`  - ${d.id} [${d.status}]: ${refs}`);
-    }
+    for (const d of drift) lines.push(`  - ${d.id} [${d.status}]: ${d.unrecordedCommits.map((c) => `${c.pr ? `#${c.pr} ` : ''}${c.shortSha} (${c.date})`).join(', ')}`);
   }
   const phases = Object.keys(summary.next);
   if (phases.length) lines.push('next open items per phase:', ...phases.map((ph) => `  phase ${ph}: ${summary.next[ph].map((i) => i.id).join(', ')}`));
@@ -87,24 +110,17 @@ function main(argv) {
     else process.stderr.write(`${msg}\n`);
     return 2;
   };
-  let opts;
+  let opts; let basePlan; let gitRes;
   try { opts = parseArgs(argv); } catch (err) { return fail('NOT CHECKED', { reason: err.message }, `NOT CHECKED: ${err.message}`, argv.includes('--json')); }
-  let basePlan;
-  try { basePlan = JSON.parse(fs.readFileSync(path.join(opts.cwd, PLAN_PATH), 'utf8')); } catch (err) {
-    return fail('NOT CHECKED', { reason: `${PLAN_PATH} unreadable: ${err.message}` }, `NOT CHECKED: ${PLAN_PATH} unreadable: ${err.message}`, opts.json);
-  }
-  let gitRes;
-  try { gitRes = readGitLog(opts.cwd, opts); } catch (err) {
-    const msg = `git log failed: ${String(err.message).split('\n')[0]}`;
-    return fail('NOT CHECKED', { reason: msg }, `NOT CHECKED: ${msg}`, opts.json);
-  }
+  try { basePlan = JSON.parse(fs.readFileSync(path.join(opts.cwd, PLAN_PATH), 'utf8')); } catch (err) { return fail('NOT CHECKED', { reason: `${PLAN_PATH} unreadable: ${err.message}` }, `NOT CHECKED: ${PLAN_PATH} unreadable: ${err.message}`, opts.json); }
+  try { gitRes = readGitLog(opts.cwd, opts); } catch (err) { const msg = `git log failed: ${String(err.message).split('\n')[0]}`; return fail('NOT CHECKED', { reason: msg }, `NOT CHECKED: ${msg}`, opts.json); }
   const loaded = loadPlanReceipts(opts.cwd);
   const live = deriveLivePlanStatus(basePlan, {
     receipts: loaded.receipts, receiptProblems: loaded.problems, gitCommits: parseGitPlanCommits(gitRes.text),
     pathExists: (p) => fs.existsSync(path.join(opts.cwd, p)), now: new Date(),
   });
-  if (opts.compact && live.problems.length > 0) {
-    return fail('BLOCKED', { compactedFiles: [], problems: live.problems }, `compact refused:\n${live.problems.map((p) => `  - ${p}`).join('\n')}`, opts.json);
+  if (opts.compact && live.status !== 'PASSED') {
+    return fail(live.status, { compactedFiles: [], problems: live.problems }, `compact refused:\n${live.problems.map((p) => `  - ${p}`).join('\n')}`, opts.json);
   }
   let compactedFiles = [];
   if (opts.compact) {
@@ -114,11 +130,13 @@ function main(argv) {
   }
   const out = {
     status: live.status, durationMs: elapsed(), gitRange: gitRes.range, problems: live.problems,
-    appliedReceiptIds: live.appliedReceiptIds, compactedFiles, summary: live.summary, drift: live.drift, inFlight: live.inFlight,
+    appliedReceiptIds: live.appliedReceiptIds, compactedFiles, summary: live.summary,
+    driftChecked: live.driftChecked, drift: live.drift, inFlight: live.inFlight,
   };
   process.stdout.write(opts.json ? `${JSON.stringify(out, null, 2)}\n` : formatText(out));
-  return (live.problems.length > 0 || (opts.drift && live.drift.length > 0)) ? 1 : 0;
+  if (live.status === 'NOT CHECKED') return 2;
+  return (live.status === 'BLOCKED' || (opts.drift && live.drift.length > 0)) ? 1 : 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { parseArgs, readGitLog, compactReceipts, formatText, main };
+module.exports = { parseArgs, readGitLog, formatBuildPlan, compactReceipts, formatText, main };
