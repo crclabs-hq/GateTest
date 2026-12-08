@@ -276,7 +276,10 @@ jobs:
       # pg-stores also carries the ADR-015 console core (since 2026-11-17): the
       # console migration runner, the action row-count guard, the job store,
       # console search, the fail-closed limiter store and the queue event feed's
-      # isolation from the scan path, about 46 s.
+      # isolation from the scan path, about 46 s, plus GT-S.20/GT-F.124 RLS
+      # defense-in-depth (`tests/gt-f124-s20-db-rls-pg.test.js`, excluded from
+      # fast-suite shards so it never runs silently without GATETEST_REQUIRE_PG=1)
+      # and `tests/heavy/scan-finding-ids-pg.test.js`.
       # `npm test` (Test + Build) and "All tests pass" (Pre-Merge Sweep) are
       # this one command, run ONCE under the Actions environment (GT-1.2).
       # Until 2026-10-27 the suite ran twice, plain and then under that env,
@@ -322,7 +325,7 @@ jobs:
             export NODE_DISABLE_COMPILE_CACHE=1
             echo "disk-diet: tight disk (${AVAIL_MB} MB free < 2048 MB), disabling NODE_COMPILE_CACHE"
           fi
-          node scripts/run-tests.js --shard 1/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
+          node scripts/run-tests.js --shard 1/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --exclude tests/gt-f124-s20-db-rls-pg.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -342,7 +345,7 @@ jobs:
             export NODE_DISABLE_COMPILE_CACHE=1
             echo "disk-diet: tight disk (${AVAIL_MB} MB free < 2048 MB), disabling NODE_COMPILE_CACHE"
           fi
-          node scripts/run-tests.js --shard 2/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
+          node scripts/run-tests.js --shard 2/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --exclude tests/gt-f124-s20-db-rls-pg.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -363,7 +366,7 @@ jobs:
           bash scripts/ops/playwright-chromium.sh probe
           echo "chromium ready for browser-tests: $(( $(date +%s) - START )) s"
           node scripts/run-tests.js --concurrency 2 --timeout 60000 tests/browser-required-ci.test.js tests/mcp-eyes-tools.test.js tests/mobile-clipped-text.test.js tests/not-checked-live-table.test.js' \
-            --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --concurrency 2 --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js' \
+            --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --concurrency 2 --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js tests/gt-f124-s20-db-rls-pg.test.js tests/heavy/scan-finding-ids-pg.test.js' \
             --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
             --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js' \
             --lane 'ci-templates=node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js' \
