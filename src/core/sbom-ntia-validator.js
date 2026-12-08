@@ -52,7 +52,14 @@ function readFileAtomicNoFollow(filePath, canonicalRoot = null, maxBytes = MAX_R
   } finally { if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: fd close cleanup */ } } }
 }
 
-const writeFileAtomicNoFollow = (outPath, content) => writeFileAtomic(typeof outPath === 'string' ? outPath.trim() : outPath, Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8'), { mode: 0o644, ensureDir: true, label: 'SBOM validation output' });
+const writeFileAtomicNoFollow = (outPath, content) => {
+  try {
+    return writeFileAtomic(typeof outPath === 'string' ? outPath.trim() : outPath, Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8'), { mode: 0o644, ensureDir: true, label: 'SBOM validation output' });
+  } catch (err) {
+    if (err && err.code === 'EINVAL') err.code = 'INVALID_PATH';
+    throw err;
+  }
+};
 
 const hasCdxTools = (m) => (Array.isArray(m.tools) && m.tools.some((t) => (isPlainObj(t) ? nonEmpty(t.name) : nonEmpty(t))))
   || (isPlainObj(m.tools) && [...(Array.isArray(m.tools.components) ? m.tools.components : []), ...(Array.isArray(m.tools.services) ? m.tools.services : [])].some((t) => isPlainObj(t) && nonEmpty(t.name)))

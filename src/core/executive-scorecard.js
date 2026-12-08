@@ -11,13 +11,11 @@
  */
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const { writeFileAtomic } = require('./atomic-write');
 
 const SCORECARD_SCHEMA_VERSION = 'gatetest.executive-scorecard.v1';
 const SCORECARD_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:;";
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const GRADE_ORDER = Object.freeze(['A', 'B', 'C', 'D', 'F']);
 const VERDICT_WEIGHT = Object.freeze({ BLOCKED: 4, 'NOT CHECKED': 3, ADVISORY: 2, PASSED: 1 });
 
@@ -364,27 +362,13 @@ function renderScorecardHtml(scorecard) {
   ].join('\n');
 }
 
-function makeFsError(code, msg) { const err = new Error(msg); err.code = code; return err; }
-
-function verifyRealDirectoryNoFollow(absDir) {
-  try { fs.mkdirSync(absDir, { recursive: true }); } catch (err) { if (!err || err.code !== 'EEXIST') throw err; }
-  let dirFd;
-  try { dirFd = fs.openSync(absDir, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && err.code === 'ELOOP') throw makeFsError('ELOOP', 'Refusing to write scorecard bundle into symlink directory (O_NOFOLLOW)');
-    throw err;
-  }
-  try { if (!fs.fstatSync(dirFd).isDirectory()) throw makeFsError('ENOTDIR', 'Output path is not a directory'); } finally { fs.closeSync(dirFd); }
-}
-
 function writeScorecardBundle(outDir, scorecard) {
   if (typeof outDir !== 'string' || outDir.trim().length === 0 || outDir.includes('\0')) {
     throw new TypeError('outDir must be a non-empty filesystem path without NUL bytes');
   }
   const absDir = path.resolve(outDir);
-  verifyRealDirectoryNoFollow(absDir);
-  const realRoot = fs.realpathSync(absDir);
   const sc = ensureScorecard(scorecard);
-  const writeOut = (name, content) => writeFileAtomic(path.join(absDir, name), content, { mode: 0o600, realRoot, label: 'scorecard output (O_NOFOLLOW)' });
+  const writeOut = (name, content) => writeFileAtomic(path.join(absDir, name), content, { mode: 0o600, ensureDir: true, label: 'scorecard output (O_NOFOLLOW)' });
   const files = {
     json: writeOut('scorecard.json', `${JSON.stringify(sc, null, 2)}\n`),
     markdown: writeOut('scorecard.md', renderScorecardMarkdown(sc)),

@@ -289,14 +289,10 @@ function writeCraIncidentDossier(result, outDir) {
   if (!isPlainObject(result) || !isPlainObject(result.dossier) || typeof result.markdownBrief !== 'string') throw new TypeError('writeCraIncidentDossier requires a built dossier result object');
   if (!isNonEmptyStr(outDir)) throw new Error('outDir is required');
   const resolvedOut = path.resolve(outDir.trim());
-  const existing = assertNotSymlink(resolvedOut, 'outDir');
-  if (existing && !existing.isDirectory()) throw new Error(`outDir exists and is not a directory: ${resolvedOut}`);
-  if (!existing) fs.mkdirSync(resolvedOut, { recursive: true, mode: 0o755 });
-  const verified = assertNotSymlink(resolvedOut, 'outDir');
-  if (!verified || !verified.isDirectory()) throw new Error(`outDir is not a regular directory: ${resolvedOut}`);
+  writeFileAtomic(path.join(resolvedOut, 'cra-article14-dossier.json'), `${JSON.stringify(result.dossier, null, 2)}\n`, { mode: 0o644, dirMode: 0o755, ensureDir: true, label: 'cra-article14-dossier.json' });
   const realOutDir = fs.realpathSync(resolvedOut);
+  const dossierPath = path.join(realOutDir, 'cra-article14-dossier.json');
   const writeOut = (name, content) => writeFileAtomic(path.join(realOutDir, name), content, { mode: 0o644, realRoot: realOutDir, label: name });
-  const dossierPath = writeOut('cra-article14-dossier.json', `${JSON.stringify(result.dossier, null, 2)}\n`);
   const briefPath = writeOut('cra-article14-brief.md', result.markdownBrief);
   const dssePath = result.dsse ? writeOut('cra-article14-dossier.dsse.json', `${JSON.stringify(result.dsse, null, 2)}\n`) : null;
   return { outDir: realOutDir, dossierPath, briefPath, dssePath, writtenFiles: dssePath ? [dossierPath, briefPath, dssePath] : [dossierPath, briefPath] };
