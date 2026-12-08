@@ -58,15 +58,15 @@ function readJsonFileAtomic(filePath, opts = {}) {
 }
 
 const writeFileAtomic = (outPath, text, opts = {}) => {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const realRoot = 'realRoot' in o ? o.realRoot : ('rootDir' in o ? o.rootDir : undefined);
   try {
-    const abs = canonicalWriteFileAtomic(outPath, text, {
-      mode: 0o600,
-      ensureDir: true,
-      realRoot: opts && (opts.realRoot || opts.rootDir) ? (opts.realRoot || opts.rootDir) : null,
-    });
+    const abs = canonicalWriteFileAtomic(outPath, text, { mode: 0o600, ensureDir: true, realRoot });
     return { path: abs, sha256: sha256Hex(text) };
   } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EISDIR' || err.code === 'ERR_PATH_ESCAPE')) err.code = 'SYMLINK_REFUSED';
+    if (err && (err.code === 'ELOOP' || err.code === 'EISDIR' || err.code === 'ERR_PATH_ESCAPE' || err.code === 'ERR_NON_REGULAR_FILE')) {
+      err.code = 'SYMLINK_REFUSED';
+    }
     throw err;
   }
 };
