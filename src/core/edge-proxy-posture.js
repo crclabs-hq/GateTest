@@ -3,12 +3,10 @@
 // Offline Reverse-Proxy & Edge Security-Header Posture Auditor (Nginx, Caddy, Apache).
 // Deterministic SHA-256 digests, four-state honesty, SARIF 2.1.0, Markdown, Ed25519 DSSE v1.
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const PKG_VERSION = require('../../package.json').version;
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { stripPythonStringsAndComments } = require('./source-strip');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
@@ -18,7 +16,6 @@ const EDGE_PROXY_PREDICATE_TYPE = 'https://gatetest.io/schemas/edge-proxy-postur
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const DEPRECATED_TLS_RE = /^\+?(?:sslv?[23]|tlsv?1(?:\.0|\.1)?)$/i;
 const NEG_TLS10_RE = /^-tlsv?1(?:\.0)?$/i;
 const NEG_TLS11_RE = /^-tlsv?1\.1$/i;
@@ -26,20 +23,14 @@ const TLS_RE = { nginx: /^ssl_protocols\s+([^;]+)/i, apache: /^SSLProtocol\s+(.+
 const APACHE_HINT_RE = /(?:<VirtualHost\b|<Directory\b|^\s*(?:SSLProtocol|ServerTokens|Header|Options)\s+)/im;
 const NGINX_HINT_RE = /^\s*(?:ssl_protocols|server_tokens|proxy_pass|add_header|autoindex|listen\s+\d|server_name\s+|location\s+\S+\s*\{|upstream\s+\S+\s*\{|server\s*\{)/im;
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
 const unquote = (s) => String(s || '').trim().replace(/^["']|["']$/g, '').trim();
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
+const safeTextEq = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 
 function readFileNoFollow(filePath, rootDir = null) {
   const res = readRegularFileNoFollow(filePath, MAX_CONFIG_BYTES, rootDir);
   if (!res.ok) return { ok: false, reason: res.reason === 'not-found' ? 'missing' : res.reason };
-  return { ok: true, bytes: res.bytes, sha256: sha256(res.buffer), content: res.content };
+  return { ok: true, bytes: res.bytes, sha256: sha256Hex(res.buffer), content: res.content };
 }
 
 const writeFileAtomic = (filePath, content, opts = {}) => canonicalWriteFileAtomic(
@@ -299,7 +290,7 @@ function auditEdgeProxy(input, opts = {}) {
   const advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
   const verdict = blocking > 0 ? 'BLOCKED' : (auditedFiles.length === 0 || notChecked.length > 0 ? 'NOT CHECKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
-  const configDigestSha256 = sha256(canonicalJson({ files: auditedFiles.map((f) => ({ path: f.path, kind: f.kind, sha256: f.sha256 })), notChecked }));
+  const configDigestSha256 = sha256Hex(canonicalJson({ files: auditedFiles.map((f) => ({ path: f.path, kind: f.kind, sha256: f.sha256 })), notChecked }));
   return { schemaVersion: '1.0.0', predicateType: EDGE_PROXY_PREDICATE_TYPE, verdict, exitCode, auditedAt, configDigestSha256, counts: { filesAudited: auditedFiles.length, blocking, advisory, notChecked: notChecked.length }, auditedFiles, findings, notChecked };
 }
 
@@ -323,39 +314,24 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
-function signEdgeProxyReport(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const resolvedKeyId = keyId || keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: 'edge-proxy-posture', digest: { sha256: report.configDigestSha256 || sha256(canonicalJson(report)) } }], predicateType: EDGE_PROXY_PREDICATE_TYPE, predicate: report };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: resolvedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signEdgeProxyReport = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: EDGE_PROXY_PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => [{ name: 'edge-proxy-posture', digest: { sha256: r.configDigestSha256 || sha256Hex(canonicalJson(r)) } }],
+});
 
-function verifyEdgeProxyEnvelope(envelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || !publicKeyPem) return fail('DSSE envelope and Ed25519 public key PEM are required');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('Invalid DSSE payload or missing signatures');
-  let pubKey, derivedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Unsupported key type "${pubKey.asymmetricKeyType}"`);
-    derivedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => { const b = e && decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); });
-  if (!matched) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== EDGE_PROXY_PREDICATE_TYPE) return fail('Unexpected in-toto statement type or predicateType');
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict)) return fail('Invalid predicate verdict');
+function verifyEdgeProxyEnvelope(envelope, publicKeyPem, opts = {}) {
+  const fail = (reason, status = 'tampered') => ({ verified: false, ok: false, status, reason });
+  const wantedKeyId = opts && typeof opts === 'object' ? opts.keyId : null;
+  const target = wantedKeyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeTextEq(s.keyid, wantedKeyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: EDGE_PROXY_PREDICATE_TYPE, requireKeyIdMatch: false });
+  if (!res.ok) return fail(res.reason, res.status);
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return fail('Invalid predicate verdict');
   if (pred.verdict === 'PASSED' && (!Array.isArray(pred.auditedFiles) || pred.auditedFiles.length === 0 || (pred.findings && pred.findings.length > 0) || (pred.notChecked && pred.notChecked.length > 0))) return fail('Honesty violation in PASSED attestation');
-  return { verified: true, ok: true, keyId: matched.keyid || derivedKeyId, verdict: pred.verdict, predicateType: statement.predicateType, configDigestSha256: pred.configDigestSha256 || null, statement, report: pred, reason: `Verified Ed25519 DSSE edge proxy posture attestation (verdict=${pred.verdict})` };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, predicateType: res.statement.predicateType, configDigestSha256: pred.configDigestSha256 || null, statement: res.statement, report: pred, reason: `Verified Ed25519 DSSE edge proxy posture attestation (verdict=${pred.verdict})` };
 }
 
 module.exports = { EDGE_PROXY_PREDICATE_TYPE, auditEdgeProxy, toSarif, renderMarkdown, signEdgeProxyReport, verifyEdgeProxyEnvelope, readFileNoFollow, writeFileAtomic };

@@ -5,11 +5,9 @@
  * Deterministic SHA-256 digests, O_NOFOLLOW atomic I/O, four-state honesty, SARIF 2.1.0, Markdown, Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const PKG_VERSION = require('../../package.json').version;
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
@@ -18,7 +16,6 @@ const { writeFileAtomic } = require('./atomic-write');
 const DB_GOVERNANCE_PREDICATE_TYPE = 'https://gatetest.io/schemas/db-governance-audit/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_SCHEMA_BYTES = 4 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 
@@ -33,7 +30,6 @@ const CREDENTIAL_URL_RE = /^(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|m
 const ENV_EXPR_RE = /^(?:env\s*\(\s*["'][^"']+["']\s*\)|\$\{[A-Za-z_][A-Za-z0-9_]*\})$/;
 const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 
-const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const normId = (v) => String(v || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\/+/, '');
@@ -47,11 +43,7 @@ const isSchemaFilename = (rel) => {
   return base.endsWith('.prisma') || base === 'db-schema.json' || base.endsWith('.schema.json') || isPgHbaPath(rel) || isPostgresConfPath(rel);
 };
 const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; /* error-ok: best-effort close */ } } };
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null;
-};
-const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 
 const readRegularFileNoFollow = (filePath, maxBytes = MAX_SCHEMA_BYTES, rootPrefix = null) => {
   const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
@@ -221,42 +213,27 @@ function toSarif(report) {
   return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest DB Governance Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { verdict: report.verdict, schemaDigestSha256: report.schemaDigestSha256, notCheckedCount: (report.notChecked || []).length } }] };
 }
 
-function signDbGovernanceReport(report, privateKeyPem, keyId) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const derivedKeyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'db-governance-audit', digest: { sha256: report.schemaDigestSha256 } }], predicateType: DB_GOVERNANCE_PREDICATE_TYPE, predicate: { verdict: report.verdict, exitCode: report.exitCode, schemaDigestSha256: report.schemaDigestSha256, reportDigestSha256: report.reportDigestSha256, filesAudited: report.inspectedFiles, modelsAudited: report.modelsAudited, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || derivedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signDbGovernanceReport = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: DB_GOVERNANCE_PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => [{ name: r.subjectName || 'db-governance-audit', digest: { sha256: r.schemaDigestSha256 } }],
+  buildPredicate: (r) => ({ verdict: r.verdict, exitCode: r.exitCode, schemaDigestSha256: r.schemaDigestSha256, reportDigestSha256: r.reportDigestSha256, filesAudited: r.inspectedFiles, modelsAudited: r.modelsAudited, findings: r.findings, notChecked: r.notChecked }),
+});
 
 function verifyDbGovernanceEnvelope(envelope, publicKeyPem, opts = {}) {
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${String(envelope.payloadType || '')}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or invalid canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope has no signatures');
-  let pubKey; let expectedKeyId;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`); expectedKeyId = opts.keyId || keyIdForPublicKey(pubKey); }
-  catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const candidates = opts.keyId ? envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId)) : envelope.signatures;
-  let matchedKeyId = null;
-  for (const entry of candidates) {
-    const sigBuf = entry && typeof entry === 'object' ? decodeStrictBase64(entry.sig) : null;
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)) { matchedKeyId = entry.keyid || expectedKeyId; break; }
-  }
-  if (!matchedKeyId) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== DB_GOVERNANCE_PREDICATE_TYPE) return fail('Unexpected in-toto statement or predicateType');
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.schemaDigestSha256 || ''))) return fail('Invalid DB governance predicate');
-  if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, schemaDigestSha256: pred.schemaDigestSha256, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
+  const wantedKeyId = opts && typeof opts === 'object' ? opts.keyId : null;
+  const target = wantedKeyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, wantedKeyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: DB_GOVERNANCE_PREDICATE_TYPE, requireKeyIdMatch: false });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.schemaDigestSha256 || ''))) return fail('Invalid DB governance predicate');
+  if (!safeHexEqual(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, schemaDigestSha256: pred.schemaDigestSha256, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
   const hasBlocking = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
   if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.filesAudited) || pred.filesAudited.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Predicate verdict contradicts findings/coverage');
-  return { verified: true, ok: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, statement, reason: `Verified Ed25519 DSSE DB governance audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, statement: res.statement, reason: `Verified Ed25519 DSSE DB governance audit (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 function auditDbGovernance(opts = {}) {
