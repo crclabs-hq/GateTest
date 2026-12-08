@@ -20,30 +20,12 @@ const path = require('path');
 const { ParseIndex } = require('./parse-index');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { WALK_EXCLUDES } = require('./walk-excludes');
+const { walkAst } = require('./ast-walk');
 
 const JS_TS_EXTS = new Set(['.js', '.cjs', '.mjs', '.jsx', '.ts', '.tsx']);
 const SKIP_DIRS = new Set(WALK_EXCLUDES);
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all', 'use']);
 const NEXT_HANDLERS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
-
-function walkAst(node, visitor, seen = new WeakSet()) {
-  if (!node || typeof node !== 'object' || seen.has(node)) return;
-  seen.add(node);
-  visitor(node);
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range' || key === 'parent') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item && typeof item === 'object' && typeof item.type === 'string') {
-          walkAst(item, visitor, seen);
-        }
-      }
-    } else if (val && typeof val === 'object' && typeof val.type === 'string') {
-      walkAst(val, visitor, seen);
-    }
-  }
-}
 
 function memberChain(node) {
   if (!node) return '';

@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const acorn = require('acorn');
 const { ruleIdentity } = require('./rule-identity');
+const { walkAst, walkAstSome } = require('./ast-walk');
 
 const SCREEN_MODULE_IDS = Object.freeze(['injection', 'authBypass', 'ssrf', 'security']);
 let _engineModules = null;
@@ -84,24 +85,6 @@ function parseJsAst(source, ext) {
   }
 }
 
-function walkAst(root, visitor) {
-  if (!root || typeof root !== 'object') return false;
-  const stack = [root];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== 'object') continue;
-    if (visitor(cur) === true) return true;
-    for (const key of Object.keys(cur)) {
-      if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
-      const val = cur[key];
-      if (Array.isArray(val)) {
-        for (let i = 0; i < val.length; i += 1) stack.push(val[i]);
-      } else if (val && typeof val === 'object' && val.type) stack.push(val);
-    }
-  }
-  return false;
-}
-
 function memberPropName(node) {
   if (!node || node.type !== 'MemberExpression' || !node.property) return null;
   if (!node.computed && node.property.type === 'Identifier') return node.property.name;
@@ -117,7 +100,7 @@ function isRequestMember(node) {
   return Boolean(obj && memberPropName(obj) === 'request' && obj.object && obj.object.type === 'Identifier' && obj.object.name === 'ctx');
 }
 
-const containsRequestInput = (node) => walkAst(node, isRequestMember);
+const containsRequestInput = (node) => walkAstSome(node, isRequestMember);
 const isStaticStringLiteral = (node) => Boolean(node && node.type === 'Literal' && typeof node.value === 'string');
 const makeFinding = (mod, rule, line, message) => ({ module: mod, rule, severity: 'error', line, message });
 
@@ -164,7 +147,6 @@ function collectAstFindings(ast) {
       const hit = classifyCallSink(cur);
       if (hit) findings.push(hit);
     }
-    return false;
   });
   return findings;
 }

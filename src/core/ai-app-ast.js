@@ -10,6 +10,7 @@ const { parseJsAst, loadTypeScript } = require('./cfg-taint-domain');
 const { tsToEstree } = require('./ts-estree-adapter');
 const { neutralizeJsx } = require('./jsx-neutralize');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
+const { walkAst } = require('./ast-walk');
 
 const JS_TS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
@@ -49,23 +50,6 @@ function memberChain(node) {
     return obj && prop ? `${obj}.${prop}` : (obj || prop);
   }
   return '';
-}
-
-function walkAst(node, visitor, seen = new WeakSet()) {
-  if (!node || typeof node !== 'object' || seen.has(node)) return;
-  seen.add(node);
-  if (typeof node.type === 'string' && visitor(node) === false) return;
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item && typeof item === 'object' && typeof item.type === 'string') walkAst(item, visitor, seen);
-      }
-    } else if (val && typeof val === 'object' && typeof val.type === 'string') {
-      walkAst(val, visitor, seen);
-    }
-  }
 }
 
 function parseFileToEstree(relPath, content, parseIndex) {

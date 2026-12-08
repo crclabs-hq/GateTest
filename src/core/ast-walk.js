@@ -1,0 +1,86 @@
+'use strict';
+
+/**
+ * Canonical iterative, stack-safe, cycle-safe, node-budgeted ESTree AST walker
+ * (`src/core/ast-walk.js`).
+ *
+ * Preserves exact left-to-right DFS pre-order without call-stack recursion so
+ * deeply nested ASTs (15k+ levels) never throw RangeError.
+ */
+
+const DEFAULT_MAX_NODES = 100000;
+const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
+const SKIP_KEYS = new Set(['loc', 'range', 'start', 'end', 'parent']);
+
+function normalizeOpts(opts, isRootArg) {
+  if (typeof opts === 'boolean') {
+    return { skipNestedFns: opts, isRoot: isRootArg !== false, maxNodes: DEFAULT_MAX_NODES, dedupe: true, seen: null };
+  }
+  if (opts instanceof WeakSet) {
+    return { skipNestedFns: false, isRoot: true, maxNodes: DEFAULT_MAX_NODES, dedupe: true, seen: opts };
+  }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const maxNodes = Number.isFinite(o.maxNodes) && o.maxNodes >= 0 ? o.maxNodes : DEFAULT_MAX_NODES;
+  return {
+    skipNestedFns: Boolean(o.skipNestedFns),
+    isRoot: o.isRoot !== false,
+    maxNodes,
+    dedupe: o.dedupe !== false,
+    seen: o.seen instanceof WeakSet ? o.seen : null,
+  };
+}
+
+function traverseAst(root, visitor, opts, isRootArg, stopOnTrue) {
+  if (!root || typeof root !== 'object' || typeof visitor !== 'function') return false;
+  const { skipNestedFns, isRoot, maxNodes, dedupe, seen: externalSeen } = normalizeOpts(opts, isRootArg);
+  const seen = dedupe ? (externalSeen || new WeakSet()) : null;
+  const stack = [root];
+  let atRoot = isRoot;
+  let visited = 0;
+
+  while (stack.length > 0 && visited < maxNodes) {
+    const node = stack.pop();
+    const isAtRoot = atRoot;
+    atRoot = false;
+    if (!node || typeof node !== 'object') continue;
+    if (!isAtRoot && skipNestedFns && FN_TYPES.has(node.type)) continue;
+    if (seen) {
+      if (seen.has(node)) continue;
+      seen.add(node);
+    }
+    visited += 1;
+    if (typeof node.type === 'string') {
+      const res = visitor(node);
+      if (stopOnTrue) {
+        if (res === true) return true;
+      } else if (res === false) {
+        continue;
+      }
+    }
+    const keys = Object.keys(node);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
+      if (SKIP_KEYS.has(key)) continue;
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (let j = val.length - 1; j >= 0; j -= 1) {
+          const item = val[j];
+          if (item && typeof item === 'object' && typeof item.type === 'string') stack.push(item);
+        }
+      } else if (val && typeof val === 'object' && typeof val.type === 'string') {
+        stack.push(val);
+      }
+    }
+  }
+  return false;
+}
+
+function walkAst(root, visitor, opts, isRoot) {
+  traverseAst(root, visitor, opts, isRoot, false);
+}
+
+function walkAstSome(root, predicate, opts, isRoot) {
+  return traverseAst(root, predicate, opts, isRoot, true);
+}
+
+module.exports = { DEFAULT_MAX_NODES, FN_TYPES, SKIP_KEYS, walkAst, walkAstSome };
