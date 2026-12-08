@@ -31,7 +31,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const { checkSla, ghAvailable, fetchOpenFalsePositiveIssues } = require('../src/core/fp-sla-guard');
+const { checkSla, checkLiveFalsePositiveSla, DEFAULT_REPO } = require('../src/core/fp-sla-guard');
 const {
   STAT_KEYS, computeStats, validateEntry, testCaseTitles, missingControlPairCases, checkLedgerSla,
 } = require('../src/core/fp-ledger');
@@ -40,7 +40,7 @@ const ROOT = path.resolve(__dirname, '..');
 const LEDGER_PATH = path.join(ROOT, 'docs', 'precision', 'retractions.json');
 const WEBSITE_COPY_PATH = path.join(ROOT, 'website', 'app', 'data', 'fp-ledger-stats.json');
 const GENERATOR = path.join(ROOT, 'scripts', 'generate-fp-ledger-stats.js');
-const REPO = 'crclabs-hq/GateTest';
+const REPO = DEFAULT_REPO;
 
 const loadLedger = () => JSON.parse(fs.readFileSync(LEDGER_PATH, 'utf8'));
 const readRepoFile = (rel) => {
@@ -335,16 +335,15 @@ describe('false-positive SLA guard — live check (network, opt-in)', () => {
   const enabled = process.env.GATETEST_FP_SLA_NETWORK_CHECK === '1';
   it(
     'no open false-positive issue on the real repo breaches the 7-day SLA',
-    { skip: !enabled ? 'not checked: set GATETEST_FP_SLA_NETWORK_CHECK=1 (with `gh auth login` done) to run this against the live issue tracker; the offline ledger check above ran' : false },
-    () => {
-      if (!ghAvailable()) {
-        console.log('[false-positive-ledger] gh is not authenticated — not checked');
+    { skip: !enabled ? 'not checked: set GATETEST_FP_SLA_NETWORK_CHECK=1 (with MERJAX_TOKEN) to run this against Merjax; the offline ledger check above ran' : false },
+    async () => {
+      const result = await checkLiveFalsePositiveSla(REPO);
+      if (result.status === 'not_checked') {
+        console.log(`[false-positive-ledger] live SLA not checked: ${result.reason}`);
         return;
       }
-      const issues = fetchOpenFalsePositiveIssues(REPO);
-      const result = checkSla(issues);
       assert.ok(
-        result.ok,
+        result.status === 'ok',
         `false-positive SLA breached:\n${result.breaches.map((b) => `  #${b.number} open ${b.ageDays}d, no retracted/not-a-false-positive label`).join('\n')}`
       );
     }
