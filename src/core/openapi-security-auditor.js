@@ -12,6 +12,7 @@ const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
+const { writeFileAtomic } = require('./atomic-write');
 
 const OPENAPI_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/openapi-security-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -57,21 +58,7 @@ function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_SPEC_BYTES) {
   } finally { fs.closeSync(fd); }
 }
 
-function writeFileAtomicNoFollow(destPath, content, label = 'output') {
-  const resolved = path.resolve(String(destPath));
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW, 0o644); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    if (!fs.fstatSync(fd).isFile()) throw codedError(`${label} destination must be a regular file: ${resolved}`, 'EINVAL');
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-    return resolved;
-  } finally { fs.closeSync(fd); }
-}
+const writeFileAtomicNoFollow = (destPath, content, label = 'output') => writeFileAtomic(destPath, content, { mode: 0o644, dirMode: 0o755, ensureDir: true, ...(typeof label === 'object' && label ? label : { label }) });
 
 function yamlNodeToJs(node) {
   if (!node || typeof node !== 'object') return null;

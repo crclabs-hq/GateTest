@@ -7,6 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
+const { writeFileAtomic } = require('./atomic-write');
 
 const PKI_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/pki-cert-audit/v1';
 const SCHEMA_VERSION = 'gatetest.pki-cert-audit.v1';
@@ -61,30 +62,11 @@ function readFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
   }
 }
 
-function atomicWriteNoFollow(targetPath, content) {
-  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) throw new Error('Invalid output path');
-  const resolved = path.resolve(targetPath.trim());
-  const parentDir = path.dirname(resolved);
-  fs.mkdirSync(parentDir, { recursive: true });
-  try {
-    const st = fs.lstatSync(resolved);
-    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Refusing symlink or non-regular output target: ${resolved}`);
-  } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+const atomicWriteNoFollow = (targetPath, content) => {
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  const tmpPath = path.join(parentDir, `.gt-pki-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-    for (let written = 0; written < buf.length;) written += fs.writeSync(fd, buf, written, buf.length - written);
-    fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, resolved);
-  } catch (err) {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-    fs.rmSync(tmpPath, { force: true });
-    throw err;
-  }
+  const resolved = writeFileAtomic(typeof targetPath === 'string' ? targetPath.trim() : targetPath, buf, { mode: 0o644, ensureDir: true, label: 'PKI audit output' });
   return { path: resolved, bytes: buf.length, sha256: sha256Hex(buf) };
-}
+};
 
 function collectDirFiles(dirPath, outFiles, notChecked) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) { notChecked.push({ file: String(dirPath || ''), reason: 'invalid directory path' }); return; }

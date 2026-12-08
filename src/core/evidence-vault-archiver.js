@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
+const { writeFileAtomic } = require('./atomic-write');
 
 const VAULT_SCHEMA_VERSION = '1.0.0';
 const VAULT_PREDICATE_TYPE = 'https://gatetest.io/attestation/evidence-vault/v1';
@@ -65,28 +66,11 @@ function readRegularNoFollow(filePath, realRoot = null, maxBytes = MAX_FILE_BYTE
   } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } } }
 }
 
-function atomicWriteNoFollow(targetPath, realRoot, content) {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const realParent = fs.realpathSync(path.dirname(targetPath));
-  if (!isContained(realRoot, realParent)) throw new Error(`Target escapes vault root: ${targetPath}`);
-  const safeTarget = path.join(realParent, path.basename(targetPath));
-  try {
-    const st = fs.lstatSync(safeTarget);
-    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Refusing symlink or non-regular target: ${safeTarget}`);
-  } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+const writeVaultFile = (targetPath, realRoot, content) => {
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  const tmpPath = path.join(realParent, `.gt-vault-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-    for (let w = 0; w < buf.length;) w += fs.writeSync(fd, buf, w, buf.length - w);
-    fs.fsyncSync(fd); fs.closeSync(fd); fd = null; fs.renameSync(tmpPath, safeTarget);
-  } catch (err) {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-    fs.rmSync(tmpPath, { force: true }); throw err;
-  }
-  return { path: safeTarget, bytes: buf.length, sha256: sha256Hex(buf) };
-}
+  const written = writeFileAtomic(targetPath, buf, { mode: 0o644, ensureDir: true, realRoot, label: 'vault output' });
+  return { path: written, bytes: buf.length, sha256: sha256Hex(buf) };
+};
 
 /** Deterministic binary SHA-256 Merkle root over sorted `path:sha256` leaves. */
 function computeMerkleRoot(entries) {
@@ -190,7 +174,7 @@ function sealEvidenceVault({ inDir, outDir, retentionYears = DEFAULT_RETENTION_Y
   collected.sort((a, b) => cmpStr(a.path, b.path));
   const files = []; let totalBytes = 0;
   for (const item of collected) {
-    atomicWriteNoFollow(path.join(artRes.realPath, ...item.path.split('/')), artRes.realPath, item.buf);
+    writeVaultFile(path.join(artRes.realPath, ...item.path.split('/')), artRes.realPath, item.buf);
     files.push({ path: item.path, bytes: item.bytes, sha256: item.sha256 }); totalBytes += item.bytes;
   }
   const merkleRootSha256 = computeMerkleRoot(files);
@@ -200,9 +184,9 @@ function sealEvidenceVault({ inDir, outDir, retentionYears = DEFAULT_RETENTION_Y
     let signed;
     try { signed = signVaultIndexDsse(indexObj, signKeyPem); } catch (err) { return failNC(`Signing failed: ${err.message}`); }
     keyId = signed.keyId;
-    dssePath = atomicWriteNoFollow(path.join(outRes.realPath, DSSE_FILE), outRes.realPath, `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
+    dssePath = writeVaultFile(path.join(outRes.realPath, DSSE_FILE), outRes.realPath, `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
   }
-  const idx = atomicWriteNoFollow(path.join(outRes.realPath, INDEX_FILE), outRes.realPath, `${JSON.stringify(indexObj, null, 2)}\n`);
+  const idx = writeVaultFile(path.join(outRes.realPath, INDEX_FILE), outRes.realPath, `${JSON.stringify(indexObj, null, 2)}\n`);
   const verdict = notChecked.length ? 'NOT CHECKED' : 'PASSED';
   return {
     ok: verdict === 'PASSED', verdict, exitCode: exitCodeForVerdict(verdict),

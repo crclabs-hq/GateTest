@@ -12,6 +12,7 @@ const path = require('path');
 const { validateSarif210 } = require('./sarif-validator');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
+const { writeFileAtomic } = require('./atomic-write');
 
 const SCHEMA_VERSION = '1.0.0';
 const SARIF_GATE_PREDICATE_TYPE = 'https://gatetest.io/attestations/sarif-policy-gate/v1';
@@ -59,25 +60,17 @@ function readFileAtomicNoFollow(filePath) {
   } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-function writeFileAtomicNoFollow(outPath, content) {
-  if (typeof outPath !== 'string' || !outPath.trim() || outPath.includes('\0')) { const e = new Error('Output path must be a non-empty string without null bytes'); e.code = 'INVALID_PATH'; throw e; }
-  const resolved = path.resolve(outPath.trim());
-  fs.mkdirSync(path.dirname(resolved), { recursive: true });
-  const target = path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved));
+const writeFileAtomicNoFollow = (outPath, content) => {
   const payload = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  let fd;
   try {
-    fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | O_NOFOLLOW, 0o644);
-    if (!fs.fstatSync(fd).isFile()) { const e = new Error(`Refusing non-regular output target: ${outPath}`); e.code = 'NOT_REGULAR_FILE'; throw e; }
-    fs.ftruncateSync(fd, 0);
-    for (let off = 0; off < payload.length; off += fs.writeSync(fd, payload, off, payload.length - off)) { /* write loop */ }
-    fs.fsyncSync(fd);
-    return target;
+    return writeFileAtomic(typeof outPath === 'string' ? outPath.trim() : outPath, payload, { mode: 0o644, ensureDir: true, label: 'SARIF gate output (O_NOFOLLOW)' });
   } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) { const e = new Error(`Symlink output target refused via O_NOFOLLOW: ${outPath}`); e.code = 'SYMLINK_REFUSED'; throw e; }
+    if (err && (err.code === 'ELOOP' || err.code === 'ERR_PATH_ESCAPE')) err.code = 'SYMLINK_REFUSED';
+    else if (err && (err.code === 'EISDIR' || err.code === 'ERR_NON_REGULAR_FILE')) err.code = 'NOT_REGULAR_FILE';
+    else if (err && err.code === 'EINVAL') err.code = 'INVALID_PATH';
     throw err;
-  } finally { if (fd !== undefined) fs.closeSync(fd); }
-}
+  }
+};
 
 function signDsseStatement(statement, privateKeyPem) {
   if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');

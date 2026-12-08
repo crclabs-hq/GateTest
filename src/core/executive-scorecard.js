@@ -13,6 +13,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { writeFileAtomic } = require('./atomic-write');
 
 const SCORECARD_SCHEMA_VERSION = 'gatetest.executive-scorecard.v1';
 const SCORECARD_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:;";
@@ -375,45 +376,19 @@ function verifyRealDirectoryNoFollow(absDir) {
   try { if (!fs.fstatSync(dirFd).isDirectory()) throw makeFsError('ENOTDIR', 'Output path is not a directory'); } finally { fs.closeSync(dirFd); }
 }
 
-function writeFileAtomicNoFollow(targetPath, content) {
-  let probeFd = -1;
-  try { probeFd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && err.code === 'ELOOP') throw makeFsError('ELOOP', 'Refusing to overwrite symlink target (O_NOFOLLOW)');
-    if (!err || err.code !== 'ENOENT') throw err;
-  }
-  if (probeFd !== -1) {
-    try { if (!fs.fstatSync(probeFd).isFile()) throw makeFsError('ENOTFILE', 'Refusing to overwrite non-regular target file'); } finally { fs.closeSync(probeFd); }
-  }
-  const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-  let tmpFd = -1; let createdTmp = false;
-  try {
-    tmpFd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-    createdTmp = true;
-    if (!fs.fstatSync(tmpFd).isFile()) throw makeFsError('ENOTFILE', 'Temporary target is not a regular file');
-    const buf = Buffer.from(content, 'utf8');
-    for (let offset = 0; offset < buf.length;) offset += fs.writeSync(tmpFd, buf, offset, buf.length - offset);
-    fs.fsyncSync(tmpFd);
-    fs.closeSync(tmpFd); tmpFd = -1;
-    fs.renameSync(tmpPath, targetPath); createdTmp = false;
-  } catch (err) {
-    if (tmpFd !== -1) { try { fs.closeSync(tmpFd); } catch { /* error-ok: preserving primary write error */ } }
-    if (createdTmp) { try { fs.rmSync(tmpPath, { force: true }); } catch { /* error-ok: best-effort temp cleanup */ } }
-    throw err;
-  }
-  return targetPath;
-}
-
 function writeScorecardBundle(outDir, scorecard) {
   if (typeof outDir !== 'string' || outDir.trim().length === 0 || outDir.includes('\0')) {
     throw new TypeError('outDir must be a non-empty filesystem path without NUL bytes');
   }
   const absDir = path.resolve(outDir);
   verifyRealDirectoryNoFollow(absDir);
+  const realRoot = fs.realpathSync(absDir);
   const sc = ensureScorecard(scorecard);
+  const writeOut = (name, content) => writeFileAtomic(path.join(absDir, name), content, { mode: 0o600, realRoot, label: 'scorecard output (O_NOFOLLOW)' });
   const files = {
-    json: writeFileAtomicNoFollow(path.join(absDir, 'scorecard.json'), `${JSON.stringify(sc, null, 2)}\n`),
-    markdown: writeFileAtomicNoFollow(path.join(absDir, 'scorecard.md'), renderScorecardMarkdown(sc)),
-    html: writeFileAtomicNoFollow(path.join(absDir, 'scorecard.html'), renderScorecardHtml(sc)),
+    json: writeOut('scorecard.json', `${JSON.stringify(sc, null, 2)}\n`),
+    markdown: writeOut('scorecard.md', renderScorecardMarkdown(sc)),
+    html: writeOut('scorecard.html', renderScorecardHtml(sc)),
   };
   return { outDir: absDir, files, digest: sc.digest, fleetVerdict: sc.fleetVerdict, grade: sc.grade };
 }

@@ -6,6 +6,7 @@ const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { writeFileAtomic } = require('./atomic-write');
 
 const SBOM_NTIA_PREDICATE_TYPE = 'https://gatetest.io/schemas/sbom-ntia-validation/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -51,27 +52,7 @@ function readFileAtomicNoFollow(filePath, canonicalRoot = null, maxBytes = MAX_R
   } finally { if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: fd close cleanup */ } } }
 }
 
-function writeFileAtomicNoFollow(outPath, content) {
-  if (typeof outPath !== 'string' || !outPath.trim() || outPath.includes('\0')) throw Object.assign(new Error('Invalid output path'), { code: 'INVALID_PATH' });
-  const resolved = path.resolve(outPath.trim());
-  fs.mkdirSync(path.dirname(resolved), { recursive: true });
-  const dir = fs.realpathSync(path.dirname(resolved));
-  const target = path.join(dir, path.basename(resolved));
-  const tmpPath = path.join(dir, `.gt-sbom-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  const payload = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-    for (let off = 0; off < payload.length; off += fs.writeSync(fd, payload, off, payload.length - off)) { /* write loop */ }
-    fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, target);
-    return target;
-  } catch (err) {
-    if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: fd close cleanup */ } }
-    try { fs.unlinkSync(tmpPath); } catch { /* error-ok: tmp cleanup */ }
-    throw err;
-  }
-}
+const writeFileAtomicNoFollow = (outPath, content) => writeFileAtomic(typeof outPath === 'string' ? outPath.trim() : outPath, Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8'), { mode: 0o644, ensureDir: true, label: 'SBOM validation output' });
 
 const hasCdxTools = (m) => (Array.isArray(m.tools) && m.tools.some((t) => (isPlainObj(t) ? nonEmpty(t.name) : nonEmpty(t))))
   || (isPlainObj(m.tools) && [...(Array.isArray(m.tools.components) ? m.tools.components : []), ...(Array.isArray(m.tools.services) ? m.tools.services : [])].some((t) => isPlainObj(t) && nonEmpty(t.name)))

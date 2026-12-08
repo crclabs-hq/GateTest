@@ -10,6 +10,7 @@ const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
 const { stripJsonc } = require('./jsonc');
+const { writeFileAtomic } = require('./atomic-write');
 
 const NIS2_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/nis2-readiness-audit/v1';
 const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
@@ -80,33 +81,16 @@ function readFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
   }
 }
 
-function atomicWriteNoFollow(targetPath, content) {
-  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) throw new Error('Invalid output path');
-  const resolved = path.resolve(targetPath.trim());
-  const parentDir = path.dirname(resolved);
-  fs.mkdirSync(parentDir, { recursive: true });
-  let probeFd = null; let refuse = null;
-  try {
-    probeFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(probeFd).isFile()) refuse = `Refusing non-regular output target: ${resolved}`;
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) refuse = `Refusing symlink output target: ${resolved}`;
-    else if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (probeFd !== null) { try { fs.closeSync(probeFd); } catch (closeErr) { void closeErr; /* error-ok: probe close */ } } }
-  if (refuse) throw new Error(refuse);
+const atomicWriteNoFollow = (targetPath, content) => {
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  const tmpPath = path.join(parentDir, `.gt-nis2-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  let fd = null;
   try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-    for (let w = 0; w < buf.length;) w += fs.writeSync(fd, buf, w, buf.length - w);
-    fs.fsyncSync(fd); fs.closeSync(fd); fd = null; fs.renameSync(tmpPath, resolved);
+    const resolved = writeFileAtomic(typeof targetPath === 'string' ? targetPath.trim() : targetPath, buf, { mode: 0o644, ensureDir: true, label: 'NIS2 output' });
+    return { path: resolved, bytes: buf.length, sha256: sha256Hex(buf) };
   } catch (err) {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-    fs.rmSync(tmpPath, { force: true }); throw err;
+    if (err && err.code === 'ELOOP') throw Object.assign(new Error(`Refusing symlink output target: ${targetPath}`), { code: 'ELOOP' });
+    throw err;
   }
-  return { path: resolved, bytes: buf.length, sha256: sha256Hex(buf) };
-}
+};
 
 function discoverManifests(targetDir, notChecked) {
   if (typeof targetDir !== 'string' || !targetDir.trim() || targetDir.includes('\0')) { notChecked.push({ file: String(targetDir || ''), reason: 'invalid target directory path' }); return []; }
