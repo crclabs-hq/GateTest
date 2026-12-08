@@ -83,12 +83,14 @@ function validateWorkdir(workdir) {
   if (typeof workdir !== 'string' || !workdir || workdir.length > 1024) return { ok: false, error: 'workdir must be a non-empty path string' };
   if (CONTROL_OR_META.test(workdir) || !path.isAbsolute(workdir)) return { ok: false, error: 'workdir must be a clean absolute path' };
   if (workdir.split(/[\\/]+/).includes('..')) return { ok: false, error: 'workdir must not contain parent-directory traversal segments' };
+  const cleanWd = workdir.replace(/[\\/]+$/, '') || workdir;
+  if (cleanWd === path.parse(cleanWd).root) return { ok: false, error: 'workdir must not be the filesystem root' };
   let realWorkdir;
   try {
-    const lst = fs.lstatSync(workdir);
+    const lst = fs.lstatSync(cleanWd);
     if (lst.isSymbolicLink()) return { ok: false, error: 'workdir must not be a symbolic link' };
     if (!lst.isDirectory()) return { ok: false, error: 'workdir is not a directory' };
-    realWorkdir = fs.realpathSync(workdir);
+    realWorkdir = fs.realpathSync(cleanWd);
     if (!fs.statSync(realWorkdir).isDirectory()) return { ok: false, error: 'workdir is not a directory' };
   } catch { return { ok: false, error: 'workdir does not exist or cannot be resolved' }; }
   if (realWorkdir === path.parse(realWorkdir).root) return { ok: false, error: 'workdir must not be the filesystem root' };
@@ -162,8 +164,15 @@ function buildValidatedResult(engineResult, ctx = {}) {
     || (notCheckedMods.length > 0 ? `${notCheckedMods.length} module(s) not checked: ${notCheckedMods.slice(0, 3).map((m) => m.name).join(', ')}` : null);
   const covKind = ctx.coverageReasonKind || (metaWsTrunc || metaFilesSkipped > 0 ? 'workspace_truncated' : (allCrashed ? 'crashed' : (notCheckedMods.length > 0 ? 'not_checked' : null)));
   const failReason = engineErr || (allCrashed ? 'all scan modules failed to complete' : 'scan engine produced no module results');
-  const priorityMeta = {};
-  for (const k of PRIORITY_META_KEYS) if (Object.prototype.hasOwnProperty.call(rawMeta, k) && rawMeta[k] !== undefined) priorityMeta[k] = rawMeta[k];
+  const mergedMeta = {
+    ...(ctx.tier ? { tier: ctx.tier } : {}),
+    ...(Array.isArray(ctx.licensedModules) ? entitlementMeta(ctx.tier || 'quick', ctx.licensedModules) : {}),
+    ...(notCheckedMods.length > 0 ? { notCheckedModules: notCheckedMods } : {}),
+    ...(ctx.oversizeSkipped > 0 ? { oversizeSkipped: ctx.oversizeSkipped } : {}),
+  };
+  for (const k of [...PRIORITY_META_KEYS, ...Object.keys(rawMeta)]) {
+    if (!Object.prototype.hasOwnProperty.call(mergedMeta, k) && Object.prototype.hasOwnProperty.call(rawMeta, k) && rawMeta[k] !== undefined) mergedMeta[k] = rawMeta[k];
+  }
   const candidate = {
     status: failed ? 'failed' : 'complete', modules, totalModules: modules.length, completedModules,
     totalIssues: safeInt(engineResult && engineResult.totalIssues), totalFixed: 0,
@@ -175,13 +184,7 @@ function buildValidatedResult(engineResult, ctx = {}) {
     findings: sanitizeFree(Array.isArray(engineResult && engineResult.findings) ? engineResult.findings.slice(0, 500) : []),
     findingSummary: engineResult && engineResult.findingSummary ? sanitizeFree(engineResult.findingSummary) : null,
     rootCause: engineResult && engineResult.rootCause ? sanitizeFree(engineResult.rootCause) : null,
-    engineMeta: sanitizeFree({
-      ...(ctx.tier ? { tier: ctx.tier } : {}),
-      ...(Array.isArray(ctx.licensedModules) ? entitlementMeta(ctx.tier || 'quick', ctx.licensedModules) : {}),
-      ...(notCheckedMods.length > 0 ? { notCheckedModules: notCheckedMods } : {}),
-      ...(ctx.oversizeSkipped > 0 ? { oversizeSkipped: ctx.oversizeSkipped } : {}),
-      ...priorityMeta, ...rawMeta,
-    }),
+    engineMeta: sanitizeFree(mergedMeta),
     baseRef: ctx.baseRef ? clipText(ctx.baseRef, 256) : null,
     ...(failed ? { error: clipText(failReason) } : {}),
     ...(failed || budgetCut || covTruncated ? { notChecked: true, notCheckedReason: clipText(failed ? failReason : (budgetCut ? 'time budget expired before any module started' : (covReason || 'partial coverage'))) } : {}),

@@ -118,13 +118,13 @@ describe('GT-F.115: hostile & fail-closed controls', () => {
     fs.writeFileSync(file, 'x');
     fs.symlinkSync(dir, linkDir);
     try {
-      for (const badWd of [undefined, '', './rel', path.join(dir, 'missing'), file, linkDir, path.parse(dir).root, `${dir}/../${path.basename(dir)}`, `${dir};id`]) {
+      for (const badWd of [undefined, '', './rel', path.join(dir, 'missing'), file, linkDir, `${linkDir}/`, path.parse(dir).root, `${dir}/../${path.basename(dir)}`, `${dir};id`]) {
         assert.equal(runner.validateWorkdir(badWd).ok, false, `must reject ${badWd}`);
       }
       for (const badTier of [undefined, '', 'bogus', 'quick_shadow', 'full;id']) assert.equal(runner.parseRunnerTier(badTier).ok, false);
       await assert.rejects(() => runner.runScan('https://github.com/a/b', 'unknown', { workdir: dir }), /\[ERR_INVALID_TIER\]/);
       await assert.rejects(() => runner.runScan('https://169.254.169.254/a/b', 'quick', { workdir: dir }), /\[ERR_INVALID_TARGET\]/);
-      await assert.rejects(() => runner.runScan('https://github.com/a/b', 'quick', { workdir: linkDir }), /\[ERR_INVALID_WORKDIR\]/);
+      await assert.rejects(() => runner.runScan('https://github.com/a/b', 'quick', { workdir: `${linkDir}/` }), /\[ERR_INVALID_WORKDIR\]/);
       await assert.rejects(() => runner.runScan('https://github.com/a/b', 'quick', { workdir: dir, ref: '/etc/passwd' }), /\[ERR_INVALID_REF\]/);
       await assert.rejects(() => runner.runScan('https://github.com/a/b', 'quick', { workdir: dir, token: 'abc\r\nX: 1' }), /\[ERR_INVALID_TOKEN\]/);
     } finally { fs.rmSync(linkDir, { force: true }); fs.rmSync(dir, { recursive: true, force: true }); }
@@ -154,7 +154,7 @@ describe('GT-F.115: hostile & fail-closed controls', () => {
   });
 
   it('three-state honesty: hostedVerdictOf is non-green for not-checked, skipped, error, all-crashed, filesSkipped, and >64 meta keys', () => {
-    const bigMeta = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`k${i}`, i]));
+    const bigMeta = { tier: 'evil', notCheckedModules: [], ...Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`k${i}`, i])) };
     const poisoned = JSON.parse('{"__proto__":{"p":1},"ok":true}');
     const cases = [
       { modules: [{ name: 'syntax', status: 'passed', checks: 1, issues: 0, notChecked: 'parser unavailable', bands: {} }], findings: [poisoned], engineMeta: bigMeta },
