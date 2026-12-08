@@ -1,5 +1,10 @@
 #!/usr/bin/env node
-/** Global Statute-Watch CLI (NZ, UK, EU, AU, US). Exit: 0=all UNCHANGED, 1=error/NOT CHECKED, 2=CHANGED. */
+/**
+ * Global Statute-Watch CLI (NZ, UK, EU, AU, US).
+ * Exit: 0 = all UNCHANGED/BASELINED, 1 = error/NOT CHECKED, 2 = CHANGED.
+ * --write-baseline compares against the previous baseline BEFORE recording the
+ * new fingerprint, so real drift is still reported as CHANGED (exit 2).
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -52,23 +57,52 @@ export async function readBoundedText(res, maxBytes = MAX_BODY_BYTES) {
   return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
 }
 
+const MAX_REDIRECTS = 5;
+
+/**
+ * Resolve one redirect hop. Hops must stay on the official feed host; a
+ * same-host http:// Location (EU Cellar answers its HTTPS URL with a 303 to
+ * plain http://) is upgraded to https:// so nothing is ever read in plaintext.
+ */
+export function nextHopUrl(feed, currentUrl, location) {
+  if (typeof location !== 'string' || location.trim().length === 0) return { ok: false, reason: 'redirect_without_location' };
+  let next;
+  try { next = new URL(location, currentUrl); } catch { return { ok: false, reason: 'invalid_redirect_location' }; }
+  if (next.hostname !== feed.hostname) return { ok: false, reason: 'redirect_offhost' };
+  if (next.protocol === 'http:') next.protocol = 'https:';
+  if (next.protocol !== 'https:' || (next.port && next.port !== '443')) return { ok: false, reason: 'redirect_offhost' };
+  return { ok: true, url: next.href };
+}
+
 export async function probeStatute(statute, { fetchImpl = fetch, timeoutMs = TIMEOUT_MS } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let bodyRead;
   const hdrObj = {};
   try {
-    const urlObj = new URL(statute.feedUrl);
+    const feed = new URL(statute.feedUrl);
+    if (feed.protocol !== 'https:') return { ok: false, reason: 'insecure_feed_url' };
     const headers = { 'user-agent': 'GateTest-StatuteWatch/1.0 (legal-compliance-monitor)' };
     if (statute.jurisdiction === 'EU') headers.accept = 'application/xml;notice=object, application/rdf+xml;q=0.9';
-    const sendPcoKey = urlObj.protocol === 'https:' && urlObj.hostname === 'api.legislation.govt.nz' && Boolean(process.env.PCO_LEGISLATION_API_KEY);
-    if (sendPcoKey) headers['x-api-key'] = process.env.PCO_LEGISLATION_API_KEY;
-    const res = await fetchImpl(statute.feedUrl, { signal: controller.signal, headers, redirect: sendPcoKey ? 'manual' : 'follow' });
+    // Redirects are walked by hand so every hop is pinned to the official host over HTTPS.
+    let currentUrl = feed.href;
+    let res;
+    for (let hop = 0; ; hop += 1) {
+      res = await fetchImpl(currentUrl, { signal: controller.signal, headers, redirect: 'manual' });
+      if (!(res.status >= 300 && res.status < 400)) break;
+      await cancelBody(res);
+      if (hop >= MAX_REDIRECTS) return { ok: false, reason: 'too_many_redirects' };
+      const next = nextHopUrl(feed, currentUrl, res.headers && res.headers.get('location'));
+      if (!next.ok) return next;
+      currentUrl = next.url;
+    }
     if (res.status !== 200) { await cancelBody(res); return { ok: false, reason: `http_${res.status}` }; }
     res.headers.forEach((v, k) => { hdrObj[k] = v; });
     bodyRead = await readBoundedText(res);
   } catch (err) {
-    return { ok: false, reason: err && err.name === 'AbortError' ? 'timeout' : 'network_error' };
+    if (err && err.name === 'AbortError') return { ok: false, reason: 'timeout' };
+    const code = err && ((err.cause && err.cause.code) || err.code);
+    return { ok: false, reason: code ? `network_error:${code}` : 'network_error' };
   } finally {
     clearTimeout(timer);
   }
@@ -91,14 +125,21 @@ export async function runWatch(argv, { fetchImpl = fetch, baselinePath = DEFAULT
   let updatedCount = 0;
   for (const statute of targets) {
     const probe = await probeStatute(statute, { fetchImpl, timeoutMs });
+    // Always judge against the PREVIOUS baseline entry first, so a re-baseline
+    // run still surfaces real drift (CHANGED, old + new fingerprints, exit 2).
+    const previous = baseline.statutes[statute.id];
+    let result = evaluateStatuteStatus(statute, probe, previous);
     if (opts.writeBaseline && probe.ok) {
       updatedCount += 1;
       baseline.statutes[statute.id] = {
         jurisdiction: statute.jurisdiction, title: statute.title,
         fingerprint: probe.fingerprint, revisionDate: probe.revisionDate, checkedAt: new Date().toISOString(),
       };
+      if (result.status === 'NOT CHECKED' && result.reason === 'no_baseline_recorded') {
+        result = { ...result, status: 'BASELINED', reason: 'first_baseline_recorded', revisionDate: probe.revisionDate };
+      }
     }
-    results.push(evaluateStatuteStatus(statute, probe, baseline.statutes[statute.id]));
+    results.push(result);
   }
   if (opts.writeBaseline && updatedCount > 0) {
     baseline.updatedAt = new Date().toISOString();
@@ -109,6 +150,7 @@ export async function runWatch(argv, { fetchImpl = fetch, baselinePath = DEFAULT
     checkedAt: new Date().toISOString(), total: results.length,
     unchanged: results.filter((r) => r.status === 'UNCHANGED').length,
     changed: results.filter((r) => r.status === 'CHANGED').length,
+    baselined: results.filter((r) => r.status === 'BASELINED').length,
     notChecked: results.filter((r) => r.status === 'NOT CHECKED').length,
     results,
   };
@@ -122,10 +164,11 @@ if (isDirectRun) {
     if (opts.json) process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
     else {
       for (const r of summary.results) {
-        const detail = r.status === 'NOT CHECKED' ? ` (${r.reason})` : ` [${r.revisionDate}]`;
-        process.stdout.write(`[${r.status.padEnd(11)}] ${r.jurisdiction} ${r.id}: ${r.title}${detail}\n`);
+        let detail = r.status === 'NOT CHECKED' ? ` (${r.reason})` : ` [${r.revisionDate}]`;
+        if (r.status === 'CHANGED') detail += ` fingerprint ${r.baselineFingerprint} -> ${r.observedFingerprint}`;
+        process.stdout.write(`[${r.status.padEnd(11)}] ${r.jurisdiction} ${r.id}: ${r.title}${r.official ? '' : ' (unofficial source)'}${detail}\n`);
       }
-      process.stdout.write(`\nSummary: ${summary.unchanged} unchanged, ${summary.changed} changed, ${summary.notChecked} NOT CHECKED (total ${summary.total})\n`);
+      process.stdout.write(`\nSummary: ${summary.unchanged} unchanged, ${summary.changed} changed, ${summary.baselined} baselined, ${summary.notChecked} NOT CHECKED (total ${summary.total})\n`);
     }
     process.exitCode = exitCode;
   }).catch((err) => {

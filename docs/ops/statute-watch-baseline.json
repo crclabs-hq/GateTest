@@ -1,5 +1,5 @@
 {
-  "note": "Baseline fingerprints for scripts/ops/statute-watch.mjs. Run `node scripts/ops/statute-watch.mjs --write-baseline` when online to populate/refresh official government statute fingerprints.",
+  "note": "Baseline fingerprints for scripts/ops/statute-watch.mjs. Run `node scripts/ops/statute-watch.mjs --write-baseline` when online to populate/refresh statute fingerprints (official government feeds; US entry is a labelled unofficial secondary source). Re-baselining still reports drift as CHANGED.",
   "updatedAt": "2026-12-08T08:43:55.433Z",
   "statutes": {
     "uk-cra-2015": {
