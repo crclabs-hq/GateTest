@@ -61,6 +61,7 @@ const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { accessBlock, pageTitle } = require('./live-access');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 900 },
@@ -191,14 +192,8 @@ class VisualRegressionModule extends BaseModule {
 
   async run(result, config) {
     const moduleCfg = config.getModuleConfig('visualRegression') || {};
-    const baseUrl =
-      process.env.GATETEST_VISUAL_URL ||
-      moduleCfg.url ||
-      config.get('explorer.url') ||
-      config.get('liveCrawler.url') ||
-      config.get('webUrl') ||
-      config.get('wpUrl') ||
-      config.get('targetUrl');
+    const baseUrl = process.env.GATETEST_VISUAL_URL || moduleCfg.url || config.get('explorer.url')
+      || config.get('liveCrawler.url') || config.get('webUrl') || config.get('wpUrl') || config.get('targetUrl');
 
     if (!baseUrl) {
       this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_VISUAL_URL or modules.visualRegression.url in .gatetest/config.json');
@@ -277,7 +272,7 @@ class VisualRegressionModule extends BaseModule {
       : userMaskSelectors;
   }
 
-  async _captureScreenshot(browser, baseUrl, route, viewport, waitMs, maskSelectors, autoMaskDynamicContent = true) {
+  async _captureScreenshot(browser, baseUrl, route, viewport, waitMs, maskSelectors, autoMaskDynamicContent = true, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
       userAgent: botUserAgent('VisualRegression'),
@@ -306,10 +301,11 @@ class VisualRegressionModule extends BaseModule {
         await page.addStyleTag({ content: css }).catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
       }
       if (autoMaskDynamicContent) {
-        await this._maskDynamicTextContent(page).catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
+        await this._maskDynamicTextContent(page, timeoutMs).catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
       }
       await page.waitForTimeout(waitMs);
-      return await page.screenshot({ fullPage: true });
+      const shotOpts = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? { fullPage: true, timeout: timeoutMs } : { fullPage: true };
+      return await withPageTimeout(() => page.screenshot(shotOpts), timeoutMs, 'visualRegression:page.screenshot');
     } finally {
       await page.close().catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
       await context.close().catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
@@ -323,8 +319,8 @@ class VisualRegressionModule extends BaseModule {
   // Only LEAF elements (no element children) are tested so a single
   // matching word deep inside a large content block doesn't hide the
   // whole block.
-  async _maskDynamicTextContent(page) {
-    await page.evaluate((patternSources) => {
+  async _maskDynamicTextContent(page, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
+    await withPageTimeout(() => page.evaluate((patternSources) => {
       const patterns = patternSources.map((p) => new RegExp(p, 'i'));
       const leaves = Array.from(document.querySelectorAll('body *')).filter(
         (el) => el.children.length === 0 && el.textContent && el.textContent.trim().length > 0
@@ -335,7 +331,7 @@ class VisualRegressionModule extends BaseModule {
           el.style.visibility = 'hidden';
         }
       }
-    }, DYNAMIC_TEXT_PATTERNS.map((re) => re.source));
+    }, DYNAMIC_TEXT_PATTERNS.map((re) => re.source)), timeoutMs, 'visualRegression:maskDynamicTextContent');
   }
 
   async _checkRoute({ browser, baseUrl, route, viewport, platform, baselineDir, artifactDir = baselineDir, artifactsOff = false, threshold, waitMs, maskSelectors, moduleCfg, result }) {
@@ -349,10 +345,12 @@ class VisualRegressionModule extends BaseModule {
     const candidatePath = path.join(outDir, `${slug}.png`);
     const comparePath = [baselinePath, candidatePath].find((p) => fs.existsSync(p));
 
+    const pageTimeoutMs = moduleCfg.timeoutMs !== undefined ? moduleCfg.timeoutMs
+      : (moduleCfg.timeout !== undefined ? moduleCfg.timeout : DEFAULT_PAGE_CALL_TIMEOUT_MS);
     let currentBuffer;
     try {
       currentBuffer = await this._captureScreenshot(
-        browser, baseUrl, route, viewport, waitMs, maskSelectors, moduleCfg.autoMaskDynamicContent !== false
+        browser, baseUrl, route, viewport, waitMs, maskSelectors, moduleCfg.autoMaskDynamicContent !== false, pageTimeoutMs
       );
     } catch (err) {
       if (err && err.refused) {
@@ -412,9 +410,7 @@ class VisualRegressionModule extends BaseModule {
       try {
         const regions = extractDiffRegions(diff.diffPngBuffer);
         if (regions.length > 0) {
-          visualFacts = await this._collectFactsFromLivePage({
-            browser, baseUrl, route, viewport, regions,
-          });
+          visualFacts = await this._collectFactsFromLivePage({ browser, baseUrl, route, viewport, regions, timeoutMs: pageTimeoutMs });
           factsDigest = renderFactsDigest(visualFacts);
         }
       } catch { /* error-ok — facts are additive — never block the diff report */ }
@@ -472,7 +468,7 @@ class VisualRegressionModule extends BaseModule {
   // Re-open the route in a fresh page and run the in-page harvester for
   // each diff region. Separate from _captureScreenshot because facts need
   // a LIVE page (elementFromPoint), not a buffer.
-  async _collectFactsFromLivePage({ browser, baseUrl, route, viewport, regions }) {
+  async _collectFactsFromLivePage({ browser, baseUrl, route, viewport, regions, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS }) {
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
       userAgent: botUserAgent('VisualFacts'),
@@ -485,7 +481,7 @@ class VisualRegressionModule extends BaseModule {
       } catch {
         await page.goto(url, { waitUntil: 'load', timeout: 20000 });
       }
-      return await collectVisualFacts(page, regions);
+      return await collectVisualFacts(page, regions, { timeoutMs });
     } finally {
       await page.close().catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
       await context.close().catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
