@@ -32,7 +32,8 @@ const _telemetryLimiter = dbLimiter({ namespace: "telemetry-scan", preset: "tele
 
 export const runtime = "nodejs";
 
-const MAX_BODY_BYTES = 256 * 1024;
+// Telemetry batches carry up to 200–500 anonymized scan records (~2.3 MiB for 200 full scans).
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 // auth-public — anonymous flywheel ingest from CLI/MCP machines, which hold no
 // credential by design. Body is module names + integer counts only (sanitizeRecord

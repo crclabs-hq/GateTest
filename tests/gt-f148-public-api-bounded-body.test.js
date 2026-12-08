@@ -19,7 +19,7 @@ const TARGET_ROUTES = [
   { rel: 'app/api/notify/route.ts', cap: 16 * 1024, okEnvelope: true },
   { rel: 'app/api/releases/notify/route.ts', cap: 16 * 1024, okEnvelope: false },
   { rel: 'app/api/dissent/route.ts', cap: 64 * 1024, okEnvelope: true },
-  { rel: 'app/api/telemetry/scan/route.ts', cap: 256 * 1024, okEnvelope: true },
+  { rel: 'app/api/telemetry/scan/route.ts', cap: 4 * 1024 * 1024, okEnvelope: true },
   { rel: 'app/api/scan/url/route.ts', cap: 16 * 1024, okEnvelope: false },
   { rel: 'app/api/playground/share/route.ts', cap: 16 * 1024, okEnvelope: false },
   { rel: 'app/api/finding/dismiss/route.ts', cap: 32 * 1024, okEnvelope: true },
@@ -281,7 +281,7 @@ describe('[GT-F.148] runtime HTTP 413 enforcement (Content-Length + chunked stre
         if (okEnvelope) assert.equal(clRes.body.ok, false);
 
         // 2. Oversized chunked stream with NO Content-Length -> HTTP 413 before buffering all chunks.
-        const chunkSize = 8 * 1024;
+        const chunkSize = Math.max(8 * 1024, Math.ceil(cap / 16));
         const totalChunks = Math.ceil(cap / chunkSize) + 20;
         const chunked = makeChunkedRequest(chunkSize, totalChunks, authHeaders);
         assert.equal(chunked.req.headers.get('content-length'), null);
@@ -330,5 +330,35 @@ describe('[GT-F.148] runtime HTTP 413 enforcement (Content-Length + chunked stre
     const bigRes = await route.POST(makeContentLengthRequest(16 * 1024 + 1).req);
     assert.equal(bigRes.status, 413);
     assert.equal(bigRes.body.code, 'payload_too_large');
+  });
+
+  it('telemetry/scan accepts realistic ~350 KiB multi-record CLI batch and rejects > 4 MiB with 413', async () => {
+    const spy = { called: 0, body: null };
+    const route = loadRouteHarness('app/api/telemetry/scan/route.ts', spy);
+    const modules = Array.from({ length: 20 }, (_, i) => ({ name: `mod_${i}`, errors: i % 3, warnings: 1, soft: 0, status: 'ok' }));
+    const rules = Array.from({ length: 20 }, (_, i) => ({ id: `security:rule-${i}`, fired: 1, silenced: 0 }));
+    const records = Array.from({ length: 200 }, () => ({ source: 'cli', suite: 'quick', gateStatus: 'PASSED', durationMs: 420, modules, rules }));
+    const raw = JSON.stringify({ records });
+    assert.ok(Buffer.byteLength(raw, 'utf8') > 300 * 1024, `expected >300 KiB batch, got ${Buffer.byteLength(raw, 'utf8')}`);
+    const okRes = await route.POST(makeJsonRequest(raw));
+    assert.equal(okRes.status, 200);
+    assert.equal(spy.called, 1);
+    assert.equal(spy.body.length, 200);
+
+    const overRes = await route.POST(makeContentLengthRequest(4 * 1024 * 1024 + 1).req);
+    assert.equal(overRes.status, 413);
+    assert.equal(spy.called, 1);
+  });
+
+  it('lying small Content-Length (5B) with oversized stream is rejected with 413 and early cancellation', async () => {
+    const spy = { called: 0, body: null };
+    const route = loadRouteHarness('app/api/scan/url/route.ts', spy);
+    const lying = makeChunkedRequest(8 * 1024, 20, { 'content-length': '5' });
+    const res = await route.POST(lying.req);
+    assert.equal(res.status, 413);
+    assert.equal(res.body.code, 'payload_too_large');
+    assert.equal(lying.stats.cancelled, true);
+    assert.ok(lying.stats.chunksPulled < 20, `expected early abort, pulled ${lying.stats.chunksPulled}/20`);
+    assert.equal(spy.called, 0);
   });
 });
