@@ -68,18 +68,7 @@ const { resolveIsPaidScan } = require("@/app/lib/callback-resend") as {
   resolveIsPaidScan: (input: { isPaidScan?: unknown; row?: unknown; scanResult?: unknown }) => boolean;
 };
 
-type PaidGithubCallbackOpts = Parameters<typeof sendGithubCallback>[0] & { isPaidScan?: boolean };
-type PaidHookCallbackOpts = {
-  repository: string;
-  sha: string;
-  ref?: string;
-  pullRequestNumber?: number | null;
-  scanResult: object;
-  readRetrying?: boolean;
-  isPaidScan?: boolean;
-  eventId?: string;
-};
-type PaidCommentOpts = NonNullable<Parameters<typeof buildMarkdownComment>[5]> & { isPaidScan?: boolean };
+const paidScanOpt = (isPaidScan: boolean): { isPaidScan: boolean } => ({ isPaidScan });
 
 interface ClaimedJobMeta {
   host?: string;
@@ -161,33 +150,31 @@ async function dispatchCallback(args: CallbackArgs, claimedJob: ClaimedJobMeta |
       }
     }
     // KI 196: the worker records this three-state outcome on the scan row.
-    const githubOpts: PaidGithubCallbackOpts = {
+    return githubDeliveryOf(await sendGithubCallback({
       repository: args.repository,
       sha: args.sha,
       pullRequestNumber: args.pullRequestNumber ?? null,
       repoVisibility: args.repoVisibility,
       scanResult: args.scanResult as object,
       readRetrying: args.readRetrying === true,
-      isPaidScan,
+      ...paidScanOpt(isPaidScan),
       dbAdminOrgs,
       ...(appToken ? { token: appToken } : {}),
-    };
-    return githubDeliveryOf(await sendGithubCallback(githubOpts));
+    }));
   } else {
     // JSDoc types the .js helpers' scanResult as `object`; a null result is
     // handled inside (it becomes status 'error'), so hand it an empty object.
     const scanResult = (args.scanResult ?? {}) as object;
-    const hookOpts: PaidHookCallbackOpts = {
+    const hook = await sendGluecronCallback({
       repository: args.repository,
       sha: args.sha,
       ref: args.ref ?? undefined,
       pullRequestNumber: args.pullRequestNumber ?? null,
       scanResult,
       readRetrying: args.readRetrying === true,
-      isPaidScan,
+      ...paidScanOpt(isPaidScan),
       ...(args.eventId ? { eventId: args.eventId } : {}),
-    };
-    const hook = await sendGluecronCallback(hookOpts); // retired-ok: existing import
+    });
     let delivery: Delivery["delivery"] = hook.sent
       ? "delivered"
       : hook.reason === "missing-config" ? "not_configured" : "undelivered";
@@ -242,12 +229,11 @@ async function postGluecronPrComment( // retired-ok: existing helper name
   isPaidScan = false,
 ): Promise<{ ok: boolean; status: number }> {
   try {
-    const commentOpts: PaidCommentOpts = {
+    const body = buildMarkdownComment(repository, sha, scanResult, `${siteUrl()}/scan/status`, "strict", {
       webBase: gluecronWebBase(), // retired-ok: existing client export
       host: "gluecron", // retired-ok: existing host identifier
-      isPaidScan,
-    };
-    const body = buildMarkdownComment(repository, sha, scanResult, `${siteUrl()}/scan/status`, "strict", commentOpts);
+      ...paidScanOpt(isPaidScan),
+    });
     const result = await upsertGluecronPrComment(owner, repo, prNumber, body, "", PR_COMMENT_MARKER, "gluecron"); // retired-ok: existing client export
     const line = `[worker-tick] Host PR comment ${repository}#${prNumber}: ${describeCommentUpsert(result)}`;
     if (result.ok) console.log(line);
