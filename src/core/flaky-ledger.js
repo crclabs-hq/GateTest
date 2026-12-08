@@ -42,7 +42,7 @@ const { gitSync } = require('./hosted-mode');
 const persistentMemory = require('./persistent-memory');
 const { artifactsDisabled } = require('./report-paths');
 const { TRUST, TRUST_ENV, scopedTrust } = require('./trust-context');
-const { QUARANTINE_TRUST_REASONS, resolveEffectiveQuarantineTrust, filterQuarantineEntriesByTrust } = require('./quarantine-trust-sync');
+const { HONESTY_STATUS, QUARANTINE_TRUST_REASONS, resolveEffectiveQuarantineTrust, filterQuarantineEntriesByTrust } = require('./quarantine-trust-sync');
 
 const DEFAULTS = Object.freeze({ flips: 2, window: 10, quarantineDays: 14, quarantine: true });
 const MAX_WINDOW = 50;
@@ -85,8 +85,13 @@ function _extractHosted(sources) {
 function resolveLedgerTrust(config, env = process.env, scan = null) {
   const obj = (v) => (v && typeof v === 'object' ? v : null);
   const scanObj = obj(scan);
-  const cfgObj = obj(config) || obj(scanObj && scanObj.config);
-  const sources = [scanObj, cfgObj, obj(cfgObj && cfgObj._runnerOptions)].filter(Boolean);
+  const cfgObj = obj(config);
+  const scanCfgObj = obj(scanObj && scanObj.config);
+  const sources = [...new Set([
+    scanObj, obj(scanObj && scanObj._runnerOptions),
+    cfgObj, obj(cfgObj && cfgObj._runnerOptions),
+    scanCfgObj, obj(scanCfgObj && scanCfgObj._runnerOptions),
+  ].filter(Boolean))];
   const rawEnv = (obj(env) || process.env)[TRUST_ENV];
   const envTrust = rawEnv === undefined || rawEnv === '' ? undefined : rawEnv;
   const scanSignals = [];
@@ -108,8 +113,15 @@ function resolveLedgerTrust(config, env = process.env, scan = null) {
   );
   const decision = resolveEffectiveQuarantineTrust({ scanTrust, envTrust, isHosted: _extractHosted(sources), repoTrustLevel });
   if (!decision.trusted) return decision;
-  const prior = sources.map((s) => obj(s.trustDecision)).find((d) => d && d.trusted === false && typeof d.reason === 'string');
-  return prior || decision;
+  for (const s of sources) {
+    if (s.trustDecision === undefined) continue;
+    const d = obj(s.trustDecision);
+    if (!d || d.trusted !== true) {
+      const reason = d && typeof d.reason === 'string' && d.reason.trim() ? d.reason.trim() : QUARANTINE_TRUST_REASONS.TRUST_UNDETERMINED;
+      return { ...(d || {}), trusted: false, mode: TRUST.UNTRUSTED, status: HONESTY_STATUS.NOT_CHECKED, reason, source: (d && typeof d.source === 'string' && d.source) || 'prior_decision' };
+    }
+  }
+  return decision;
 }
 
 /**
@@ -212,10 +224,10 @@ function classify(entry, cfg, now) {
   const since = flaky ? ((entry && entry.since) || now) : null;
   const expiresAt = since === null ? null : since + cfg.quarantineDays * DAY_MS;
   const expired = flaky && now >= expiresAt;
-  const trustOk = !(cfg && cfg.trustDecision && cfg.trustDecision.trusted !== true);
+  const trustDecision = resolveLedgerTrust(cfg);
   return {
     flaky, flips, runs: toks.length, sameCommit, allFailed, since, expiresAt, expired,
-    quarantined: flaky && cfg.quarantine && !expired && trustOk,
+    quarantined: flaky && cfg.quarantine && !expired && trustDecision.trusted === true,
   };
 }
 
@@ -335,9 +347,8 @@ function flakeSummary(ledger, cfg, now) {
 /** Read-only view of the repo's ledger, for reports that run without a scan. */
 function readFlakeSummary(projectRoot, cfg, now = Date.now()) {
   const resolvedCfg = cfg || resolveFlakyConfig(null);
-  if (resolvedCfg && resolvedCfg.trustDecision && resolvedCfg.trustDecision.trusted !== true) {
-    return flakeSummary(null, resolvedCfg, now);
-  }
+  const trustDecision = resolveLedgerTrust(resolvedCfg);
+  if (!trustDecision.trusted) return { ...flakeSummary(null, resolvedCfg, now), reason: trustDecision.reason };
   const data = persistentMemory.load(projectRoot);
   return flakeSummary(data.flakyLedger, resolvedCfg, now);
 }

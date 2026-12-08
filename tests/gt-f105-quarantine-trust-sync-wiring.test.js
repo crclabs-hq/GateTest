@@ -105,6 +105,9 @@ describe('GT-F.105: flaky-ledger canonical trust sync wiring', () => {
     assert.equal(out.run.passed, false);
     assert.equal(out.run.severity, 'error');
     assert.equal(out.quarantined.length, 0);
+    assert.equal(out.ledger.flake.state, 'off');
+    assert.equal(out.ledger.flake.measured, false);
+    assert.match(out.ledger.message, /hosted_mode_untrusted/);
     assert.equal(fs.readFileSync(path.join(root, '.gatetest', 'memory.json'), 'utf8'), before, 'ledger must not be modified');
   }));
 
@@ -119,6 +122,9 @@ describe('GT-F.105: flaky-ledger canonical trust sync wiring', () => {
       const out = await runUnitTests(root, { trust: trustVal });
       assert.equal(out.run.passed, false);
       assert.equal(out.quarantined.length, 0);
+      assert.equal(out.ledger.flake.state, 'off');
+      assert.equal(out.ledger.flake.measured, false);
+      assert.match(out.ledger.message, /scan_trust_untrusted/);
     }
     const scoped = runWithTrust('untrusted', () => flaky.resolveLedgerTrust(null, {}));
     assert.equal(scoped.trusted, false);
@@ -136,6 +142,9 @@ describe('GT-F.105: flaky-ledger canonical trust sync wiring', () => {
       const out = await runUnitTests(root, { repoTrustLevel });
       assert.equal(out.run.passed, false);
       assert.equal(out.quarantined.length, 0);
+      assert.equal(out.ledger.flake.state, 'off');
+      assert.equal(out.ledger.flake.measured, false);
+      assert.match(out.ledger.message, /repo_trust_untrusted/);
     }
   }));
 
@@ -156,12 +165,15 @@ describe('GT-F.105: flaky-ledger canonical trust sync wiring', () => {
       const out = await runUnitTests(rootEnv);
       assert.equal(out.run.passed, false);
       assert.equal(out.quarantined.length, 0);
+      assert.equal(out.ledger.flake.state, 'off');
       assert.match(out.ledger.message, /trust_undetermined/);
     });
     const rootCfg = makeRepoWithSeededFlake();
     const outCfg = await runUnitTests(rootCfg, { trust: 'invalid' });
     assert.equal(outCfg.run.passed, false);
     assert.equal(outCfg.quarantined.length, 0);
+    assert.equal(outCfg.ledger.flake.state, 'off');
+    assert.match(outCfg.ledger.message, /trust_undetermined/);
   }));
 
   it('negative control 5: expired quarantine entry (>14 days) blocks even when trusted', () => withConsent({}, async () => {
@@ -171,5 +183,47 @@ describe('GT-F.105: flaky-ledger canonical trust sync wiring', () => {
     assert.equal(out.run.severity, 'error');
     assert.equal(out.quarantined.length, 0);
     assert.match(out.run.message, /quarantine expired/);
+  }));
+
+  it('audit regressions: malformed prior trustDecision, non-short-circuit sources, classify/readFlakeSummary trust', () => withConsent({}, async () => {
+    // 1. Any non-true trustDecision fails closed with a non-empty canonical reason
+    for (const bad of [{ trusted: false }, { trusted: false, reason: '  ' }, { trusted: 'yes' }, null, 'bogus']) {
+      const d = flaky.resolveLedgerTrust({ trustDecision: bad }, {});
+      assert.equal(d.trusted, false);
+      assert.equal(d.reason, QUARANTINE_TRUST_REASONS.TRUST_UNDETERMINED);
+    }
+    const trimmed = flaky.resolveLedgerTrust({ trustDecision: { trusted: false, reason: ' custom_reason ' } }, {});
+    assert.equal(trimmed.trusted, false);
+    assert.equal(trimmed.reason, 'custom_reason');
+
+    // 2. Non-short-circuiting source collection across config + scan + _runnerOptions
+    assert.equal(
+      flaky.resolveLedgerTrust({ trust: 'trusted' }, {}, { config: { hosted: true } }).reason,
+      QUARANTINE_TRUST_REASONS.HOSTED_MODE_UNTRUSTED,
+    );
+    assert.equal(
+      flaky.resolveLedgerTrust({ trust: 'trusted' }, {}, { _runnerOptions: { repoTrustLevel: 'fork' } }).reason,
+      QUARANTINE_TRUST_REASONS.REPO_TRUST_UNTRUSTED,
+    );
+    assert.equal(
+      flaky.resolveLedgerTrust({ trust: 'trusted' }, {}, { config: { _runnerOptions: { hosted: true } } }).reason,
+      QUARANTINE_TRUST_REASONS.HOSTED_MODE_UNTRUSTED,
+    );
+
+    // 3. classify() and readFlakeSummary() always consult resolveLedgerTrust (env + scopedTrust + cfg)
+    const plainCfg = { flips: 2, window: 10, quarantineDays: 14, quarantine: true };
+    const entry = { h: 'p f p f p', since: NOW - DAY };
+    assert.equal(flaky.classify(entry, plainCfg, NOW).quarantined, true);
+    assert.equal(flaky.classify(entry, { ...plainCfg, hosted: true }, NOW).quarantined, false);
+    assert.equal(runWithTrust('untrusted', () => flaky.classify(entry, plainCfg, NOW).quarantined), false);
+
+    const root = makeRepoWithSeededFlake(NOW - DAY);
+    assert.equal(flaky.readFlakeSummary(root, plainCfg, NOW).measured, true);
+    const hostedSum = flaky.readFlakeSummary(root, { ...plainCfg, hosted: true }, NOW);
+    assert.equal(hostedSum.measured, false);
+    assert.equal(hostedSum.reason, QUARANTINE_TRUST_REASONS.HOSTED_MODE_UNTRUSTED);
+    const scopedSum = runWithTrust('untrusted', () => flaky.readFlakeSummary(root, plainCfg, NOW));
+    assert.equal(scopedSum.measured, false);
+    assert.equal(scopedSum.reason, QUARANTINE_TRUST_REASONS.SCAN_TRUST_UNTRUSTED);
   }));
 });
