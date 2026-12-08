@@ -59,7 +59,7 @@ function readTextSafe(filePath, opts = {}) {
   return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
 
-function writeTextAtomicNoFollow(targetPath, text, opts = {}) {
+const writeTextAtomicNoFollow = (targetPath, text, opts = {}) => {
   const o = opts && typeof opts === 'object' ? opts : {};
   const rootOpt = {};
   for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
@@ -67,7 +67,7 @@ function writeTextAtomicNoFollow(targetPath, text, opts = {}) {
     mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
     ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'host-audit', ...rootOpt,
   });
-}
+};
 
 function unwrapCommandTokens(segment) {
   const parts = String(segment || '').trim().split(/\s+/).filter(Boolean);

@@ -6,9 +6,9 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 const { tokenizePhp } = require('./ast-php-lexer');
 const { findMatchingDelim, splitTopLevelArgs } = require('./ast-php-taint');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
@@ -16,7 +16,6 @@ const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = req
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/wp-config-hardening/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const PKG_VERSION = require('../../package.json').version;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 512 * 1024;
 
 const SALT_CONSTANTS = new Set(['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT']);
@@ -36,31 +35,22 @@ const toPosix = (p) => String(p || '').replace(/\\/g, '/');
 const isWpConfigName = (name) => /^wp-config(?:-[A-Za-z0-9._-]+)?\.php$/i.test(name);
 const isUploadsHtaccess = (rel) => rel === 'uploads/.htaccess' || rel.endsWith('/uploads/.htaccess');
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
 const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
-  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  const r = readFileNoFollowCore(normDarwin(filePath), maxBytes, rootPrefix === undefined || rootPrefix === null ? null : normDarwin(rootPrefix));
   return r.ok ? { ok: true, text: r.content, size: r.size } : { ok: false, code: r.code || 'ERR_OPEN', reason: r.reason === 'symlink-refused' ? 'symlink refused by O_NOFOLLOW' : r.reason };
 };
 
-function writeTextAtomicNoFollow(destPath, content) {
-  const resolved = path.resolve(String(destPath));
-  let checkFd;
-  try {
-    checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(checkFd).isFile()) throw Object.assign(new Error(`Non-regular output path: ${resolved}`), { code: 'EINVAL' });
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw Object.assign(new Error(`Symlink output refused: ${resolved}`), { code: 'ELOOP' });
-    if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (checkFd !== undefined) fs.closeSync(checkFd); }
-  const parent = path.dirname(resolved);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o755 });
-  const tmp = path.join(fs.realpathSync(parent), `.gt-wp-hardening-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, Buffer.from(String(content), 'utf8')); fs.fsyncSync(fd); }
-  catch (err) { fs.closeSync(fd); try { fs.unlinkSync(tmp); } catch { /* error-ok: temp file cleanup */ } throw err; }
-  fs.closeSync(fd);
-  fs.renameSync(tmp, resolved);
-  return resolved;
-}
+const writeTextAtomicNoFollow = (destPath, content, opts = {}) => {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, typeof content === 'string' || Buffer.isBuffer(content) ? content : String(content), {
+    mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'wp-hardening', ...rootOpt,
+  });
+};
 
 function collectTargets(targetPath) {
   const resolved = path.resolve(String(targetPath || '.'));
@@ -213,7 +203,7 @@ function auditWordPressHardening(targetPath, opts = {}) {
   let wpConfigFiles = 0;
   let htaccessFiles = 0;
   for (const entry of files) {
-    const read = readRegularFileNoFollow(entry.full, opts.maxFileBytes || MAX_FILE_BYTES);
+    const read = readRegularFileNoFollow(entry.full, opts.maxFileBytes || MAX_FILE_BYTES, root);
     if (!read.ok) { notChecked.push({ file: entry.rel, reason: read.reason }); continue; }
     filesAudited += 1;
     if (entry.kind === 'wp-config') { wpConfigFiles += 1; findings.push(...auditWpConfig(entry.rel, read.text)); }

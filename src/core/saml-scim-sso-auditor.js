@@ -10,6 +10,8 @@ const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
 const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
 
 const SSO_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestation/saml-scim-sso-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -27,47 +29,37 @@ const ENV_REF_RE = /^(?:\$\{[A-Z0-9_]+\}|env:[A-Z0-9_]+)$/i;
 const WEAK_TOKEN_RE = /(?:changeme|change_me|replace_me|replace|example|dummy|default|your[_-]?token|secret|password|12345|test[_-]?token|sample)/i;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
-const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
-function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES) {
+function openDirNoFollow(dirPath) {
   let fd;
-  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW | (isDir ? O_DIRECTORY : 0)); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'ELOOP', reason: `${isDir ? 'symlinked directory' : 'symlink'} refused by O_NOFOLLOW` };
+  try { fd = fs.openSync(dirPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_DIRECTORY); } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'ELOOP', reason: 'symlinked directory refused by O_NOFOLLOW' };
     return { ok: false, code: (err && err.code) || 'ERR_OPEN', reason: `open failed: ${(err && (err.code || err.message)) || 'unknown'}` };
   }
-  try {
-    const st = fs.fstatSync(fd);
-    if (isDir) return st.isDirectory() ? { ok: true, realPath: fs.realpathSync(targetPath) } : { ok: false, code: 'ENOTDIR', reason: 'target is not a directory' };
-    if (!st.isFile()) return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${st.size} > ${maxBytes} bytes)` };
-    return { ok: true, buf: fs.readFileSync(fd), size: st.size };
-  } finally { fs.closeSync(fd); }
+  try { return fs.fstatSync(fd).isDirectory() ? { ok: true, realPath: fs.realpathSync(dirPath) } : { ok: false, code: 'ENOTDIR', reason: 'target is not a directory' }; }
+  finally { fs.closeSync(fd); }
 }
-const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES) => openNoFollow(filePath, false, maxBytes);
 
-function writeTextAtomicNoFollow(destPath, text) {
-  const resolved = path.resolve(String(destPath));
-  let checkFd;
-  try {
-    checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(checkFd).isFile()) { const e = new Error(`Refusing non-regular output path: ${resolved}`); e.code = 'EINVAL'; throw e; }
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) { const e = new Error(`Symlink refused by O_NOFOLLOW: ${resolved}`); e.code = 'ELOOP'; throw e; }
-    if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (checkFd !== undefined) fs.closeSync(checkFd); }
-  const parent = path.dirname(resolved);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o755 });
-  const tmp = path.join(fs.realpathSync(parent), `.gt-sso-audit-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, Buffer.from(text, 'utf8')); fs.fsyncSync(fd); } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmp); } catch (uErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${uErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  fs.renameSync(tmp, resolved);
-  return resolved;
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(normDarwin(filePath), maxBytes, rootPrefix === undefined || rootPrefix === null ? null : normDarwin(rootPrefix));
+  if (r.ok) return { ok: true, buf: r.buffer, size: r.size };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'ELOOP', reason: 'symlink refused by O_NOFOLLOW' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${r.size} > ${maxBytes} bytes)` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'EACCES', reason: 'path escapes root containment' };
+  return { ok: false, code: r.code || 'ERR_OPEN', reason: `open failed: ${r.code || r.reason || 'unknown'}` };
+};
+
+const writeTextAtomicNoFollow = (destPath, text, opts = {}) => {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, typeof text === 'string' || Buffer.isBuffer(text) ? text : String(text), {
+    mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'sso-audit', ...rootOpt,
+  });
+};
 
 function isCleartextNonLocalHttp(rawUrl) {
   if (typeof rawUrl !== 'string' || !/^http:\/\//i.test(rawUrl.trim())) return false;
@@ -171,12 +163,12 @@ function auditScimConfig(rel, cfg, findings) {
   if (typeof cfg.tokenRotationDays === 'number' && cfg.tokenRotationDays > 90) pushFinding(findings, 'auth-bypass:scim-weak-bearer-or-unrestricted', false, rel, 1, `SCIM tokenRotationDays (${cfg.tokenRotationDays}) exceeds 90-day rotation ceiling.`, 'Set tokenRotationDays <= 90 and enforce automated SCIM credential rotation.');
 }
 
-function processFile(abs, rel, nowMs, state) {
+function processFile(abs, rel, nowMs, state, rootReal = null) {
   const base = path.basename(abs);
   const isXml = SAML_XML_NAME_RE.test(base);
   const isJson = SSO_JSON_NAME_RE.test(base);
   if (!isXml && !isJson) return;
-  const readRes = readRegularFileNoFollow(abs, MAX_FILE_BYTES);
+  const readRes = readRegularFileNoFollow(abs, MAX_FILE_BYTES, rootReal);
   if (!readRes.ok) { state.notChecked.push({ file: rel, reason: readRes.reason }); return; }
   if (readRes.buf.subarray(0, 512).includes(0)) return;
   const text = readRes.buf.toString('utf8');
@@ -250,7 +242,7 @@ function auditSamlScimSso(targetPath, opts = {}) {
   if (st && st.isSymbolicLink()) state.notChecked.push({ file: path.basename(resolved), reason: 'symlink refused by O_NOFOLLOW' });
   else if (st && st.isFile()) processFile(resolved, path.basename(resolved), nowMs, state);
   else if (st && st.isDirectory()) {
-    const rootOpen = openNoFollow(resolved, true);
+    const rootOpen = openDirNoFollow(resolved);
     if (!rootOpen.ok) state.notChecked.push({ file: '.', reason: rootOpen.reason });
     else {
       const visit = (absDir, ancestors) => {
@@ -260,10 +252,10 @@ function auditSamlScimSso(targetPath, opts = {}) {
           if (entry.isSymbolicLink()) { state.notChecked.push({ file: rel, reason: 'symlink refused by O_NOFOLLOW' }); continue; }
           if (entry.isDirectory()) {
             if (isExcludedDirAt(ancestors, entry.name)) continue;
-            const sub = openNoFollow(abs, true);
-            if (!sub.ok || !isContained(rootOpen.realPath, sub.realPath)) { state.notChecked.push({ file: rel, reason: sub.ok ? 'directory escapes root containment' : sub.reason }); continue; }
+            const sub = openDirNoFollow(abs);
+            if (!sub.ok || !isWithinRealRoot(rootOpen.realPath, sub.realPath)) { state.notChecked.push({ file: rel, reason: sub.ok ? 'directory escapes root containment' : sub.reason }); continue; }
             visit(sub.realPath, [...ancestors, entry.name]);
-          } else if (entry.isFile()) processFile(abs, rel, nowMs, state);
+          } else if (entry.isFile()) processFile(abs, rel, nowMs, state, rootOpen.realPath);
         }
       };
       visit(rootOpen.realPath, []);

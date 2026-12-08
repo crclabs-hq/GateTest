@@ -9,9 +9,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const VPN_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/vpn-bastion-posture/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const VALID_STATUSES = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -29,37 +30,28 @@ const RULE_META = Object.freeze({
 });
 
 const codedError = (msg, code) => Object.assign(new Error(msg), { code });
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
-function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_CONFIG_BYTES) {
-  const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw codedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
-    if (stat.size > maxBytes) throw codedError(`${label} exceeds size limit (${stat.size} > ${maxBytes} bytes)`, 'EFBIG');
-    return { path: resolved, content: fs.readFileSync(fd, 'utf8') };
-  } finally { fs.closeSync(fd); }
-}
+const readFileNoFollow = (filePath, label = 'file', maxBytes = MAX_CONFIG_BYTES, rootPrefix = null) => {
+  const resolved = typeof filePath === 'string' && filePath.trim() && !filePath.includes('\0') ? path.resolve(filePath) : String(filePath);
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, rootPrefix === undefined || rootPrefix === null ? null : normDarwin(rootPrefix));
+  if (r.ok) return { path: resolved, content: r.content };
+  if (r.reason === 'symlink-refused') throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
+  if (r.reason === 'not-regular-file') throw codedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
+  if (r.reason === 'file-too-large') throw codedError(`${label} exceeds size limit (${r.size} > ${maxBytes} bytes)`, 'EFBIG');
+  if (r.reason === 'path-escape-refused') throw codedError(`${label} escapes root directory: ${resolved}`, 'EACCES');
+  throw codedError(`Failed to read ${label} (${r.code || 'EIO'}): ${resolved}`, r.code || 'EIO');
+};
 
-function writeFileAtomicNoFollow(destPath, content, label = 'output') {
-  const resolved = path.resolve(String(destPath));
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW, 0o644); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    if (!fs.fstatSync(fd).isFile()) throw codedError(`${label} destination must be a regular file: ${resolved}`, 'EINVAL');
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-    return resolved;
-  } finally { fs.closeSync(fd); }
-}
+const writeFileAtomicNoFollow = (destPath, content, labelOrOpts = 'output') => {
+  const o = labelOrOpts && typeof labelOrOpts === 'object' ? labelOrOpts : { label: typeof labelOrOpts === 'string' && labelOrOpts.trim() ? labelOrOpts : 'output' };
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, content, {
+    mode: o.mode !== undefined ? o.mode : 0o644, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'output', ...rootOpt,
+  });
+};
 
 function classifyVpnConfig(baseName, content) {
   if (/^wg[^/]*\.conf$/i.test(baseName)) return /^\s*\[(?:Interface|Peer)\]\s*$/im.test(content) ? 'wireguard' : null;
@@ -88,7 +80,7 @@ function collectVpnConfigs(targetPath) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) { if (!isExcludedDirAt(ancestors, entry.name)) walk(full, [...ancestors, entry.name]); continue; }
       if (!entry.isFile() || !CANDIDATE_FILE_RE.test(entry.name)) continue;
-      const { content } = readFileNoFollow(full, 'VPN config');
+      const { content } = readFileNoFollow(full, 'VPN config', MAX_CONFIG_BYTES, resolved);
       const kind = classifyVpnConfig(entry.name, content);
       if (kind) results.push({ relPath: [...ancestors, entry.name].join('/'), kind, content });
     }

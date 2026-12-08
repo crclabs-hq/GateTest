@@ -63,7 +63,7 @@ function readTextSafe(filePath, opts = {}) {
   if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes repository root' };
   return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
-function writeTextAtomicNoFollow(destPath, text, opts = {}) {
+const writeTextAtomicNoFollow = (destPath, text, opts = {}) => {
   const o = opts && typeof opts === 'object' ? opts : {};
   const rootOpt = {};
   for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
@@ -71,7 +71,7 @@ function writeTextAtomicNoFollow(destPath, text, opts = {}) {
     mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
     ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'graphql-audit', ...rootOpt,
   });
-}
+};
 function findMatching(str, openIdx, openCh, closeCh) {
   for (let i = openIdx, depth = 0; i < str.length; i += 1) { if (str[i] === openCh) depth += 1; else if (str[i] === closeCh && --depth === 0) return i; }
   return -1;
