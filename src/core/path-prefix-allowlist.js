@@ -254,10 +254,9 @@ function scanFsSinks(rootNode, isProgram, scope) {
   const localFns = new Set(); const localMods = new Map();
   const mark = (fd) => { any = true; if (fd === 0) direct = true; };
   const scan = (n, depth, fd) => {
-    if (direct || !n || typeof n !== 'object') return;
+    if (direct || (fd > 0 && any) || !n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const item of n) scan(item, depth, fd); return; }
-    if (depth > 0 && ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(n.type)) { if (!isProgram && fd === 0) scan(n.body, depth + 1, 1); return; }
-    if (n.type === 'Property' && n.value && ['FunctionExpression', 'ArrowFunctionExpression'].includes(n.value.type)) return;
+    if (depth > 0 && ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(n.type)) { if (!isProgram) scan(n.body, depth + 1, fd + 1); return; }
     if (n.type === 'VariableDeclarator') visitDestructuredModule(n.id, n.init, (nm, k) => localMods.set(nm, k), (k, imp, loc) => { if (k === 'fs' || PATH_SINK_NAMES.has(imp)) localFns.add(loc); });
     if (n.type === 'ImportExpression' && !(n.source && n.source.type === 'Literal' && typeof n.source.value === 'string')) { mark(fd); return; }
     if (n.type === 'CallExpression') {
@@ -429,6 +428,7 @@ function walk(node, parent, ancestors, scope, ctx, inCond) {
       if (node.finalizer) walk(node.finalizer, node, ancestors, scope, ctx, false);
       return;
     }
+    if (node.type === 'SwitchCase') { if (node.test) walk(node.test, node, ancestors, scope, ctx, true); walk(node.consequent, node, ancestors, createScope(scope), ctx, false); return; }
     if (node.type === 'IfStatement') {
       walk(node.test, node, ancestors, scope, ctx, inCond); walk(node.consequent, node, ancestors, createScope(scope), ctx, false);
       if (node.alternate) walk(node.alternate, node, ancestors, createScope(scope), ctx, false); return;

@@ -45,6 +45,10 @@ describe('GT-F.144 precision hardening (Bugs A, B, C control pairs)', () => {
     assert.equal(badEmptyCatch.findings.length, 1);
     assert.equal(badEmptyCatch.findings[0].kind, 'unnormalized-path-prefix');
 
+    const badSwitch = run('const fs = require("fs"), path = require("path");\nfunction check(root, p, raw, mode) {\n  const realRoot = fs.realpathSync(root);\n  let target = raw;\n  switch (mode) { case "safe": target = fs.realpathSync(p); break; }\n  return target.startsWith(realRoot + path.sep);\n}');
+    assert.equal(badSwitch.findings.length, 1);
+    assert.equal(badSwitch.findings[0].kind, 'unnormalized-path-prefix');
+
     const safeFinally = run('const fs = require("fs"), path = require("path");\nfunction check(root, p, done) {\n  const realRoot = fs.realpathSync(root);\n  let target;\n  try { target = fs.realpathSync(p); } finally { done(); }\n  return target.startsWith(realRoot + path.sep);\n}');
     assert.equal(safeFinally.status, 'passed');
   });
@@ -95,8 +99,13 @@ describe('GT-F.144 precision hardening (Bugs A, B, C control pairs)', () => {
       'function serveClosure(pathname) { const isPub = () => pathname.startsWith("/public/"); return isPub() ? fs.readFileSync(pathname) : null; }',
       'function serveJoin(pathname) { if (pathname.startsWith("/public/")) return join("/srv", pathname); return null; }',
       'function serveLocalJoin(route) { const { join: j } = require("node:path"); const ok = () => route.startsWith("/public/"); return ok() ? j("/srv", route) : null; }',
+      'function serveDeepCb(pathname) { if (pathname.startsWith("/public/")) Promise.resolve().then(() => setTimeout(() => fs.readFileSync(pathname), 0)); }',
+      'function serveObjMethod(pathname) { if (pathname.startsWith("/public/")) return { load: () => fs.readFileSync(pathname) }; return null; }',
     ].join('\n'));
-    assert.deepEqual(badClosureAndDestructured.findings.map((f) => f.line), [2, 3, 4]);
+    assert.deepEqual(badClosureAndDestructured.findings.map((f) => f.line), [2, 3, 4, 5, 6]);
+
+    const safeFactorySiblings = run('const fs = require("fs");\nfunction makeApp() { return { load(p) { return fs.readFileSync(p); }, isApi(pathname) { return pathname.startsWith("/api/"); } }; }');
+    assert.equal(safeFactorySiblings.status, 'passed');
 
     const badEsmJoin = run('import { join } from "node:path";\nexport function serve(route) { if (route.startsWith("/public/")) return join("/srv", route); return null; }');
     assert.equal(badEsmJoin.findings.length, 1);
