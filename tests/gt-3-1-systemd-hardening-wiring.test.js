@@ -212,4 +212,17 @@ describe('GT-3.1 SystemdModule hardening integration', () => {
     assert.ok(!checks.some((c) => c.name === 'systemd:not-checked:infra/bs-sec.service'));
     assert.deepEqual(checks.filter((c) => !c.passed && c.name.endsWith(':infra/bs-sec.service') && c.name.startsWith('systemd:hardening-')), []);
   });
+
+  it('resists [__proto__] pollution and prototype-key directives (toString/constructor) in CLI and SystemdModule', async () => {
+    const protoAttack = '[__proto__]\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\n[Service]\nType=simple\nUser=app\nExecStart=/usr/bin/node /opt/a.js\nRestart=on-failure\ntoString=foo\nconstructor=bar\n';
+    const checks = await runSystemdModule({ 'infra/proto.service': protoAttack });
+    assert.equal(({}).NoNewPrivileges, undefined, 'Object.prototype must never be polluted');
+    assert.ok(checks.some((c) => !c.passed && c.name === 'systemd:hardening-no-new-privileges:infra/proto.service'));
+    const dir = makeTempDir('gt-3-1-proto-cli-');
+    fs.writeFileSync(path.join(dir, 'proto.service'), protoAttack);
+    const cli = runCli(['--dir', dir, '--json']);
+    assert.equal(cli.exitCode, 1);
+    assert.equal(({}).NoNewPrivileges, undefined);
+    assert.ok(JSON.parse(cli.stdout).units[0].violations.some((v) => v.code === 'SYSTEMD_NO_NEW_PRIVILEGES'));
+  });
 });

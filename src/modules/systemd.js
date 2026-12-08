@@ -84,10 +84,10 @@ function readDropinFiles(unitFile) {
 function mergeParsedSections(baseText, dropinFiles) {
   const baseParsed = parseSystemdUnit(baseText);
   if (!baseParsed.ok) return { ok: false, reason: baseParsed.reason, sections: null };
-  const merged = {};
+  const merged = Object.create(null);
   const append = (sections) => {
     for (const [sec, kv] of Object.entries(sections)) {
-      if (!merged[sec]) merged[sec] = {};
+      if (!merged[sec]) merged[sec] = Object.create(null);
       for (const [k, vals] of Object.entries(kv)) {
         if (!merged[sec][k]) merged[sec][k] = [];
         merged[sec][k].push(...vals);
