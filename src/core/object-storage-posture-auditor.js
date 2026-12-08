@@ -8,9 +8,9 @@ const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { parseTerraformAst, getAttrValue } = require('./ast-hcl');
 const { evalHclExpr } = require('./ast-hcl-lexer');
 const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/object-storage-posture/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_FILES = 5000;
 const MAX_DEPTH = 25;
@@ -34,19 +34,15 @@ const low = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 const hasPublicGcs = (val) => (typeof val === 'string' ? PUBLIC_GCS.has(low(val)) : Array.isArray(val) && val.some((v) => PUBLIC_GCS.has(low(v))));
 const isInsideRoot = (root, cand) => cand === root || (!path.relative(root, cand).startsWith('..') && !path.isAbsolute(path.relative(root, cand)) && path.relative(root, cand) !== '');
 
-function readRegularNoFollow(absPath, canonicalRoot, maxBytes = MAX_FILE_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes` };
-    if (canonicalRoot && !isInsideRoot(canonicalRoot, fs.realpathSync(absPath))) return { ok: false, reason: 'realpath-escape' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    const code = err && err.code ? err.code : 'read-error';
-    return { ok: false, reason: code === 'ELOOP' ? 'symlink-refused' : code };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; } } }
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+const pickRoot = (a) => (a === null || a === undefined ? null : (typeof a === 'object' && !Array.isArray(a) ? ((k) => (k ? (a[k] === null ? '' : normDarwin(a[k])) : null))(['rootDir', 'rootReal', 'realRoot'].find((k) => Object.prototype.hasOwnProperty.call(a, k) && a[k] !== undefined)) : normDarwin(a)));
+
+function readRegularNoFollow(absPath, canonicalRoot = null, maxBytes = MAX_FILE_BYTES) {
+  const cap = canonicalRoot && typeof canonicalRoot === 'object' && !Array.isArray(canonicalRoot) && canonicalRoot.maxBytes !== undefined ? canonicalRoot.maxBytes : maxBytes;
+  const r = readRegularFileNoFollow(normDarwin(absPath), cap, pickRoot(canonicalRoot));
+  if (r.ok) return { ok: true, content: r.content };
+  const map = { 'symlink-refused': 'symlink-refused', 'not-regular-file': 'not-regular-file', 'file-too-large': `exceeds-${cap}-bytes`, 'path-escape-refused': 'realpath-escape' };
+  return { ok: false, reason: Object.prototype.hasOwnProperty.call(map, r.reason) ? map[r.reason] : (r.code || 'read-error') };
 }
 
 const addFinding = (findings, rule, file, line, resource, message) => {

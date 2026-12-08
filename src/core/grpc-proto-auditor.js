@@ -9,6 +9,7 @@ const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { stripStringsAndComments } = require('./source-strip');
 const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow: safeReadRegularFileNoFollow } = require('./safe-fs');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/grpc-proto-posture/v1';
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -39,21 +40,26 @@ const lineAt = (text, idx) => text.slice(0, idx).split('\n').length;
 const toSnake = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 const classifyFileName = (name) => (/\.proto$/i.test(name) ? 'proto' : (/grpc/i.test(name) && /\.(?:json|ya?ml)$/i.test(name) ? 'config' : null));
 
-function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES) {
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+const pickRoot = (a) => (a === null || a === undefined ? null : (typeof a === 'object' && !Array.isArray(a) ? ((k) => (k ? (a[k] === null ? '' : normDarwin(a[k])) : null))(['rootDir', 'rootReal', 'realRoot'].find((k) => Object.prototype.hasOwnProperty.call(a, k) && a[k] !== undefined)) : normDarwin(a)));
+
+function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES, rootDir = null) {
+  if (!isDir) {
+    const r = safeReadRegularFileNoFollow(normDarwin(targetPath), maxBytes, pickRoot(rootDir));
+    if (r.ok) return { ok: true, buf: r.buffer, size: r.size };
+    const errs = { 'symlink-refused': ['ELOOP', 'symlink refused by O_NOFOLLOW'], 'not-regular-file': ['EINVAL', 'not a regular file'], 'file-too-large': ['EFBIG', `file exceeds size ceiling (${r.size} > ${maxBytes} bytes)`], 'path-escape-refused': ['EACCES', 'file escapes root containment'] };
+    const [code, reason] = Object.prototype.hasOwnProperty.call(errs, r.reason) ? errs[r.reason] : [r.code || 'ERR_OPEN', `open failed: ${r.code || r.reason || 'unknown'}`];
+    return { ok: false, code, reason };
+  }
   let fd;
-  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW | (isDir ? O_DIRECTORY : 0)); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'ELOOP', reason: `${isDir ? 'symlinked directory' : 'symlink'} refused by O_NOFOLLOW` };
+  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_DIRECTORY); } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'ELOOP', reason: 'symlinked directory refused by O_NOFOLLOW' };
     return { ok: false, code: (err && err.code) || 'ERR_OPEN', reason: `open failed: ${(err && (err.code || err.message)) || 'unknown'}` };
   }
-  try {
-    const st = fs.fstatSync(fd);
-    if (isDir) return st.isDirectory() ? { ok: true, realPath: fs.realpathSync(targetPath) } : { ok: false, code: 'ENOTDIR', reason: 'target is not a directory' };
-    if (!st.isFile()) return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${st.size} > ${maxBytes} bytes)` };
-    return { ok: true, buf: fs.readFileSync(fd), size: st.size };
-  } finally { fs.closeSync(fd); }
+  try { return fs.fstatSync(fd).isDirectory() ? { ok: true, realPath: fs.realpathSync(targetPath) } : { ok: false, code: 'ENOTDIR', reason: 'target is not a directory' }; }
+  finally { fs.closeSync(fd); }
 }
-const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES) => openNoFollow(filePath, false, maxBytes);
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootDir = null) => openNoFollow(filePath, false, maxBytes, rootDir);
 const addFinding = (findings, rule, file, line, symbol, message) => {
   const m = RULE_META[rule];
   findings.push({ rule, severity: m.severity, blocking: m.blocking, cwe: m.cwe, file, line: line || 1, symbol: symbol || null, message, remediation: m.help });
@@ -162,7 +168,7 @@ function collectFiles(resolved, state) {
   if (lstat.isSymbolicLink()) { state.notChecked.push({ file: path.basename(resolved), reason: 'symlink refused by O_NOFOLLOW' }); return; }
   if (lstat.isFile()) {
     const kind = classifyFileName(path.basename(resolved));
-    if (kind) state.targets.push({ abs: resolved, rel: path.basename(resolved), kind, realRoot: path.dirname(fs.realpathSync(resolved)) });
+    if (kind) { const realFile = fs.realpathSync(resolved); state.targets.push({ abs: realFile, rel: path.basename(resolved), kind, realRoot: path.dirname(realFile) }); }
     return;
   }
   const rootOpen = openNoFollow(resolved, true);
@@ -195,8 +201,8 @@ function auditGrpcTarget(targetPath, opts = {}) {
   const state = { targets: [], notChecked };
   if (!resolved) notChecked.push({ file: '.', reason: 'target path is required' }); else collectFiles(resolved, state);
   for (const t of state.targets) {
-    const res = readRegularFileNoFollow(t.abs, MAX_FILE_BYTES);
-    if (!res.ok || !isContained(t.realRoot, fs.realpathSync(t.abs))) { notChecked.push({ file: t.rel, reason: res.ok ? 'file escapes root containment' : res.reason }); continue; }
+    const res = readRegularFileNoFollow(t.abs, MAX_FILE_BYTES, t.realRoot);
+    if (!res.ok) { notChecked.push({ file: t.rel, reason: res.reason }); continue; }
     const text = res.buf.toString('utf8');
     if (t.kind === 'proto') { stats.filesAudited += 1; stats.protoFiles += 1; auditProtoSource(t.rel, text, findings, stats); }
     else if (t.rel.toLowerCase().endsWith('.json')) {

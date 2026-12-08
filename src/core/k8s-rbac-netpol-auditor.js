@@ -11,9 +11,9 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/k8s-rbac-netpol/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const ESCALATION_VERBS = new Set(['escalate', 'bind', 'impersonate']);
 const SECRET_READ_VERBS = new Set(['get', 'list', 'watch', '*']);
@@ -162,17 +162,14 @@ function analyzeGraph(state) {
   };
 }
 
-function readRegularNoFollow(filePath, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: 'file-too-large' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    return { ok: false, reason: err && err.code === 'ELOOP' ? 'symlink-rejected' : (err && err.code ? err.code : 'read-error') };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) { void e; } } }
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+const pickRoot = (a) => (a === null || a === undefined ? null : (typeof a === 'object' && !Array.isArray(a) ? ((k) => (k ? (a[k] === null ? '' : normDarwin(a[k])) : null))(['rootDir', 'rootReal', 'realRoot'].find((k) => Object.prototype.hasOwnProperty.call(a, k) && a[k] !== undefined)) : normDarwin(a)));
+
+function readRegularNoFollow(filePath, maxBytes, rootDir = null) {
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, pickRoot(rootDir));
+  if (r.ok) return { ok: true, content: r.content };
+  const map = { 'symlink-refused': 'symlink-rejected', 'path-escape-refused': 'outside-root', 'not-regular-file': 'not-regular-file', 'file-too-large': 'file-too-large' };
+  return { ok: false, reason: Object.prototype.hasOwnProperty.call(map, r.reason) ? map[r.reason] : (r.code || 'read-error') };
 }
 
 function collectYamlFiles(targetPath, opts = {}) {
@@ -207,7 +204,7 @@ function collectYamlFiles(targetPath, opts = {}) {
         if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) { notChecked.push({ file: rel, reason: 'outside-root' }); continue; }
         queue.push({ dir: realSub, ancestors: [...ancestors, entry.name], relPrefix: rel, depth: depth + 1 });
       } else if (entry.isFile() && /\.ya?ml$/i.test(entry.name)) {
-        const r = readRegularNoFollow(full, maxBytes);
+        const r = readRegularNoFollow(full, maxBytes, realRoot);
         if (r.ok) sources.push({ file: rel, content: r.content });
         else notChecked.push({ file: rel, reason: r.reason });
       }
@@ -265,4 +262,4 @@ const verifyDsse = (envelope, publicKeyPem) => {
   return { ...res, status: pred.status };
 };
 
-module.exports = { RULES, auditK8sRbacNetpol, formatMarkdown, formatSarif, signDsse, verifyDsse };
+module.exports = { RULES, readRegularNoFollow, auditK8sRbacNetpol, formatMarkdown, formatSarif, signDsse, verifyDsse };

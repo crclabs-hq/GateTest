@@ -10,6 +10,7 @@ const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const PREDICATE_TYPE = 'https://gatetest.io/schemas/artifact-signing-policy/v1';
 const MAX_FILE_BYTES = 512 * 1024;
@@ -32,25 +33,17 @@ const RULES = Object.freeze({
 const makeFinding = (rule, file, line, message, severity) => ({ rule, severity: severity || RULES[rule].severity, file, line: Math.max(1, line || 1), message, remediation: RULES[rule].remediation });
 const findLine = (text, needle) => { const idx = text.indexOf(needle); return idx < 0 ? 1 : text.slice(0, idx).split(/\r?\n/).length; };
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_FILE_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal) {
-      const real = fs.realpathSync(filePath);
-      if (real !== opts.rootReal && !real.startsWith(`${opts.rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Path escapes target root' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rk = ['rootReal', 'realRoot', 'rootDir'].find((k) => Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined);
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_FILE_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, rk ? (o[rk] === null ? '' : normDarwin(o[rk])) : null);
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  const errs = { 'symlink-refused': ['SYMLINK_REJECTED', 'Symlink rejected (O_NOFOLLOW)'], 'not-regular-file': ['NOT_A_FILE', 'Target is not a regular file'], 'file-too-large': ['FILE_TOO_LARGE', `File exceeds ${maxBytes} byte limit`], 'path-escape-refused': ['PATH_ESCAPE', 'Path escapes target root'] };
+  const [code, reason] = Object.prototype.hasOwnProperty.call(errs, r.reason) ? errs[r.reason] : [r.code || 'READ_ERROR', r.reason || 'Unreadable file'];
+  return { ok: false, code, reason };
 }
 
 function yamlNodeToJs(node) {
@@ -210,7 +203,7 @@ function auditArtifactSigning(targetPath, opts = {}) {
   const disc = discoverTargets(targetPath), findings = [], audited = [], notChecked = [...disc.notChecked];
   const counts = { containerPolicies: 0, cosignPolicies: 0, releaseConfigs: 0, checksumManifests: 0 };
   for (const item of disc.items) {
-    const read = readTextSafe(item.absPath, { rootReal: disc.rootReal });
+    const read = readTextSafe(item.absPath, disc.rootReal ? { rootReal: disc.rootReal } : undefined);
     if (!read.ok) { if (item.explicit) notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     let res = { matched: false, findings: [] }, bucket = null;
     if (item.kind === 'container') { res = auditContainerPolicy(read.content, item.relPath); bucket = 'containerPolicies'; }

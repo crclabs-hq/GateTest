@@ -9,6 +9,7 @@
 const fs = require('node:fs'), path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const PREDICATE_TYPE = 'https://gatetest.io/schemas/broker-cache-posture/v1';
 const MAX_CONFIG_BYTES = 1024 * 1024;
@@ -37,27 +38,16 @@ function detectBrokerType(filePath) {
   return null;
 }
 
-function readRegularNoFollow(filePath, rootReal) {
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > MAX_CONFIG_BYTES) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${MAX_CONFIG_BYTES} byte ceiling` };
-    if (rootReal) {
-      const real = fs.realpathSync(filePath);
-      if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) {
-    return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' };
-  } finally {
-    try { fs.closeSync(fd); } catch { /* error-ok: best-effort descriptor close */ }
-  }
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+const pickRoot = (a) => (a === null || a === undefined ? null : (typeof a === 'object' && !Array.isArray(a) ? ((k) => (k ? (a[k] === null ? '' : normDarwin(a[k])) : null))(['rootReal', 'realRoot', 'rootDir'].find((k) => Object.prototype.hasOwnProperty.call(a, k) && a[k] !== undefined)) : normDarwin(a)));
+
+function readRegularNoFollow(filePath, rootReal = null, maxBytes = MAX_CONFIG_BYTES) {
+  const cap = rootReal && typeof rootReal === 'object' && !Array.isArray(rootReal) && rootReal.maxBytes !== undefined ? rootReal.maxBytes : maxBytes;
+  const r = readRegularFileNoFollow(normDarwin(filePath), cap, pickRoot(rootReal));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  const errs = { 'symlink-refused': ['SYMLINK_REJECTED', 'Symlink rejected (O_NOFOLLOW)'], 'not-regular-file': ['NOT_A_FILE', 'Target path is not a regular file'], 'file-too-large': ['FILE_TOO_LARGE', `File exceeds ${cap} byte ceiling`], 'path-escape-refused': ['PATH_ESCAPE', 'Resolved path escapes target root'] };
+  const [code, reason] = Object.prototype.hasOwnProperty.call(errs, r.reason) ? errs[r.reason] : [r.code || 'READ_ERROR', r.reason || 'Unreadable file'];
+  return { ok: false, code, reason };
 }
 
 function collectBrokerFiles(targetPath) {
