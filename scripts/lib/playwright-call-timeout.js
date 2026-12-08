@@ -1,6 +1,20 @@
 'use strict';
 
 /**
+ * Named rejection handler for promises abandoned after `withCallTimeout` has
+ * already rejected with `INVALID_PLAYWRIGHT_TIMEOUT` or
+ * `PLAYWRIGHT_CALL_TIMEOUT`, preventing late `UnhandledPromiseRejection`
+ * crashes during page teardown.
+ */
+function onAbandonedRejection(lateErr) {
+  return lateErr;
+}
+
+function observeAbandonedRejection(promise) {
+  Promise.resolve(promise).then(undefined, onAbandonedRejection);
+}
+
+/**
  * Bounded deadline wrapper for Playwright calls that do not accept a per-call
  * `{ timeout }` option (such as `page.evaluate` and `page.$$eval`).
  *
@@ -10,7 +24,7 @@
 function withCallTimeout(promiseOrFn, timeoutMs, label = 'playwright call') {
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     if (promiseOrFn && typeof promiseOrFn.then === 'function') {
-      Promise.resolve(promiseOrFn).catch(() => {});
+      observeAbandonedRejection(promiseOrFn);
     }
     const err = new RangeError(`${label}: timeoutMs must be a finite positive number (got ${timeoutMs})`);
     err.code = 'INVALID_PLAYWRIGHT_TIMEOUT';
@@ -27,7 +41,7 @@ function withCallTimeout(promiseOrFn, timeoutMs, label = 'playwright call') {
   let timer;
   const timerPromise = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      task.catch(() => {});
+      observeAbandonedRejection(task);
       const err = new Error(`${label} timed out after ${timeoutMs}ms`);
       err.code = 'PLAYWRIGHT_CALL_TIMEOUT';
       reject(err);

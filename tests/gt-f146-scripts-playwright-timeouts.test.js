@@ -160,4 +160,23 @@ describe('scripts/lib/playwright-call-timeout.js — withCallTimeout unit tests'
       );
     }
   });
+
+  it('observes rejections on an already-created promise when timeoutMs is invalid without unhandledRejection', async () => {
+    let rejectAbandoned;
+    const abandonedPromise = new Promise((_, reject) => { rejectAbandoned = reject; });
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await assert.rejects(
+        () => withCallTimeout(abandonedPromise, -1, 'invalid timeout abandoned promise'),
+        { code: 'INVALID_PLAYWRIGHT_TIMEOUT' },
+      );
+      rejectAbandoned(new Error('late rejection on invalid timeout'));
+      await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
