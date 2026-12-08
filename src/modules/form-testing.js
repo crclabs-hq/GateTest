@@ -39,12 +39,11 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { splitDiagnostics, diagnosticText } = require('../core/diagnostic');
 const { botUserAgent, FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
@@ -74,24 +73,6 @@ const ERROR_TEXT_RE = /\berror\b|failed|invalid|required field|something went wr
 const DEFAULT_MAX_PAGES = 10;
 const DEFAULT_MAX_FORMS_PER_PAGE = 10;
 const DEFAULT_WAIT_MS = 1000;
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
-}
 
 // `_fillForm` builds selector strings in Node.js, not inside a
 // page.evaluate() callback — the browser-only `CSS.escape` global does

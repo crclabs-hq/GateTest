@@ -36,12 +36,11 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { splitDiagnostics, diagnosticText } = require('../core/diagnostic');
 const { checkUrl, fetchPage } = require('./live-crawler-http-helpers');
 const { NODE_EGRESS_GUARD, guardBrowserContext } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { botUserAgent } = require('../core/site-url');
 const { accessBlock, pageTitle } = require('./live-access');
 const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
@@ -120,24 +119,6 @@ function isDestructive(text) {
   // rule out an imperative action label.
   if (t.endsWith('?') || t.length > MAX_ACTION_LABEL_LENGTH) return false;
   return DESTRUCTIVE_PATTERNS.some((re) => re.test(t));
-}
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
 }
 
 class InteractiveElementsModule extends BaseModule {

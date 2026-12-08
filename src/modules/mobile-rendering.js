@@ -23,13 +23,12 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { splitDiagnostics } = require('../core/diagnostic');
 const { botUserAgent } = require('../core/site-url');
 const { findClippedText } = require('../core/clipped-text');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
 const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
@@ -44,24 +43,6 @@ const DEFAULT_VIEWPORTS = [
 const NARROW_VIEWPORT_NAMES = new Set(['iphone', 'android', 'tablet']);
 const DEFAULT_MIN_FONT_PX = 10;
 const DEFAULT_WAIT_MS = 500;
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
-}
 
 function isExempt(route, exemptRoutes) {
   if (!Array.isArray(exemptRoutes)) return false;
