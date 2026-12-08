@@ -241,8 +241,8 @@ function signHostAuditReport(report, privateKeyPem, keyId) {
 function verifyHostAuditDsse(envelope, publicKeyPem) {
   const fail = (reason, status = 'invalid') => ({ ok: false, verified: false, status, reason });
   let res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
-  if (!res.ok && res.status !== 'not-checked' && !res.reason.startsWith('Invalid public key') && !res.reason.startsWith('Expected ed25519') && envelope && Array.isArray(envelope.signatures)) {
-    const nonHex = envelope.signatures.filter((e) => e && typeof e === 'object' && !(typeof e.keyid === 'string' && HEX64_RE.test(e.keyid)));
+  if (!res.ok && res.reason === 'DSSE Ed25519 signature verification failed') {
+    const nonHex = envelope.signatures.filter((e) => e && typeof e === 'object' && !(typeof e.keyid === 'string' && HEX64_RE.test(e.keyid.trim())));
     if (nonHex.length) res = verifyDsseStatement({ ...envelope, signatures: nonHex }, publicKeyPem, { predicateType: PREDICATE_TYPE, requireKeyIdMatch: false });
   }
   if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');

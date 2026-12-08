@@ -337,7 +337,6 @@ function signStagingVerification(report, privateKeyPem, opts = {}) {
   const reportSha256 = sha256Hex(canonicalJson(report));
   return signDsseStatement(report, privateKeyPem, {
     predicateType: STAGING_PREDICATE_TYPE,
-    keyId: typeof opts.keyId === 'string' && opts.keyId ? opts.keyId : undefined,
     buildSubjects: () => [{ name: String(opts.subjectName || report.target || 'staging-verification'), digest: { sha256: reportSha256 } }],
     buildPredicate: () => ({ schemaVersion: SCHEMA_VERSION, issuedAt: opts.issuedAt || report.issuedAt || new Date().toISOString(), status: report.status || 'NOT CHECKED', reportSha256, report }),
   });

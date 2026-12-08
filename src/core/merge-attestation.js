@@ -201,7 +201,6 @@ function createMergeAttestation(statementOrSummary, privateKeyPem, opts = {}) {
   return signDsseStatement(statement.predicate, privateKeyPem, {
     predicateType: statement.predicateType,
     subjects: statement.subject,
-    keyId: typeof opts.keyId === 'string' && opts.keyId ? opts.keyId : undefined,
   });
 }
 

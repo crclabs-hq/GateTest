@@ -8,7 +8,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, canonicalJson, sha256Hex, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { loadKeyring, verifyDsseEnvelope } = require('./evidence-chain-verifier');
 const { writeFileAtomic } = require('./atomic-write');
 
 const RELEASE_GATE_PREDICATE_TYPE = 'https://gatetest.io/schemas/release-readiness-gate/v1';
@@ -17,7 +18,6 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
 const MAX_WALK_DEPTH = 5;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
-const KEY_PROBE_ENV = Object.freeze({ payloadType: DSSE_PAYLOAD_TYPE, payload: 'e30=', signatures: [{ keyid: '0'.repeat(64), sig: Buffer.alloc(64).toString('base64') }] });
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const VALID_DECISIONS = new Set(['GO', 'NO-GO', 'CONDITIONAL', 'NOT CHECKED']);
 const DEFAULT_POLICY = Object.freeze({
@@ -32,13 +32,27 @@ const isContained = (root, target) => target === root || target.startsWith(root.
 const gateRes = (id, status, severity, summary, details) => ({ id, status, severity, summary, details });
 const closeSafe = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd close */ } } };
 const isSymlinkErr = (err) => Boolean(err && (err.code === 'ELOOP' || err.code === 'EMLINK'));
-const isKeyReject = (r) => r && typeof r.reason === 'string' && (r.reason.startsWith('Invalid public key') || r.reason.startsWith('Expected ed25519'));
-function verifyEnvelopeWithPem(env, pem, predicateType) {
-  const opts = predicateType ? { predicateType } : {};
+const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+  && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+function verifyCertWithPem(env, pem) {
+  const opts = { predicateType: RELEASE_GATE_PREDICATE_TYPE };
   const res = verifyDsseStatement(env, pem, opts);
-  if (res.ok || res.status === 'not-checked' || isKeyReject(res) || !env || !Array.isArray(env.signatures)) return res;
-  const nonHex = env.signatures.filter((s) => s && typeof s === 'object' && !(typeof s.keyid === 'string' && HEX64_RE.test(s.keyid)));
+  if (res.ok || res.reason !== 'DSSE Ed25519 signature verification failed') return res;
+  const nonHex = env.signatures.filter((s) => s && typeof s === 'object' && !(typeof s.keyid === 'string' && HEX64_RE.test(s.keyid.trim())));
   return nonHex.length ? verifyDsseStatement({ ...env, signatures: nonHex }, pem, { ...opts, requireKeyIdMatch: false }) : res;
+}
+function verifyGenericDsseWithKeyrings(env, keyrings) {
+  if (!isPlainObj(env) || typeof env.payloadType !== 'string' || !env.payloadType || !Array.isArray(env.signatures) || !env.signatures.length) return false;
+  for (const kr of keyrings) {
+    const expectedKeyId = kr.keysById.keys().next().value;
+    const sigs = env.signatures
+      .filter((s) => s && typeof s === 'object' && (!(typeof s.keyid === 'string' && HEX64_RE.test(s.keyid.trim())) || safeHexEqual(s.keyid.trim(), expectedKeyId)))
+      .map((s) => ({ ...s, keyid: expectedKeyId }));
+    if (!sigs.length) continue;
+    const res = verifyDsseEnvelope({ payloadType: env.payloadType, payload: env.payload, signatures: sigs }, kr, { quorum: 1 });
+    if (res.verifiedSigners.length > 0) return true;
+  }
+  return false;
 }
 
 function readFileNoFollow(filePath, realRoot = null, maxBytes = MAX_ARTIFACT_BYTES) {
@@ -155,16 +169,18 @@ function evalSbomGate(files, policy) {
 function evalDsseGate(files, policy, trustedPems) {
   const id = 'gate:dsse-attestation-verified';
   if (!trustedPems.length) return gateRes(id, 'NOT CHECKED', 'blocking', policy.requireAttestation ? 'Attestation verification required but no trusted public key supplied (not checked)' : 'No trusted Ed25519 public keys supplied; DSSE attestations not verified', { files: files.length, verified: 0 });
+  const keyrings = [];
   for (const pem of trustedPems) {
-    const probe = verifyDsseStatement(KEY_PROBE_ENV, pem);
-    if (isKeyReject(probe)) return gateRes(id, 'BLOCKED', 'blocking', `Invalid trusted public key PEM: ${probe.reason}`, { verified: 0, invalid: [] });
+    const loaded = loadKeyring([{ publicKeyPem: pem }]);
+    if (!loaded.ok) return gateRes(id, 'BLOCKED', 'blocking', `Invalid trusted public key PEM: ${loaded.reason}`, { verified: 0, invalid: [] });
+    keyrings.push(loaded.keyring);
   }
   if (!files.length) return gateRes(id, 'NOT CHECKED', 'blocking', `No DSSE attestation files found (required >= ${policy.minVerifiedAttestations}; not checked)`, { verified: 0, invalid: [] });
   let verifiedCount = 0; const invalid = [];
   for (const f of files) {
     const env = f.parsed;
-    if (f.parseError || !env || typeof env !== 'object' || Array.isArray(env)) { invalid.push({ file: f.relPath, reason: f.parseError || 'malformed DSSE envelope' }); continue; }
-    if (trustedPems.some((pem) => verifyEnvelopeWithPem(env, pem).ok)) verifiedCount += 1;
+    if (f.parseError || !isPlainObj(env)) { invalid.push({ file: f.relPath, reason: f.parseError || 'malformed DSSE envelope' }); continue; }
+    if (verifyGenericDsseWithKeyrings(env, keyrings)) verifiedCount += 1;
     else invalid.push({ file: f.relPath, reason: 'Ed25519 DSSE signature verification failed' });
   }
   if (invalid.length) return gateRes(id, 'BLOCKED', 'blocking', `Failed DSSE attestation verification on ${invalid.length} file(s)`, { verified: verifiedCount, invalid });
@@ -264,7 +280,7 @@ function signReleaseCertificate(report, privateKeyPem, keyId = null) {
 }
 function verifyReleaseCertificate(envelope, publicKeyPem) {
   const bad = (reason, status = 'invalid') => ({ ok: false, status, reason });
-  const res = verifyEnvelopeWithPem(envelope, publicKeyPem, RELEASE_GATE_PREDICATE_TYPE);
+  const res = verifyCertWithPem(envelope, publicKeyPem);
   if (!res.ok) return bad(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
   const { statement, predicate: report, keyId } = res;
   if (!VALID_VERDICTS.has(report.verdict) || !VALID_DECISIONS.has(report.decision)) return bad('Certificate predicate missing valid verdict/decision');

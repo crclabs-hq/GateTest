@@ -319,7 +319,6 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
     summary: { blocking: blockingFindings.length, advisory: advisoryFindings.length, notChecked: notChecked.length }, diffVerdict: diffAudit ? diffAudit.verdict : null,
   }, opts.privateKeyPem, {
     predicateType: CERTIFICATION_PREDICATE_TYPE,
-    keyId: typeof opts.keyId === 'string' && opts.keyId ? opts.keyId : undefined,
     subjects: [{ name: pluginName, digest: { sha256: inventoryDigest } }],
   }) : null;
 

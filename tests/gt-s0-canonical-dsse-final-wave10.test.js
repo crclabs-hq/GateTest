@@ -2,6 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -125,6 +126,50 @@ describe('[GT-S.0] Wave L10 final 9 DSSE attestation modules onto canonical src/
       assert.equal(quorum.verifyQuorumEnvelope({ envelope: flipSig(q2), trustRoot, threshold: 2 }).verdict, 'BLOCKED');
       assert.equal(quorum.verifyQuorumEnvelope({ envelope: fakeKid(q2), trustRoot, threshold: 2 }).verdict, 'BLOCKED');
       assert.equal(quorum.verifyQuorumEnvelope({ envelope: q2, trustRoot: null, threshold: 2 }).verdict, 'NOT CHECKED');
+
+      // Audit repair controls (a): Array, class-instance envelopes, and whitespace-padded mismatched 64-hex keyId rejected
+      class FakeEnv { constructor(e) { Object.assign(this, e); } }
+      for (const [env, ver] of [[relCustom, relGate.verifyReleaseCertificate], [sshCustom, sshAud.verifyHostAuditDsse]]) {
+        assert.equal(ver(Object.assign([], env), kp1.publicKeyPem).ok, false);
+        assert.equal(ver(new FakeEnv(env), kp1.publicKeyPem).ok, false);
+        const padKid = { ...env, signatures: [{ ...env.signatures[0], keyid: ` ${kp2.keyId} ` }] };
+        assert.equal(ver(padKid, kp1.publicKeyPem).ok, false);
+      }
+
+      // Audit repair controls (b): 5 strict-SPKI signers ignore custom keyId and stay self-compatible with their verifiers
+      const strictWithCustom = [
+        [mergeAtt.createMergeAttestation({ gateStatus: 'PASSED', passed: true, results: [] }, kp1.privateKeyPem, { repo: 'acme/app', commitSha: 'c'.repeat(40), issuedAt: TS, keyId: 'ops-key' }), mergeAtt.verifyMergeAttestation],
+        [board.signBoardBundleEnvelope(board.buildBoardReportBundle(bbDir, { org: 'Acme', generatedAt: TS }), kp1.privateKeyPem, 'ops-key'), board.verifyBoardBundleEnvelope],
+        [staging.signStagingVerification({ target: 'stg', status: 'PASSED', issuedAt: TS }, kp1.privateKeyPem, { issuedAt: TS, keyId: 'ops-key' }), staging.verifyStagingVerification],
+        [supply.auditSupplyChainDir(scDir, { privateKeyPem: kp1.privateKeyPem, timestamp: TS, keyId: 'ops-key' }).dsse, supply.verifySupplyChainDsse],
+        [wpCert.certifyWordPressPlugin(wpDir, { privateKeyPem: kp1.privateKeyPem, issuedAt: TS, keyId: 'ops-key' }).dsse, wpCert.verifyWordPressCertification],
+      ];
+      for (const [env, ver] of strictWithCustom) {
+        assert.equal(env.signatures[0].keyid, kp1.keyId);
+        assert.equal(ver(env, kp1.publicKeyPem).ok, true);
+      }
+
+      // Audit repair controls (c): generic application/json non-in-toto DSSE v1 envelopes pass directory ingestion (and tampered fail)
+      const jsonPayloadBuf = Buffer.from(JSON.stringify({ verdict: 'PASSED', findings: [] }), 'utf8');
+      const jsonSig = crypto.sign(null, dsse.dssePae('application/json', jsonPayloadBuf), crypto.createPrivateKey(kp1.privateKeyPem)).toString('base64');
+      const genericEnv = { payloadType: 'application/json', payload: jsonPayloadBuf.toString('base64'), signatures: [{ keyid: '', sig: jsonSig }] };
+      const genericBoardDir = path.join(tmp, 'gen-board');
+      const genericRelDir = path.join(tmp, 'gen-rel');
+      fs.mkdirSync(genericBoardDir); fs.mkdirSync(genericRelDir);
+      fs.writeFileSync(path.join(genericBoardDir, 'generic.dsse.json'), JSON.stringify(genericEnv));
+      const gbOk = board.buildBoardReportBundle(genericBoardDir, { org: 'GenericOrg', verifyPublicKeyPem: kp1.publicKeyPem });
+      assert.equal(gbOk.summary.verdict, 'PASSED');
+      assert.equal(gbOk.summary.counts.verifiedEnvelopes, 1);
+      fs.writeFileSync(path.join(genericBoardDir, 'generic.dsse.json'), JSON.stringify({ ...genericEnv, signatures: [{ keyid: '', sig: Buffer.alloc(64, 9).toString('base64') }] }));
+      assert.equal(board.buildBoardReportBundle(genericBoardDir, { org: 'GenericOrg', verifyPublicKeyPem: kp1.publicKeyPem }).summary.verdict, 'BLOCKED');
+
+      const relPolicy = { requireSarif: false, requireSbom: false, requireTestProof: false, requireAttestation: true, minVerifiedAttestations: 1 };
+      fs.writeFileSync(path.join(genericRelDir, 'generic.dsse.json'), JSON.stringify(genericEnv));
+      const grOk = relGate.evaluateReleaseReadiness(genericRelDir, { trustedPublicKeysPem: [kp1.publicKeyPem], policy: relPolicy, nowIso: TS });
+      assert.equal(grOk.verdict, 'PASSED');
+      assert.equal(grOk.gates.find((g) => g.id === 'gate:dsse-attestation-verified').details.verified, 1);
+      fs.writeFileSync(path.join(genericRelDir, 'generic.dsse.json'), JSON.stringify({ ...genericEnv, signatures: [{ keyid: ` ${kp2.keyId} `, sig: jsonSig }] }));
+      assert.equal(relGate.evaluateReleaseReadiness(genericRelDir, { trustedPublicKeysPem: [kp1.publicKeyPem], policy: relPolicy, nowIso: TS }).verdict, 'BLOCKED');
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });

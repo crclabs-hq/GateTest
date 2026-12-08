@@ -304,7 +304,6 @@ function auditSupplyChainDir(targetDir, opts = {}) {
     const predicate = { timestamp: opts.timestamp || new Date().toISOString(), verdict, strictIntegrity, supplyChainDigestSha256, scannedFiles, notChecked, summary, licenseSummary, findings, engine: { name: 'gatetest', version: PKG_VERSION } };
     report.dsse = signDsseStatement(predicate, opts.privateKeyPem, {
       predicateType: SUPPLY_CHAIN_PREDICATE_TYPE,
-      keyId: typeof opts.keyId === 'string' && opts.keyId ? opts.keyId : undefined,
       subjects: [{ name: subjectName, digest: { sha256: supplyChainDigestSha256 } }],
     });
   }

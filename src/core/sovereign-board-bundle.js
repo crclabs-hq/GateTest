@@ -3,7 +3,8 @@
 /** Offline Zero-Egress Executive Board Audit-Report Bundle Generator (CSP HTML, Markdown, Canonical JSON, Ed25519 DSSE v1). */
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { loadKeyring, verifyDsseEnvelope } = require('./evidence-chain-verifier');
 const { isExcludedDir } = require('./walk-excludes');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
@@ -13,7 +14,6 @@ const SCHEMA_VERSION = 'gatetest.sovereign-board-bundle/v1';
 const BUNDLE_PREDICATE_TYPE = 'https://gatetest.io/schemas/sovereign-board-bundle/v1';
 const CSP_POLICY = "default-src 'none'; style-src 'unsafe-inline';";
 const MAX_REPORT_BYTES = 8 * 1024 * 1024;
-const KEY_PROBE_ENV = Object.freeze({ payloadType: DSSE_PAYLOAD_TYPE, payload: 'e30=', signatures: [{ keyid: '0'.repeat(64), sig: Buffer.alloc(64).toString('base64') }] });
 // One Markdown escape for every untrusted string: CR/LF collapse to a space (no injected blocks),
 // & < > become entities, and every Markdown metacharacter is backslash-escaped (no live links, images, headings or table breaks).
 const escapeMd = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[\\`*_{}[\]()#+\-.!|]/g, '\\$&');
@@ -132,12 +132,15 @@ function buildBoardReportBundle(inputDir, options = {}) {
   const organization = String(options.org || 'Sovereign Enterprise').trim() || 'Sovereign Enterprise';
   const generatedAt = options.generatedAt || new Date().toISOString();
   const reports = []; const findings = []; const notChecked = [];
-  let verifyKeyPem = null; let rootReal = null;
+  let verifyKeyring = null; let verifyKeyId = null; let rootReal = null;
   if (options.verifyPublicKeyPem) {
-    const probe = verifyDsseStatement(KEY_PROBE_ENV, options.verifyPublicKeyPem);
-    if (probe.reason && (probe.reason.startsWith('Invalid public key') || probe.reason.startsWith('Expected ed25519'))) {
-      notChecked.push({ source: 'verifyPublicKeyPem', code: 'invalid-pubkey', reason: `Invalid Ed25519 public key: ${probe.reason}` });
-    } else verifyKeyPem = options.verifyPublicKeyPem;
+    const loaded = loadKeyring([{ publicKeyPem: options.verifyPublicKeyPem }]);
+    if (!loaded.ok) {
+      notChecked.push({ source: 'verifyPublicKeyPem', code: 'invalid-pubkey', reason: `Invalid Ed25519 public key: ${loaded.reason}` });
+    } else {
+      verifyKeyring = loaded.keyring;
+      verifyKeyId = verifyKeyring.keysById.keys().next().value;
+    }
   }
   if (typeof inputDir !== 'string' || !inputDir.trim() || inputDir.includes('\0')) {
     notChecked.push({ source: String(inputDir || ''), code: 'invalid-input-dir', reason: 'Input directory path is empty or invalid' });
@@ -163,12 +166,16 @@ function buildBoardReportBundle(inputDir, options = {}) {
       if (isDsse) {
         envelopes += 1;
         let payloadBuf = decodeStrictBase64(parsed.payload);
-        if (verifyKeyPem) {
-          const v = verifyDsseStatement(parsed, verifyKeyPem);
-          if (v.ok) { signatureStatus = 'VERIFIED'; keyId = v.keyId; verifiedEnvelopes += 1; }
+        if (verifyKeyring) {
+          const sigs = parsed.signatures
+            .filter((s) => s && typeof s === 'object' && (!(typeof s.keyid === 'string' && s.keyid.trim()) || safeHexEqual(s.keyid.trim(), verifyKeyId)))
+            .map((s) => ({ ...s, keyid: verifyKeyId }));
+          const v = sigs.length ? verifyDsseEnvelope({ payloadType: parsed.payloadType, payload: parsed.payload, signatures: sigs }, verifyKeyring, { quorum: 1 }) : null;
+          if (v && v.verifiedSigners.length > 0) { signatureStatus = 'VERIFIED'; keyId = verifyKeyId; verifiedEnvelopes += 1; }
           else {
             signatureStatus = 'INVALID'; invalidEnvelopes += 1; sigInvalid = true;
-            findings.push({ ruleId: 'board-envelope-signature-invalid', severity: 'BLOCKED', title: 'Invalid or tampered DSSE envelope signature', message: v.reason, path: f.rel, line: null, source: f.rel });
+            const reason = (v && v.issues[0] && v.issues[0].message) || 'Ed25519 DSSE PAE signature verification failed against trusted public key';
+            findings.push({ ruleId: 'board-envelope-signature-invalid', severity: 'BLOCKED', title: 'Invalid or tampered DSSE envelope signature', message: reason, path: f.rel, line: null, source: f.rel });
           }
         } else signatureStatus = 'UNVERIFIED';
         if (payloadBuf) {
@@ -208,12 +215,11 @@ function buildBoardReportBundle(inputDir, options = {}) {
   return { summary, markdown: renderMarkdown(summary), html: renderHtml(summary) };
 }
 
-function signBoardBundleEnvelope(bundleOrSummary, privateKeyPem, keyId) {
+function signBoardBundleEnvelope(bundleOrSummary, privateKeyPem) {
   const summary = bundleOrSummary && bundleOrSummary.summary ? bundleOrSummary.summary : bundleOrSummary;
   if (!summary || typeof summary !== 'object' || !summary.summaryDigestSha256) throw new TypeError('Valid board bundle summary is required');
   return signDsseStatement(summary, privateKeyPem, {
     predicateType: BUNDLE_PREDICATE_TYPE,
-    keyId: typeof keyId === 'string' && keyId.trim() ? keyId.trim() : undefined,
     buildSubjects: (s) => [{ name: String(s.organization || 'board-bundle'), digest: { sha256: s.summaryDigestSha256 } }],
   });
 }
