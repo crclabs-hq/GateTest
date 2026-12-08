@@ -14,7 +14,7 @@ const BaseModule = require('./base-module');
 const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { auditSystemdUnitHardening } = require('../core/systemd-unit-hardening');
+const { parseSystemdUnit, auditSystemdUnitHardening } = require('../core/systemd-unit-hardening');
 
 // Binaries that are typically pre-installed system-wide
 const SYSTEM_BINARIES = new Set([
@@ -39,6 +39,10 @@ const HOME_BIN_PATTERNS = [
 // ExecStart binaries that talk TO a port rather than listen on one.
 const CLIENT_BINARIES = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'netcat', 'ssh', 'psql', 'redis-cli', 'mysql', 'pg_isready', 'telnet', 'docker', 'podman']);
 const USER_UNIT_TARGET_RE = /^WantedBy\s*=\s*(?:default|graphical-session|sway-session|hyprland-session|plasma-workspace|gnome-session|pipewire)\.target\s*$/m;
+const USER_UNIT_TARGETS = new Set([
+  'default.target', 'graphical-session.target', 'sway-session.target',
+  'hyprland-session.target', 'plasma-workspace.target', 'gnome-session.target', 'pipewire.target',
+]);
 const USER_UNIT_PATH_RE = /(?:^|\/)systemd\/user\//i;
 
 // Hardening codes surfaced from src/core/systemd-unit-hardening.js.
@@ -60,13 +64,64 @@ const ALWAYS_SURFACE_HARDENING = new Set([
   'SYSTEMD_UNBOUNDED_CAPABILITIES',
 ]);
 
-// The lines of `<unit>.d/*.conf` beside a unit, in file-name order.
-function readDropins(unitFile) {
+// Drop-in files (`<unit>.d/*.conf`) beside a unit, in file-name order.
+function readDropinFiles(unitFile) {
   const dir = `${unitFile}.d`;
-  try {
-    return fs.readdirSync(dir).filter((f) => f.endsWith('.conf')).sort()
-      .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/));
-  } catch { return []; /* error-ok — no drop-in directory */ }
+  let entries;
+  try { entries = fs.readdirSync(dir); } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: true, files: [] };
+    return { ok: false, files: [], reason: `dropin-dir-${err.code || 'unreadable'}` };
+  }
+  const files = [];
+  for (const name of entries.filter((f) => f.endsWith('.conf')).sort()) {
+    try { files.push({ name, text: fs.readFileSync(path.join(dir, name), 'utf8') }); } catch (err) {
+      return { ok: false, files: [], reason: `dropin-${name}-${err.code || 'unreadable'}` };
+    }
+  }
+  return { ok: true, files };
+}
+
+function mergeParsedSections(baseText, dropinFiles) {
+  const baseParsed = parseSystemdUnit(baseText);
+  if (!baseParsed.ok) return { ok: false, reason: baseParsed.reason, sections: null };
+  const merged = {};
+  const append = (sections) => {
+    for (const [sec, kv] of Object.entries(sections)) {
+      if (!merged[sec]) merged[sec] = {};
+      for (const [k, vals] of Object.entries(kv)) {
+        if (!merged[sec][k]) merged[sec][k] = [];
+        merged[sec][k].push(...vals);
+      }
+    }
+  };
+  append(baseParsed.sections);
+  for (const { name, text } of dropinFiles) {
+    const parsed = parseSystemdUnit(text);
+    if (!parsed.ok) return { ok: false, reason: `dropin ${name}: ${parsed.reason}`, sections: null };
+    append(parsed.sections);
+  }
+  return { ok: true, reason: null, sections: merged };
+}
+
+function renderMergedUnit(sections) {
+  const out = [];
+  for (const [sec, kv] of Object.entries(sections)) {
+    out.push(`[${sec}]`);
+    for (const [k, vals] of Object.entries(kv)) {
+      for (const v of vals) out.push(`${k}=${v}`);
+    }
+  }
+  return out.join('\n');
+}
+
+function effectiveWantedBy(sections) {
+  let active = [];
+  for (const raw of (sections.Install && sections.Install.WantedBy) || []) {
+    const t = raw.trim();
+    if (!t) { active = []; continue; }
+    active.push(...t.split(/\s+/).filter(Boolean));
+  }
+  return active;
 }
 
 class SystemdModule extends BaseModule {
@@ -110,7 +165,8 @@ class SystemdModule extends BaseModule {
 
     // A drop-in directory beside the unit (`<unit>.d/*.conf`, read in name order)
     // may set or override User= / DynamicUser=; the last assignment wins.
-    const dropinLines = readDropins(file);
+    const dropinRes = readDropinFiles(file);
+    const dropinLines = dropinRes.ok ? dropinRes.files.flatMap((f) => f.text.split(/\r?\n/)) : [];
     const lastOf = (key, fallback) => {
       const re = new RegExp(`^${key}\\s*=\\s*(.*)$`);
       let value = fallback;
@@ -228,7 +284,7 @@ class SystemdModule extends BaseModule {
     }
 
     // 7. Sandbox, capability, memory, and inline-secret hardening
-    this._checkHardening({ rel, file, content, dropinLines, get }, result);
+    this._checkHardening({ rel, file, content, dropinRes }, result);
 
     // All checks pass for this unit
     const hasErrors = result.checks.some(c => !c.passed && c.severity === 'error' && (c.fix || '').includes(rel));
@@ -270,21 +326,22 @@ class SystemdModule extends BaseModule {
     });
   }
 
-  _checkHardening({ rel, file, content, dropinLines, get }, result) {
-    const effective = dropinLines.length > 0 ? `${content}\n${dropinLines.join('\n')}` : content;
-    const audit = auditSystemdUnitHardening(rel, effective);
-    if (audit.status === 'NOT CHECKED') {
-      result.addCheck(`systemd:not-checked:${rel}`, true, {
-        severity: 'info',
-        notChecked: true,
-        file,
-        message: `${rel}: systemd hardening audit not checked (${audit.reason})`,
-      });
-      return;
-    }
-    const isOneshot = (get('Type') || '').toLowerCase() === 'oneshot';
-    const isUserUnit = (USER_UNIT_TARGET_RE.test(content) || USER_UNIT_PATH_RE.test(rel))
-      && !/^WantedBy\s*=.*multi-user\.target/m.test(content);
+  _checkHardening({ rel, file, content, dropinRes }, result) {
+    const emitNotChecked = (reason) => result.addCheck(`systemd:not-checked:${rel}`, true, {
+      severity: 'info',
+      notChecked: true,
+      file,
+      message: `${rel}: systemd hardening audit not checked (${reason})`,
+    });
+    if (!dropinRes.ok) { emitNotChecked(dropinRes.reason); return; }
+    const mergedRes = mergeParsedSections(content, dropinRes.files);
+    if (!mergedRes.ok) { emitNotChecked(mergedRes.reason); return; }
+    const audit = auditSystemdUnitHardening(rel, renderMergedUnit(mergedRes.sections));
+    if (audit.status === 'NOT CHECKED') { emitNotChecked(audit.reason); return; }
+    const isOneshot = (audit.directives.Type || '').toLowerCase() === 'oneshot';
+    const wantedBy = effectiveWantedBy(mergedRes.sections);
+    const hasUserTarget = wantedBy.some((t) => USER_UNIT_TARGETS.has(t));
+    const isUserUnit = (hasUserTarget || USER_UNIT_PATH_RE.test(rel)) && !wantedBy.includes('multi-user.target');
     const seen = new Set();
     for (const v of audit.violations) {
       const slug = HARDENING_CODE_SLUG[v.code];

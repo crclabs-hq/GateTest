@@ -86,6 +86,13 @@ describe('GT-3.1 ops verifier CLI: scripts/ops/verify-systemd-hardening.js', () 
     assert.equal(runCli(['--dir']).exitCode, 2);
     assert.equal(runCli(['--help']).exitCode, 0);
 
+    for (const badArgs of [['--dir', '--json'], ['--bogus', '--json']]) {
+      const res = runCli(badArgs);
+      assert.equal(res.exitCode, 2, badArgs.join(' '));
+      assert.equal(res.stderr, '', badArgs.join(' '));
+      assert.equal(JSON.parse(res.stdout).status, 'NOT CHECKED', badArgs.join(' '));
+    }
+
     fs.writeFileSync(path.join(cleanDir, 'app.service'), HARDENED_UNIT);
     const ok = execCli(['--dir', cleanDir, '--json']);
     assert.equal(ok.status, 0);
@@ -166,5 +173,26 @@ describe('GT-3.1 SystemdModule hardening integration', () => {
     const errors = checks.filter((c) => !c.passed && c.severity === 'error');
     assert.deepEqual(hardening, []);
     assert.deepEqual(errors, []);
+  });
+
+  it('isolates per-file drop-in parsing and resolves effective Type/WantedBy from merged sections', async () => {
+    const dropinHarden = '[Service]\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectHome=yes\nProtectKernelTunables=yes\nCapabilityBoundingSet=\nMemoryMax=512M\n';
+    const baseTrailingSlash = '[Unit]\nDescription=App\n[Service]\nType=simple\nUser=app\nExecStart=/usr/bin/node /opt/app.js\nRestart=on-failure\nEnvironment=FOO=bar \\';
+    const oneshotBase = '[Unit]\nDescription=Job\n[Service]\nType=oneshot\nUser=app\nExecStart=/usr/bin/node /opt/job.js\n[Install]\nWantedBy=multi-user.target\n';
+    const userBase = '[Unit]\nDescription=U\n[Service]\nType=simple\nUser=app\nExecStart=/usr/bin/node /opt/u.js\nRestart=on-failure\n[Install]\nWantedBy=default.target\n';
+    const checks = await runSystemdModule({
+      'infra/hdrless.service': HARDENED_UNIT,
+      'infra/hdrless.service.d/10-bad.conf': 'NoNewPrivileges=yes\n',
+      'infra/slash.service': baseTrailingSlash,
+      'infra/slash.service.d/20-harden.conf': dropinHarden,
+      'infra/promoted.service': oneshotBase,
+      'infra/promoted.service.d/10-simple.conf': '[Service]\nType=simple\n',
+      'infra/sys-override.service': userBase,
+      'infra/sys-override.service.d/10-sys.conf': '[Install]\nWantedBy=\nWantedBy=multi-user.target\n',
+    });
+    assert.ok(checks.some((c) => c.name === 'systemd:not-checked:infra/hdrless.service' && c.notChecked === true));
+    assert.deepEqual(checks.filter((c) => !c.passed && c.name.endsWith(':infra/slash.service') && c.name.startsWith('systemd:hardening-')), []);
+    assert.ok(checks.some((c) => !c.passed && c.name === 'systemd:hardening-no-new-privileges:infra/promoted.service'));
+    assert.ok(checks.some((c) => !c.passed && c.name === 'systemd:hardening-no-new-privileges:infra/sys-override.service'));
   });
 });

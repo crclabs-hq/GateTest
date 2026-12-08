@@ -26,7 +26,8 @@ const USAGE = [
 const exitCodeFor = (status) => (status === 'PASSED' ? 0 : status === 'BLOCKED' ? 1 : 2);
 
 function parseArgs(argv = []) {
-  const opts = { ok: true, help: false, dir: DEFAULT_DIR, json: false, requireStrictProtectSystem: false, error: null };
+  const hasJson = argv.includes('--json');
+  const opts = { ok: true, help: false, dir: DEFAULT_DIR, json: hasJson, requireStrictProtectSystem: false, error: null };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') { opts.help = true; continue; }
@@ -35,12 +36,12 @@ function parseArgs(argv = []) {
     if (arg === '--dir' || arg.startsWith('--dir=')) {
       const val = arg === '--dir' ? argv[++i] : arg.slice('--dir='.length);
       if (typeof val !== 'string' || !val.trim() || val.startsWith('-')) {
-        return { ...opts, ok: false, error: 'Missing or invalid value for --dir' };
+        return { ...opts, json: opts.json || hasJson, ok: false, error: 'Missing or invalid value for --dir' };
       }
       opts.dir = val;
       continue;
     }
-    return { ...opts, ok: false, error: `Unknown argument: ${arg}` };
+    return { ...opts, json: opts.json || hasJson, ok: false, error: `Unknown argument: ${arg}` };
   }
   return opts;
 }
