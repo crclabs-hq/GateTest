@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, sha256Hex, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
@@ -23,7 +23,6 @@ const MS_PER_DAY = 86400000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_WALK_DEPTH = 6;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TLS_VER_RE = /(?:tls\s*v?)?(\d+)\.(\d+)/i;
 const MANIFEST_NAME_LIST = Object.freeze(['nis2.json', 'nis2-policy.json', 'security-governance.json']);
 const MANIFEST_BASENAMES = new Set(MANIFEST_NAME_LIST);
@@ -50,18 +49,11 @@ const NIS2_RULES = Object.freeze({
   'nis2-board-training-overdue': Object.freeze({ id: 'nis2-board-training-overdue', article: 'NIS2 Art. 20', defaultSeverity: 'ADVISORY', shortDescription: 'Management-body cybersecurity training date is missing or older than the 365-day policy default (Art. 20(2) says regular training)' }),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isPosNum = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
 const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length > 0 && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
 

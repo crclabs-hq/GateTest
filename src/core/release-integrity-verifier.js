@@ -7,12 +7,12 @@
 const crypto = require('crypto');
 const path = require('path');
 const { readRegularFileNoFollow } = require('./safe-fs');
+const { safeHexEqual, decodeStrictBase64 } = require('./dsse-envelope');
 
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 const SUM_LINE_RE = /^([0-9a-f]{64}) {2}([^\r\n]+)$/i;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const PURL_RE = /^pkg:[a-z0-9.+-]+\/.+$/i;
 const WIN_DRIVE_RE = /^[A-Za-z]:/;
 const SBOM_FILE_RE = /(?:^|\/)(?:bom|sbom|[^/]*cyclonedx[^/]*|[^/]*\.cdx)\.json$/i;
@@ -27,22 +27,9 @@ const isNonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
 const isSafeRelPath = (rel) => typeof rel === 'string' && Boolean(rel) && !rel.startsWith('/') && !WIN_DRIVE_RE.test(rel)
   && !rel.includes('\\') && !rel.includes('\0') && !rel.includes('\r') && !rel.includes('\n')
   && !rel.split('/').some((seg) => !seg || seg === '.' || seg === '..');
-function safeHexEqual(a, b) {
-  const ba = typeof a === 'string' ? Buffer.from(a.toLowerCase(), 'utf8') : null;
-  const bb = typeof b === 'string' ? Buffer.from(b.toLowerCase(), 'utf8') : null;
-  return Boolean(ba && bb && ba.length === bb.length && crypto.timingSafeEqual(ba, bb));
-}
 const isPrivateKeyInput = (v) => Boolean(v) && (typeof v === 'string'
   ? PRIVATE_KEY_MARKER_RE.test(v)
   : (Buffer.isBuffer(v) ? PRIVATE_KEY_MARKER_RE.test(v.toString('utf8')) : (typeof v === 'object' && v.type === 'private')));
-
-function decodeStrictBase64(raw) {
-  if (typeof raw !== 'string') return null;
-  const s = raw.trim();
-  if (!s || s.length % 4 !== 0 || !STRICT_B64_RE.test(s)) return null;
-  const buf = Buffer.from(s, 'base64');
-  return buf.toString('base64') === s ? buf : null;
-}
 
 function readFileNoFollow(filePath, rootDir = null) {
   const res = readRegularFileNoFollow(filePath, MAX_ARTIFACT_BYTES, rootDir);
@@ -145,7 +132,7 @@ function verifyDetachedSignature(manifestText, signatureBase64, publicKeyPem, pr
     pubKey = crypto.createPublicKey(publicKeyPem);
     if (pubKey.type !== 'public' || pubKey.asymmetricKeyType !== 'ed25519') return fail('BLOCKED', 'invalid-public-key', 'Public key must be Ed25519');
   } catch (err) { return fail('BLOCKED', 'invalid-public-key', `Invalid public key: ${err.message}`); }
-  const sigBuf = decodeStrictBase64(signatureBase64);
+  const sigBuf = decodeStrictBase64(signatureBase64.trim());
   if (!sigBuf || sigBuf.length !== 64) return fail('BLOCKED', 'malformed-signature', 'Ed25519 signature must be valid 64-byte base64');
   if (!crypto.verify(null, Buffer.from(manifestText, 'utf8'), pubKey, sigBuf)) return fail('BLOCKED', 'invalid-signature', 'Ed25519 signature verification failed');
   return { ok: true };

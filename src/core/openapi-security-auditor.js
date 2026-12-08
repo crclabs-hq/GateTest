@@ -9,7 +9,7 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, sha256Hex: sha256, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { writeFileAtomic } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
@@ -21,26 +21,11 @@ const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', '
 const MUTATING_METHODS = new Set(['post', 'put', 'patch', 'delete']);
 const SECRET_QUERY_PARAMS = new Set(['api_key', 'apikey', 'token', 'access_token', 'secret', 'password']);
 const PUBLIC_MUTATING_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|register|signup|sign-up|health|healthz|ready|readyz|livez|oauth\/token|auth\/(?:login|register|signup|token|refresh|forgot-password|reset-password))\/*$/i;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const codedError = (msg, code) => Object.assign(new Error(msg), { code });
 const isEnforcedSecurity = (sec) => Array.isArray(sec) && sec.length > 0 && sec.every((req) => isPlainObject(req) && Object.keys(req).length > 0);
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeStrEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
 
@@ -250,7 +235,7 @@ function verifyOpenApiAuditDsse(dsseEnvelope, publicKeyPem) {
     expectedKeyId = keyIdForPublicKey(pubKey);
   } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
 
-  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && safeStrEqual(s.keyid, expectedKeyId));
+  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && typeof s.keyid === 'string' && /^[0-9a-f]{64}$/.test(s.keyid) && safeHexEqual(s.keyid, expectedKeyId));
   if (matching.length === 0) return fail(`No DSSE signature matches trusted keyid "${expectedKeyId}"`);
   const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
   let validSig = false;

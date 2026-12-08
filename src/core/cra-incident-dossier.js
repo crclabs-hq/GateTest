@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { writeFileAtomic } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
 
@@ -30,9 +30,7 @@ const STAGE_SET = new Set(NOTIFICATION_STAGES);
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
 const trimOrNull = (v) => (isNonEmptyStr(v) ? v.trim() : null);
@@ -41,19 +39,6 @@ const hasTextOrList = (v) => isNonEmptyStr(v) || (Array.isArray(v) && v.some((x)
 const normalizeList = (v) => (Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean) : (isNonEmptyStr(v) ? [v.trim()] : []));
 const escapeMdCell = (v) => String(v === null || v === undefined ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const makeCodedError = (message, code) => Object.assign(new Error(message), { code });
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
 
@@ -244,7 +229,7 @@ function verifyCraIncidentDossier(dsseEnvelope, publicKeyPem) {
     expectedKeyId = keyIdForPublicKey(pubKey);
   } catch (err) { return fail(`Invalid Ed25519 public key: ${err.message}`); }
 
-  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && safeHexEqual(s.keyid, expectedKeyId));
+  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && isValidSha256(s.keyid) && safeHexEqual(s.keyid, expectedKeyId));
   if (matching.length === 0) return fail(`No signature matches trusted public key "${expectedKeyId}"`);
   const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
   let verifiedSig = false;
@@ -264,7 +249,7 @@ function verifyCraIncidentDossier(dsseEnvelope, publicKeyPem) {
   if (!isPlainObject(dossier) || !isValidSha256(dossier.dossierDigestSha256)) return fail('Dossier predicate missing valid dossierDigestSha256');
   if (!safeHexEqual(dossier.dossierDigestSha256, computeDossierDigest(dossier))) return fail('Dossier digest mismatch: payload modified');
   const subjectSha = statement.subject[0] && statement.subject[0].digest && statement.subject[0].digest.sha256;
-  if (!safeHexEqual(subjectSha, dossier.dossierDigestSha256)) return fail('in-toto subject digest does not match dossierDigestSha256');
+  if (!isValidSha256(subjectSha) || !safeHexEqual(subjectSha, dossier.dossierDigestSha256)) return fail('in-toto subject digest does not match dossierDigestSha256');
   if (Array.isArray(dossier.missingFields) && dossier.missingFields.length > 0 && dossier.verdict === 'PASSED') {
     return fail('Honesty violation: dossier with missingFields cannot claim PASSED');
   }
