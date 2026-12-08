@@ -9,7 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 
 const BASELINE_RATCHET_PREDICATE_TYPE = 'https://gatetest.io/schemas/security-baseline-ratchet/v1';
@@ -109,18 +109,13 @@ function buildSnapshotFromItems(items, nowIso) {
 }
 
 function signBaselineSnapshot(snapshot, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported baseline signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: opts.subjectName || 'security-baseline.json', digest: { sha256: snapshot.baselineDigestSha256 } }],
+  const envelope = signDsseStatement(snapshot, privateKeyPem, {
     predicateType: BASELINE_RATCHET_PREDICATE_TYPE,
-    predicate: opts.keyId ? { ...snapshot, signerId: String(opts.keyId) } : snapshot,
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { keyId, envelope: { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId, sig }] } };
+    subjects: [{ name: opts.subjectName || 'security-baseline.json', digest: { sha256: snapshot.baselineDigestSha256 } }],
+    buildPredicate: (s) => (opts.keyId ? { ...s, signerId: String(opts.keyId) } : s),
+    ...(opts.envelopeKeyId ? { keyId: opts.envelopeKeyId } : {}),
+  });
+  return { keyId: envelope.signatures[0].keyid, envelope };
 }
 
 function createSignedBaseline(sarifInput, opts = {}) {
@@ -153,29 +148,15 @@ function validateSnapshotObject(snap) {
 }
 
 function verifyBaselineEnvelope(envelope, publicKeyPem) {
-  const bad = (detail) => ({ ok: false, reason: 'baseline-signature-invalid', detail });
-  if (!publicKeyPem) return bad('Signed baseline requires a trusted Ed25519 public key for verification');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return bad(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return bad('DSSE payload or signatures invalid');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return bad(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return bad(`Invalid Ed25519 public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (!matched.length || !matched.some((s) => { const b = decodeStrictBase64(s.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) {
-    return bad('DSSE Ed25519 signature verification failed');
-  }
-  let stmt;
-  try { stmt = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return bad(`Invalid DSSE statement JSON: ${err.message}`); }
-  if (!stmt || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== BASELINE_RATCHET_PREDICATE_TYPE) return bad('Invalid in-toto statement or predicateType');
-  const sc = validateSnapshotObject(stmt.predicate);
+  const bad = (detail, status = 'invalid') => ({ ok: false, status, reason: 'baseline-signature-invalid', detail });
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: BASELINE_RATCHET_PREDICATE_TYPE });
+  if (!res.ok) return bad(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const sc = validateSnapshotObject(res.predicate);
   if (!sc.ok) return bad(sc.detail || sc.reason);
-  const subjDigest = Array.isArray(stmt.subject) && stmt.subject[0] && stmt.subject[0].digest && stmt.subject[0].digest.sha256;
-  return safeHexEqual(subjDigest, sc.snapshot.baselineDigestSha256) ? { ok: true, keyId: expectedKeyId, snapshot: sc.snapshot } : bad('Subject digest mismatch');
+  const subjDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
+  return safeHexEqual(subjDigest, sc.snapshot.baselineDigestSha256)
+    ? { ok: true, status: 'verified', keyId: res.keyId, snapshot: sc.snapshot }
+    : bad('Subject digest mismatch');
 }
 
 const emptyEval = (verdict, reason, detail, signature, currentCount = 0) => ({
@@ -200,7 +181,7 @@ function evaluateRatchet(opts = {}) {
   let snapshot; let signature;
   if (isEnvelope) {
     const v = verifyBaselineEnvelope(rawBase, pubRead.pem);
-    if (!v.ok) return emptyEval('BLOCKED', v.reason, v.detail, { status: 'invalid', signed: true, keyId: null }, extracted.items.length);
+    if (!v.ok) return emptyEval('BLOCKED', v.reason, v.detail, { status: v.status || 'invalid', signed: true, keyId: null }, extracted.items.length);
     snapshot = v.snapshot; signature = { status: 'verified', signed: true, keyId: v.keyId };
   } else {
     if (requireSignature) return emptyEval('BLOCKED', 'baseline-signature-invalid', 'Unsigned baseline rejected because signature is required', { status: 'unsigned', signed: false, keyId: null }, extracted.items.length);

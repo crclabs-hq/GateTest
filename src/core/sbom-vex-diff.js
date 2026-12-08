@@ -10,11 +10,10 @@
  * an Ed25519 DSSE v1 + in-toto Statement v1 envelope.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { classifySpdxLicense } = require('./license-graph');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const SBOM_VEX_DIFF_PREDICATE_TYPE = 'https://gatetest.io/attestations/sbom-vex-diff/v1';
 const STRONG_COPYLEFT_IDS = Object.freeze([
@@ -162,56 +161,32 @@ function buildMarkdownSummary(r) {
 }
 
 function signSbomVexDiff(diffResult, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const predicate = {
-    verdict: diffResult.verdict, exitCode: diffResult.exitCode, diffDigestSha256: diffResult.diffDigestSha256,
-    policy: diffResult.policy, counts: diffResult.counts,
-    newCopyleftRisks: diffResult.newCopyleftRisks, newUnknownLicenses: diffResult.newUnknownLicenses,
-    newActiveVulnerabilities: diffResult.newActiveVulnerabilities, resolvedVulnerabilities: diffResult.resolvedVulnerabilities,
-  };
-  if (opts.timestamp) predicate.timestamp = String(opts.timestamp);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(opts.subject || 'sbom-vex-diff'), digest: { sha256: diffResult.diffDigestSha256 } }],
+  return signDsseStatement(diffResult, privateKeyPem, {
     predicateType: SBOM_VEX_DIFF_PREDICATE_TYPE,
-    predicate,
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
+    keyId: opts.keyId,
+    subjects: [{ name: String(opts.subject || 'sbom-vex-diff'), digest: { sha256: diffResult.diffDigestSha256 } }],
+    buildPredicate: (r) => {
+      const predicate = {
+        verdict: r.verdict, exitCode: r.exitCode, diffDigestSha256: r.diffDigestSha256,
+        policy: r.policy, counts: r.counts,
+        newCopyleftRisks: r.newCopyleftRisks, newUnknownLicenses: r.newUnknownLicenses,
+        newActiveVulnerabilities: r.newActiveVulnerabilities, resolvedVulnerabilities: r.resolvedVulnerabilities,
+      };
+      if (opts.timestamp) predicate.timestamp = String(opts.timestamp);
+      return predicate;
+    },
+  });
 }
 
-function verifySbomVexDiffEnvelope(envelope, publicKeyPem) {
-  const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
-  if (!isPlainObject(envelope)) return fail('Attestation is not a valid DSSE envelope object');
-  if (!publicKeyPem) return fail('No trusted Ed25519 public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid Ed25519 public key: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => isPlainObject(s) && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No signature matches trusted keyid "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const verified = matching.some((e) => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); });
-  if (!verified) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  if (!isPlainObject(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== SBOM_VEX_DIFF_PREDICATE_TYPE) return fail(`Unexpected predicateType "${statement.predicateType}"`);
-  const sub = Array.isArray(statement.subject) && statement.subject[0];
-  const pred = statement.predicate;
-  if (!isPlainObject(sub) || !isPlainObject(sub.digest) || !isPlainObject(pred) || !safeHexEqual(sub.digest.sha256, pred.diffDigestSha256)) {
-    return fail('Subject digest does not match predicate diffDigestSha256');
+function verifySbomVexDiffEnvelope(envelope, publicKeyPem, opts = {}) {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: SBOM_VEX_DIFF_PREDICATE_TYPE, requireKeyIdMatch: opts.requireKeyIdMatch });
+  if (!res.ok) return { ok: false, status: res.status === 'not-checked' ? 'not-checked' : 'invalid', reason: res.reason };
+  const sub = res.statement.subject[0];
+  const pred = res.predicate;
+  if (!isPlainObject(sub) || !isPlainObject(sub.digest) || !safeHexEqual(sub.digest.sha256, pred.diffDigestSha256)) {
+    return { ok: false, status: 'invalid', reason: 'Subject digest does not match predicate diffDigestSha256' };
   }
-  return { ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, statement };
+  return { ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, statement: res.statement };
 }
 
 function makeNotChecked(notChecked, blockCopyleft) {
