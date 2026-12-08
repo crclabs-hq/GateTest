@@ -19,6 +19,7 @@ const { analyzeJsExtraPatterns } = require('../src/core/cfg-taint-extra');
 const { analyzeJsStructuralProvers } = require('../src/core/cfg-taint-structural');
 const { analyzeJsWebSinks } = require('../src/core/cfg-taint-web-sinks');
 const aiAppAst = require('../src/core/ai-app-ast');
+const { analyzeAiAppFiles } = require('../src/core/ai-app-invariants');
 const invariantSdk = require('../src/core/invariant-sdk');
 const { analyzePackageArtifactStage0 } = require('../src/core/supply-chain-detonation-stage0');
 const { screenFixDiffWithEngine } = require('../src/core/fix-diff-security-screen');
@@ -150,16 +151,39 @@ describe('[GT-S.0] Canonical Iterative Stack-Safe AST Walker', () => {
     }
   });
 
-  it('enforces maxNodes budget cap and supports dedupe: false for shared DAG nodes', () => {
+  it('defaults to unbounded traversal, supports explicit maxNodes + onTruncate, ignores non-AST wrappers, and supports dedupe: false', () => {
+    assert.strictEqual(DEFAULT_MAX_NODES, Infinity);
     const ast = parse('const a = 1, b = 2, c = 3, d = 4, e = 5;');
     let visited = 0;
-    walkAst(ast, () => { visited += 1; }, { maxNodes: 4 });
+    let truncInfo = null;
+    walkAst(ast, () => { visited += 1; }, { maxNodes: 4, onTruncate: (info) => { truncInfo = info; } });
     assert.strictEqual(visited, 4);
+    assert.deepStrictEqual(truncInfo, { visited: 4, maxNodes: 4 });
+
+    // Exact node count equal to maxNodes must NOT trigger onTruncate
+    let totalNodes = 0;
+    walkAst(ast, () => { totalNodes += 1; }, { maxNodes: Infinity });
+    let exactTrunc = false;
+    walkAst(ast, () => {}, { maxNodes: totalNodes, onTruncate: () => { exactTrunc = true; } });
+    assert.strictEqual(exactTrunc, false);
 
     let zeroVisited = 0;
-    walkAst(ast, () => { zeroVisited += 1; }, { maxNodes: 0 });
+    let zeroTrunc = null;
+    walkAst(ast, () => { zeroVisited += 1; }, { maxNodes: 0, onTruncate: (info) => { zeroTrunc = info; } });
     assert.strictEqual(zeroVisited, 0);
-    assert.strictEqual(DEFAULT_MAX_NODES, 100000);
+    assert.deepStrictEqual(zeroTrunc, { visited: 0, maxNodes: 0 });
+
+    // Non-AST wrapper object/array must not burn maxNodes budget
+    const wrapper = { items: [{ type: 'Identifier', name: 'onlyNode' }] };
+    const seenWrapped = [];
+    walkAst(wrapper, (n) => { seenWrapped.push(n.name); }, { maxNodes: 1 });
+    assert.deepStrictEqual(seenWrapped, ['onlyNode']);
+
+    // Explicitly passing maxNodes: Infinity traverses >105k AST nodes cleanly
+    const wide = { type: 'ArrayExpression', elements: Array.from({ length: 105000 }, (_, i) => ({ type: 'Literal', value: i })) };
+    let wideCount = 0;
+    walkAst(wide, () => { wideCount += 1; }, { maxNodes: Infinity });
+    assert.strictEqual(wideCount, 105001);
 
     const shared = { type: 'Identifier', name: 'dup' };
     const dag = { type: 'ArrayExpression', elements: [shared, shared] };
@@ -169,6 +193,59 @@ describe('[GT-S.0] Canonical Iterative Stack-Safe AST Walker', () => {
     walkAst(dag, (n) => { if (n.type === 'Identifier') nonDedupedHits += 1; }, { dedupe: false });
     assert.strictEqual(dedupedHits, 1);
     assert.strictEqual(nonDedupedHits, 2);
+  });
+
+  it('REGRESSION: resists >100k-node (550KB / 26,000-line) dead-code padding evasion across fix-diff, detonation, and ai-app', async () => {
+    const padding = Array.from({ length: 26000 }, (_, i) => `const v${i} = ${i};`).join('\n') + '\n';
+    assert.ok(padding.length > 400_000, `expected large padding, got ${padding.length} chars`);
+
+    // 1. fix-diff-security-screen: eval(req.body.x) at line 26001 MUST block (not silently pass)
+    const diffRes = await screenFixDiffWithEngine({
+      filePath: 'src/padded.js',
+      originalContent: `${padding}export function run(req) { return req.body.name; }\n`,
+      proposedContent: `${padding}export function run(req) { return eval(req.body.name); }\n`,
+      _engineRunner: async () => [],
+    });
+    assert.strictEqual(diffRes.status, 'BLOCKED');
+
+    // 2. supply-chain-detonation-stage0: decoded eval at line 26001 MUST return malicious
+    const detRes = analyzePackageArtifactStage0({
+      ecosystem: 'npm', name: 'padded-pkg', version: '1.0.0',
+      packageJson: { scripts: { postinstall: 'node install.js' } },
+      files: { 'install.js': `${padding}const p = Buffer.from("YWxlcnQ=", "base64").toString(); eval(p);\n` },
+    });
+    assert.strictEqual(detRes.verdict, 'malicious');
+
+    // 3. ai-app-invariants / ai-app-ast: unauthenticated mutating route at line 26001 MUST block
+    const aiRes = analyzeAiAppFiles([{
+      relPath: 'routes/padded.js',
+      content: `${padding}app.post('/items', async (req, res) => { await prisma.item.create({ data: req.body }); });\n`,
+    }]);
+    assert.strictEqual(aiRes.summary.verdict, 'BLOCKED');
+    assert.ok(aiRes.findings.some((f) => f.ruleId === 'ai-app:missing-api-auth'));
+  });
+
+  it('REGRESSION: invariant-sdk walkAst supports expression-bodied arrow visitors returning false without pruning', () => {
+    const arrowRes = invariantSdk.verifyInvariantPack({
+      name: 'arrow-expr-parity',
+      rules: [{
+        id: 'test:arrow-expr',
+        kind: 'custom-ast',
+        check: ({ ast, walkAst: w }) => {
+          const hits = [];
+          w(ast, (n) => n.type === 'CallExpression' && n.callee.name === 'evilCall' && hits.push({ ruleId: 'test:arrow-expr', line: 1 }));
+          return hits;
+        },
+        controlPair: { vulnerable: { code: 'evilCall(1);' }, safe: { code: 'goodCall(1);' } },
+      }],
+    });
+    assert.strictEqual(arrowRes.allVerified, true);
+
+    // Also verifies stack safety & external WeakSet compatibility on invariantSdk.walkAst
+    const deep = buildDeepAst(15000, 'BinaryExpression');
+    let sawLeaf = false;
+    invariantSdk.walkAst(deep, (n) => n.type === 'Identifier' && n.name === 'leaf' && (sawLeaf = true));
+    assert.strictEqual(sawLeaf, true);
   });
 
   it('preserves behavioral parity across all 8 unified core modules and single-definition ratchet', async () => {
@@ -197,8 +274,8 @@ describe('[GT-S.0] Canonical Iterative Stack-Safe AST Walker', () => {
     assert.strictEqual(handlers.length, 1);
     assert.ok(aiAppAst.findDbWriteCall(handlers[0].fn));
 
-    // 6. invariant-sdk: re-exports canonical walkAst + control pair passes
-    assert.strictEqual(invariantSdk.walkAst, walkAst);
+    // 6. invariant-sdk: delegates to canonical walkAst with pruneOnFalse: false + control pair passes
+    assert.strictEqual(typeof invariantSdk.walkAst, 'function');
     const invRes = invariantSdk.verifyInvariantPack({
       name: 'parity',
       rules: [{

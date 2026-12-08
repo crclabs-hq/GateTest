@@ -191,7 +191,7 @@ function containsDecoder(node, decodedVars) {
       const enc = literalStr(n.arguments[1]);
       if (enc === 'base64' || enc === 'hex') found = true;
     }
-  });
+  }, { pruneOnFalse: false });
   return found;
 }
 
@@ -307,7 +307,7 @@ function analyzeJsAst(ast, sourceName) {
     if (node.type === 'CallExpression' || node.type === 'NewExpression') {
       inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, cpNamespaces, cpFuncs, state, signals);
     }
-  });
+  }, { pruneOnFalse: false });
   if (state.credRead && state.netEgress) signals.push(makeSignal('cred-env-exfil', sourceName, 'reads credentials or sensitive env and performs network egress'));
   return signals;
 }

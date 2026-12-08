@@ -20,7 +20,15 @@ const path = require('path');
 const { ParseIndex } = require('./parse-index');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { WALK_EXCLUDES } = require('./walk-excludes');
-const { walkAst } = require('./ast-walk');
+const { walkAst: walkEstree } = require('./ast-walk');
+
+const walkAst = (node, visitor, seenOrOpts) => walkEstree(
+  node,
+  visitor,
+  seenOrOpts instanceof WeakSet
+    ? { seen: seenOrOpts, pruneOnFalse: false }
+    : { pruneOnFalse: false, ...(seenOrOpts && typeof seenOrOpts === 'object' ? seenOrOpts : {}) },
+);
 
 const JS_TS_EXTS = new Set(['.js', '.cjs', '.mjs', '.jsx', '.ts', '.tsx']);
 const SKIP_DIRS = new Set(WALK_EXCLUDES);

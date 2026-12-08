@@ -147,7 +147,7 @@ function collectAstFindings(ast) {
       const hit = classifyCallSink(cur);
       if (hit) findings.push(hit);
     }
-  });
+  }, { pruneOnFalse: false });
   return findings;
 }
 
