@@ -73,8 +73,8 @@ const _webScanStreamLimiter = dbLimiter({ namespace: "web-scan-stream", preset: 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
-// 64 KiB wire cap: accommodates url, sessionId, and max web-scan-auth (10 headers x 4 KiB + 4 KiB cookie).
-const MAX_BODY_BYTES = 64 * 1024;
+// 128 KiB wire cap: accommodates url, sessionId, and max escaped web-scan-auth (10 headers x 4 KiB + 4 KiB cookie).
+const MAX_BODY_BYTES = 128 * 1024;
 
 interface StreamRequest {
   url?: string;

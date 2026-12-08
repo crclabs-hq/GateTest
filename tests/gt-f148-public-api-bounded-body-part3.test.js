@@ -218,7 +218,7 @@ describe('GT-F.148 Part 3: runtime HTTP 413 enforcement & valid-payload controls
     assert.equal(ok.body.filesScanned, 1);
   });
 
-  it('2. PUT /api/recipes (1 MiB cap, accommodates 2x 180k content fields)', async () => {
+  it('2. PUT /api/recipes (2 MiB cap, accommodates >1 MiB UTF-8 CJK 2x 200k content fields)', async () => {
     const recorded = [];
     const mod = loadTsRoute('app/api/recipes/route.ts', {
       'next/server': nextServer,
@@ -228,14 +228,15 @@ describe('GT-F.148 Part 3: runtime HTTP 413 enforcement & valid-payload controls
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
     });
     const auth = { authorization: 'Bearer recipe-test-token' };
-    await assertBounded413('recipes', 1024 * 1024, (r) => mod.PUT(r), auth);
+    await assertBounded413('recipes', 2 * 1024 * 1024, (r) => mod.PUT(r), auth);
     const bad = await readRes(await mod.PUT(makeTextStreamReq('{bad', auth)));
     assert.deepEqual([bad.status, bad.body], [400, { ok: false, reason: 'invalid-json' }]);
-    const largeValid = JSON.stringify({
+    const utf8Valid = JSON.stringify({
       module: 'ssrf', findingType: 'tainted-url', filePath: 'src/fetch.ts',
-      beforeContent: 'a'.repeat(180_000), afterContent: 'b'.repeat(180_000),
+      beforeContent: '中'.repeat(200_000), afterContent: '文'.repeat(200_000),
     });
-    const ok = await readRes(await mod.PUT(makeTextStreamReq(largeValid, auth)));
+    assert.ok(Buffer.byteLength(utf8Valid) > 1024 * 1024 && Buffer.byteLength(utf8Valid) < 2 * 1024 * 1024);
+    const ok = await readRes(await mod.PUT(makeTextStreamReq(utf8Valid, auth)));
     assert.deepEqual([ok.status, ok.body], [200, { ok: true, action: 'recorded' }]);
     assert.equal(recorded.length, 1);
   });
@@ -331,13 +332,14 @@ describe('GT-F.148 Part 3: runtime HTTP 413 enforcement & valid-payload controls
     assert.equal(ok.body.ok, true);
   });
 
-  it('7 & 8. POST /api/web/scan/stream and /api/wp/scan/stream (64 KiB cap, accepts max ~47 KiB auth)', async () => {
+  it('7 & 8. POST /api/web/scan/stream and /api/wp/scan/stream (128 KiB cap, accepts >64 KiB escaped auth)', async () => {
+    const quotedVal = 'a"'.repeat(2048); // 4096 chars; JSON-escapes to 6144 bytes each
     const maxAuth = {
-      headers: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`X-Auth-${i}`, 'v'.repeat(4096)])),
-      cookie: `s=${'c'.repeat(4094)}`,
+      headers: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`X-Auth-${i}`, quotedVal])),
+      cookie: `s=${'c"'.repeat(2047)}`,
     };
     const validBody = JSON.stringify({ url: 'https://target.example', auth: maxAuth });
-    assert.ok(Buffer.byteLength(validBody) > 45_000 && Buffer.byteLength(validBody) < 64 * 1024);
+    assert.ok(Buffer.byteLength(validBody) > 64 * 1024 && Buffer.byteLength(validBody) < 128 * 1024);
 
     class FakeGateTest {
       constructor() { this.config = { set() {}, data: {} }; }
@@ -358,11 +360,11 @@ describe('GT-F.148 Part 3: runtime HTTP 413 enforcement & valid-payload controls
         '@/app/lib/live-scan-config': { applyLiveScanConfig() {}, resolvePageContent: async (p) => ({ livePage: p, coverage: { inspected: false, reason: 'test' } }) },
         '@/app/lib/site-grade-probe': { probeTls: async () => ({ status: 'not-checked', reason: 'test' }) },
       });
-      await assertBounded413(rel, 64 * 1024, (r) => mod.POST(r));
+      await assertBounded413(rel, 128 * 1024, (r) => mod.POST(r));
       const bad = await readRes(await mod.POST(makeTextStreamReq('{bad')));
       assert.deepEqual([bad.status, bad.body], [400, { error: 'Invalid JSON body' }], rel);
       const ok = await mod.POST(makeTextStreamReq(validBody));
-      assert.equal(ok.status, 200, `${rel}: max valid web-scan-auth payload (~47 KiB) must not 413`);
+      assert.equal(ok.status, 200, `${rel}: valid >64 KiB escaped web-scan-auth payload must not 413`);
       assert.match(ok.headers.get('content-type') || '', /text\/event-stream/);
       const sse = await ok.text();
       assert.match(sse, /event: complete/, `${rel}: stream must complete cleanly`);

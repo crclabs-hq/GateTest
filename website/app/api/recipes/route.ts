@@ -111,8 +111,8 @@ const NO_STORE = { "cache-control": "no-store", vary: "Authorization" };
 
 // Per-field ceilings enforced here, before the store's own 2 KB snippet cut.
 const MAX_CONTENT_CHARS = 200_000;
-// 1 MiB wire cap: accommodates two MAX_CONTENT_CHARS fields (400k chars total) plus JSON escaping & metadata.
-const MAX_BODY_BYTES = 1024 * 1024;
+// 2 MiB wire cap: accommodates two MAX_CONTENT_CHARS (200k UTF-8 CJK/escaped) fields plus metadata.
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 // ─── GET — return high-confidence recipes (token holder only) ──────────────────────────────
 //
