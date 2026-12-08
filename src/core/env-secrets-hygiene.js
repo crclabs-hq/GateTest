@@ -48,10 +48,10 @@ function openDirNoFollow(targetPath) {
   finally { fs.closeSync(fd); }
 }
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
 function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) {
-  const raw = typeof filePath === 'string' && filePath.trim() && !filePath.includes('\0') ? path.resolve(filePath) : filePath;
-  const target = process.platform === 'darwin' && typeof raw === 'string' && /^\/(?:tmp|var|etc)\//.test(raw) ? `/private${raw}` : raw;
-  const r = readFileNoFollowCore(target, maxBytes, rootPrefix);
+  const r = readFileNoFollowCore(normDarwin(filePath), maxBytes, rootPrefix === null || rootPrefix === undefined ? rootPrefix : normDarwin(rootPrefix));
   if (r.ok) return { ok: true, buf: r.buffer, buffer: r.buffer, content: r.content, size: r.size };
   if (r.reason === 'symlink-refused') return { ok: false, code: 'ELOOP', reason: 'symlink refused by O_NOFOLLOW' };
   if (r.reason === 'not-regular-file') return { ok: false, code: r.code === 'EISDIR' ? 'EISDIR' : 'EINVAL', reason: 'not a regular file' };

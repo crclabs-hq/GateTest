@@ -43,14 +43,14 @@ const decodeStrictBase64 = (b64) => {
   return buf.toString('base64') === b64 ? buf : null;
 };
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
 function readTextSafe(filePath, opts = {}) {
   const o = opts && typeof opts === 'object' ? opts : {};
   let root;
   for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { root = o[k]; break; }
   const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_EVIDENCE_BYTES;
-  const raw = typeof filePath === 'string' && filePath.trim() && !filePath.includes('\0') ? path.resolve(filePath) : filePath;
-  const target = process.platform === 'darwin' && typeof raw === 'string' && /^\/(?:tmp|var|etc)\//.test(raw) ? `/private${raw}` : raw;
-  const r = readRegularFileNoFollow(target, maxBytes, root === undefined ? null : (root === null ? '' : root));
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, root === undefined ? null : (root === null ? '' : normDarwin(root)));
   if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
   if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
   if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };

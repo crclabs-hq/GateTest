@@ -82,10 +82,10 @@ function validatePathArg(rawPath, label, baseDir) {
   return { ok: true, resolved };
 }
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
 function readFileSafe(fp, label, baseDir) {
-  const raw = typeof fp === 'string' && fp.trim() && !fp.includes('\0') ? path.resolve(fp) : fp;
-  const target = process.platform === 'darwin' && typeof raw === 'string' && /^\/(?:tmp|var|etc)\//.test(raw) ? `/private${raw}` : raw;
-  const r = readRegularFileNoFollow(target, MAX_INPUT_BYTES, baseDir === undefined ? null : (baseDir === null ? '' : baseDir));
+  const r = readRegularFileNoFollow(normDarwin(fp), MAX_INPUT_BYTES, baseDir === undefined ? null : (baseDir === null ? '' : normDarwin(baseDir)));
   if (r.ok) return { ok: true, content: r.content };
   const errMap = { 'symlink-refused': `${label} symlink refused (O_NOFOLLOW)`, 'not-regular-file': `${label} is not a regular file: ${fp}`, 'file-too-large': `${label} exceeds ${MAX_INPUT_BYTES} byte limit`, 'path-escape-refused': `Path escapes base directory for ${label}: ${fp}` };
   return { ok: false, error: errMap[r.reason] || `Failed ${label} (${r.code || 'ERR_IO'}): ${r.reason || 'read error'}` };

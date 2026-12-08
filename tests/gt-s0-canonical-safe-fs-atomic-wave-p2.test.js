@@ -32,13 +32,13 @@ describe('[GT-S.0] Wave-P2 canonical safe-fs + atomic-write unification', () => 
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-s0-p2-'));
     const macTmp = `/tmp/gt-s0-p2-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
-      const proj = path.join(base, 'proj'), evil = path.join(base, 'proj-evil'), realSub = path.join(proj, 'sub');
+      const proj = path.join(base, 'proj'), symProj = path.join(base, 'sym-proj'), evil = path.join(base, 'proj-evil'), realSub = path.join(proj, 'sub');
       const symDir = path.join(proj, 'symdir'), symLeaf = path.join(proj, 'leaf.txt'), fifo = path.join(proj, 'p.fifo');
       fs.mkdirSync(realSub, { recursive: true }); fs.mkdirSync(evil, { recursive: true }); fs.mkdirSync(macTmp, { recursive: true });
       const rawBin = Buffer.from([0x6f, 0x6b, 0xff, 0xfe, 0x0a]);
       const binFile = path.join(realSub, 'raw.bin'), evilFile = path.join(evil, 'secret.txt'), macFile = path.join(macTmp, 'a.txt');
       fs.writeFileSync(binFile, rawBin); fs.writeFileSync(evilFile, 'secret'); fs.writeFileSync(macFile, 'tmp-ok');
-      fs.symlinkSync(realSub, symDir); fs.symlinkSync(evilFile, symLeaf);
+      fs.symlinkSync(proj, symProj); fs.symlinkSync(realSub, symDir); fs.symlinkSync(evilFile, symLeaf);
       assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
       const expectedSha = crypto.createHash('sha256').update(rawBin).digest('hex');
 
@@ -48,6 +48,7 @@ describe('[GT-S.0] Wave-P2 canonical safe-fs + atomic-write unification', () => 
           const ok = mod.readTextSafe(binFile, { rootReal: fs.realpathSync(proj) });
           assert.equal(ok.ok && ok.sha256 === expectedSha, true, `${key} raw binary read`);
           assert.equal(mod.readTextSafe(macFile, { rootReal: fs.realpathSync(macTmp) }).ok, true, `${key} /tmp realRoot`);
+          assert.equal(mod.readTextSafe(path.join(symProj, 'sub', 'raw.bin'), { rootReal: symProj }).ok && mod.readTextSafe(path.join(symProj, 'symdir', 'raw.bin'), { rootReal: symProj }).code === 'SYMLINK_REJECTED', true, `${key} symProj`);
           assert.equal(mod.readTextSafe(binFile, { rootReal: undefined, rootDir: proj }).ok, true, `${key} fallback root`);
           assert.equal(mod.readTextSafe(binFile, { maxBytes: 2 }).code, 'FILE_TOO_LARGE');
           assert.equal(mod.readTextSafe(symLeaf, { rootReal: proj }).code, 'SYMLINK_REJECTED');
@@ -57,7 +58,7 @@ describe('[GT-S.0] Wave-P2 canonical safe-fs + atomic-write unification', () => 
           for (const bad of ['', '   ', false, 0, null]) assert.equal(mod.readTextSafe(binFile, { rootReal: bad }).ok, false);
         } else if (readFn === 'readRegularFileNoFollow') {
           const ok = mod.readRegularFileNoFollow(binFile, 1024, fs.realpathSync(proj));
-          assert.equal(ok.ok, true); assert.deepEqual(ok.buf, rawBin);
+          assert.equal(ok.ok && ok.buf.equals(rawBin) && mod.readRegularFileNoFollow(path.join(symProj, 'sub', 'raw.bin'), 1024, symProj).ok && mod.readRegularFileNoFollow(path.join(symProj, 'symdir', 'raw.bin'), 1024, symProj).code === 'ELOOP', true);
           assert.equal(mod.readRegularFileNoFollow(binFile, 2, proj).code, 'EFBIG');
           assert.equal(mod.readRegularFileNoFollow(symLeaf, 1024, proj).code === 'ELOOP' && mod.readRegularFileNoFollow(path.join(symDir, 'raw.bin'), 1024, proj).code === 'ELOOP', true);
           assert.equal(mod.readRegularFileNoFollow(realSub, 1024).ok || mod.readRegularFileNoFollow(fifo, 1024).ok, false);
@@ -80,9 +81,9 @@ describe('[GT-S.0] Wave-P2 canonical safe-fs + atomic-write unification', () => 
       const { runPostureCliCommand } = require(path.join(ROOT, 'src/core/sovereign-posture-cli.js')), snap = path.join(proj, 'snap.json');
       fs.writeFileSync(snap, JSON.stringify({ target: 'https://a.invalid', mode: 'offline-snapshot', headers: { 'x-content-type-options': 'nosniff' } }));
       assert.equal(runPostureCliCommand('web-posture', ['--snapshot', 'snap.json', '--out', 'ok.json', '--json'], { baseDir: proj }).exitCode <= 1, true);
-      assert.equal(fs.statSync(path.join(proj, 'ok.json')).mode & 0o777, 0o600);
-      for (const outArg of ['leaf.txt', 'symdir/x.json', 'p.fifo']) assert.equal(runPostureCliCommand('web-posture', ['--snapshot', 'snap.json', '--out', outArg, '--json'], { baseDir: proj }).exitCode, 2);
-      assert.equal(runPostureCliCommand('web-posture', ['--snapshot', 'symdir/raw.bin', '--json'], { baseDir: proj }).exitCode, 2);
+      assert.equal(runPostureCliCommand('web-posture', ['--snapshot', 'snap.json', '--out', 'out-sym.json', '--json'], { baseDir: symProj }).exitCode <= 1 && (fs.statSync(path.join(proj, 'ok.json')).mode & 0o777) === 0o600 && (fs.statSync(path.join(proj, 'out-sym.json')).mode & 0o777) === 0o600, true);
+      for (const outArg of ['leaf.txt', 'symdir/x.json', 'p.fifo']) assert.equal(runPostureCliCommand('web-posture', ['--snapshot', 'snap.json', '--out', outArg, '--json'], { baseDir: symProj }).exitCode, 2);
+      assert.equal(runPostureCliCommand('web-posture', ['--snapshot', 'symdir/raw.bin', '--json'], { baseDir: symProj }).exitCode, 2);
       for (const bad of ['', '   ', false, 0, null]) assert.equal(runPostureCliCommand('web-posture', ['--snapshot', snap, '--json'], { baseDir: bad }).exitCode, 2);
     } finally { fs.rmSync(base, { recursive: true, force: true }); fs.rmSync(macTmp, { recursive: true, force: true }); }
   });
