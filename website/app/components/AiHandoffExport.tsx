@@ -78,8 +78,8 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
-      if (revokeTimerRef.current !== null) clearTimeout(revokeTimerRef.current);
+      if (statusTimerRef.current !== null) { clearTimeout(statusTimerRef.current); statusTimerRef.current = null; }
+      if (revokeTimerRef.current !== null) { clearTimeout(revokeTimerRef.current); revokeTimerRef.current = null; }
       revokeActiveUrl();
     };
   }, []);
@@ -93,7 +93,7 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
   const safeFilename = sanitizeFilename(handoff.filename);
 
   function scheduleStatusReset() {
-    if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
+    if (statusTimerRef.current !== null) { clearTimeout(statusTimerRef.current); statusTimerRef.current = null; }
     statusTimerRef.current = setTimeout(() => {
       statusTimerRef.current = null;
       if (mountedRef.current) setActionState("idle");
@@ -119,7 +119,7 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
 
   async function handleCopy() {
     if (!handoff) return;
-    if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
+    if (statusTimerRef.current !== null) { clearTimeout(statusTimerRef.current); statusTimerRef.current = null; }
     let ok = false;
     if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       try {
@@ -136,7 +136,7 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
 
   function handleDownload() {
     if (!handoff) return;
-    if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
+    if (statusTimerRef.current !== null) { clearTimeout(statusTimerRef.current); statusTimerRef.current = null; }
     const canDownload = typeof document !== "undefined" && typeof Blob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function";
     if (!canDownload) {
       setActionState("download-blocked");
@@ -155,6 +155,7 @@ export default function AiHandoffExport({ modules, repoUrl, tier, className }: A
       link.rel = "noopener";
       document.body.appendChild(link);
       link.click();
+      if (mountedRef.current) setActionState("idle");
       revokeTimerRef.current = setTimeout(() => {
         if (activeUrlRef.current === url) revokeActiveUrl();
         revokeTimerRef.current = null;

@@ -140,6 +140,21 @@ describe('GT-S.0 component safety, honesty, typing, CSS imports, and report page
     assert.doesNotMatch(component, /\b(?:text|bg|border)-(?:red|orange|amber|yellow|rose|green|emerald|lime)-\d{2,3}\b/);
   });
 
+  it('REGRESSION: handleDownload clears statusTimerRef to null and resets actionState to idle on success', () => {
+    const dlStart = component.indexOf('function handleDownload()');
+    assert.ok(dlStart !== -1, 'missing handleDownload');
+    const dlBody = component.slice(dlStart, component.indexOf('const copyAriaLabel', dlStart));
+    assert.match(dlBody, /clearTimeout\(statusTimerRef\.current\);\s*statusTimerRef\.current = null;/);
+    const tryStart = dlBody.indexOf('try {');
+    const catchStart = dlBody.indexOf('} catch', tryStart);
+    assert.ok(tryStart !== -1 && catchStart > tryStart, 'missing try/catch in handleDownload');
+    const tryBody = dlBody.slice(tryStart, catchStart);
+    assert.match(tryBody, /link\.click\(\);[\s\S]*?setActionState\("idle"\);/);
+    const copyStart = component.indexOf('async function handleCopy()');
+    const copyBody = component.slice(copyStart, dlStart);
+    assert.match(copyBody, /clearTimeout\(statusTimerRef\.current\);\s*statusTimerRef\.current = null;/);
+  });
+
   it('provides strict TypeScript declarations with zero any types', () => {
     assert.match(dts, /export function formatHandoff\(/);
     assert.match(dts, /export function buildFindings\(/);
