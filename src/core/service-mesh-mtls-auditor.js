@@ -9,10 +9,10 @@ const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const MESH_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/service-mesh-mtls-audit/v1';
 const MAX_MANIFEST_BYTES = 1024 * 1024;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const WEAK_TLS = new Set(['TLS_AUTO', 'TLSV1_0', 'TLSV1_1']);
 const DOWNGRADED_MTLS = new Set(['PERMISSIVE', 'DISABLE']);
 const WILDCARD_EGRESS_RE = /^(?:\*|\*\.[a-z0-9-]+)$/i;
@@ -26,24 +26,21 @@ const RULE_META = Object.freeze({
   'security:mesh-unrestricted-egress': defRule('ADVISORY', 'ServiceEntry permits external mesh egress', 'Eliminate wildcard MESH_EXTERNAL hosts and restrict egress to approved internal or explicit endpoints.'),
 });
 
-function readTextSafe(filePath, rootReal) {
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target is not a regular file' };
-    if (st.size > MAX_MANIFEST_BYTES) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${MAX_MANIFEST_BYTES} byte limit` };
-    if (rootReal) {
-      const real = fs.realpathSync(filePath);
-      if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd close */ } }
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
+
+function readTextSafe(filePath, rootOrOpts) {
+  const isObj = Boolean(rootOrOpts) && typeof rootOrOpts === 'object' && !Array.isArray(rootOrOpts);
+  let root;
+  if (isObj) { for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(rootOrOpts, k) && rootOrOpts[k] !== undefined) { root = rootOrOpts[k]; break; } }
+  else if (arguments.length >= 2 && rootOrOpts !== undefined) root = rootOrOpts;
+  const maxBytes = isObj && rootOrOpts.maxBytes !== undefined ? rootOrOpts.maxBytes : MAX_MANIFEST_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, root === undefined ? null : (root === null ? '' : normDarwin(root)));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target is not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
+  return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
 
 const mGet = (node, ...keys) => {
@@ -185,7 +182,7 @@ function auditServiceMesh(targetPath, opts = {}) {
   const counts = { filesAudited: 0, manifestsAudited: 0, peerAuths: 0, authzPolicies: 0, gateways: 0, serviceEntries: 0 };
   const findings = [], notChecked = [...collected.notChecked], fileDigests = [];
   for (const item of collected.files) {
-    const read = readTextSafe(item.absPath, collected.rootReal);
+    const read = collected.rootReal !== null ? readTextSafe(item.absPath, collected.rootReal) : readTextSafe(item.absPath);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     counts.filesAudited += 1;
     fileDigests.push({ path: item.relPath, sha256: read.sha256 });

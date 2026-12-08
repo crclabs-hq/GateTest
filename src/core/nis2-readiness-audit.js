@@ -11,6 +11,7 @@ const { isExcludedDir } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
 const { stripJsonc } = require('./jsonc');
 const { writeFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const NIS2_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/nis2-readiness-audit/v1';
 const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
@@ -62,23 +63,20 @@ function decodeStrictBase64(b64) {
   return buf.toString('base64') === b64 ? buf : null;
 }
 
-function readFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
+
+function readFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootDir) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'INVALID_PATH', reason: 'invalid file path' };
   const resolved = path.resolve(filePath.trim());
-  let fd = null;
-  try {
-    fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
-    return { ok: true, buf: fs.readFileSync(fd), bytes: st.size, resolved };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
-    if (err && err.code === 'ENOENT') return { ok: false, code: 'ENOENT', reason: 'file not found' };
-    return { ok: false, code: (err && err.code) || 'READ_ERR', reason: err ? (err.code || err.message) : 'read error' };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-  }
+  const hasRoot = arguments.length >= 3 && rootDir !== undefined;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, hasRoot ? (rootDir === null ? '' : normDarwin(rootDir)) : null);
+  if (r.ok) return { ok: true, buf: r.buffer, bytes: r.bytes, resolved };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'ESCAPE', reason: 'path escapes root directory' };
+  if (r.reason === 'not-found') return { ok: false, code: 'ENOENT', reason: 'file not found' };
+  return { ok: false, code: r.code || 'READ_ERR', reason: r.reason || 'read error' };
 }
 
 const atomicWriteNoFollow = (targetPath, content) => {
@@ -120,7 +118,7 @@ function discoverManifests(targetDir, notChecked) {
         let realFile;
         try { realFile = fs.realpathSync(full); } catch (err) { notChecked.push({ file: rel, reason: `realpath failed: ${(err && err.code) || 'unknown'}` }); continue; }
         if (realFile !== rootReal && !realFile.startsWith(`${rootReal}${path.sep}`)) { notChecked.push({ file: rel, reason: 'canonical realpath escaped target directory' }); continue; }
-        files.push({ full: realFile, rel });
+        files.push({ full: realFile, rel, rootReal });
       }
     }
   };
@@ -207,7 +205,7 @@ function auditNis2Readiness(targetDir, options = {}) {
   const found = discoverManifests(targetDir, notChecked);
   if (found.length === 0 && notChecked.length === 0) notChecked.push({ file: '.', reason: `no NIS2 manifest found; looked for: ${MANIFEST_NAME_LIST.join(', ')}` });
   for (const item of found) {
-    const read = readFileNoFollow(item.full, MAX_FILE_BYTES);
+    const read = readFileNoFollow(item.full, MAX_FILE_BYTES, item.rootReal);
     if (!read.ok) { notChecked.push({ file: item.rel, reason: read.reason }); continue; }
     let parsed;
     const text = read.buf.toString('utf8');

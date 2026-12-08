@@ -12,6 +12,7 @@ const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { writeFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const CRA_ARTICLE14_REGULATION = 'Regulation (EU) 2024/2847 — Article 14';
 const CRA_NOTIFICATION_SCHEMA_VERSION = '1.0.0';
@@ -26,7 +27,6 @@ const LEGAL_DISCLAIMER = 'Technical readiness evidence for legal counsel and CSI
   + 'This dossier is not legal advice, does not certify regulatory compliance, and does not replace qualified legal counsel.';
 
 const STAGE_SET = new Set(NOTIFICATION_STAGES);
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -55,41 +55,31 @@ function decodeStrictBase64(b64) {
   return buf.toString('base64') === b64 ? buf : null;
 }
 
-function assertNotSymlink(targetPath, label) {
-  let st;
-  try { st = fs.lstatSync(targetPath); } catch (err) { if (err && err.code === 'ENOENT') return null; throw err; }
-  if (st.isSymbolicLink()) throw makeCodedError(`Symlink refused by O_NOFOLLOW for ${label}: ${targetPath}`, 'ELOOP');
-  return st;
-}
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
 
-/** Read a regular file via O_NOFOLLOW + fstatSync with size cap; refuses symlinks. */
-function readFileNoFollow(filePath, label, maxBytes = MAX_ARTIFACT_BYTES) {
+/** Read a regular file via canonical safe-fs O_NOFOLLOW with size cap and optional root containment. */
+function readFileNoFollow(filePath, label, maxBytes = MAX_ARTIFACT_BYTES, rootDir) {
   if (!isNonEmptyStr(filePath)) throw makeCodedError(`${label} path must be a non-empty string`, 'EINVAL');
   const resolved = path.resolve(filePath.trim());
-  assertNotSymlink(resolved, label);
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw makeCodedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw makeCodedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
-    if (stat.size > maxBytes) throw makeCodedError(`${label} exceeds size ceiling (${stat.size} > ${maxBytes} bytes)`, 'EFBIG');
-    const buf = fs.readFileSync(fd);
-    return { path: resolved, fileName: path.basename(resolved), bytes: buf.length, sha256: sha256Hex(buf), buffer: buf };
-  } finally { fs.closeSync(fd); }
+  const hasRoot = arguments.length >= 4 && rootDir !== undefined;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, hasRoot ? (rootDir === null ? '' : normDarwin(rootDir)) : null);
+  if (r.ok) return { path: resolved, fileName: path.basename(resolved), bytes: r.bytes, sha256: sha256Hex(r.buffer), buffer: r.buffer };
+  if (r.reason === 'symlink-refused') throw makeCodedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
+  if (r.reason === 'not-regular-file') throw makeCodedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
+  if (r.reason === 'file-too-large') throw makeCodedError(`${label} exceeds size ceiling (${r.size} > ${maxBytes} bytes)`, 'EFBIG');
+  if (r.reason === 'path-escape-refused') throw makeCodedError(`${label} escapes allowed root directory: ${resolved}`, 'EACCES');
+  throw makeCodedError(`${label} unreadable (${r.reason || r.code}): ${resolved}`, r.code || 'EIO');
 }
 
-function readJsonNoFollow(filePath, label, maxBytes = MAX_ARTIFACT_BYTES) {
-  const file = readFileNoFollow(filePath, label, maxBytes);
+function readJsonNoFollow(filePath, label, maxBytes = MAX_ARTIFACT_BYTES, rootDir) {
+  const file = arguments.length >= 4 && rootDir !== undefined ? readFileNoFollow(filePath, label, maxBytes, rootDir) : readFileNoFollow(filePath, label, maxBytes);
   let parsed;
   try { parsed = JSON.parse(file.buffer.toString('utf8')); } catch (err) { throw makeCodedError(`Invalid JSON in ${label}: ${err.message}`, 'EINVAL'); }
   if (!isPlainObject(parsed)) throw makeCodedError(`${label} JSON must be a top-level object`, 'EINVAL');
   return { ...file, value: parsed };
 }
 
-const readTextNoFollow = (filePath, label, maxBytes = 64 * 1024) => readFileNoFollow(filePath, label, maxBytes).buffer.toString('utf8');
+const readTextNoFollow = (filePath, label, maxBytes = 64 * 1024, rootDir) => (rootDir !== undefined ? readFileNoFollow(filePath, label, maxBytes, rootDir) : readFileNoFollow(filePath, label, maxBytes)).buffer.toString('utf8');
 
 function computeDeadlines(detectedAtIso) {
   const ms = isNonEmptyStr(detectedAtIso) && ISO_UTC_RE.test(detectedAtIso.trim()) ? Date.parse(detectedAtIso.trim()) : NaN;
@@ -104,11 +94,13 @@ function computeDeadlines(detectedAtIso) {
 
 function resolveEvidenceArtifacts(raw, opts) {
   const baseDir = isNonEmptyStr(opts.baseDir) ? path.resolve(opts.baseDir) : process.cwd();
+  let root;
+  for (const k of ['rootDir', 'realRoot', 'rootReal']) if (Object.prototype.hasOwnProperty.call(opts, k) && opts[k] !== undefined) { root = opts[k]; break; }
   const artifacts = { sbom: null, vex: null, sarif: null };
   for (const [key, candidate] of [['sbom', raw.sbomPath || opts.sbomPath], ['vex', raw.vexPath || opts.vexPath], ['sarif', raw.sarifPath || opts.sarifPath]]) {
     if (!isNonEmptyStr(candidate)) continue;
     const target = path.isAbsolute(candidate.trim()) ? candidate.trim() : path.resolve(baseDir, candidate.trim());
-    const info = readFileNoFollow(target, `${key}Path`);
+    const info = root !== undefined ? readFileNoFollow(target, `${key}Path`, MAX_ARTIFACT_BYTES, root) : readFileNoFollow(target, `${key}Path`);
     artifacts[key] = { fileName: info.fileName, bytes: info.bytes, sha256: info.sha256 };
   }
   return artifacts;

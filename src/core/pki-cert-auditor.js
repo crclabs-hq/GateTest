@@ -8,13 +8,13 @@ const crypto = require('node:crypto');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { writeFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const PKI_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/pki-cert-audit/v1';
 const SCHEMA_VERSION = 'gatetest.pki-cert-audit.v1';
 const DEFAULT_WARN_DAYS = 30;
 const MS_PER_DAY = 86400000;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const PEM_CERT_RE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 const AUDIT_EXT_RE = /\.(?:pem|crt|cer|jwks|json)$/i;
@@ -43,23 +43,20 @@ function decodeStrictBase64(b64) {
   return buf.toString('base64') === b64 ? buf : null;
 }
 
-function readFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
+
+function readFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootDir) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'INVALID_PATH', reason: 'invalid file path' };
   const resolved = path.resolve(filePath.trim());
-  let fd = null;
-  try {
-    fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
-    return { ok: true, buf: fs.readFileSync(fd), bytes: st.size, resolved };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
-    if (err && err.code === 'ENOENT') return { ok: false, code: 'ENOENT', reason: 'file not found' };
-    return { ok: false, code: (err && err.code) || 'READ_ERR', reason: err ? (err.code || err.message) : 'read error' };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-  }
+  const hasRoot = arguments.length >= 3 && rootDir !== undefined;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, hasRoot ? (rootDir === null ? '' : normDarwin(rootDir)) : null);
+  if (r.ok) return { ok: true, buf: r.buffer, bytes: r.bytes, resolved };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'ESCAPE', reason: 'path escapes root directory' };
+  if (r.reason === 'not-found') return { ok: false, code: 'ENOENT', reason: 'file not found' };
+  return { ok: false, code: r.code || 'READ_ERR', reason: r.reason || 'read error' };
 }
 
 const atomicWriteNoFollow = (targetPath, content) => {
@@ -82,7 +79,7 @@ function collectDirFiles(dirPath, outFiles, notChecked) {
       const full = path.join(cur, ent.name);
       if (ent.isSymbolicLink()) { notChecked.push({ file: full, reason: 'symlink refused' }); continue; }
       if (ent.isDirectory()) walk(full);
-      else if (ent.isFile() && AUDIT_EXT_RE.test(ent.name)) outFiles.push({ file: full, explicit: false });
+      else if (ent.isFile() && AUDIT_EXT_RE.test(ent.name)) outFiles.push({ file: full, explicit: false, rootDir: root });
     }
   };
   walk(root);
@@ -203,7 +200,7 @@ function auditPki(opts = {}) {
   for (const item of targets) {
     if (seen.has(item.file)) continue;
     seen.add(item.file);
-    const readRes = readFileNoFollow(item.file);
+    const readRes = item.rootDir !== undefined ? readFileNoFollow(item.file, MAX_FILE_BYTES, item.rootDir) : readFileNoFollow(item.file);
     if (!readRes.ok) { state.notChecked.push({ file: item.file, reason: readRes.reason }); continue; }
     const text = readRes.buf.toString('utf8');
     if (text.includes('-----BEGIN CERTIFICATE-----') || PEM_EXT_RE.test(item.file)) auditPemText(text, item.file, normOpts, state);

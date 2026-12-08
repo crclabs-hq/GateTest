@@ -10,6 +10,7 @@ const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments, stripYamlComment } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const FAAS_PREDICATE_TYPE = 'https://gatetest.io/schemas/serverless-faas-audit/v1';
 const MAX_MANIFEST_BYTES = 1024 * 1024, MAX_WALK_DEPTH = 16;
@@ -30,22 +31,20 @@ const RULES = Object.freeze({
 });
 const addFinding = (out, rule, file, line, message) => out.push({ rule, severity: RULES[rule].severity, file, line: Math.max(1, line || 1), message, remediation: RULES[rule].remediation });
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
+
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_MANIFEST_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal) { const real = fs.realpathSync(filePath); if (real !== opts.rootReal && !real.startsWith(`${opts.rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' }; }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let root;
+  for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { root = o[k]; break; }
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_MANIFEST_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, root === undefined ? null : (root === null ? '' : normDarwin(root)));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
+  return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
 
 const mapGet = (node, key) => (node && node.type === 'map' && Object.prototype.hasOwnProperty.call(node.map, key) ? node.map[key] : null);
@@ -213,7 +212,7 @@ function auditServerless(targetOrOpts, maybeOpts = {}) {
   const target = opts.target || opts.dir || '.', disc = discoverTargets(target);
   const files = [], findings = [], notChecked = [...disc.notChecked], counts = { serverless: 0, sam: 0, wrangler: 0, vercel: 0 };
   for (const item of disc.entries) {
-    const read = readTextSafe(item.absPath, { rootReal: disc.rootReal });
+    const read = readTextSafe(item.absPath, disc.rootReal !== null ? { rootReal: disc.rootReal } : {});
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     if (item.kind === 'sam' && !/AWS::Serverless\b/.test(read.content)) continue;
     if (item.kind === 'serverless' || item.kind === 'sam') for (const doc of parseYamlDocuments(read.content)) (item.kind === 'serverless' ? auditServerlessYaml : auditSamYaml)(doc, item.relPath, findings);
