@@ -18,6 +18,12 @@ const {
   buildQueueVacuumHardeningPlan,
   planHotRowArchivalBatch,
 } = require('../../../src/core/queue-vacuum-health');
+const {
+  MIN_ARCHIVE_AGE_HOURS,
+  DEFAULT_ARCHIVE_BATCH_LIMIT,
+  MAX_ARCHIVE_BATCH_LIMIT,
+  archiveFinishedScanQueueRows,
+} = require('./scan-queue-archive');
 
 const DEFAULT_TABLE_NAME = 'scan_queue';
 const DEFAULT_ARCHIVE_TABLE = 'scan_queue_archive';
@@ -181,7 +187,11 @@ async function readQueueVacuumHealth(sql, opts = {}) {
 module.exports = {
   DEFAULT_THRESHOLDS,
   FINISHED_STATUSES,
+  MIN_ARCHIVE_AGE_HOURS,
+  DEFAULT_ARCHIVE_BATCH_LIMIT,
+  MAX_ARCHIVE_BATCH_LIMIT,
   readQueueVacuumHealth,
+  archiveFinishedScanQueueRows,
   evaluateQueueVacuumHealth,
   buildQueueVacuumHardeningPlan,
   planHotRowArchivalBatch,
