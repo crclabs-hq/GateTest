@@ -11,6 +11,7 @@ const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { stripPythonStringsAndComments } = require('./source-strip');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 
 const EDGE_PROXY_PREDICATE_TYPE = 'https://gatetest.io/schemas/edge-proxy-posture/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -51,24 +52,11 @@ function readFileNoFollow(filePath) {
   }
 }
 
-function writeFileAtomic(filePath, content) {
-  const resolved = path.resolve(filePath);
-  const dir = path.dirname(resolved);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-  let fd;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o644);
-    fs.writeFileSync(fd, content, 'utf8');
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(tmpPath, resolved);
-  } catch (err) {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch (ce) { /* error-ok: best-effort close */ void ce; } }
-    try { fs.unlinkSync(tmpPath); } catch (ue) { /* error-ok: temp may not exist */ void ue; }
-    throw err;
-  }
-}
+const writeFileAtomic = (filePath, content, opts = {}) => canonicalWriteFileAtomic(
+  filePath,
+  content,
+  typeof opts === 'number' ? { mode: opts, ensureDir: true } : { mode: 0o644, ensureDir: true, ...opts },
+);
 
 function recognizeKindByName(baseName) {
   const lower = baseName.toLowerCase();

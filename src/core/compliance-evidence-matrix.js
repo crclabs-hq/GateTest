@@ -10,6 +10,7 @@ const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 
 const COMPLIANCE_MATRIX_SCHEMA = 'gatetest.compliance-evidence-matrix.v1';
 const COMPLIANCE_MATRIX_PREDICATE_TYPE = 'https://gatetest.io/schemas/compliance-evidence-matrix/v1';
@@ -73,24 +74,11 @@ function readRegularFileAtomic(targetPath, maxBytes = MAX_FILE_BYTES) {
   } catch (err) { return { ok: false, code: 'file-unreadable', reason: `Cannot read "${targetPath}": ${err.code || err.message}` }; }
   finally { try { fs.closeSync(fd); } catch { /* error-ok: descriptor cleanup */ } }
 }
-function writeFileAtomic(outPath, content, mode = 0o600) {
-  const abs = path.resolve(outPath);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd;
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), mode);
-    fs.writeFileSync(fd, content, 'utf8');
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(tmp, abs);
-  } catch (err) {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* error-ok: descriptor cleanup */ } }
-    try { fs.rmSync(tmp, { force: true }); } catch { /* error-ok: temp file cleanup */ }
-    throw err;
-  }
-  return abs;
-}
+const writeFileAtomic = (outPath, content, mode = 0o600) => canonicalWriteFileAtomic(
+  outPath,
+  content,
+  typeof mode === 'object' && mode !== null ? { ensureDir: true, ...mode } : { mode, ensureDir: true },
+);
 function verifyRawDsse(envelope, pubKeyObj, expectedKeyId) {
   if (!pubKeyObj) return { status: 'not-checked', reason: 'No trusted Ed25519 --pubkey provided' };
   const payloadBuf = decodeStrictBase64(envelope.payload);
