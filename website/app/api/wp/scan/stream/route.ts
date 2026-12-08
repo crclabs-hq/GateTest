@@ -31,6 +31,7 @@
  */
 
 import { NextRequest } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
@@ -61,6 +62,8 @@ const _wpScanStreamLimiter = dbLimiter({ namespace: "wp-scan-stream", preset: "w
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
+// 64 KiB wire cap: accommodates url, sessionId, and max web-scan-auth (10 headers x 4 KiB + 4 KiB cookie).
+const MAX_BODY_BYTES = 64 * 1024;
 
 interface StreamRequest {
   url?: string;
@@ -83,10 +86,14 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  let body: StreamRequest;
-  try { body = await req.json(); } catch {
-    return new Response(JSON.stringify({ error: "Invalid JSON body" }), { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return new Response(
+      JSON.stringify({ error: read.status === 413 ? "Request body too large" : "Invalid JSON body" }),
+      { status: read.status, headers: { "Content-Type": "application/json" } },
+    );
   }
+  const body = read.body as StreamRequest;
   // Server-side authority on fullReport — NEVER trust body.fullReport.
   // See full-report-auth.ts.
   const access = await checkFullReportAccessState(req, body);

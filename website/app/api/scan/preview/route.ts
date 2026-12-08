@@ -27,6 +27,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { type RepoFile } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
 import { loadRepoFiles, withoutServerCredential, gatePublicMerjaxRepo, isGitHostReadError, type ReadCoverage } from "@/app/lib/gluecron-client";
@@ -77,6 +78,8 @@ export const maxDuration = 15;
 
 const HARD_DEADLINE_MS = 12_000;
 const TOP_FINDINGS = 5;
+// 16 KiB wire cap: body only carries { repoUrl }.
+const MAX_BODY_BYTES = 16 * 1024;
 
 /** The free local run every next step points at (synthesis §1, CLI door). */
 const LOCAL_CLI = "npx -p @gatetest/cli gatetest --suite quick";
@@ -116,15 +119,20 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let input: { repoUrl?: string };
-  try {
-    input = await req.json();
-  } catch {
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    const tooLarge = read.status === 413;
     return NextResponse.json(
-      { ok: false, error: "invalid JSON body", code: "invalid_request", hint: "POST { repoUrl: 'https://github.com/owner/repo' }" },
-      { status: 400 }
+      {
+        ok: false,
+        error: tooLarge ? "request body too large" : "invalid JSON body",
+        code: tooLarge ? "payload_too_large" : "invalid_request",
+        hint: "POST { repoUrl: 'https://github.com/owner/repo' }",
+      },
+      { status: read.status }
     );
   }
+  const input = read.body as { repoUrl?: string };
 
   const repoUrl = (input?.repoUrl || "").trim();
   if (!repoUrl) {
