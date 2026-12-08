@@ -1,12 +1,13 @@
 'use strict';
 
 const fs = require('fs');
+const Module = require('module');
 const path = require('path');
+const { isExcludedDir } = require('./walk-excludes');
 
 const RULES = Object.freeze({ HAND_TYPED_PRECISION_PCT: 'precision-copy:hand-typed-precision-pct', HAND_TYPED_FP_RATE: 'precision-copy:hand-typed-fp-rate', HAND_TYPED_RECALL_RATIO: 'precision-copy:hand-typed-recall-ratio' });
 const GENERATED_DATA_MODULES = Object.freeze(['public-precision-page-data', 'rule-standing.json', 'site-stats.json', 'precision.json']);
 const DEFAULT_ALLOWLIST = Object.freeze([]);
-const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'coverage']);
 const EXCLUDED_PREFIXES = ['website/app/legal/'];
 const MSG = { pct: 'Hand-typed precision/recall percentage in shipped copy; import from generated JSON instead.', fp: 'Hand-typed false-positive/noise percentage in shipped copy; import from generated JSON instead.', ratio: 'Hand-typed recall/precision ratio in shipped copy; import from generated JSON instead.' };
 
@@ -38,7 +39,7 @@ function loadBabelParser(rootDir) {
   if (_babelParser) return _babelParser;
   const dirs = [null, path.resolve(__dirname, '..', '..', 'website')];
   if (rootDir) dirs.push(rootDir, path.join(rootDir, 'website'));
-  for (const e of (process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean)) dirs.push(e, path.resolve(e, '..', 'website'));
+  for (const e of (Module.globalPaths || [])) dirs.push(e, path.resolve(e, '..', 'website'));
   for (const dir of dirs) {
     try {
       const mod = require(dir ? require.resolve('@babel/parser', { paths: [dir] }) : '@babel/parser');
@@ -188,7 +189,7 @@ function walkTsx(absDir, rootDir, outFiles, unreadableFiles) {
   try { entries = fs.readdirSync(absDir, { withFileTypes: true }); }
   catch (err) { unreadableFiles.push({ path: norm(path.relative(rootDir, absDir) || '.'), error: err.code || err.message }); return; }
   for (const e of entries) {
-    if (SKIP_DIRS.has(e.name)) continue;
+    if (isExcludedDir(e.name)) continue;
     const full = path.join(absDir, e.name), rel = norm(path.relative(rootDir, full));
     if (EXCLUDED_PREFIXES.some((p) => rel.startsWith(p))) continue;
     if (e.isSymbolicLink()) unreadableFiles.push({ path: rel, error: 'symlink_refused' });
@@ -208,7 +209,7 @@ function collectTargetFiles(rootDir) {
     try { entries = fs.readdirSync(pkgsDir, { withFileTypes: true }); }
     catch (err) { unreadableFiles.push({ path: 'packages', error: err.code || err.message }); }
     for (const e of entries) {
-      if (SKIP_DIRS.has(e.name)) continue;
+      if (isExcludedDir(e.name)) continue;
       if (e.isSymbolicLink()) { unreadableFiles.push({ path: `packages/${e.name}`, error: 'symlink_refused' }); continue; }
       if (e.isDirectory() && lstatSafe(path.join(pkgsDir, e.name, 'README.md'), `packages/${e.name}/README.md`, unreadableFiles)?.isFile()) files.push(`packages/${e.name}/README.md`);
     }
