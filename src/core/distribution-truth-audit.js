@@ -239,7 +239,14 @@ function auditDistributionManifests(manifests, options) {
 const LEGAL_FILE_RE = /\.(?:tsx?|jsx?|mjs|cjs)$/i;
 
 function walkLegalFiles(dir, root, out) {
-  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    // error-ok: an unreadable (EACCES) or vanished directory fails closed as NOT CHECKED, never a silent PASS
+    out.push({ path: `${path.relative(root, dir).split(path.sep).join('/')}/`, content: null, unreadable: true });
+    return;
+  }
   for (const entry of entries) {
     if (entry.name === 'node_modules' || entry.name === '.next') continue;
     const full = path.join(dir, entry.name);

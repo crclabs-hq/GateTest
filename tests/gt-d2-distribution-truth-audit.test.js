@@ -246,4 +246,49 @@ describe('GT-D.2 auditLegalDirectory (website/app/legal/** guard)', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('walks nested code files only, skips node_modules/.next/non-code, and honours includeSupportFacts/legalRelDir', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-legal-walk-'));
+    const put = (rel, body) => { fs.mkdirSync(path.dirname(path.join(tmpRoot, rel)), { recursive: true }); fs.writeFileSync(path.join(tmpRoot, rel), body, 'utf8'); };
+    try {
+      put('website/app/legal/terms/page.tsx', 'export const t = "Proprietary commercial license.";\n');
+      put('website/app/legal/privacy/helper.mjs', 'export const n = "GateTest is not open-source software.";\n');
+      put('website/app/legal/notes.md', 'Ignored markdown under the MIT License, open-source.\n');
+      put('website/app/legal/node_modules/pkg/index.js', 'export const bad = "MIT License";\n');
+      put('website/app/legal/.next/chunk.js', 'export const bad = "open-source";\n');
+      put('website/app/data/support-facts.json', JSON.stringify({ license: 'Proprietary commercial software' }));
+      assert.deepEqual(auditLegalDirectory(tmpRoot), { status: 'PASSED', checkedCount: 3, violations: [] });
+
+      put('website/app/legal/license/page.tsx', 'export const title = "License";\nexport const body = "Released under the MIT License.";\n');
+      put('website/app/data/support-facts.json', JSON.stringify({ summary: 'GateTest is an open-source platform.' }));
+      const withFacts = auditLegalDirectory(tmpRoot);
+      assert.equal(withFacts.status, 'BLOCKED');
+      assert.deepEqual(withFacts.violations.map((v) => [v.path, v.line, v.rule]), [
+        ['website/app/legal/license/page.tsx', 2, 'false-mit-claim'],
+        ['website/app/data/support-facts.json', 1, 'false-open-source-claim'],
+      ]);
+      assert.deepEqual(auditLegalDirectory(tmpRoot, { includeSupportFacts: false }).violations.map((v) => v.path), ['website/app/legal/license/page.tsx']);
+      put('custom-legal/terms.ts', 'export const terms = "Proprietary commercial software.";\n');
+      assert.deepEqual(auditLegalDirectory(tmpRoot, { legalRelDir: 'custom-legal', includeSupportFacts: false }), { status: 'PASSED', checkedCount: 1, violations: [] });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('control pair: an unreadable (EACCES) legal subdirectory fails closed as NOT CHECKED instead of throwing or passing', (t) => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-legal-eacces-'));
+    try {
+      fs.mkdirSync(path.join(tmpRoot, 'website', 'app', 'legal', 'locked'), { recursive: true });
+      fs.writeFileSync(path.join(tmpRoot, 'website', 'app', 'legal', 'page.tsx'), 'export const t = "Proprietary license.";\n', 'utf8');
+      assert.deepEqual(auditLegalDirectory(tmpRoot, { includeSupportFacts: false }), { status: 'PASSED', checkedCount: 1, violations: [] });
+      const realReaddir = fs.readdirSync;
+      t.mock.method(fs, 'readdirSync', (dir, opts) => {
+        if (path.basename(String(dir)) === 'locked') throw Object.assign(new Error(`EACCES: permission denied, scandir '${dir}'`), { code: 'EACCES' });
+        return realReaddir.call(fs, dir, opts);
+      });
+      assert.deepEqual(auditLegalDirectory(tmpRoot, { includeSupportFacts: false }), { status: 'NOT CHECKED', checkedCount: 1, violations: [] });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
