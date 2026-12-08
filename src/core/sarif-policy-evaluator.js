@@ -1,11 +1,9 @@
 'use strict';
 
 /** Offline Zero-Egress Multi-Tool SARIF 2.1.0 Merger, Suppression Auditor & Policy Evaluator (Ed25519 DSSE v1). */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
@@ -19,16 +17,12 @@ const TOOL_INFO_URI = 'https://gatetest.io';
 const MAX_SARIF_BYTES = 32 * 1024 * 1024;
 const MAX_POLICY_BYTES = 1 * 1024 * 1024;
 const MAX_WALK_DEPTH = 16;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const LEVEL_RANK = Object.freeze({ none: 0, note: 1, warning: 2, error: 3 });
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const DEFAULT_POLICY = Object.freeze({ requiredTools: Object.freeze([]), maxErrors: 0, maxWarnings: null, bannedRuleIds: Object.freeze([]), requireSuppressionJustification: true });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const failRes = (code, reason) => ({ ok: false, code, reason });
 const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
-const decodeStrictBase64 = (v) => { if (typeof v !== 'string' || !v.length || v.length % 4 !== 0 || !STRICT_B64_RE.test(v)) return null; const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; };
 const isSarifName = (name) => name.endsWith('.sarif') || name.endsWith('.sarif.json');
 const normalizeLevel = (raw, fallback = 'warning') => { const s = String(raw || fallback || 'warning').toLowerCase().trim(); return Object.prototype.hasOwnProperty.call(LEVEL_RANK, s) ? s : 'warning'; };
 
@@ -233,38 +227,27 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function signSarifPolicyReport(report, privateKeyPem) {
+function signSarifPolicyReport(report, privateKeyPem, opts = {}) {
   if (!report || typeof report !== 'object' || !VALID_VERDICTS.has(report.verdict)) throw new TypeError('Valid SARIF policy evaluation report is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: path.basename(String(report.inDir || 'sarif-bundle')), digest: { sha256: report.evaluationDigestSha256 } }], predicateType: SARIF_POLICY_PREDICATE_TYPE, predicate: summarizeReport(report) }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: SARIF_POLICY_PREDICATE_TYPE,
+    keyId: opts && opts.keyId,
+    buildSubjects: (r) => [{ name: path.basename(String(r.inDir || 'sarif-bundle')), digest: { sha256: r.evaluationDigestSha256 } }],
+    buildPredicate: (r) => summarizeReport(r),
+  });
 }
 
 function verifySarifPolicyEnvelope(envelope, publicKeyPem) {
-  const fail = (reason, configError = false) => ({ ok: false, verified: false, configError, reason });
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('Invalid DSSE v1 envelope');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Public key must be ed25519, got "${pubKey.asymmetricKeyType}"`, true);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`, true); }
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is not valid canonical base64');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const verifiedSig = envelope.signatures.some((e) => e && typeof e === 'object' && (!e.keyid || !String(e.keyid).trim() || safeHexEqual(String(e.keyid).trim(), expectedKeyId)) && (() => { const s = decodeStrictBase64(e.sig); return Boolean(s && s.length === 64 && crypto.verify(null, pae, pubKey, s)); })());
-  if (!verifiedSig) return fail('Ed25519 DSSE PAE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== SARIF_POLICY_PREDICATE_TYPE) return fail('Unexpected in-toto statement or predicateType');
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict)) return fail('Invalid evaluation predicate verdict');
+  const fail = (reason, configError = false, status = 'tampered') => ({ ok: false, verified: false, configError, status, reason });
+  if (!publicKeyPem) return fail('No Ed25519 public key provided', true, 'not-checked');
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: SARIF_POLICY_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' || /^(Invalid public key|Expected ed25519 public key)/.test(res.reason || ''), res.status);
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return fail('Invalid evaluation predicate verdict');
   if (pred.verdict === 'PASSED' && ((Array.isArray(pred.violations) && pred.violations.some((v) => v && v.severity === 'BLOCKED')) || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Honesty violation in attested evaluation report');
   const coreDigest = sha256Hex(canonicalJson({ verdict: pred.verdict, filesIngested: pred.filesIngested, toolsIngested: pred.toolsIngested, counts: pred.counts, policy: pred.policy, violations: pred.violations, notChecked: pred.notChecked, policyDigestSha256: pred.policyDigestSha256, mergedSarifSha256: pred.mergedSarifSha256 }));
   if (!safeHexEqual(coreDigest, pred.evaluationDigestSha256)) return fail('Evaluation digest mismatch in attested predicate');
-  return { ok: true, verified: true, keyId: expectedKeyId, verdict: pred.verdict, evaluationDigestSha256: pred.evaluationDigestSha256, mergedSarifSha256: pred.mergedSarifSha256, statement };
+  return { ok: true, verified: true, keyId: res.keyId, verdict: pred.verdict, evaluationDigestSha256: pred.evaluationDigestSha256, mergedSarifSha256: pred.mergedSarifSha256, statement: res.statement };
 }
 
 module.exports = { SARIF_SCHEMA, SARIF_VERSION, SARIF_POLICY_PREDICATE_TYPE, DEFAULT_POLICY, readRegularFileAtomic, writeFileAtomic, collectSarifFiles, loadPolicy, evaluateSarifPolicy, summarizeReport, renderMarkdown, signSarifPolicyReport, verifySarifPolicyEnvelope };

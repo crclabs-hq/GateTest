@@ -1,11 +1,9 @@
 'use strict';
 
 /** Offline Zero-Egress Enterprise Multi-Repo Fleet Posture Rollup & CSP-Locked HTML Heat-Map Generator. */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
@@ -15,15 +13,12 @@ const FLEET_ROLLUP_PREDICATE_TYPE = 'https://gatetest.io/attestations/fleet-post
 const FLEET_HTML_CSP = "default-src 'none'; style-src 'unsafe-inline';";
 const MAX_REPORT_BYTES = 16 * 1024 * 1024;
 const MAX_WALK_DEPTH = 4;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const KEY_PROBE_ERR_RE = /^(Invalid public key|Expected ed25519 public key)/;
 const VALID_STATUSES = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const STATUS_MAP = { PASSED: 'PASSED', PASS: 'PASSED', BLOCKED: 'BLOCKED', FAILED: 'BLOCKED', FAIL: 'BLOCKED', ADVISORY: 'ADVISORY', WARN: 'ADVISORY', WARNING: 'ADVISORY', 'NOT CHECKED': 'NOT CHECKED', INCOMPLETE: 'NOT CHECKED' };
 const SEV_MAP = { BLOCKED: 'BLOCKED', ERROR: 'BLOCKED', CRITICAL: 'BLOCKED', HIGH: 'BLOCKED', FAIL: 'BLOCKED', ADVISORY: 'ADVISORY', WARNING: 'ADVISORY', WARN: 'ADVISORY', MEDIUM: 'ADVISORY', LOW: 'ADVISORY', NOTE: 'ADVISORY' };
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
-const decodeStrictBase64 = (v) => { if (typeof v !== 'string' || !v.length || v.length % 4 !== 0 || !STRICT_B64_RE.test(v)) return null; const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; };
 const escapeHtml = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const stripSchemes = (v) => String(v == null ? '' : v).replace(/https?:\/\//gi, '');
 const mdCell = (v) => String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
@@ -48,27 +43,9 @@ const writeFileAtomic = (outPath, text, opts = {}) => canonicalWriteFileAtomic(
   typeof opts === 'number' ? { mode: opts, ensureDir: true } : { mode: 0o600, ensureDir: true, ...opts },
 );
 
-function parsePublicKey(publicKeyPem) {
-  try {
-    const pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Public key must be ed25519, got "${pubKey.asymmetricKeyType}"` };
-    return { ok: true, pubKey, keyId: keyIdForPublicKey(pubKey) };
-  } catch (err) { return { ok: false, reason: `Invalid public key PEM: ${err.message}` }; }
-}
-
-function verifyDsseEd25519(envelope, parsedKey) {
-  if (!envelope || typeof envelope !== 'object' || typeof envelope.payloadType !== 'string' || !envelope.payloadType) return { ok: false, reason: 'DSSE envelope missing payloadType' };
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return { ok: false, reason: 'DSSE envelope contains no signatures' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return { ok: false, reason: 'DSSE payload is not valid canonical base64' };
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  for (const s of envelope.signatures) {
-    if (!s || typeof s !== 'object') continue;
-    if (typeof s.keyid === 'string' && s.keyid.trim() && !safeHexEqual(s.keyid.trim(), parsedKey.keyId)) continue;
-    const sigBuf = decodeStrictBase64(s.sig);
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, parsedKey.pubKey, sigBuf)) return { ok: true, keyId: parsedKey.keyId, payloadBuf };
-  }
-  return { ok: false, reason: 'Ed25519 DSSE PAE signature verification failed against trusted public key' };
+function validatePublicKeyPem(publicKeyPem) {
+  const res = verifyDsseStatement({ payloadType: DSSE_PAYLOAD_TYPE, payload: 'e30=', signatures: [{ keyid: '00', sig: 'AAAA' }] }, publicKeyPem);
+  return (res.status === 'not-checked' || KEY_PROBE_ERR_RE.test(res.reason || '')) ? { ok: false, reason: res.reason } : { ok: true };
 }
 
 function extractReportData(doc, relPath) {
@@ -127,7 +104,7 @@ function collectUnitFiles(dirPath, rootReal, depth, files, refusals) {
   }
 }
 
-function evaluateUnit(unitId, files, refusals, parsedKey) {
+function evaluateUnit(unitId, files, refusals, publicKeyPem) {
   let reportsCount = 0; let envelopesCount = 0; let verifiedEnvelopes = 0; let invalidEnvelopes = 0; let unverifiedEnvelopes = 0;
   let blockers = 0; let advisories = 0; let notCheckedCount = refusals.length;
   let sawBlocked = false; let sawAdvisory = false; let sawNotChecked = false;
@@ -141,21 +118,20 @@ function evaluateUnit(unitId, files, refusals, parsedKey) {
     reportsCount += 1;
     if (doc && typeof doc === 'object' && typeof doc.payloadType === 'string' && typeof doc.payload === 'string' && Array.isArray(doc.signatures)) {
       envelopesCount += 1;
-      let payloadBuf;
-      if (parsedKey) {
-        const sigRes = verifyDsseEd25519(doc, parsedKey);
+      if (publicKeyPem) {
+        const sigRes = verifyDsseStatement(doc, publicKeyPem, { expectedPayloadType: doc.payloadType || DSSE_PAYLOAD_TYPE });
         if (!sigRes.ok) {
           invalidEnvelopes += 1; blockers += 1; sawBlocked = true;
           findings.push({ ruleId: 'fleet-envelope-signature-invalid', severity: 'BLOCKED', file: rel, message: sigRes.reason });
           ruleSet.add('fleet-envelope-signature-invalid'); continue;
         }
-        verifiedEnvelopes += 1; payloadBuf = sigRes.payloadBuf;
+        verifiedEnvelopes += 1; doc = sigRes.statement;
       } else {
-        payloadBuf = decodeStrictBase64(doc.payload);
+        const payloadBuf = decodeStrictBase64(doc.payload);
         if (!payloadBuf) { failFile(rel, 'invalid-dsse-payload-base64'); continue; }
         unverifiedEnvelopes += 1; failFile(rel, 'dsse-envelope-unverified: no public key given, signature not checked');
+        try { doc = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { failFile(rel, `invalid-dsse-json:${err.message}`); continue; }
       }
-      try { doc = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { failFile(rel, `invalid-dsse-json:${err.message}`); continue; }
     }
     const ex = extractReportData(doc, rel);
     if (!ex.valid) { failFile(rel, ex.reason); continue; }
@@ -206,8 +182,12 @@ function rollupFleetPosture(fleetDir, opts = {}) {
   const fleetName = typeof opts.fleetName === 'string' && opts.fleetName.trim() ? opts.fleetName.trim() : (typeof fleetDir === 'string' && fleetDir.trim() ? path.basename(path.resolve(fleetDir)) : 'fleet');
   const abort = (p, reason) => finalizeRollup(fleetName, [], [{ path: p, reason }], opts.generatedAt);
   if (typeof fleetDir !== 'string' || !fleetDir.trim() || fleetDir.includes('\0')) return abort(String(fleetDir || ''), 'invalid-fleet-dir');
-  let parsedKey = null;
-  if (opts.publicKeyPem) { const k = parsePublicKey(opts.publicKeyPem); if (!k.ok) return abort('publicKeyPem', `invalid-public-key:${k.reason}`); parsedKey = k; }
+  let publicKeyPem = null;
+  if (opts.publicKeyPem) {
+    const k = validatePublicKeyPem(opts.publicKeyPem);
+    if (!k.ok) return abort('publicKeyPem', `invalid-public-key:${k.reason}`);
+    publicKeyPem = opts.publicKeyPem;
+  }
   const absRoot = path.resolve(fleetDir);
   let rootStat; let rootReal; let entries;
   try { rootStat = fs.lstatSync(absRoot); } catch (err) { return abort(fleetDir, `fleet-dir-unreadable:${err.code || err.message}`); }
@@ -227,9 +207,9 @@ function rollupFleetPosture(fleetDir, opts = {}) {
       try { subReal = fs.realpathSync(full); } catch (err) { notChecked.push({ path: e.name, reason: `realpath-failed:${err.code || err.message}` }); continue; }
       if (!isWithinRoot(rootReal, subReal)) { notChecked.push({ path: e.name, reason: 'path-traversal' }); continue; }
       const files = []; const refusals = []; collectUnitFiles(subReal, rootReal, 1, files, refusals);
-      notChecked.push(...refusals); units.push(evaluateUnit(e.name, files, refusals, parsedKey));
+      notChecked.push(...refusals); units.push(evaluateUnit(e.name, files, refusals, publicKeyPem));
     } else if (st.isFile() && isReportFileName(e.name)) {
-      const refusals = []; units.push(evaluateUnit(unitIdFromFile(e.name), [{ full, rel: e.name }], refusals, parsedKey)); notChecked.push(...refusals);
+      const refusals = []; units.push(evaluateUnit(unitIdFromFile(e.name), [{ full, rel: e.name }], refusals, publicKeyPem)); notChecked.push(...refusals);
     }
   }
   return finalizeRollup(fleetName, units, notChecked, opts.generatedAt);
@@ -254,29 +234,25 @@ function renderFleetHtmlHeatmap(rollup) {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FLEET_HTML_CSP}"><title>${escapeHtml(stripSchemes(rollup.fleetName))} Fleet Posture</title><style>body{font-family:system-ui,sans-serif;margin:24px;background:#f8fafc;color:#0f172a}h1{margin:0 0 8px}h2{margin:20px 0 8px;font-size:14px;text-transform:uppercase;color:#334155}.kpi,.grid{display:grid;gap:10px}.kpi{grid-template-columns:repeat(4,1fr);margin:14px 0}.grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}.card,.tile{border:1px solid #cbd5e1;border-radius:8px;padding:10px;background:#fff}.tile.p{border-left:5px solid #15803d;background:#f0fdf4}.tile.a{border-left:5px solid #b45309;background:#fffbeb}.tile.b{border-left:5px solid #b91c1c;background:#fef2f2}.tile.n{border-left:5px solid #475569;background:#f1f5f9}.u{font-weight:700;word-break:break-word}.g{font-size:18px;font-weight:800;margin:4px 0}.s,.m{font-size:12px;color:#475569}table{width:100%;border-collapse:collapse;background:#fff;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}code{font-family:monospace}</style></head><body><h1>Fleet Posture: ${escapeHtml(stripSchemes(rollup.fleetName))} (${escapeHtml(rollup.status)})</h1><div class="kpi"><div class="card"><div class="m">Grade / Score</div><div class="g">${escapeHtml(s.grade)} (${s.score === null ? 'N/A' : s.score})</div></div><div class="card"><div class="m">Coverage</div><div class="g">${s.coveragePct}% (${s.evaluatedUnits}/${s.totalUnits})</div></div><div class="card"><div class="m">Blockers / Advisories</div><div class="g">${s.totalBlockers} / ${s.totalAdvisories}</div></div><div class="card"><div class="m">Verified Envelopes</div><div class="g">${s.verifiedEnvelopes}</div></div></div><h2>Unit Heat-Map</h2><section class="grid">${tiles}</section><h2>Systemic Rules (2+ Units)</h2><table><thead><tr><th>Rule</th><th>Units</th><th>B/A</th><th>Affected Units</th></tr></thead><tbody>${sysRows}</tbody></table><h2>Not Checked</h2><ul>${gapRows}</ul><p class="m">Zero-JS Zero-Egress Fleet Rollup · SHA-256: <code>${escapeHtml(rollup.evidenceDigestSha256)}</code></p></body></html>`;
 }
 
-function signFleetRollup(rollup, privateKeyPem) {
+function signFleetRollup(rollup, privateKeyPem, opts = {}) {
   if (!rollup || typeof rollup !== 'object' || !VALID_STATUSES.has(rollup.status)) throw new TypeError('Valid fleet rollup object is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: String(rollup.fleetName || 'fleet'), digest: { sha256: rollup.evidenceDigestSha256 } }], predicateType: FLEET_ROLLUP_PREDICATE_TYPE, predicate: rollup }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(rollup, privateKeyPem, {
+    predicateType: FLEET_ROLLUP_PREDICATE_TYPE,
+    keyId: opts && opts.keyId,
+    buildSubjects: (r) => [{ name: String(r.fleetName || 'fleet'), digest: { sha256: r.evidenceDigestSha256 } }],
+    buildPredicate: (r) => r,
+  });
 }
 
 function verifyFleetRollupEnvelope(envelope, publicKeyPem) {
-  const fail = (reason, configError = false) => ({ ok: false, verified: false, configError, reason });
-  const keyRes = parsePublicKey(publicKeyPem);
-  if (!keyRes.ok) return fail(keyRes.reason, true);
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail('Invalid DSSE v1 envelope');
-  const sigRes = verifyDsseEd25519(envelope, keyRes);
-  if (!sigRes.ok) return fail(sigRes.reason);
-  let st;
-  try { st = JSON.parse(sigRes.payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== FLEET_ROLLUP_PREDICATE_TYPE) return fail('Unexpected in-toto statement type or predicateType');
-  const p = st.predicate;
+  const fail = (reason, configError = false, status = 'tampered') => ({ ok: false, verified: false, configError, status, reason });
+  if (!publicKeyPem) return fail('No Ed25519 public key provided', true, 'not-checked');
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: FLEET_ROLLUP_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' || KEY_PROBE_ERR_RE.test(res.reason || ''), res.status);
+  const p = res.predicate;
   if (!p || !VALID_STATUSES.has(p.status) || !p.summary) return fail('Invalid fleet rollup predicate');
   if (p.status === 'PASSED' && (p.summary.blocked > 0 || p.summary.notChecked > 0 || (Array.isArray(p.notChecked) && p.notChecked.length > 0))) return fail('Honesty violation in attested fleet rollup');
-  return { ok: true, verified: true, keyId: sigRes.keyId, status: p.status, evidenceDigestSha256: p.evidenceDigestSha256, statement: st };
+  return { ok: true, verified: true, keyId: res.keyId, status: p.status, evidenceDigestSha256: p.evidenceDigestSha256, statement: res.statement };
 }
 
 module.exports = { FLEET_ROLLUP_PREDICATE_TYPE, FLEET_HTML_CSP, readRegularFileAtomic, writeFileAtomic, rollupFleetPosture, renderFleetMarkdown, renderFleetHtmlHeatmap, signFleetRollup, verifyFleetRollupEnvelope };

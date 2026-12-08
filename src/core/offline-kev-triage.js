@@ -1,11 +1,9 @@
 'use strict';
 
 /** Offline Zero-Egress Air-Gap SBOM + Local Advisory/KEV/EPSS Catalog & VEX Triage Engine (Ed25519 DSSE v1). */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
 const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 
@@ -14,7 +12,6 @@ const DEFAULT_MAX_CATALOG_AGE_DAYS = 14;
 const HIGH_EPSS_THRESHOLD = 0.7;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MS_PER_DAY = 86_400_000;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const RULE_IDS = Object.freeze({
   ACTIVE_EXPLOIT: 'kev-active-exploit-present',
@@ -24,12 +21,9 @@ const RULE_IDS = Object.freeze({
   MEDIUM_PENDING: 'kev-medium-advisory-pending',
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const failRes = (code, reason) => ({ ok: false, code, reason });
 const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const closeQuiet = (fd) => { try { fs.closeSync(fd); } catch (err) { return Boolean(err); } return false; };
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
-const decodeStrictBase64 = (v) => { if (typeof v !== 'string' || !v.length || v.length % 4 !== 0 || !STRICT_B64_RE.test(v)) return null; const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; };
 const normPkg = (s) => String(s || '').trim().toLowerCase();
 
 function readRegularFileSafe(filePath, opts = {}) {
@@ -243,38 +237,26 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function signTriageReport(report, privateKeyPem) {
+function signTriageReport(report, privateKeyPem, opts = {}) {
   if (!report || typeof report !== 'object' || !VALID_VERDICTS.has(report.verdict) || !report.triageDigestSha256) throw new TypeError('Valid triage report is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: 'offline-kev-triage-report', digest: { sha256: report.triageDigestSha256 } }], predicateType: KEV_TRIAGE_SCHEMA, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: KEV_TRIAGE_SCHEMA,
+    keyId: opts && opts.keyId,
+    buildSubjects: (r) => [{ name: 'offline-kev-triage-report', digest: { sha256: r.triageDigestSha256 } }],
+    buildPredicate: (r) => r,
+  });
 }
 
 function verifyTriageEnvelope(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, verified: false, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail('Invalid DSSE v1 envelope');
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope missing canonical payload or signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const okSig = envelope.signatures.some((e) => e && typeof e === 'object' && safeHexEqual(e.keyid, expectedKeyId) && (() => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })());
-  if (!okSig) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== KEV_TRIAGE_SCHEMA) return fail('Unexpected in-toto statement or predicateType');
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict)) return fail('Invalid triage predicate verdict');
-  const subjSha = statement.subject && statement.subject[0] && statement.subject[0].digest && statement.subject[0].digest.sha256;
+  const fail = (reason, status = 'tampered') => ({ ok: false, verified: false, status, reason });
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: KEV_TRIAGE_SCHEMA });
+  if (!res.ok) return fail(res.reason, res.status);
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return fail('Invalid triage predicate verdict');
+  const subjSha = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
   if (!safeHexEqual(subjSha, pred.triageDigestSha256)) return fail('Statement subject digest mismatches triageDigestSha256');
   if (pred.verdict === 'PASSED' && ((Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED')) || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Honesty violation in attested triage report');
-  return { ok: true, verified: true, keyId: expectedKeyId, verdict: pred.verdict, statement };
+  return { ok: true, verified: true, keyId: res.keyId, verdict: pred.verdict, statement: res.statement };
 }
 
 module.exports = { KEV_TRIAGE_SCHEMA, DEFAULT_MAX_CATALOG_AGE_DAYS, HIGH_EPSS_THRESHOLD, RULE_IDS, readRegularFileSafe, writeFileAtomic, matchesAffectedVersions, triageOfflineKev, renderMarkdown, signTriageReport, verifyTriageEnvelope };

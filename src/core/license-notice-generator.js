@@ -6,37 +6,23 @@
  * emits deterministic Markdown + JSON bundles, and signs/verifies Ed25519 DSSE v1 envelopes.
  */
 
-const crypto = require('node:crypto');
 const path = require('node:path');
 const { classifySpdxLicense } = require('./license-graph');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 const { writeFileAtomic } = require('./atomic-write');
 
 const NOTICE_PREDICATE_TYPE = 'https://gatetest.io/attestations/third-party-notices/v1';
 const MAX_SBOM_BYTES = 16 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED']);
 const CATEGORY_RANK = Object.freeze({ 'strong-copyleft': 0, 'weak-copyleft': 1, unknown: 2, permissive: 3 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const escapeMd = (v) => String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const normalizeCategory = (cat) => (cat === 'permissive' || cat === 'weak-copyleft' || cat === 'strong-copyleft' ? cat : 'unknown');
 const notChecked = (reason) => ({ verdict: 'NOT CHECKED', exitCode: 2, reason, noticesMarkdown: null, attributionJson: null, dsse: null });
 const invalidDsse = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
-const safeHexEqual = (a, b) => {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8'); const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-};
 
 function extractComponentLicenseRaw(comp) {
   if (!comp || !Array.isArray(comp.licenses) || comp.licenses.length === 0) return '';
@@ -92,14 +78,6 @@ function renderNoticesMarkdown(d) {
   ].join('\n');
 }
 
-function signNoticesDsse(statement, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
 /** Generate deterministic THIRD-PARTY-NOTICES.md, attribution JSON, and optional DSSE envelope. */
 function generateThirdPartyNotices(sbomDoc, opts = {}) {
   const validationErr = validateCycloneDx16(sbomDoc);
@@ -139,14 +117,14 @@ function generateThirdPartyNotices(sbomDoc, opts = {}) {
   let dsse = null;
   if (opts.privateKeyPem) {
     const attributionDigestSha256 = sha256Hex(canonicalJson(attributionJson));
-    const statement = {
-      _type: IN_TOTO_STATEMENT_TYPE,
-      subject: [{ name: 'THIRD-PARTY-NOTICES.md', digest: { sha256: noticesDigestSha256 } }, { name: 'third-party-attributions.json', digest: { sha256: attributionDigestSha256 } }],
-      predicateType: NOTICE_PREDICATE_TYPE,
-      predicate: { product, ...(release ? { release } : {}), verdict, componentCount: components.length, byCategory, bySpdx, strongCopyleftCount: strongCopyleftComponents.length, unknownLicenseCount: unknownLicenseComponents.length, noticesDigestSha256, attributionDigestSha256 },
-    };
-    try { dsse = signNoticesDsse(statement, opts.privateKeyPem); }
-    catch (err) { return notChecked(`Failed to sign DSSE envelope: ${err.message}`); }
+    const predicate = { product, ...(release ? { release } : {}), verdict, componentCount: components.length, byCategory, bySpdx, strongCopyleftCount: strongCopyleftComponents.length, unknownLicenseCount: unknownLicenseComponents.length, noticesDigestSha256, attributionDigestSha256 };
+    try {
+      dsse = signDsseStatement(predicate, opts.privateKeyPem, {
+        predicateType: NOTICE_PREDICATE_TYPE,
+        keyId: opts.keyId,
+        subjects: [{ name: 'THIRD-PARTY-NOTICES.md', digest: { sha256: noticesDigestSha256 } }, { name: 'third-party-attributions.json', digest: { sha256: attributionDigestSha256 } }],
+      });
+    } catch (err) { return notChecked(`Failed to sign DSSE envelope: ${err.message}`); }
   }
   return { verdict, exitCode, noticesMarkdown, attributionJson, dsse };
 }
@@ -201,35 +179,11 @@ function writeThirdPartyNotices(result, outDir) {
 
 /** Fail-closed Ed25519 DSSE v1 verification for a third-party notices attestation. */
 function verifyThirdPartyNoticesDsse(dsseEnvelope, publicKeyPem) {
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope)) return invalidDsse('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return invalidDsse('No Ed25519 public key provided', 'not-checked');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return invalidDsse(`Unsupported DSSE payloadType "${String(dsseEnvelope.payloadType || '')}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf) return invalidDsse('DSSE payload is missing or invalid canonical base64');
-  if (!Array.isArray(dsseEnvelope.signatures) || dsseEnvelope.signatures.length === 0) return invalidDsse('DSSE envelope has no signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return invalidDsse(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return invalidDsse(`Invalid public key PEM: ${err.message}`); }
-  const matching = dsseEnvelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return invalidDsse(`No signature matches trusted public key "${expectedKeyId}"`);
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  let sigValid = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { sigValid = true; break; } } catch (err) { return invalidDsse(`Signature verification error: ${err.message}`); }
-  }
-  if (!sigValid) return invalidDsse('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return invalidDsse(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-  if (!statement || typeof statement !== 'object' || statement._type !== IN_TOTO_STATEMENT_TYPE) return invalidDsse('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== NOTICE_PREDICATE_TYPE) return invalidDsse(`Unexpected predicateType "${String(statement.predicateType || '')}"`);
-  const pred = statement.predicate;
-  if (!pred || typeof pred !== 'object' || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.noticesDigestSha256 || ''))) return invalidDsse('Invalid third-party notices attestation predicate');
-  return { verified: true, ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, statement, reason: `DSSE v1 Ed25519 third-party notices verified (keyid=${expectedKeyId}, verdict=${pred.verdict})` };
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: NOTICE_PREDICATE_TYPE });
+  if (!res.ok) return invalidDsse(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.noticesDigestSha256 || ''))) return invalidDsse('Invalid third-party notices attestation predicate');
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, statement: res.statement, reason: `DSSE v1 Ed25519 third-party notices verified (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 module.exports = { NOTICE_PREDICATE_TYPE, generateThirdPartyNotices, generateNoticesFromSbomFile, writeThirdPartyNotices, verifyThirdPartyNoticesDsse, readRegularFileNoFollow };
