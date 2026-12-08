@@ -7,8 +7,8 @@
  * hardening, hard timeout, HTML byte cap, fail-closed `not_checked`.
  */
 
-const net = require('node:net');
-const path = require('node:path');
+const net = require('net');
+const path = require('path');
 const { resolveAndValidateUrl, isPrivateOrReservedIp, isMetadataHost, literalHostBlockReason, guardBrowser } = require('./ssrf-guard');
 const { launchBrowser } = require('./browser-launcher');
 const { stableGoto, installThirdPartyStubs } = require('./playwright-stability');
