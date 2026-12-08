@@ -113,6 +113,18 @@ describe('GT-S.17 Stage 6 — Surface 1: scripts/lib/chatlog.js', () => {
     assert.equal(urlOut, 'postgres://[redacted:url-credentials]@db.internal:5432/app');
   });
 
+  it('allocates globally unique placeholder tokens even when forged chatlog tokens collide with :0', () => {
+    const forgedMarker = `[REDACTED:chatlog_marker:0] ${j('postgres://', 'u', ':', 'pw1', '@db.internal/app')} Authorization: Bearer ${FIXTURES.bearerToken}`;
+    const markerOut = chatlog.redactSecrets(forgedMarker);
+    assert.equal(
+      markerOut,
+      '[REDACTED:chatlog_marker:0] postgres://[redacted:url-credentials]@db.internal/app Authorization: Bearer [redacted:auth-header]',
+    );
+
+    const forgedProse = '[REDACTED:chatlog_prose:0] Authorization: Bearer tokens and Authorization: Bearer header';
+    assert.equal(chatlog.redactSecrets(forgedProse), forgedProse);
+  });
+
   it('control: preserves real express-package.json (zero canonical false positives) and normal transcript dialogue', () => {
     const out = chatlog.redactSecrets(EXPRESS_PKG);
     assert.equal(out.includes('[REDACTED:'), false, 'canonical pass must emit zero false positives on express-package.json');
@@ -212,6 +224,20 @@ describe('GT-S.17 Stage 6 — Surface 2: website/app/lib/fix-path-screening.js',
     assert.match(logLine, /\[REDACTED:anthropic_key\]/);
     const cleanLog = fixPathScreening.describeScreenForLog('src/app/route.ts', { kind: 'clean', ids: [] });
     assert.equal(JSON.parse(cleanLog).file, 'src/app/route.ts');
+
+    // Regression: >500-char PEM (complete and truncated) must be redacted BEFORE safePath truncation; null screen must not throw.
+    const longBody = 'MIIEowIBAAKCAQEAtestkeybody0123456789ABCDEF'.repeat(16);
+    const longPem = j('src/-----BEGIN RSA ', 'PRIVATE KEY-----\n', longBody, '\n-----END RSA ', 'PRIVATE KEY-----/a.js');
+    assert.ok(longPem.length > 500);
+    const pemLog = fixPathScreening.describeScreenForLog(longPem, { kind: 'credential', ids: ['pem'] });
+    assert.equal(pemLog.includes('MIIEowIBAAKCAQEA'), false, `describeScreenForLog leaked PEM body: ${pemLog}`);
+    assert.match(pemLog, /\[REDACTED:pem_private_key\]/);
+
+    const truncPem = j('-----BEGIN RSA ', 'PRIVATE KEY-----\n', longBody);
+    const truncLog = fixPathScreening.describeScreenForLog(truncPem, null);
+    assert.equal(truncLog.includes('MIIEowIBAAKCAQEA'), false, `describeScreenForLog leaked truncated PEM: ${truncLog}`);
+    assert.match(truncLog, /\[REDACTED:pem_private_key\]/);
+    assert.equal(JSON.parse(truncLog).event, 'fix_output_screened');
   });
 
   it('control: preserves real express-package.json and normal review guidance byte-identical', () => {
@@ -257,6 +283,38 @@ describe('GT-S.17 Stage 6 — Surface 3: website/app/lib/db-fresh-connect.js', (
     assert.equal(probe.message.includes(FIXTURES.gitlab), false);
     assert.match(probe.message, /\[REDACTED:url_credentials\]/);
     assert.match(probe.message, /\[REDACTED:gitlab_token\]/);
+  });
+
+  it('prevents short-username token shattering, handles unencoded % passwords, truncated PEMs, and empty-user DSNs', () => {
+    const shortUserUrl = j('postgres://', 'app', ':', 'mySecret99', '@db.internal:5432/gt');
+    const shatterCases = [
+      ['anthropic', j('sk', '-ant-api03-', 'app1234567890abcdef1234'), /\[REDACTED:anthropic_key\]/],
+      ['gitlab', j('glpat', '-', 'app1234567890abcdef1234'), /\[REDACTED:gitlab_token\]/],
+      ['huggingface', j('hf', '_', 'app1234567890abcdef1234'), /\[REDACTED:huggingface_token\]/],
+      ['bearer', j('Bearer ', 'app1234567890abcdef1234'), /\[REDACTED:auth_header\]/],
+    ];
+    for (const [label, tok, marker] of shatterCases) {
+      const out = dbFreshConnect.redactDbError(new Error(`err ${tok}`), shortUserUrl);
+      assert.equal(out.includes('1234567890abcdef1234'), false, `${label} shattered/leaked: ${out}`);
+      assert.match(out, marker, `${label} missing canonical marker: ${out}`);
+    }
+
+    const pctUrl = j('postgres://', 'gtuser', ':', '100%pw', '@db.internal.example:5432/gatetest');
+    const pctOut = dbFreshConnect.redactDbError(
+      new Error('auth failed for gtuser with 100%pw at db.internal.example'),
+      pctUrl,
+    );
+    assert.equal(/gtuser|100%pw|db\.internal\.example/.test(pctOut), false, `unencoded % leaked: ${pctOut}`);
+
+    const truncPem = j('tls err: -----BEGIN RSA ', 'PRIVATE KEY-----\nMIIEowIBAAKCAQEAtruncatedBody99');
+    const truncOut = dbFreshConnect.redactDbError(new Error(truncPem), DB_URL);
+    assert.equal(truncOut.includes('MIIEowIBAAKCAQEAtruncatedBody99'), false, `truncated PEM leaked: ${truncOut}`);
+    assert.match(truncOut, /\[REDACTED:pem_private_key\]/);
+
+    const emptyUserDsn = j('cache failed ', 'redis://', ':', 'Sup3rS3cretPw', '@cache.internal:6379/0');
+    const dsnOut = dbFreshConnect.redactDbError(new Error(emptyUserDsn), DB_URL);
+    assert.equal(dsnOut.includes('Sup3rS3cretPw'), false, `empty-user DSN leaked: ${dsnOut}`);
+    assert.match(dsnOut, /redis:\/\/\[REDACTED:url_credentials\]@cache\.internal:6379\/0/);
   });
 
   it('control: preserves clean PG errors and clean express-package.json excerpt without false redaction', () => {

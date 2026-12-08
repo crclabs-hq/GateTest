@@ -295,13 +295,14 @@ const AUTH_SHORT_PROSE_RE = /(\bAuthorization["']?[ \t]*[:=][ \t]*["']?(?:Bearer
  */
 function applyCanonicalRedactor(text) {
   const saved = [];
+  const used = new Set();
+  let seq = 0;
   const nextToken = (kind, original) => {
-    let idx = saved.length;
-    let token = `[REDACTED:${kind}:${idx.toString(16)}]`;
-    while (text.includes(token)) {
-      idx += 1;
-      token = `[REDACTED:${kind}:${idx.toString(16)}]`;
-    }
+    let token;
+    do {
+      token = `[REDACTED:${kind}:${(seq++).toString(16)}]`;
+    } while (text.includes(token) || used.has(token));
+    used.add(token);
     saved.push([token, original]);
     return token;
   };

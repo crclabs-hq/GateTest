@@ -48,7 +48,7 @@
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, wrapUntrustedRoundTrip } = require('./prompt-injection-guard');
 const { scanCredentials } = require('./credential-formats');
 const { siteUrl } = require('./site-url');
-const { redactText } = require('../../../src/core/redact');
+const { redactText, redactForLog } = require('../../../src/core/redact');
 
 // One customer-facing sentence for every refusal. The oracle rule: a customer
 // must not learn WHICH check fired (our own values vs a credential format vs a
@@ -306,7 +306,8 @@ function redactForDisplay(text) {
 
 /** One structured log line per screened-out artifact: ids and kind only. */
 function describeScreenForLog(file, screen) {
-  return JSON.stringify({ event: 'fix_output_screened', file: redactText(safePath(file)).slice(0, 200), kind: screen.kind, ids: screen.ids });
+  const safeFile = safePath(redactForLog(file == null ? '' : String(file), 200)).slice(0, 200);
+  return JSON.stringify({ event: 'fix_output_screened', file: safeFile, kind: screen && screen.kind, ids: screen && screen.ids });
 }
 
 module.exports = {
