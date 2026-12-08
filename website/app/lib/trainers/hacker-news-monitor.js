@@ -129,26 +129,28 @@ async function searchOrReason(args) {
   }
 }
 
-function draftResponse(mention) {
+const DRAFT_BUILDERS = new Map([
+  ["bug", (handle) => `${handle}, thanks for flagging this — we'd like to dig in. ` +
+    `If you can share a repo URL (or even just the module that fired falsely), we'll ship the fix in the next release. ` +
+    `In the meantime you can suppress this rule on the offending line with a per-line marker (see docs).`],
+  ["feature-request", (handle) => `${handle}, we're tracking this. Would you mind opening a GitHub issue at ` +
+    `https://github.com/crclabs-hq/gatetest/issues so the request lands in our public backlog? ` +
+    `If we can replicate it from a small example we usually ship in days, not weeks.`],
+  ["criticism", (handle) => `${handle}, that's fair feedback. We hear "too expensive" specifically about the higher tiers; ` +
+    `we have a free CLI and a $29 Quick Scan tier so you can try every check before any meaningful spend. ` +
+    `If you can share the specific friction we'd like to fix it.`],
+  ["question", (handle, mention) => `${handle}, happy to help. Short version: ${String(mention.text ?? "").slice(0, 60)}... — ` +
+    `the long version is in the docs at ${SITE_URL}. Want a more specific answer? ` +
+    `Drop the exact use case and we'll come back with a concrete walk-through.`],
+  ["praise", (handle) => `${handle}, really appreciated. If there's anything you wish we did differently, ` +
+    `that's the feedback that makes the next sprint sharper.`],
+]);
+
+function draftResponse(mention = {}) {
   const banner = "[DRAFT FOR CRAIG REVIEW — DO NOT POST]";
   const handle = mention.author && mention.author !== "unknown" ? `@${mention.author}` : "Hi";
-  const templates = {
-    bug: `${handle}, thanks for flagging this — we'd like to dig in. ` +
-      `If you can share a repo URL (or even just the module that fired falsely), we'll ship the fix in the next release. ` +
-      `In the meantime you can suppress this rule on the offending line with a per-line marker (see docs).`,
-    "feature-request": `${handle}, we're tracking this. Would you mind opening a GitHub issue at ` +
-      `https://github.com/crclabs-hq/gatetest/issues so the request lands in our public backlog? ` +
-      `If we can replicate it from a small example we usually ship in days, not weeks.`,
-    criticism: `${handle}, that's fair feedback. We hear "too expensive" specifically about the higher tiers; ` +
-      `we have a free CLI and a $29 Quick Scan tier so you can try every check before any meaningful spend. ` +
-      `If you can share the specific friction we'd like to fix it.`,
-    question: `${handle}, happy to help. Short version: ${mention.text.slice(0, 60)}... — ` +
-      `the long version is in the docs at ${SITE_URL}. Want a more specific answer? ` +
-      `Drop the exact use case and we'll come back with a concrete walk-through.`,
-    praise: `${handle}, really appreciated. If there's anything you wish we did differently, ` +
-      `that's the feedback that makes the next sprint sharper.`,
-  };
-  const body = templates[mention.intent] ||
+  const builder = DRAFT_BUILDERS.get(mention.intent);
+  const body = builder ? builder(handle, mention) :
     `${handle}, thanks for engaging with the thread. If there's specific friction ` +
     `with GateTest we'd love to hear about it directly — support@gatetest.io.`;
   return `${banner}\n${body}`;
