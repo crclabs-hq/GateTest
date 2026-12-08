@@ -62,6 +62,14 @@ jobs:
         run: |
           if [ ! -f .gatetest-answer-keys/dataset ]; then echo "skipped: Runner facts did not validate the inputs"; exit 1; fi
           timeout -k 30 600 npm ci --ignore-scripts --no-audit --no-fund
+          # Provision the pinned optional TypeScript peer in an isolated scratch prefix
+          # so TypeScript answer keys (juice-shop-codefixes, realvuln-v3 TS targets) are
+          # parsed by crossFileTaint without modifying package-lock.json or root node_modules.
+          TS_VER="$(node -e "const v = require('./website/package.json').dependencies.typescript; if (!/^\d+\.\d+\.\d+$/.test(v || '')) { console.error('invalid typescript version:', v); process.exit(1); } process.stdout.write(v);")"
+          mkdir -p .gatetest-answer-keys/ts-peer
+          printf '{}\n' > .gatetest-answer-keys/ts-peer/package.json
+          timeout -k 30 300 npm install --prefix .gatetest-answer-keys/ts-peer --no-save --package-lock=false --ignore-scripts --no-audit --no-fund "typescript@${TS_VER}"
+          NODE_PATH="$PWD/.gatetest-answer-keys/ts-peer/node_modules${NODE_PATH:+:$NODE_PATH}" node -e "require.resolve('typescript')" >/dev/null
           touch .gatetest-answer-keys/installed
 
       # Proves: every selected key was fetched at its pinned SHA with matching
@@ -79,6 +87,7 @@ jobs:
           if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           export GATETEST_ANSWER_KEY_DIR="$(mktemp -d)"
+          export NODE_PATH="$PWD/.gatetest-answer-keys/ts-peer/node_modules${NODE_PATH:+:$NODE_PATH}"
           ARGS=(--out-dir "$D/out")
           if [ "$(cat "$D/dataset")" != "all" ]; then ARGS+=(--dataset "$(cat "$D/dataset")"); fi
           START=$(date +%s)
@@ -86,7 +95,7 @@ jobs:
           timeout -k 30 "$CAP" node scripts/answer-key-precision.js "${ARGS[@]}" || RC=$?
           echo "$RC" > "$D/score.exit"
           echo "answer keys: exit $RC after $(( $(date +%s) - START )) s"
-          rm -rf "$GATETEST_ANSWER_KEY_DIR"
+          rm -rf "$GATETEST_ANSWER_KEY_DIR" .gatetest-answer-keys/ts-peer
           exit "$RC"
 
       # Proves nothing about the code: keeps the results JSON for the reader of a red run.

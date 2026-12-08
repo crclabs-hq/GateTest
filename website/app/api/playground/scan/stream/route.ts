@@ -62,7 +62,7 @@
  */
 
 import crypto from "crypto";
-import { isPlainObject } from "@/app/lib/json-body";
+import { readJsonBody } from "@/app/lib/json-body";
 import { NextRequest } from "next/server";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { trackFunnel } from "@/app/lib/adoption-track";
@@ -143,6 +143,7 @@ const TOP_FINDINGS = 8;
 
 /** The engine stops between modules past this, inside the route's 60 s maxDuration. */
 const ENGINE_BUDGET_MS = 50_000;
+const MAX_BODY_BYTES = 16 * 1024; // { repo_url } only
 
 // One definition of the grade and the honesty labels — shared with
 // /api/playground/scan and proven by tests/free-scan-grade.test.js.
@@ -172,12 +173,7 @@ const scanGrade = require("@/app/lib/scan-grade") as {
 };
 
 export async function POST(req: NextRequest) {
-  // N3 (issue #651) — wallMs is the headline duration, so the clock starts
-  // at the very first line of the handler, before the body is even parsed.
-  // Starting it once req.json() has resolved (as this did until 2026-09-22)
-  // dropped the body-parse wait from the number and made it read low
-  // against an independent stopwatch — small on a fast body, but the same
-  // bug class as excluding fetch or engine time.
+  // N3 (issue #651) — start wallMs at handler entry, before rate-limit and body parsing.
   const startedAt = Date.now();
 
   const limit = await freeSuiteGuard(req);
@@ -188,15 +184,16 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: { repo_url?: string };
-  try {
-    body = await req.json();
-  } catch {
-    return new Response(JSON.stringify({ error: "Invalid JSON body" }), { status: 400 });
+  const parsedBody = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!parsedBody.ok) {
+    return new Response(
+      JSON.stringify({ error: parsedBody.status === 413 ? "Request body too large" : "Invalid JSON body" }),
+      { status: parsedBody.status, headers: { "Content-Type": "application/json" } }
+    );
   }
-  if (!isPlainObject(body)) return new Response(JSON.stringify({ error: "Invalid JSON body" }), { status: 400 });
+  const body = parsedBody.body as { repo_url?: string };
 
-  const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
+  const repoUrl = (typeof body.repo_url === "string" ? body.repo_url : "").trim().replace(/\.git$/, "");
   // The parsed hostname decides the platform (repo-url.js); this surface reads
   // public GitHub repositories only, so any other host is refused here.
   const parsed = parseHostedRepoUrl(repoUrl);

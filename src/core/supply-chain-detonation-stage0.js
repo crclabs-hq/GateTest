@@ -10,22 +10,61 @@ const acorn = require('acorn');
 const STAGE0_SCORER_VERSION = 'stage0.v1';
 const SUPPORTED_ECOSYSTEMS = new Set(['npm', 'pypi']);
 const NPM_HOOKS = ['preinstall', 'install', 'postinstall', 'prepare'];
-const NET_MODULES = new Set(['http', 'https', 'net', 'dns', 'tls', 'dgram']);
+const NET_MODULES = new Set([
+  'http', 'https', 'net', 'dns', 'tls', 'dgram',
+  'axios', 'got', 'undici', 'node-fetch', 'superagent', 'cross-fetch', 'needle', 'phin',
+]);
 const isNetModule = (name) => typeof name === 'string' && NET_MODULES.has(name.replace(/^node:/, ''));
+const isChildProcessModule = (name) => typeof name === 'string' && name.replace(/^node:/, '') === 'child_process';
 const EXEC_FUNCS = new Set(['exec', 'execSync', 'spawn', 'spawnSync', 'execFile', 'execFileSync']);
 const WRITE_FUNCS = new Set(['writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'createWriteStream']);
 
 const SENSITIVE_ENV_RE = /^(?:NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|PYPI_TOKEN|TWINE_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|ANTHROPIC_API_KEY|DATABASE_URL)$|(?:_TOKEN|_SECRET|_PASSWORD|_API_KEY|_PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN)$/i;
-const SENSITIVE_PATH_RE = /(?:\.ssh\/id_|\.ssh\/config|\.aws\/credentials|\.aws\/config|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\/etc\/shadow|\/proc\/self\/environ|['"]\.aws['"][\s,]+['"]credentials['"]|['"]\.ssh['"][\s,]+['"]id_)/i;
+const SENSITIVE_PATH_RE = /(?:\.ssh\/id_|\.ssh\/config|\.aws\/credentials|\.aws\/config|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.kube\/config|\.docker\/config\.json|\/etc\/shadow|\/proc\/self\/environ|['"]\.aws['"][\s,/]+['"]credentials['"]|['"]\.ssh['"][\s,/]+['"]id_|['"]\.kube['"][\s,/]+['"]config['"]|['"]\.docker['"][\s,/]+['"]config\.json['"])/i;
 const PERSISTENCE_PATH_RE = /(?:\.ssh\/authorized_keys|LaunchAgents|LaunchDaemons|\/etc\/cron|crontab|\.bashrc|\.zshrc|\.profile|systemd\/system)/i;
-const PIPE_TO_SHELL_RE = /\b(?:curl|wget)\b[^\n|;]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b|\bpowershell(?:\.exe)?\b[^\n]*\s-(?:enc|encodedcommand|e)\s+[A-Za-z0-9+/=]{16,}|\bbase64\s+(?:-d|--decode)[^\n|;]*\|\s*(?:ba|z)?sh\b|\b(?:curl|wget)\b[^\n]*(?:&&|;)\s*(?:chmod\s+\+x|sh|bash|\.\/)/i;
-const REVERSE_SHELL_RE = /(?:\/dev\/(?:tcp|udp)\/|\b(?:nc|ncat|netcat)\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b|\bsocat\b[^\n]*\bexec:)/i;
+const FETCH_CMD_RE = /\b(?:curl|wget)\b/i;
+const PS_FETCH_CMD_RE = /\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b/i;
+const BASE64_DEC_RE = /\bbase64\s+(?:-d|--decode)\b/i;
+const INTERP_START_RE = /^(?:sudo\s+)?(?:(?:\/[\w.-]+)+\/|env\s+)?(?:(?:ba|z|da|k)?sh|node|python3?|perl|ruby)\b/i;
+const PS_IEX_START_RE = /^(?:iex|Invoke-Expression)\b/i;
+const PS_ENC_RE = /\bpowershell(?:\.exe)?\b[^\n]{0,200}\s-(?:enc|encodedcommand|e)\s+[A-Za-z0-9+/=]{16,}/i;
+const RUN_NEXT_RE = /^(?:chmod\s+(?:-[a-zA-Z]+\s+)*(?:[augo]*\+[rws]*x\b|[0-7]?(?:[1357][0-7]{2}|[0-7][1357][0-7]|[0-7]{2}[1357])\b)|(?:(?:\/[\w.-]+)+\/)?(?:(?:ba|z|da|k)?sh|node|python3?|perl|ruby)\b|\.\/)/i;
+const REVERSE_SHELL_RE = /(?:\/dev\/(?:tcp|udp)\/|\b(?:nc|ncat|netcat)\b[^\n]{0,200}\s-e\s|\bmkfifo\b[^\n]{0,200}\bnc\b|\bsocat\b[^\n]{0,200}\bexec:)/i;
 const SHELL_NET_RE = /\b(?:curl|wget|nc|ncat|nslookup|dig)\b/i;
-const SHELL_CRED_RE = /(?:\.ssh\/id_|\.aws\/credentials|\.npmrc|\.git-credentials|\$NPM_TOKEN|\$AWS_SECRET_ACCESS_KEY|\$GITHUB_TOKEN|\$GH_TOKEN|\bprintenv\b)/i;
-const PY_NET_RE = /\b(?:urllib\.request|urllib2|urlopen|http\.client|requests\.(?:post|get|put)|httpx\.(?:post|get|put)|socket\.create_connection|\.connect\s*\(|curl|wget)\b/;
-const PY_ENV_DUMP_RE = /\b(?:os\.environ\.items|os\.environ\.copy|dict\s*\(\s*os\.environ\s*\))|\bos\.environ(?:\.get)?\s*[[(]\s*['"](?:NPM_TOKEN|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|PYPI_TOKEN|TWINE_PASSWORD|ANTHROPIC_API_KEY|[A-Z0-9_]{1,64}_API_KEY)['"]/;
-const PY_OBF_EXEC_RE = /\b(?:exec|eval)\s*\([^\n]*(?:b64decode|base64|codecs\.decode|zlib\.decompress)/;
+const SHELL_CRED_RE = /(?:\.ssh\/id_|\.ssh\/config|\.aws\/credentials|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.kube\/config|\.docker\/config\.json|\$\{?(?:NPM_TOKEN|NODE_AUTH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AWS_SESSION_TOKEN|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|ANTHROPIC_API_KEY)\b|\bprintenv\b|\$\(\s*env\s*\)|`\s*env\s*`|\benv\s*\|)/i;
+const PY_NET_RE = /\b(?:urllib\.request|urllib2|urlopen|http\.client|requests\.(?:post|get|put|request)|httpx\.(?:post|get|put|request)|socket\.(?:create_connection|gethostbyname|getaddrinfo)|curl|wget)\b|\.connect\s*\(/;
+const PY_ENV_DUMP_RE = /\b(?:os\.environ\.items|os\.environ\.copy|dict\s*\(\s*os\.environ\s*\)|(?:data|json|params)\s*=\s*os\.environ\b|urlencode\s*\(\s*os\.environ\b|str\s*\(\s*os\.environ\b)|\b(?:os\.environ(?:\.get)?|os\.getenv)\s*[[(]\s*['"](?:NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AWS_SESSION_TOKEN|PYPI_TOKEN|TWINE_PASSWORD|ANTHROPIC_API_KEY|[A-Z0-9_]{1,64}_(?:API_KEY|TOKEN|SECRET|PASSWORD))['"]/;
+const PY_OBF_EXEC_RE = /\b(?:exec|eval)\s*\([^\n]{0,300}(?:b64decode|base64|codecs\.decode|zlib\.decompress)/;
 const PY_REV_SHELL_RE = /\bpty\.spawn\b[\s\S]*\bsocket\b|\bsocket\b[\s\S]*\bos\.dup2\b/;
+
+function scanShellTransfer(text) {
+  let pipeToShell = false; let fetchAndRun = false; let base64Pipe = false;
+  if (!text) return { pipeToShell, fetchAndRun, base64Pipe };
+  for (const line of text.split(/\r?\n/)) {
+    const segs = line.split(/&&|;/);
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i];
+      if (seg.includes('|')) {
+        const stages = seg.split('|');
+        for (let j = 0; j + 1 < stages.length; j += 1) {
+          const cur = stages[j]; const next = stages[j + 1].trim();
+          if (FETCH_CMD_RE.test(cur) && INTERP_START_RE.test(next)) pipeToShell = true;
+          else if (PS_FETCH_CMD_RE.test(cur) && PS_IEX_START_RE.test(next)) pipeToShell = true;
+          else if (BASE64_DEC_RE.test(cur) && INTERP_START_RE.test(next)) base64Pipe = true;
+        }
+      }
+      if (i + 1 < segs.length && FETCH_CMD_RE.test(seg) && RUN_NEXT_RE.test(segs[i + 1].trim())) fetchAndRun = true;
+    }
+  }
+  return { pipeToShell, fetchAndRun, base64Pipe };
+}
+
+function hasPipeOrFetchRun(text) {
+  if (!text) return false;
+  if (PS_ENC_RE.test(text)) return true;
+  const s = scanShellTransfer(text);
+  return s.pipeToShell || s.fetchAndRun || s.base64Pipe;
+}
 
 const WEIGHTS = {
   'pipe-to-shell-rce': { weight: 95, severity: 'critical' }, 'reverse-shell-persistence': { weight: 95, severity: 'critical' },
@@ -143,7 +182,7 @@ function calleeName(c) {
 function extractPathArg(node) {
   const direct = literalStr(node);
   if (direct !== null) return direct;
-  if (node && node.type === 'CallExpression' && /path\.(?:join|resolve)$/.test(calleeName(node.callee))) {
+  if (node && node.type === 'CallExpression' && /(?:^|\.)(?:join|resolve)$/.test(calleeName(node.callee))) {
     const parts = node.arguments.map(literalStr).filter((s) => s !== null);
     return parts.length ? parts.join('/') : null;
   }
@@ -166,12 +205,27 @@ function containsDecoder(node, decodedVars) {
   return found;
 }
 
-function inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, state, signals) {
+function isChildProcessRequire(n) {
+  return Boolean(n && n.type === 'CallExpression' && calleeName(n.callee) === 'require' && isChildProcessModule(literalStr((n.arguments || [])[0])));
+}
+
+function isChildProcessExecCall(node, cpNamespaces, cpFuncs) {
+  const c = node.callee;
+  if (!c) return false;
+  if (c.type === 'Identifier') return cpFuncs.has(c.name);
+  if (c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier' && EXEC_FUNCS.has(c.property.name)) {
+    if (c.object.type === 'Identifier') return cpNamespaces.has(c.object.name);
+    if (isChildProcessRequire(c.object)) return true;
+  }
+  return false;
+}
+
+function inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, cpNamespaces, cpFuncs, state, signals) {
   const full = calleeName(node.callee);
   const prop = full.includes('.') ? full.split('.').pop() : full;
   const args = node.arguments || [];
   if (full === 'require' && isNetModule(literalStr(args[0]))) state.netEgress = true;
-  if (full === 'fetch' || /^(?:https?|net|dns)\.(?:request|get|connect|createConnection|lookup|resolve)/.test(full)) state.netEgress = true;
+  if (full === 'fetch' || /^(?:https?|net|dns|axios|got|undici|superagent)\.(?:request|get|post|put|patch|connect|createConnection|lookup|resolve)/.test(full)) state.netEgress = true;
   if (full === 'Object.assign') {
     if (args.slice(1).some((a) => containsEnvExpr(a, envVars, envOptsVars))) {
       let cur = args[0];
@@ -180,21 +234,25 @@ function inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, stat
       else if (args[0] && args[0].type !== 'ObjectExpression') state.credRead = true;
     }
   } else {
-    const isExecCall = EXEC_FUNCS.has(prop) || prop === 'fork';
+    const isExecCall = isChildProcessExecCall(node, cpNamespaces, cpFuncs) || prop === 'fork';
     if (args.some((a) => argHasUnsafeEnv(a, envVars, envOptsVars, isExecCall))) state.credRead = true;
   }
-  if (/path\.(?:join|resolve)$/.test(full)) {
+  if (/(?:^|\.)(?:join|resolve)$/.test(full)) {
     const joined = extractPathArg(node);
     if (joined && SENSITIVE_PATH_RE.test(joined)) state.credRead = true;
   }
-  if ((full === 'eval' || full === 'Function' || /^vm\.runIn/.test(full)) && args.some((a) => containsDecoder(a, decodedVars))) {
+  const isDynamicExec = prop === 'eval' || prop === 'Function' || /^vm\.(?:runIn|compileFunction|Script$)/.test(full) || /^runIn(?:This|New)?Context$/.test(prop);
+  if (isDynamicExec && args.some((a) => containsDecoder(a, decodedVars))) {
     signals.push(makeSignal('obfuscated-dynamic-exec', sourceName, `${full}() invoked on decoded payload`));
   }
-  if (EXEC_FUNCS.has(prop)) {
+  if (isChildProcessExecCall(node, cpNamespaces, cpFuncs)) {
     const cmdText = args.map(literalStr).filter(Boolean).join(' ');
     if (SHELL_NET_RE.test(cmdText)) state.netEgress = true;
-    if (PIPE_TO_SHELL_RE.test(cmdText)) signals.push(makeSignal('pipe-to-shell-rce', sourceName, 'executes remote pipe-to-shell command'));
+    if (hasPipeOrFetchRun(cmdText)) signals.push(makeSignal('pipe-to-shell-rce', sourceName, 'executes remote pipe-to-shell command'));
     if (REVERSE_SHELL_RE.test(cmdText)) signals.push(makeSignal('reverse-shell-persistence', sourceName, 'spawns reverse shell command'));
+    if (args.some((a) => containsDecoder(a, decodedVars))) {
+      signals.push(makeSignal('obfuscated-dynamic-exec', sourceName, `${full || prop}() invoked on decoded payload`));
+    }
   }
   if (WRITE_FUNCS.has(prop)) {
     const target = extractPathArg(args[0]);
@@ -207,12 +265,25 @@ function analyzeJsAst(ast, sourceName) {
   const decodedVars = new Set();
   const envVars = new Set();
   const envOptsVars = new Set();
+  const cpNamespaces = new Set();
+  const cpFuncs = new Set();
   const state = { credRead: false, netEgress: false };
   walkAst(ast, (node) => {
     if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
+      if (isChildProcessRequire(node.init)) cpNamespaces.add(node.id.name);
+      if (node.init && node.init.type === 'MemberExpression' && !node.init.computed && node.init.property.type === 'Identifier'
+        && EXEC_FUNCS.has(node.init.property.name) && isChildProcessRequire(node.init.object)) cpFuncs.add(node.id.name);
       if (containsDecoder(node.init)) decodedVars.add(node.id.name);
       if (argHasUnsafeEnv(node.init, envVars, envOptsVars, true)) envVars.add(node.id.name);
       else if (containsEnvExpr(node.init, envVars, envOptsVars)) envOptsVars.add(node.id.name);
+    }
+    if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern'
+      && (isChildProcessRequire(node.init) || (node.init && node.init.type === 'Identifier' && cpNamespaces.has(node.init.name)))) {
+      for (const p of node.id.properties) {
+        const imported = p.key && (p.key.name || literalStr(p.key));
+        const local = p.value && p.value.type === 'Identifier' ? p.value.name : imported;
+        if (imported && local && EXEC_FUNCS.has(imported)) cpFuncs.add(local);
+      }
     }
     if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && isEnvExpr(node.init, envVars)) {
       for (const p of node.id.properties) {
@@ -221,11 +292,21 @@ function analyzeJsAst(ast, sourceName) {
       }
     }
     if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') {
+      if (isChildProcessRequire(node.right)) cpNamespaces.add(node.left.name);
       if (containsDecoder(node.right)) decodedVars.add(node.left.name);
       if (argHasUnsafeEnv(node.right, envVars, envOptsVars, true)) envVars.add(node.left.name);
       else if (containsEnvExpr(node.right, envVars, envOptsVars)) envOptsVars.add(node.left.name);
     }
-    if (node.type === 'ImportDeclaration' && isNetModule(literalStr(node.source))) state.netEgress = true;
+    if (node.type === 'ImportDeclaration') {
+      const src = literalStr(node.source);
+      if (isNetModule(src)) state.netEgress = true;
+      if (isChildProcessModule(src)) {
+        for (const spec of node.specifiers || []) {
+          if (spec.type === 'ImportDefaultSpecifier' || spec.type === 'ImportNamespaceSpecifier') cpNamespaces.add(spec.local.name);
+          else if (spec.type === 'ImportSpecifier' && spec.imported && EXEC_FUNCS.has(spec.imported.name)) cpFuncs.add(spec.local.name);
+        }
+      }
+    }
     if (node.type === 'MemberExpression' && isEnvExpr(node.object, envVars)) {
       const key = node.computed ? literalStr(node.property) : node.property.name;
       if (key && SENSITIVE_ENV_RE.test(key)) state.credRead = true;
@@ -233,7 +314,9 @@ function analyzeJsAst(ast, sourceName) {
     const lit = literalStr(node);
     if (lit && SENSITIVE_PATH_RE.test(lit)) state.credRead = true;
     if (node.type === 'NewExpression' && calleeName(node.callee) === 'XMLHttpRequest') state.netEgress = true;
-    if (node.type === 'CallExpression' || node.type === 'NewExpression') inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, state, signals);
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+      inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, cpNamespaces, cpFuncs, state, signals);
+    }
   });
   if (state.credRead && state.netEgress) signals.push(makeSignal('cred-env-exfil', sourceName, 'reads credentials or sensitive env and performs network egress'));
   return signals;
@@ -249,12 +332,12 @@ function normalizeFiles(files) {
 
 function inspectShellHook(hook, cmd, signals, unparsedFiles) {
   const source = `package.json:scripts.${hook}`;
-  if (PIPE_TO_SHELL_RE.test(cmd)) signals.push(makeSignal('pipe-to-shell-rce', source, 'install hook pipes remote script into shell'));
+  if (hasPipeOrFetchRun(cmd)) signals.push(makeSignal('pipe-to-shell-rce', source, 'install hook pipes remote script into shell'));
   if (REVERSE_SHELL_RE.test(cmd) || PERSISTENCE_PATH_RE.test(cmd)) signals.push(makeSignal('reverse-shell-persistence', source, 'install hook establishes reverse shell or persistence'));
   if (SHELL_CRED_RE.test(cmd) && SHELL_NET_RE.test(cmd)) signals.push(makeSignal('cred-env-exfil', source, 'install hook reads credentials and invokes network tool'));
-  const evalMatch = /\bnode\s+(?:-e|--eval)\s+(?:"((?:\\.|[^"\\])+)"|'([^']+)')/.exec(cmd);
-  if (evalMatch) {
-    const ast = parseJsAst((evalMatch[1] || evalMatch[2] || '').replace(/\\"/g, '"'));
+  const evalRe = /(?:^|&&|\|\||;)\s*node\s+(?:--[\w=-]+\s+)*(?:-e|--eval|-p|--print)\s+(?:"((?:\\.|[^"\\])+)"|'([^']+)')/g;
+  for (let m = evalRe.exec(cmd); m; m = evalRe.exec(cmd)) {
+    const ast = parseJsAst((m[1] || m[2] || '').replace(/\\"/g, '"'));
     if (!ast) unparsedFiles.push(source);
     else signals.push(...analyzeJsAst(ast, source));
   }
@@ -295,7 +378,7 @@ function analyzePypiArtifact(fileMap) {
   for (const [name, content] of fileMap.entries()) {
     if (!/(?:^|\/)(?:setup\.py|pyproject\.toml)$|\.pth$/i.test(name)) continue;
     const code = content.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
-    if (PIPE_TO_SHELL_RE.test(code)) signals.push(makeSignal('pipe-to-shell-rce', name, 'install script pipes remote payload to shell'));
+    if (hasPipeOrFetchRun(code)) signals.push(makeSignal('pipe-to-shell-rce', name, 'install script pipes remote payload to shell'));
     if (REVERSE_SHELL_RE.test(code) || PY_REV_SHELL_RE.test(code) || PERSISTENCE_PATH_RE.test(code)) signals.push(makeSignal('reverse-shell-persistence', name, 'install script sets up reverse shell or persistence'));
     if (PY_OBF_EXEC_RE.test(code)) signals.push(makeSignal('obfuscated-dynamic-exec', name, 'executes obfuscated decoded Python payload'));
     if ((SENSITIVE_PATH_RE.test(code) || PY_ENV_DUMP_RE.test(code)) && PY_NET_RE.test(code)) signals.push(makeSignal('cred-env-exfil', name, 'reads credentials or sensitive env and performs network egress'));
@@ -338,4 +421,4 @@ function analyzePackageArtifactStage0(artifact, options) {
   return result;
 }
 
-module.exports = { STAGE0_SCORER_VERSION, SUPPORTED_ECOSYSTEMS, cacheKeyForArtifact, createDetonationCache, analyzePackageArtifactStage0 };
+module.exports = { STAGE0_SCORER_VERSION, SUPPORTED_ECOSYSTEMS, cacheKeyForArtifact, createDetonationCache, analyzePackageArtifactStage0, scanShellTransfer };

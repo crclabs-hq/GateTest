@@ -166,4 +166,111 @@ describe('GT-F.144 precision hardening (Bugs A, B, C control pairs)', () => {
     assert.equal(tsBroken.status, 'not_checked');
     assert.equal(tsBroken.reason, 'parse_error');
   });
+
+  it('Trailing-sep literals, templates, path.join, and non-FS-sink relPath classification (control pairs)', () => {
+    const safeRel = run([
+      'function classifyDomain(relPath) { if (relPath.startsWith("app/admin/")) return "app/admin"; if (relPath.startsWith("app/legal/")) return "app/legal"; return "other"; }',
+      'const isTestFile = (rel) => rel.startsWith("tests/");',
+      'function nearest(members, rel) { return members.find((m) => rel === m.rel || rel.startsWith(m.rel + "/")) || null; }',
+      'function underPath(rel, q) { return rel === q || rel.startsWith(`${q}/`); }',
+    ].join('\n'));
+    assert.equal(safeRel.status, 'passed'); assert.deepEqual(safeRel.findings, []);
+
+    const badRel = run([
+      'const fs = require("fs"), path = require("path");',
+      'function a(relPath) { return relPath.startsWith("/app/admin"); }',
+      'function b(relPath) { if (relPath.startsWith("app/admin/")) return fs.readFileSync(path.join("/srv", relPath)); return null; }',
+      'function c(rel) { return rel.startsWith("/etc/"); }',
+      'function d(rel) { return rel.startsWith("@scope/"); }',
+    ].join('\n'));
+    assert.deepEqual(badRel.findings.map((f) => f.line), [2, 3, 4, 5]);
+
+    const safeTplAndJoin = run('const path = require("path");\nfunction ok(rootDir, u) { const resolved = path.resolve(rootDir, u), entry = path.join(rootDir, u); return resolved.startsWith(`${rootDir}${path.sep}`) && resolved.startsWith(`${rootDir}/`) && resolved.startsWith(rootDir + "/sub/") && resolved.startsWith(path.join(rootDir, path.sep)) && entry.startsWith(rootDir + path.sep); }');
+    assert.equal(safeTplAndJoin.status, 'passed');
+
+    const badTplAndJoin = run([
+      'const path = require("path");',
+      'function a(rootDir, u) { const resolved = path.resolve(rootDir, u); return resolved.startsWith(`${rootDir}`); }',
+      'function b(rootDir, u) { const resolved = path.resolve(rootDir, u); return resolved.startsWith(rootDir + "/sub"); }',
+      'function c(rootDir, u) { const entry = path.join(rootDir, u); return entry.startsWith(rootDir); }',
+      'function d(uri, allowed) { const parsedUri = new URL(uri), parsedAllowed = new URL(allowed); return parsedUri.href.startsWith(parsedAllowed.href); }',
+    ].join('\n'));
+    assert.deepEqual(badTplAndJoin.findings.map((f) => f.line), [2, 3, 4, 5]);
+    assert.ok(badTplAndJoin.findings.every((f) => f.kind === 'sibling-prefix-bypass'));
+  });
+
+  it('Conditional, if-guarded, and nullable sep-terminated prefix bindings (control pairs)', () => {
+    const safeGuards = run([
+      'const path = require("path"), fs = require("fs");',
+      'function ifStmt(root, u) { let p = path.resolve(root); if (!p.endsWith(path.sep)) p += path.sep; return path.resolve(root, u).startsWith(p); }',
+      'function ifBlock(root, u) { let p = path.resolve(root); if (!p.endsWith("/")) { p = `${p}/`; } return path.resolve(root, u).startsWith(p); }',
+      'function nullableOr(root, u) { const r = root ? fs.realpathSync(root) : null; const p = r ? (r.endsWith(path.sep) ? r : r + path.sep) : null; const d = fs.realpathSync(u); if (!p || d === r || !d.startsWith(p)) return false; return true; }',
+      'function nullableAnd(root, u) { const p = root ? root + path.sep : null; return Boolean(p && path.resolve(root, u).startsWith(p)); }',
+      'function earlyExit(root, u) { const p = root ? root + path.sep : null; if (!p) return false; return path.resolve(root, u).startsWith(p); }',
+      'function mcpUrl(req, cfg) { const r = typeof req === "string" ? new URL(req) : new URL(req.href); const c = typeof cfg === "string" ? new URL(cfg) : new URL(cfg.href); const rp = r.pathname.endsWith("/") ? r.pathname : r.pathname + "/"; const cp = c.pathname.endsWith("/") ? c.pathname : c.pathname + "/"; return rp.startsWith(cp); }',
+    ].join('\n'));
+    assert.equal(safeGuards.status, 'passed'); assert.deepEqual(safeGuards.findings, []);
+
+    const badGuards = run([
+      'const path = require("path");',
+      'function halfSafe(root, u, cond) { const p = cond ? root + path.sep : root; return path.resolve(root, u).startsWith(p); }',
+      'function unguardedNullable(root, u, cond) { const p = cond ? root + path.sep : null; return path.resolve(root, u).startsWith(p); }',
+      'function invertedIf(root, u) { let p = path.resolve(root); if (p.endsWith(path.sep)) p += path.sep; return path.resolve(root, u).startsWith(p); }',
+      'function arbitraryIf(root, u, cond) { let p = path.resolve(root); if (cond) p += path.sep; return path.resolve(root, u).startsWith(p); }',
+      'function wrongTarget(root, other, u) { let p = path.resolve(root); if (!other.endsWith(path.sep)) p += path.sep; return path.resolve(root, u).startsWith(p); }',
+    ].join('\n'));
+    assert.deepEqual(badGuards.findings.map((f) => f.line), [2, 3, 4, 5, 6]);
+    assert.ok(badGuards.findings.every((f) => f.kind === 'sibling-prefix-bypass'));
+  });
+
+  it('Same-file private helper proof, local norm wrapper, and prefix-strip idiom (control pairs)', () => {
+    const safePrivate = run([
+      'const fs = require("fs"), path = require("path");',
+      'const norm = (p) => String(p).split(path.sep).join("/");',
+      'const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);',
+      'function openDir(d) { return d ? { ok: true, realPath: fs.realpathSync(d) } : { ok: false }; }',
+      'function safeRead(realRoot, rootPrefix, filePath) { const realFile = fs.realpathSync(filePath); if (!realFile.startsWith(rootPrefix)) return null; return realFile; }',
+      'function runAll(root, file, rawTarget) { const sub = openDir(file), realRoot = fs.realpathSync(root), rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`, rel = norm(path.relative(root, file)), stripped = rawTarget.startsWith("b/") ? rawTarget.slice(2) : rawTarget; return isContained(realRoot, sub.realPath) && safeRead(realRoot, rootPrefix, file) && rel.startsWith("src/") && stripped; }',
+    ].join('\n'));
+    assert.equal(safePrivate.status, 'passed'); assert.deepEqual(safePrivate.findings, []);
+
+    const badMixed = run('const fs = require("fs"), path = require("path");\nconst isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);\nfunction ok(r, f) { return isContained(fs.realpathSync(r), fs.realpathSync(f)); }\nfunction bad(r, raw) { return isContained(fs.realpathSync(r), raw); }');
+    assert.equal(badMixed.findings.length, 1); assert.equal(badMixed.findings[0].kind, 'unnormalized-path-prefix');
+
+    const badExported = run('const fs = require("fs"), path = require("path");\nconst isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);\nfunction ok(r, f) { return isContained(fs.realpathSync(r), fs.realpathSync(f)); }\nmodule.exports = { isContained, ok };');
+    assert.equal(badExported.findings.length, 1); assert.equal(badExported.findings[0].kind, 'unnormalized-path-prefix');
+
+    const badCondCaller = run('const path = require("path");\nconst isContained = (root, target) => target === root || target.startsWith(root + path.sep);\nfunction f(root, u, cond) { let t; cond && (t = path.resolve(root, u)); return isContained(root, t); }');
+    assert.equal(badCondCaller.findings.length, 1); assert.equal(badCondCaller.findings[0].kind, 'unnormalized-path-prefix');
+
+    const badStripAndSep = run('const fs = require("fs");\nfunction safeRead(realRoot, rootPrefix, f) { const r = fs.realpathSync(f); return r.startsWith(rootPrefix); }\nfunction callBad(root, f) { const rr = fs.realpathSync(root); return safeRead(rr, rr, f); }\nfunction stripNoSep(filePath, baseDir) { return filePath.startsWith(baseDir) ? filePath.slice(baseDir.length) : filePath; }');
+    assert.deepEqual(badStripAndSep.findings.map((f) => f.line), [2, 4]);
+    assert.deepEqual(badStripAndSep.findings.map((f) => f.kind), ['sibling-prefix-bypass', 'unnormalized-path-prefix']);
+  });
+
+  it('Audit R2 soundness guards: nullable mismatch, branch/nested reassign, returned-props CFG, defaults, shadowing, 2-arg endsWith, member mutation', () => {
+    const cases = [
+      ['sibling-prefix-bypass', 'const path = require("path"); function f(r, u, c) { const p = c ? r + path.sep : ""; if (p === null) return false; return path.resolve(r, u).startsWith(p); }'],
+      ['sibling-prefix-bypass', 'const path = require("path"); function f(r, u, c) { const p = c ? r + path.sep : ""; return p !== null && path.resolve(r, u).startsWith(p); }'],
+      ['sibling-prefix-bypass', 'const path = require("path"); function f(r, u, c1, c2) { let p = c1 ? r + path.sep : null; if (p) { p = c2 ? r + path.sep : null; return path.resolve(r, u).startsWith(p); } return false; }'],
+      ['sibling-prefix-bypass', 'const path = require("path"); function f(r, u, c1, c2) { let p = c1 ? r + path.sep : null; if (!p) return false; if (c2) { p = null; } return path.resolve(r, u).startsWith(p); }'],
+      ['sibling-prefix-bypass', 'const path = require("path"); function f(r, u, c1) { let p = c1 ? r + path.sep : null; return p && (p = null, path.resolve(r, u).startsWith(p)); }'],
+      ['unnormalized-path-prefix', 'const fs = require("fs"), path = require("path"); function od(d, c) { let p = d; if (c) { p = fs.realpathSync(d); } return { realPath: p }; } const isC = (r, target) => target === r || target.startsWith(r + path.sep); function g(r, d, c) { return isC(fs.realpathSync(r), od(d, c).realPath); }'],
+      ['unnormalized-path-prefix', 'const fs = require("fs"), path = require("path"); function od(d, c, raw) { if (c) return raw; return { realPath: fs.realpathSync(d) }; } const isC = (r, target) => target === r || target.startsWith(r + path.sep); function g(r, d, c, raw) { return isC(fs.realpathSync(r), od(d, c, raw).realPath); }'],
+      ['unnormalized-path-prefix', 'const fs = require("fs"), path = require("path"); function od(d, raw) { return { ...raw, realPath: fs.realpathSync(d) }; } const isC = (r, target) => target === r || target.startsWith(r + path.sep); function g(r, d, raw) { return isC(fs.realpathSync(r), od(d, raw).realPath); }'],
+      ['unnormalized-path-prefix', 'const fs = require("fs"), path = require("path"); function od(d, sfx) { let p = fs.realpathSync(d); p += sfx; return { realPath: p }; } const isC = (r, target) => target === r || target.startsWith(r + path.sep); function g(r, d, sfx) { return isC(fs.realpathSync(r), od(d, sfx).realPath); }'],
+      ['unnormalized-path-prefix', 'const fs = require("fs"), path = require("path"); function od(d, raw) { const p = fs.realpathSync(d); { const p = raw; return { realPath: p }; } } const isC = (r, target) => target === r || target.startsWith(r + path.sep); function g(r, d, raw) { return isC(fs.realpathSync(r), od(d, raw).realPath); }'],
+      ['sibling-prefix-bypass', 'const fs = require("fs"), path = require("path"); function chk(r, u, rootPrefix = r) { const real = fs.realpathSync(u); return Boolean(rootPrefix && real.startsWith(rootPrefix)); } function g(r, u) { return chk(r, u) && chk(r, u, r + path.sep); }'],
+      ['unnormalized-path-prefix', 'const path = require("path"); function chk(r, target) { return target.startsWith(r + path.sep); } function other(r, u) { const chk = (a, b) => a === b; return chk(path.resolve(r), path.resolve(r, u)); }'],
+      ['sibling-prefix-bypass', 'const path = require("path"); function f(r, u) { const p = r.endsWith("/", 1) ? r : r + "/"; return path.resolve(r, u).startsWith(p); }'],
+      ['sibling-prefix-bypass', 'const path = require("path"); function f(r, u) { let p = path.resolve(r); if (!p.endsWith("/", 1)) p += "/"; return path.resolve(r, u).startsWith(p); }'],
+      ['sibling-prefix-bypass', 'const path = require("path"); function f(r, u, c1, c2) { let p = r; if (c1) { if (!p.endsWith(path.sep)) p += path.sep; if (c2) { p = r; } return path.resolve(r, u).startsWith(p); } return false; }'],
+      ['unnormalized-path-prefix', 'const fs = require("fs"), path = require("path"); function od(d) { return { realPath: fs.realpathSync(d) }; } const isC = (r, target) => target === r || target.startsWith(r + path.sep); function g(r, d, raw) { const res = od(d); res.realPath = raw; return isC(fs.realpathSync(r), res.realPath); }'],
+    ];
+    for (const [kind, code] of cases) {
+      const res = run(code);
+      assert.equal(res.findings.length, 1, `expected 1 finding for: ${code}`);
+      assert.equal(res.findings[0].kind, kind, `expected ${kind} for: ${code}`);
+    }
+  });
 });
