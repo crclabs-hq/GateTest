@@ -13,13 +13,13 @@ const { standingFor } = require('./rule-standing');
 const { stripJsonc } = require('./jsonc');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { writeFileAtomic } = require('./atomic-write');
+const { buildSarifReport } = require('./sarif-builder');
 const PKG_VERSION = require('../../package.json').version;
 
 const HIPAA_SAFEGUARDS_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/hipaa-safeguards-audit/v1';
 const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
 const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
 const MODULE_NAME = 'hipaaSafeguards';
-const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_EVIDENCE_BYTES = 4 * 1024 * 1024;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -194,15 +194,11 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function toSarif(report) {
-  const rulesById = new Map();
-  const results = (report.findings || []).map((f) => {
-    const level = f.severity === 'BLOCKED' ? 'error' : 'warning';
-    if (!rulesById.has(f.ruleId)) rulesById.set(f.ruleId, { id: f.ruleId, shortDescription: { text: `HIPAA ${f.citation} rule ${f.ruleId}` }, defaultConfiguration: { level }, properties: { citation: f.citation, cwe: f.cwe } });
-    return { ruleId: f.ruleId, level, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: toPosix(f.file) }, region: { startLine: f.line > 0 ? f.line : 1 } } }], properties: { severity: f.severity, citation: f.citation, cwe: f.cwe, setting: f.setting || null } };
-  });
-  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest HIPAA Safeguards Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { disclaimer: DISCLAIMER, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, safeguardsMatrix: report.safeguardsMatrix, notCheckedCount: (report.notChecked || []).length } }] };
-}
+const toSarif = (report) => buildSarifReport({
+  name: 'GateTest HIPAA Safeguards Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'codepoint',
+  runProperties: { disclaimer: DISCLAIMER, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, safeguardsMatrix: report.safeguardsMatrix, notCheckedCount: (report.notChecked || []).length },
+  mapItem: (f) => ({ ruleId: f.ruleId, level: f.severity === 'BLOCKED' ? 'error' : 'warning', message: f.message, uri: toPosix(f.file), line: f.line > 0 ? f.line : 1, properties: { severity: f.severity, citation: f.citation, cwe: f.cwe, setting: f.setting || null }, ruleText: `HIPAA ${f.citation} rule ${f.ruleId}`, ruleDefaultLevel: true, ruleProperties: { citation: f.citation, cwe: f.cwe } }),
+});
 
 function signHipaaAuditReport(report, privateKeyPem, keyId) {
   return signDsseStatement(report, privateKeyPem, {

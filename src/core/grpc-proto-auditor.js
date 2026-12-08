@@ -10,6 +10,7 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { stripStringsAndComments } = require('./source-strip');
 const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow: safeReadRegularFileNoFollow } = require('./safe-fs');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/grpc-proto-posture/v1';
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -241,11 +242,11 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const rules = Object.entries(RULE_META).map(([id, m]) => ({ id, shortDescription: { text: id }, help: { text: m.help }, defaultConfiguration: { level: m.severity } }));
-  const results = report.findings.map((f) => ({ ruleId: f.rule, level: f.severity, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }] }));
-  return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest gRPC & Protobuf Auditor', rules } }, results }] };
-}
+const formatSarif = (report) => buildSarifReport({
+  name: 'GateTest gRPC & Protobuf Auditor', informationUri: null, items: report.findings, sortRules: false,
+  rules: Object.entries(RULE_META).map(([id, m]) => ({ id, shortDescription: { text: id }, help: { text: m.help }, defaultConfiguration: { level: m.severity } })),
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity, message: f.message, uri: f.file, line: f.line }),
+});
 
 const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
   predicateType: PREDICATE_TYPE,
