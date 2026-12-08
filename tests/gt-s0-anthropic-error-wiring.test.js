@@ -131,41 +131,41 @@ describe('hosted AI callers over real loopback HTTP server', () => {
     if (savedBudget === undefined) delete process.env.GATETEST_DAILY_API_BUDGET_USD; else process.env.GATETEST_DAILY_API_BUDGET_USD = savedBudget;
   });
 
-  it('scan-modules/ai.ts: non-200 errors emit honest skipped/NOT CHECKED (issues: 0, checks: 0) with classified message & zero secret leak; 200 finds bugs', async () => {
+  it('scan-modules/ai.ts: non-200 errors emit honest skipped/NOT CHECKED (issues: 0, checks: 0) with classified message & zero secret leak; 200 finds bugs', async (t) => {
     const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
     const ctx = { owner: 'o', repo: 'r', files: ['src/api/a.js'], fileContents: [{ path: 'src/api/a.js', content: 'export const x = 1;\n' }] };
     const realFetch = globalThis.fetch;
     const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
-    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
-    globalThis.fetch = (_url, init) => realFetch(`http://127.0.0.1:${port}/v1/messages`, init);
-    try {
-      for (const { status, kind, match } of ERROR_CASES) {
-        setResponse(status, { error: { message: `upstream failure using ${SYNTHETIC_KEY}` } });
-        const out = await aiReview(ctx);
-        assert.equal(out.checks, 0, `HTTP ${status}: must not count as checked`);
-        assert.equal(out.issues, 0, `HTTP ${status}: provider outage must NEVER count as a customer code issue`);
-        assert.deepEqual(out.details, []);
-        assert.match(out.skipped, new RegExp(`^AI review not checked \\(${kind}, HTTP ${status}\\): `));
-        assert.match(out.skipped, match);
-        assert.ok(!JSON.stringify(out).includes(SYNTHETIC_KEY), `HTTP ${status}: secret leaked`);
-        assert.equal(customerReason(out.skipped), 'AI review was not available on this scan');
-      }
-      assert.ok(requestCount >= ERROR_CASES.length, 'real TCP loopback server must have served requests');
-
-      // Positive control: 200 with a real finding
-      setResponse(200, {
-        usage: { input_tokens: 100, output_tokens: 40 },
-        content: [{ type: 'text', text: JSON.stringify([{ file: 'src/api/a.js', severity: 'high', issue: 'Unchecked null dereference', line: 1 }]) }],
-      });
-      const ok = await aiReview(ctx);
-      assert.equal(ok.skipped, undefined);
-      assert.equal(ok.checks, 1);
-      assert.equal(ok.issues, 1);
-      assert.match(ok.details[0], /Unchecked null dereference/);
-    } finally {
+    t.after(() => {
       globalThis.fetch = realFetch;
       if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = savedBaseUrl;
+    });
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    globalThis.fetch = (_url, init) => realFetch(`http://127.0.0.1:${port}/v1/messages`, init);
+
+    for (const { status, kind, match } of ERROR_CASES) {
+      setResponse(status, { error: { message: `upstream failure using ${SYNTHETIC_KEY}` } });
+      const out = await aiReview(ctx);
+      assert.equal(out.checks, 0, `HTTP ${status}: must not count as checked`);
+      assert.equal(out.issues, 0, `HTTP ${status}: provider outage must NEVER count as a customer code issue`);
+      assert.deepEqual(out.details, []);
+      assert.match(out.skipped, new RegExp(`^AI review not checked \\(${kind}, HTTP ${status}\\): `));
+      assert.match(out.skipped, match);
+      assert.ok(!JSON.stringify(out).includes(SYNTHETIC_KEY), `HTTP ${status}: secret leaked`);
+      assert.equal(customerReason(out.skipped), 'AI review was not available on this scan');
     }
+    assert.ok(requestCount >= ERROR_CASES.length, 'real TCP loopback server must have served requests');
+
+    // Positive control: 200 with a real finding
+    setResponse(200, {
+      usage: { input_tokens: 100, output_tokens: 40 },
+      content: [{ type: 'text', text: JSON.stringify([{ file: 'src/api/a.js', severity: 'high', issue: 'Unchecked null dereference', line: 1 }]) }],
+    });
+    const ok = await aiReview(ctx);
+    assert.equal(ok.skipped, undefined);
+    assert.equal(ok.checks, 1);
+    assert.equal(ok.issues, 1);
+    assert.match(ok.details[0], /Unchecked null dereference/);
   });
 
   it('api/scan/guidance/route.ts: admin callers get classified providerError & aiGenerated=0 on outages/fallbacks; non-admin customer/MCP callers stay strictly vendor-neutral', async () => {

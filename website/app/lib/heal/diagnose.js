@@ -28,6 +28,7 @@
 
 const { CHEAP_MODEL } = require('../engine-models');
 const { callModel, untrusted, scrubError } = require('../../../../src/core/ai-gateway');
+const { checkServerSpend } = require('../server-spend-guard');
 const { classifyAnthropicError, formatAnthropicError } = require('../anthropic-error');
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('../prompt-injection-guard');
 // The secrets scanner's own redaction — one pattern table (review of PR
@@ -38,9 +39,6 @@ const { redactSecrets } = require('../../../../src/modules/secrets');
 
 const DIAGNOSE_MAX_TOKENS = 1024;
 const DIAGNOSE_TIMEOUT_MS = 45_000;
-// Medic rungs enforce medic/budget.js aiRungGate before calling diagnose.js
-// and book returned token counts after; callers may inject a stricter meter.
-const DEFAULT_MEDIC_METER = Object.freeze({ check: () => ({ allowed: true }) });
 
 /** Source excerpt handed to the model: this many lines each side of the frame. */
 const SOURCE_CONTEXT_LINES = 40;
@@ -200,13 +198,14 @@ async function askModel(prompt, { fetch: fetchImpl, env, meter, timeoutMs } = {}
   if (!apiKey.trim()) return { ok: false, reason: 'ANTHROPIC_API_KEY not set', ...none };
   if (typeof fetchImpl !== 'function') return { ok: false, reason: 'no fetch available', ...none };
 
+  const resolvedMeter = meter === undefined ? { check: () => checkServerSpend({}) } : meter;
   const gw = await callModel({
     model: CHEAP_MODEL,
     maxTokens: DIAGNOSE_MAX_TOKENS,
     timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : DIAGNOSE_TIMEOUT_MS,
     apiKey,
     keySource: 'server',
-    meter: meter === undefined ? DEFAULT_MEDIC_METER : meter,
+    meter: resolvedMeter,
     fetchImpl,
     messages: [{ role: 'user', content: untrusted('diagnose_prompt', prompt) }],
   });

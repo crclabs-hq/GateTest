@@ -30,6 +30,7 @@
  */
 
 const { callModel, untrusted, scrubError } = require('../../../../src/core/ai-gateway');
+const { checkServerSpend } = require('../server-spend-guard');
 const { classifyAnthropicError, formatAnthropicError } = require('../anthropic-error');
 // wrapUntrusted only: the guard's shared preamble tells a model never to
 // reveal prices, which is this agent's job, so RULES states the untrusted-
@@ -39,9 +40,6 @@ const { SUPPORT_MODEL, SUPPORT_ESCALATION_MODEL } = require('../engine-models');
 const { SHEET } = require('./facts');
 
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
-// engine.js runs budget.supportModelGate + counters.reserve before send() and
-// books actual usage in budget.recordSupportSpend after; callers may inject a stricter meter.
-const DEFAULT_SUPPORT_METER = Object.freeze({ check: () => ({ allowed: true }) });
 
 const TIERS = Object.freeze({
   answer: Object.freeze({ model: SUPPORT_MODEL, maxTokens: 2048, effort: 'low', fallback: false, timeoutMs: 20_000 }),
@@ -172,7 +170,8 @@ async function send(req, { fetch: fetchImpl, apiKey, meter, timeoutMs } = {}) {
     model: body.model, maxTokens: body.max_tokens, system: body.system, messages,
     outputConfig: body.output_config, fallbacks: body.fallbacks,
     extraHeaders: req.tier.fallback ? { 'anthropic-beta': FALLBACK_BETA } : undefined,
-    apiKey, keySource: 'server', meter: meter === undefined ? DEFAULT_SUPPORT_METER : meter,
+    apiKey, keySource: 'server',
+    meter: meter === undefined ? { check: () => checkServerSpend({}) } : meter,
     fetchImpl: typeof fetchImpl === 'function' ? fetchImpl : undefined,
     timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : req.tier.timeoutMs,
   });

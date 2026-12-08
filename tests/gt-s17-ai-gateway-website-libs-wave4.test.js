@@ -61,14 +61,18 @@ afterEach(() => {
   for (const k of ENV_KEYS) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
 });
 
-describe('GT-S.17 Wave 4: ai-gateway extraHeaders & structured system blocks fail closed', () => {
-  it('refuses protected header overrides and CRLF injection; allows safe beta header & redacts system blocks', async () => {
+describe('GT-S.17 Wave 4: ai-gateway extraHeaders, structured system blocks & recursive error scrubbing fail closed', () => {
+  it('refuses non-plain objects, invalid RFC9110 names/control chars, smuggling/protected headers; allows safe null-proto & HTAB', async () => {
     let calls = 0;
     const fakeFetch = async (_u, init) => { calls += 1; return okResp(init.body); };
     for (const bad of [
+      new Map([['x-a', '1']]), new Date(), ['x-a'], 'str',
+      { '': 'v' }, { ' X-Pad': 'v' }, { 'X-Bad:Name': 'v' }, { 'X-Bad Name': 'v' },
+      { 'anthropic-beta': 'ok\r\nX-Injected: 1' }, { 'anthropic-beta': 'ok\x00nul' }, { 'anthropic-beta': 'ok\x07bel' },
       { 'x-api-key': 'spoof' }, { 'X-Api-Key': 'spoof' }, { 'anthropic-version': '1999-01-01' },
       { 'Content-Type': 'text/plain' }, { Authorization: 'Bearer x' }, { Host: 'evil.example' },
-      { 'anthropic-beta': 'ok\r\nX-Injected: 1' },
+      { 'Proxy-Authorization': 'Basic x' }, { Cookie: 'sid=1' }, { 'Transfer-Encoding': 'chunked' },
+      { 'Content-Length': '999' }, { Connection: 'keep-alive' }, { TE: 'trailers' }, { Upgrade: 'websocket' },
     ]) {
       const r = await callModel({ model: 'm', apiKey: CALLER_KEY, keySource: 'customer', messages: [{ role: 'user', content: 'hi' }], extraHeaders: bad, fetchImpl: fakeFetch });
       assert.deepEqual([r.ok, r.code], [false, 'INVALID_HEADERS']);
@@ -76,19 +80,53 @@ describe('GT-S.17 Wave 4: ai-gateway extraHeaders & structured system blocks fai
     assert.equal(calls, 0);
 
     let captured;
+    const nullProtoHeaders = Object.assign(Object.create(null), { 'anthropic-beta': `${supportModel.FALLBACK_BETA}\t1` });
     const ok = await callModel({
       model: 'm', apiKey: CALLER_KEY, keySource: 'customer',
       system: [{ type: 'text', text: `Safe rule ${PLANTED_ANT}` }, { type: 'text', text: `Fact ${PLANTED_AWS}`, cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: 'hello' }],
-      extraHeaders: { 'anthropic-beta': supportModel.FALLBACK_BETA },
+      extraHeaders: nullProtoHeaders,
       fetchImpl: async (_u, init) => { captured = init; return okResp('ok'); },
     });
     assert.equal(ok.ok, true);
-    assert.equal(captured.headers['anthropic-beta'], supportModel.FALLBACK_BETA);
+    assert.equal(captured.headers['anthropic-beta'], `${supportModel.FALLBACK_BETA}\t1`);
     assert.equal(captured.headers['x-api-key'], CALLER_KEY);
     assert.deepEqual(JSON.parse(captured.body).system[1].cache_control, { type: 'ephemeral' });
     assertNoSecretLeak(captured.body);
     assert.ok(captured.body.includes('[REDACTED:anthropic_key]') && captured.body.includes('[REDACTED:aws_access_key]'));
+  });
+
+  it('returns structured INVALID_SYSTEM on malformed system blocks / array cache_control and recursively scrubs HTTP 200 error objects', async () => {
+    let calls = 0;
+    const countFetch = async () => { calls += 1; return okResp('ok'); };
+    for (const badSys of [
+      [{ type: 'text', text: 123 }], [{ type: 'text', text: null }],
+      [{ type: 'text', text: 'ok' }, { type: 'image', data: 'x' }],
+      [{ type: 'text', text: 'ok', cache_control: [] }],
+      [{ type: 'text', text: 'ok', cache_control: null }],
+      [{ type: 'text', text: 'ok', cache_control: new Date() }],
+    ]) {
+      const r = await callModel({ model: 'm', apiKey: CALLER_KEY, keySource: 'customer', system: badSys, messages: [{ role: 'user', content: 'hi' }], fetchImpl: countFetch });
+      assert.deepEqual([r.ok, r.status, r.code], [false, 'not_checked', 'INVALID_SYSTEM']);
+    }
+    assert.equal(calls, 0);
+
+    const nestedErrFetch = async () => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify({
+        error: { type: `bad_${CUSTOM_RAW_TOKEN}`, message: `msg ${PADDED_CUSTOM_KEY}`, details: [`arr ${CUSTOM_RAW_TOKEN}`, { inner: `${PLANTED_ANT} ${CUSTOM_RAW_TOKEN}` }] },
+      }),
+    });
+    const gwRes = await callModel({ model: 'm', apiKey: PADDED_CUSTOM_KEY, keySource: 'customer', messages: [{ role: 'user', content: 'hi' }], fetchImpl: nestedErrFetch });
+    assert.equal(gwRes.ok, true);
+    assertNoSecretLeak(JSON.stringify(gwRes.data.error));
+    assert.match(gwRes.data.error.type, /\[REDACTED:api_key\]/);
+    assert.match(gwRes.data.error.details[1].inner, /\[REDACTED:api_key\]/);
+
+    const req = supportModel.buildRequest('answer', { question: 'How much is a Quick Scan?' });
+    const supRes = await supportModel.send(req, { apiKey: PADDED_CUSTOM_KEY, fetch: nestedErrFetch });
+    assert.equal(supRes.ok, false);
+    assertNoSecretLeak(JSON.stringify(supRes));
   });
 });
 
@@ -119,6 +157,13 @@ describe('GT-S.17 Wave 4: website/app/lib/heal/diagnose.js routes through ai-gat
     const countFetch = async () => { calls += 1; return okResp('ok'); };
     assert.equal((await diagnose.diagnoseWithClaude(target, { env: { ANTHROPIC_API_KEY: '  ' }, fetch: countFetch })).ok, false);
     assert.equal((await diagnose.diagnoseWithClaude(target, { env: { ANTHROPIC_API_KEY: CALLER_KEY }, fetch: countFetch, meter: null })).ok, false);
+    for (const budgetVal of ['0', '10']) {
+      process.env.GATETEST_DAILY_API_BUDGET_USD = budgetVal;
+      const gated = await diagnose.diagnoseWithClaude(target, { env: { ANTHROPIC_API_KEY: CALLER_KEY }, fetch: countFetch });
+      assert.equal(gated.ok, false);
+      assert.match(gated.reason, /SERVER_KEY_UNMETERED/);
+    }
+    delete process.env.GATETEST_DAILY_API_BUDGET_USD;
     process.env.GATETEST_OFFLINE = '1';
     const off = await diagnose.diagnoseWithClaude(target, { env: { ANTHROPIC_API_KEY: CALLER_KEY }, fetch: countFetch });
     assert.equal(off.ok, false);
@@ -272,6 +317,11 @@ describe('GT-S.17 Wave 4: website/app/lib/support/model.js routes through ai-gat
     const countFetch = async () => { calls += 1; return okResp('{}'); };
     assert.equal((await supportModel.send(req, { apiKey: '  ', fetch: countFetch })).code, 'NO_API_KEY');
     assert.equal((await supportModel.send(req, { apiKey: CALLER_KEY, fetch: countFetch, meter: null })).code, 'SERVER_KEY_UNMETERED');
+    for (const budgetVal of ['0', '10']) {
+      process.env.GATETEST_DAILY_API_BUDGET_USD = budgetVal;
+      assert.equal((await supportModel.send(req, { apiKey: CALLER_KEY, fetch: countFetch })).code, 'SERVER_KEY_UNMETERED');
+    }
+    delete process.env.GATETEST_DAILY_API_BUDGET_USD;
     process.env.GATETEST_OFFLINE = '1';
     assert.equal((await supportModel.send(req, { apiKey: CALLER_KEY, fetch: countFetch })).code, 'OFFLINE');
     delete process.env.GATETEST_OFFLINE;

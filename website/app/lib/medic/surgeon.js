@@ -48,6 +48,7 @@
 
 const healStore = require('../heal/store');
 const { diagnoseWithClaude, sourceExcerpt } = require('../heal/diagnose');
+const { checkServerSpend } = require('../server-spend-guard');
 const budget = require('./budget');
 const {
   REASON_STORE_UNAVAILABLE, draftPrSentence, slugify,
@@ -115,9 +116,11 @@ async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
   const source = await readSource(host, repoCfg, mapped);
   const t0 = Date.now();
 
+  const spendCheck = (deps.spendGuard && deps.spendGuard.checkServerSpend) || checkServerSpend;
   const diag = await diagnoseWithClaude(target, {
     fetch: deps.fetch || globalThis.fetch,
     env: deps.env,
+    meter: { check: () => spendCheck({ sql: deps.sql, now: deps.now }) },
     source: source.ok ? { path: repoPath, excerpt: sourceExcerpt(source.content, target.lineno) } : null,
   });
   // Booked onto the caller's object the moment it is known (reviews A10,
