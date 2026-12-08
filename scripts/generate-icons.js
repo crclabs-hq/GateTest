@@ -63,27 +63,40 @@ function ico(pngs) { // PNG-in-ICO container, pngs = [{size, buf}]
   return Buffer.concat([head, ...pngs.map((p) => p.buf)]);
 }
 
+const ACTION_TIMEOUT_MS = 15000;
+
 async function main() {
   const browser = await chromium.launch();
-  const page = await browser.newPage();
-  const png = async (svg, size, transparent) => {
-    await page.setViewportSize({ width: size, height: size });
-    await page.setContent(`<style>html,body{margin:0;background:transparent}svg{display:block;width:${size}px;height:${size}px}</style>${svg}`);
-    return page.screenshot({ omitBackground: transparent, clip: { x: 0, y: 0, width: size, height: size } });
-  };
-  const w = (rel, data) => fs.writeFileSync(path.join(web, rel), data);
-  const tile = tileSvg(true);
-  w('public/icon.svg', tile);
-  w('public/logo.svg', tile);
-  for (const [name, size] of [['icon', 400], ['icon-400', 400],['icon-192', 192], ['icon-512', 512], ['logo-512', 512]]) {
-    w(`public/${name}.png`, await png(tile, size, true));
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(ACTION_TIMEOUT_MS);
+    const png = async (svg, size, transparent) => {
+      await page.setViewportSize({ width: size, height: size });
+      await page.setContent(
+        `<style>html,body{margin:0;background:transparent}svg{display:block;width:${size}px;height:${size}px}</style>${svg}`,
+        { timeout: ACTION_TIMEOUT_MS },
+      );
+      return page.screenshot({
+        omitBackground: transparent,
+        clip: { x: 0, y: 0, width: size, height: size },
+        timeout: ACTION_TIMEOUT_MS,
+      });
+    };
+    const w = (rel, data) => fs.writeFileSync(path.join(web, rel), data);
+    const tile = tileSvg(true);
+    w('public/icon.svg', tile);
+    w('public/logo.svg', tile);
+    for (const [name, size] of [['icon', 400], ['icon-400', 400],['icon-192', 192], ['icon-512', 512], ['logo-512', 512]]) {
+      w(`public/${name}.png`, await png(tile, size, true));
+    }
+    w('public/icon-180.png', await png(tileSvg(false), 180, false));
+    w('public/icon-maskable-512.png', await png(maskableSvg(), 512, false));
+    const sizes = [16, 32, 48];
+    const frames = [];
+    for (const size of sizes) frames.push({ size, buf: await png(tile, size, true) });
+    w('app/favicon.ico', ico(frames));
+  } finally {
+    await browser.close();
   }
-  w('public/icon-180.png', await png(tileSvg(false), 180, false));
-  w('public/icon-maskable-512.png', await png(maskableSvg(), 512, false));
-  const sizes = [16, 32, 48];
-  const frames = [];
-  for (const size of sizes) frames.push({ size, buf: await png(tile, size, true) });
-  w('app/favicon.ico', ico(frames));
-  await browser.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });
