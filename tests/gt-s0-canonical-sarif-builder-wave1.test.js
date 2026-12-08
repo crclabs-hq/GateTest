@@ -74,6 +74,66 @@ describe('[GT-S.0] Wave S1 canonical src/core/sarif-builder.js unification', () 
     assert.deepEqual(validateSarif210(empty), { ok: true, errors: [] });
   });
 
+  it('handles hostile inputs: frozen/mutable m.rule escalation without mutation, null/numeric/proto ruleIds, null opts, custom locations/properties/sort', () => {
+    // 1. Frozen and mutable m.rule with escalateRuleLevel: true must never throw or mutate caller input
+    const frozenCfg = Object.freeze({ level: 'warning' });
+    const frozenRule = Object.freeze({ id: 'r:frozen', shortDescription: { text: 'Frozen rule' }, defaultConfiguration: frozenCfg });
+    const mutableRule = { id: 'r:mutable', shortDescription: { text: 'Mutable rule' }, defaultConfiguration: { level: 'warning' } };
+    const escalated = buildSarifReport({
+      toolName: 'Purity', escalateRuleLevel: true,
+      items: [
+        { id: 'r:frozen', level: 'warning', rule: frozenRule },
+        { id: 'r:frozen', level: 'error', rule: frozenRule },
+        { id: 'r:mutable', level: 'warning', rule: mutableRule },
+        { id: 'r:mutable', level: 'error', rule: mutableRule },
+      ],
+      mapItem: (x) => ({
+        ruleId: x.id, level: x.level, message: `msg ${x.id}`,
+        locations: [{ physicalLocation: { artifactLocation: { uri: 'custom.js' }, region: { startLine: 7 } } }],
+        properties: { tag: x.id },
+        rule: x.rule,
+      }),
+    });
+    assert.equal(frozenRule.defaultConfiguration.level, 'warning', 'frozen caller rule untouched');
+    assert.equal(mutableRule.defaultConfiguration.level, 'warning', 'mutable caller rule untouched');
+    assert.deepEqual(escalated.runs[0].tool.driver.rules.map((r) => [r.id, r.defaultConfiguration.level]), [['r:frozen', 'error'], ['r:mutable', 'error']]);
+    assert.equal(escalated.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri, 'custom.js');
+    assert.deepEqual(escalated.runs[0].results[0].properties, { tag: 'r:frozen' });
+    assert.deepEqual(validateSarif210(escalated), { ok: true, errors: [] });
+
+    // 2. Undefined, null, numeric, and prototype-key ruleIds under both locale and codepoint sorting
+    const oddItems = [
+      { id: 'toString' }, { id: undefined }, { id: 10 }, { id: '__proto__' }, { id: null }, { id: 2 }, { id: 'constructor' },
+    ];
+    const oddMap = (x) => ({ ruleId: x.id, level: 'warning', message: 'odd', uri: 'odd.js', line: 1 });
+    for (const mode of ['locale', 'codepoint']) {
+      const rep = buildSarifReport({ toolName: 'Odd', items: oddItems, mapItem: oddMap, sortRules: mode });
+      assert.equal(rep.runs[0].tool.driver.rules.length, 7, `all 7 odd ruleIds preserved under ${mode}`);
+      assert.equal(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted'), false);
+    }
+    const cpIds = buildSarifReport({ toolName: 'Odd', items: oddItems, mapItem: oddMap, sortRules: 'codepoint' }).runs[0].tool.driver.rules.map((r) => String(r.id ?? ''));
+    assert.deepEqual(cpIds, ['', '', '10', '2', '__proto__', 'constructor', 'toString']);
+
+    // 3. Custom comparator sortRules function
+    const rev = buildSarifReport({
+      toolName: 'CustomSort',
+      items: [{ id: 'a' }, { id: 'c' }, { id: 'b' }],
+      mapItem: (x) => ({ ruleId: x.id, level: 'warning', message: x.id, uri: 'x.js', line: 1 }),
+      sortRules: (a, b) => (a.id < b.id ? 1 : (a.id > b.id ? -1 : 0)),
+    });
+    assert.deepEqual(rev.runs[0].tool.driver.rules.map((r) => r.id), ['c', 'b', 'a']);
+
+    // 4. Null / omitted / primitive opts never crash destructuring; non-empty items without mapItem fail-closed
+    for (const arg of [undefined, null, 'bad']) {
+      const safe = buildSarifReport(arg);
+      assert.equal(safe.$schema, SARIF_SCHEMA);
+      assert.equal(safe.version, SARIF_VERSION);
+      assert.deepEqual(safe.runs[0].results, []);
+      assert.deepEqual(safe.runs[0].tool.driver.rules, []);
+    }
+    assert.throws(() => buildSarifReport({ toolName: 'NoMap', items: [{ id: 'a' }] }), TypeError);
+  });
+
   it('emits valid SARIF 2.1.0 envelopes across all 10 unified auditors (with findings and empty)', () => {
     const sampleReports = {
       'src/core/cbom-pqc-auditor.js': [

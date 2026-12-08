@@ -9,11 +9,20 @@ const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const SARIF_VERSION = '2.1.0';
 const DEFAULT_INFO_URI = 'https://gatetest.io';
 
-const cmpCodepoint = (a, b) => (a.id < b.id ? -1 : (a.id > b.id ? 1 : 0));
-const cmpLocale = (a, b) => a.id.localeCompare(b.id);
+const idKey = (r) => (r && r.id !== undefined && r.id !== null ? String(r.id) : '');
+const cmpCodepoint = (a, b) => {
+  const ka = idKey(a);
+  const kb = idKey(b);
+  return ka < kb ? -1 : (ka > kb ? 1 : 0);
+};
+const cmpLocale = (a, b) => idKey(a).localeCompare(idKey(b));
 
 function buildRule(m) {
-  if (m.rule && typeof m.rule === 'object') return m.rule;
+  if (m.rule && typeof m.rule === 'object') {
+    return m.rule.defaultConfiguration && typeof m.rule.defaultConfiguration === 'object'
+      ? { ...m.rule, defaultConfiguration: { ...m.rule.defaultConfiguration } }
+      : { ...m.rule };
+  }
   const desc = { id: m.ruleId, shortDescription: { text: m.ruleText !== undefined ? m.ruleText : m.ruleId } };
   if (m.ruleDefaultLevel) desc.defaultConfiguration = { level: typeof m.ruleDefaultLevel === 'string' ? m.ruleDefaultLevel : m.level };
   if (m.ruleHelp !== undefined) desc.help = { text: m.ruleHelp };
@@ -21,17 +30,23 @@ function buildRule(m) {
   return desc;
 }
 
-function buildSarifReport({
-  name, toolName = name, toolVersion, informationUri = DEFAULT_INFO_URI, items = [], mapItem,
-  rules, runProperties, sortRules, escalateRuleLevel = false, versionFirst = false,
-}) {
+function buildSarifReport(opts) {
+  const {
+    name = '', toolName = name, toolVersion, informationUri = DEFAULT_INFO_URI, items = [], mapItem,
+    rules, runProperties, sortRules, escalateRuleLevel = false, versionFirst = false,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const list = Array.isArray(items) ? items : [];
+  if (list.length > 0 && typeof mapItem !== 'function') throw new TypeError('buildSarifReport requires a mapItem function');
   const rulesMap = new Map();
   const hasStaticRules = Array.isArray(rules);
-  const results = (Array.isArray(items) ? items : []).map((item) => {
+  const results = list.map((item) => {
     const m = mapItem(item);
     if (!hasStaticRules) {
-      if (!rulesMap.has(m.ruleId)) rulesMap.set(m.ruleId, buildRule(m));
-      else if (escalateRuleLevel && m.level === 'error' && rulesMap.get(m.ruleId).defaultConfiguration) rulesMap.get(m.ruleId).defaultConfiguration.level = 'error';
+      const existing = rulesMap.get(m.ruleId);
+      if (!existing) rulesMap.set(m.ruleId, buildRule(m));
+      else if (escalateRuleLevel && m.level === 'error' && existing.defaultConfiguration) {
+        rulesMap.set(m.ruleId, { ...existing, defaultConfiguration: { ...existing.defaultConfiguration, level: 'error' } });
+      }
     }
     const physicalLocation = 'line' in m ? { artifactLocation: { uri: m.uri }, region: { startLine: m.line } } : { artifactLocation: { uri: m.uri } };
     const entry = { ruleId: m.ruleId, level: m.level, message: { text: m.message }, locations: Array.isArray(m.locations) ? m.locations : [{ physicalLocation }] };
