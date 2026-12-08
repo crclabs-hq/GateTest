@@ -51,6 +51,7 @@ const { execFileSync } = require('child_process');
 
 const RecipePromoter = require('./recipe-promoter.js');
 const { notCheckedLines, carryForward, createWarnOnce, runTrainerCli } = require('./not-checked.js');
+const { mdTable } = require('./trainer-io.js');
 
 const DEFAULT_CORPUS_DIR = path.join(os.homedir(), '.gatetest', 'cross-repo-corpus');
 const MAX_VECTORS_PER_RUN = 50;
@@ -330,16 +331,13 @@ async function promote(opts = {}) {
 }
 
 function renderMarkdown(report) {
-  const lines = [];
-  lines.push('# Cross-Repo Promoter — Nightly Promotion');
-  lines.push('');
-  lines.push(`_Generated ${report.generatedAt}_`);
-  lines.push('');
-  lines.push(`Source repo hash: \`${report.sourceRepoHash}\``);
-  lines.push(`Corpus dir: \`${report.corpusDir}\``);
-  lines.push(`Considered: **${report.proposalsConsidered}** — promoted: **${report.promoted}**, low-quality skipped: **${report.skippedLowQuality}**, write-failed: **${report.skippedWriteFailed}**`);
-  lines.push('');
-  lines.push(...notCheckedLines(report.notChecked));
+  const lines = [
+    '# Cross-Repo Promoter — Nightly Promotion', '', `_Generated ${report.generatedAt}_`, '',
+    `Source repo hash: \`${report.sourceRepoHash}\``,
+    `Corpus dir: \`${report.corpusDir}\``,
+    `Considered: **${report.proposalsConsidered}** — promoted: **${report.promoted}**, low-quality skipped: **${report.skippedLowQuality}**, write-failed: **${report.skippedWriteFailed}**`,
+    '', ...notCheckedLines(report.notChecked),
+  ];
   if (report.vectors.length === 0 && (report.notChecked || []).length > 0) {
     lines.push('_NOT CHECKED: nothing was promoted, because of the gap listed above._');
     return lines.join('\n');
@@ -348,13 +346,10 @@ function renderMarkdown(report) {
     lines.push('_No vectors promoted this run._');
     return lines.join('\n');
   }
-  lines.push('## Vectors promoted');
-  lines.push('');
-  lines.push('| Fingerprint | OperatorClass | FileExt | +Added | -Removed | Score |');
-  lines.push('| --- | --- | --- | --- | --- | --- |');
-  for (const v of report.vectors) {
-    lines.push(`| \`${v.fingerprint.slice(0, 12)}\` | ${v.operatorClass} | ${v.fileExt || '?'} | +${v.diffShape.added} | -${v.diffShape.removed} | ${v.plausibilityScore} |`);
-  }
+  lines.push('## Vectors promoted', '', ...mdTable(
+    ['Fingerprint', 'OperatorClass', 'FileExt', '+Added', '-Removed', 'Score'],
+    report.vectors.map((v) => [`\`${v.fingerprint.slice(0, 12)}\``, v.operatorClass, v.fileExt || '?', `+${v.diffShape.added}`, `-${v.diffShape.removed}`, v.plausibilityScore]),
+  ));
   return lines.join('\n');
 }
 

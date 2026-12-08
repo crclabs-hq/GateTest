@@ -34,6 +34,7 @@ const path = require('path');
 
 const PatternMiner = require('./pattern-miner.js');
 const { notCheckedLines, carryForward, createWarnOnce, runTrainerCli } = require('./not-checked.js');
+const { mdTable } = require('./trainer-io.js');
 
 const MIN_FIXES_FOR_DRAFT = 3;
 const MAX_DRAFTS = 20;
@@ -140,15 +141,6 @@ async function generate(opts = {}) {
     fixAttemptPath: opts.fixAttemptPath,
   });
 
-  // Build a per-module index of subjects + SHAs to attach to drafts.
-  const moduleIndex = new Map();
-  // Re-read sessionFixes via the miner's inputs is awkward — re-derive from
-  // the miner output's top-modules list combined with a fresh JSONL read.
-  // We use the miner-provided counts but augment by re-walking the file if
-  // available. Keep this simple: just rely on `underTestedModules` listing
-  // from the miner, and don't bother fetching exemplar subjects/SHAs — the
-  // trainer's job is to PLACE the draft, not to seed the assertion body.
-
   const drafts = [];
   const targets = (report.underTestedModules || []).slice(0, MAX_DRAFTS);
 
@@ -216,14 +208,11 @@ async function generate(opts = {}) {
 }
 
 function renderMarkdown(report) {
-  const lines = [];
-  lines.push('# Regression-Test Generator — Nightly Drafts');
-  lines.push('');
-  lines.push(`_Generated ${report.generatedAt}_`);
-  lines.push('');
-  lines.push(`Under-tested targets: **${report.underTestedTargets}** — drafted: **${report.drafted}**, skipped: **${report.skipped}**, failed: **${report.failed}**`);
-  lines.push('');
-  lines.push(...notCheckedLines(report.notChecked));
+  const lines = [
+    '# Regression-Test Generator — Nightly Drafts', '', `_Generated ${report.generatedAt}_`, '',
+    `Under-tested targets: **${report.underTestedTargets}** — drafted: **${report.drafted}**, skipped: **${report.skipped}**, failed: **${report.failed}**`,
+    '', ...notCheckedLines(report.notChecked),
+  ];
   if (report.drafts.length === 0 && (report.notChecked || []).length > 0) {
     lines.push('_NOT CHECKED: no targets, because the input listed above was not there._');
     return lines.join('\n');
@@ -232,11 +221,7 @@ function renderMarkdown(report) {
     lines.push('_No under-tested modules met the threshold._');
     return lines.join('\n');
   }
-  lines.push('| Module | Status | Path / Reason |');
-  lines.push('| --- | --- | --- |');
-  for (const d of report.drafts) {
-    lines.push(`| \`${d.module}\` | ${d.status} | ${d.path || d.reason || ''} |`);
-  }
+  lines.push(...mdTable(['Module', 'Status', 'Path / Reason'], report.drafts.map((d) => [`\`${d.module}\``, d.status, d.path || d.reason || ''])));
   return lines.join('\n');
 }
 
