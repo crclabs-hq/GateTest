@@ -22,8 +22,20 @@ const ABS_METHODS = new Set(['path.isAbsolute', 'path.posix.isAbsolute', 'path.w
 const ITER_METHODS = new Set(['some', 'every', 'filter', 'find']);
 const CHAIN_METHODS = new Set(['split', 'join', 'replace', 'replaceAll', 'toLowerCase', 'toUpperCase', 'trim']);
 const EXCLUDED_PREFIXES = new Set([
-  '', '/', '\\', '//', '/*', '.', '..', '../', '..\\', './', '@', '#', '-', '--', '...', '{', '[', '(', '"', "'",
+  '', '/', '\\', '//', '/*', '**/', '.', '..', '../', '..\\', './', '@', '#', '-', '--', '...', '{', '[', '(', '"', "'",
   '^', '?#', '?<!', 'Bearer ', 'Basic ', 'http://', 'https://', 'ws://', 'wss://', 'file:', 'file://', 'data:', 'pkg:', 'node:',
+]);
+const OS_FS_PREFIX_RE = /^(?:\/(?:etc|var|tmp|usr|opt|home|root|srv|proc|sys|dev|mnt|bin|sbin|lib|lib64|boot|run|Users|Volumes|private)\/|[A-Za-z]:[\\/])/i;
+const INTERNAL_ROUTE_PREFIX_RE = /^\/__[A-Za-z0-9_-]+_$/;
+const FS_SINK_METHODS = new Set([
+  'readFile', 'readFileSync', 'writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'open', 'openSync',
+  'stat', 'statSync', 'lstat', 'lstatSync', 'access', 'accessSync', 'readdir', 'readdirSync', 'unlink', 'unlinkSync',
+  'rm', 'rmSync', 'rmdir', 'rmdirSync', 'mkdir', 'mkdirSync', 'copyFile', 'copyFileSync', 'rename', 'renameSync',
+  'createReadStream', 'createWriteStream', 'sendFile', 'realpath', 'realpathSync', 'existsSync',
+]);
+const PATH_SINK_METHODS = new Set([
+  'path.join', 'path.resolve', 'path.normalize', 'path.posix.join', 'path.posix.resolve', 'path.posix.normalize',
+  'path.win32.join', 'path.win32.resolve', 'path.win32.normalize',
 ]);
 
 let _acorn; let _stripTs;
@@ -43,6 +55,13 @@ function tryAcorn(code, ext, acorn) {
     catch { return { ok: false, reason: 'parse_error', error: firstErr.message }; }
   }
 }
+function stripTsSource(source, stripTs) {
+  try { return stripTs(source, { mode: 'strip' }); }
+  catch (err) {
+    if (err && err.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') return stripTs(source, { mode: 'transform' });
+    throw err;
+  }
+}
 function parseSourceAst(source, options) {
   const opts = options && typeof options === 'object' ? options : {};
   if (typeof source !== 'string') return { ok: false, reason: 'invalid_source', error: 'source must be a string' };
@@ -53,16 +72,18 @@ function parseSourceAst(source, options) {
   const stripTs = 'stripTypeScriptTypes' in opts && opts.stripTypeScriptTypes !== undefined ? opts.stripTypeScriptTypes : loadStripTs();
   if (TS_EXTS.has(ext)) {
     if (!stripTs) return { ok: false, reason: 'parser_unavailable', error: 'stripTypeScriptTypes unavailable' };
-    try { return tryAcorn(stripTs(source, { mode: 'strip' }), ext, acorn); }
+    try { return tryAcorn(stripTsSource(source, stripTs), ext, acorn); }
     catch (err) { return { ok: false, reason: 'parse_error', error: err.message }; }
   }
   const res = tryAcorn(source, ext, acorn);
   if (res.ok || ext || !stripTs) return res;
-  try { return tryAcorn(stripTs(source, { mode: 'strip' }), '.ts', acorn); } catch { return res; }
+  try { return tryAcorn(stripTsSource(source, stripTs), '.ts', acorn); } catch { return res; }
 }
 
-const createScope = (parent) => ({
-  parent, normalized: new Map(), sepTerminated: new Map(), dotDotGuarded: new Map(), absGuarded: new Map(), pathVars: new Map(),
+const createScope = (parent, fnMeta) => ({
+  parent, fnMeta: fnMeta || (parent ? parent.fnMeta : null),
+  normalized: new Map(), tainted: new Map(), sepTerminated: new Map(), sepTainted: new Map(),
+  dotDotGuarded: new Map(), absGuarded: new Map(), pathVars: new Map(),
   allowlistIter: new Set(), allowlistArrays: new Set(), sepArrays: new Set(), splitAliases: new Map(),
   normFns: new Map(), absFns: new Map(), sepVars: new Map(), dirnameFns: new Map(),
 });
@@ -80,18 +101,24 @@ function lookupSplitAlias(scope, name) {
 }
 function findOwnerScope(scope, name) {
   for (let s = scope; s; s = s.parent) {
-    if (s.normalized.has(name) || s.sepTerminated.has(name) || s.dotDotGuarded.has(name)
+    if (s.normalized.has(name) || s.tainted.has(name) || s.sepTerminated.has(name) || s.dotDotGuarded.has(name)
       || s.absGuarded.has(name) || s.allowlistArrays.has(name) || s.sepArrays.has(name) || s.splitAliases.has(name)) return s;
   }
   return scope;
 }
+function isEmptyInit(node) {
+  if (!node) return true;
+  if (node.type === 'Literal') return node.value === null || node.value === '';
+  return node.type === 'Identifier' && node.name === 'undefined';
+}
 function clearVarState(scope, name, includeNormFns) {
-  scope.normalized.set(name, false); scope.sepTerminated.set(name, false);
+  scope.normalized.set(name, false); scope.tainted.set(name, true); scope.sepTerminated.set(name, false); scope.sepTainted.set(name, true);
   scope.dotDotGuarded.set(name, false); scope.absGuarded.set(name, false); scope.pathVars.set(name, false);
   if (includeNormFns) scope.normFns.set(name, false);
 }
 function memberPath(node) {
   if (!node) return null;
+  if (node.type === 'ThisExpression') return 'this';
   if (node.type === 'Identifier') return node.name;
   if (node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier') {
     const obj = memberPath(node.object);
@@ -174,6 +201,7 @@ function isPrependAlternate(alt, arg, recvName) {
 }
 
 const isPathLikeName = (n) => /^(?:path|pathname|file|filename|spec|specifier|resolved|real|target|dest|dir|subdir|importee|candidate|uri|mod|moduleid|pkg|pkgname|rel|relpath|abspath|fullpath|filepath|reqpath|urlpath|srcpath|outpath|destpath|targetpath|inputpath|userpath|importspec|importpath|modspec|modulespec|resolvedpath|realpath|realfile|realparent|realtarget)$/i.test(n) || /(?:Path|File|Spec|Specifier|Dir|Target|Resolved)$/.test(n);
+const isUrlRouteName = (n) => /^(?:pathname|route|page|_page|pagename|pagepath|routepath|urlpath|href|url|requrl|_req_url\d*|assetpath|itempath)$/i.test(n) || /Pathname$/.test(n);
 const isDirLikeName = (n) => /^(?:base|root|dir|prefix|basedir|rootdir|basepath|rootpath|alloweddir|allowedroot|allowedbase|allowedpath|allowedprefix|safedir|saferoot|uploaddir|workdir|outdir|appdir|dirpath|rootprefix|pathprefix|dirprefix|realroot|realoutdir)$/i.test(n) || /(?:Dir|Root|Base|Prefix)$/.test(n);
 const isAllowlistName = (n) => /(?:allow|permit|whitelist|safe_?prefix|valid_?prefix|trusted_?prefix)/i.test(n);
 const idOrProp = (n) => (n && n.type === 'Identifier' ? n.name : (n && n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier' ? n.property.name : null));
@@ -182,12 +210,103 @@ const moduleKind = (m) => (PATH_MODULES.has(m) ? 'path' : (FS_MODULES.has(m) ? '
 function classifyLiteralPrefix(val) {
   if (typeof val !== 'string' || EXCLUDED_PREFIXES.has(val)) return 'excluded';
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(val) || /^[a-z][a-z0-9+.-]*:$/i.test(val)) return 'excluded';
-  if (/^(?:@[\w.-]+\/|\/[A-Za-z0-9_.-]+\/|\.[\\/][A-Za-z0-9_.-]+\/|[A-Za-z]:[\\/])/.test(val)) return val.endsWith('/') || val.endsWith('\\') ? 'strong-sep' : 'path-nosep';
+  if (/^(?:@[\w.-]+\/|\.[\\/][A-Za-z0-9_.-]+\/)/.test(val) || OS_FS_PREFIX_RE.test(val)) {
+    return val.endsWith('/') || val.endsWith('\\') ? 'strong-sep' : 'path-nosep';
+  }
   if (/^(?:[./\\]|[\w.-]+\/)/.test(val) && /[A-Za-z0-9]/.test(val)) {
     if (val.endsWith('/') || val.endsWith('\\')) return 'path-sep';
     if (val.startsWith('/') || val.startsWith('./')) return 'path-nosep';
   }
   return 'other';
+}
+function isSlashTerminated(node) {
+  if (!node) return false;
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value.endsWith('/');
+  if (node.type === 'BinaryExpression' && node.operator === '+') return node.right.type === 'Literal' && node.right.value === '/';
+  if (node.type === 'TemplateLiteral') {
+    const cooked = (node.quasis[node.quasis.length - 1] && node.quasis[node.quasis.length - 1].value.cooked) || '';
+    return cooked.endsWith('/');
+  }
+  return false;
+}
+function stripTrailingSlashExpr(node) {
+  if (!node) return null;
+  if (node.type === 'Literal' && typeof node.value === 'string' && node.value.endsWith('/') && node.value.length >= 2) return { kind: 'lit', value: node.value.slice(0, -1) };
+  if (node.type === 'BinaryExpression' && node.operator === '+' && node.right.type === 'Literal' && node.right.value === '/') return { kind: 'node', node: node.left };
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 1 && node.quasis[1] && node.quasis[1].value.cooked === '/') {
+    const head = (node.quasis[0] && node.quasis[0].value.cooked) || '';
+    return head === '' ? { kind: 'node', node: node.expressions[0] } : { kind: 'tpl', head, expr: node.expressions[0] };
+  }
+  return null;
+}
+function matchesBasePrefix(other, base) {
+  if (!other || !base) return false;
+  if (base.kind === 'lit') return other.type === 'Literal' && other.value === base.value;
+  if (base.kind === 'node') return samePrefixExpr(other, base.node);
+  return other.type === 'TemplateLiteral' && other.expressions.length === 1
+    && ((other.quasis[0] && other.quasis[0].value.cooked) || '') === base.head
+    && ((other.quasis[1] && other.quasis[1].value.cooked) || '') === ''
+    && samePrefixExpr(other.expressions[0], base.expr);
+}
+function hasExactPrefixSibling(callNode, ancestors, recv, arg) {
+  const base = stripTrailingSlashExpr(arg);
+  if (!base || !ancestors || ancestors.length === 0) return false;
+  let cur = callNode; let negated = false;
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const anc = ancestors[i];
+    if (anc.type === 'ChainExpression') { cur = anc; continue; }
+    if (anc.type === 'UnaryExpression' && anc.operator === '!' && anc.argument === cur) { negated = !negated; cur = anc; continue; }
+    if (anc.type === 'LogicalExpression' && ((negated && anc.operator === '&&') || (!negated && anc.operator === '||'))) {
+      const targetOp = negated ? ['!==', '!='] : ['===', '=='];
+      const queue = [anc.left === cur ? anc.right : anc.left];
+      while (queue.length > 0) {
+        const part = queue.pop();
+        if (!part) continue;
+        if (part.type === 'LogicalExpression' && part.operator === anc.operator) { queue.push(part.left, part.right); continue; }
+        if (part.type === 'BinaryExpression' && targetOp.includes(part.operator)) {
+          if ((samePrefixExpr(part.left, recv) && matchesBasePrefix(part.right, base))
+            || (samePrefixExpr(part.right, recv) && matchesBasePrefix(part.left, base))) return true;
+        }
+      }
+      cur = anc; continue;
+    }
+    break;
+  }
+  return false;
+}
+function bodyHasFsSink(rootNode, isProgram) {
+  let found = false;
+  const scan = (n, depth) => {
+    if (found || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const item of n) scan(item, depth); return; }
+    if (depth > 0 && isProgram && ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(n.type)) return;
+    if (n.type === 'ImportExpression') {
+      if (!(n.source && n.source.type === 'Literal' && typeof n.source.value === 'string')) { found = true; return; }
+    }
+    if (n.type === 'CallExpression') {
+      const mp = memberPath(n.callee);
+      const last = mp ? mp.split('.').pop() : null;
+      if (mp === 'require' && !(n.arguments[0] && n.arguments[0].type === 'Literal' && typeof n.arguments[0].value === 'string')) { found = true; return; }
+      if ((mp && (PATH_SINK_METHODS.has(mp) || /^fs\.(?:promises\.)?/.test(mp))) || (last && FS_SINK_METHODS.has(last))) { found = true; return; }
+    }
+    for (const key of Object.keys(n)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
+      const child = n[key];
+      if (child && typeof child === 'object') scan(child, depth + 1);
+    }
+  };
+  scan(rootNode, 0);
+  return found;
+}
+function isSafeHttpRouteCheck(node, ancestors, recv, recvName, arg, scope) {
+  if (!recvName || !isUrlRouteName(recvName)) return false;
+  if (scope.fnMeta && scope.fnMeta.hasFsSink) return false;
+  if (arg.type === 'Literal' && typeof arg.value === 'string') {
+    if (OS_FS_PREFIX_RE.test(arg.value)) return false;
+    if (arg.value.length >= 3 && arg.value.startsWith('/') && arg.value.endsWith('/')) return true;
+    if (INTERNAL_ROUTE_PREFIX_RE.test(arg.value)) return true;
+  }
+  return isSlashTerminated(arg) && hasExactPrefixSibling(node, ancestors, recv, arg);
 }
 function arrayPrefixStats(arrNode) {
   if (!arrNode || arrNode.type !== 'ArrayExpression' || arrNode.elements.length === 0) return { hasPathPrefix: false, allSep: false };
@@ -238,15 +357,26 @@ function recordBinding(idNode, initNode, scope, isAssign, operator) {
   }
   if (!idNode || idNode.type !== 'Identifier') return;
   const name = idNode.name; const plus = isAssign && operator === '+=';
+  const owner = isAssign ? findOwnerScope(scope, name) : scope;
   const isNorm = plus ? (isSepExpr(initNode, scope) && hasInScope(scope, 'normalized', name)) : Boolean(initNode && isNormalizationExpr(initNode, scope));
   const isSep = plus ? isSepExpr(initNode, scope) : Boolean(initNode && isSepTerminatedExpr(initNode, scope));
   scope.normalized.set(name, isNorm); scope.sepTerminated.set(name, isSep);
   if (isNorm) scope.pathVars.set(name, true);
-  if (!isAssign) { scope.dotDotGuarded.set(name, false); scope.absGuarded.set(name, false); if (!isNorm) scope.pathVars.set(name, false); }
-  else {
-    const owner = findOwnerScope(scope, name);
-    if (!isNorm) { owner.normalized.set(name, false); owner.dotDotGuarded.set(name, false); owner.absGuarded.set(name, false); scope.dotDotGuarded.set(name, false); scope.absGuarded.set(name, false); }
-    if (!isSep) owner.sepTerminated.set(name, false);
+  if (!isAssign) {
+    const empty = isEmptyInit(initNode);
+    scope.tainted.set(name, !isNorm && !empty); scope.sepTainted.set(name, !isSep && !empty);
+    scope.dotDotGuarded.set(name, false); scope.absGuarded.set(name, false);
+    if (!isNorm) scope.pathVars.set(name, false);
+  } else {
+    const wasTainted = Boolean(owner.tainted.get(name)); const wasSepTainted = Boolean(owner.sepTainted.get(name));
+    if (owner === scope) { owner.tainted.set(name, !isNorm); owner.sepTainted.set(name, !isSep); }
+    else {
+      if (isNorm) { if (!wasTainted) { owner.normalized.set(name, true); owner.pathVars.set(name, true); } }
+      else { owner.normalized.set(name, false); owner.tainted.set(name, true); }
+      if (isSep) { if (!wasSepTainted) owner.sepTerminated.set(name, true); }
+      else { owner.sepTerminated.set(name, false); owner.sepTainted.set(name, true); }
+    }
+    if (!isNorm) { owner.dotDotGuarded.set(name, false); owner.absGuarded.set(name, false); scope.dotDotGuarded.set(name, false); scope.absGuarded.set(name, false); }
     for (const s of [owner, scope]) { s.splitAliases.delete(name); s.allowlistArrays.delete(name); s.sepArrays.delete(name); }
   }
   if (!initNode || plus) return;
@@ -257,7 +387,7 @@ function recordBinding(idNode, initNode, scope, isAssign, operator) {
     if (stats.allSep) scope.sepArrays.add(name);
   }
 }
-function checkStartsWith(node, parent, scope, findings) {
+function checkStartsWith(node, parent, ancestors, scope, findings) {
   if (node.arguments.length !== 1) return;
   const recv = node.callee.object; const arg = node.arguments[0];
   const recvName = idOrProp(recv); const normalized = isNormalizationExpr(recv, scope);
@@ -270,11 +400,13 @@ function checkStartsWith(node, parent, scope, findings) {
   const isIterArg = arg.type === 'Identifier' && hasInScope(scope, 'allowlistIter', arg.name);
   const argName = idOrProp(arg);
   const isDirArg = Boolean((argName && isDirLikeName(argName)) || isSepTerminatedExpr(arg, scope) || isNormalizationExpr(arg, scope));
-  const recvPathLike = normalized || Boolean(recvName && (isPathLikeName(recvName) || hasInScope(scope, 'pathVars', recvName)));
+  const hasFsSink = Boolean(scope.fnMeta && scope.fnMeta.hasFsSink);
+  const recvPathLike = normalized || Boolean(recvName && (isPathLikeName(recvName) || hasInScope(scope, 'pathVars', recvName) || (hasFsSink && isUrlRouteName(recvName))));
   if (!(litCls === 'strong-sep' || (recvPathLike && (litCls === 'path-sep' || litCls === 'path-nosep' || isIterArg || isDirArg)))) return;
   const guarded = Boolean(recvName && hasInScope(scope, 'dotDotGuarded', recvName) && hasInScope(scope, 'absGuarded', recvName));
   const sepSafe = isSepTerminatedExpr(arg, scope) || litCls === 'path-sep' || litCls === 'strong-sep';
   if ((normalized || guarded) && sepSafe) return;
+  if (isSafeHttpRouteCheck(node, ancestors, recv, recvName, arg, scope)) return;
   const recvCall = recv.type === 'AwaitExpression' ? recv.argument : recv;
   const recvLabel = recvName || (recvCall && recvCall.type === 'CallExpression' ? memberPath(recvCall.callee) : null) || 'path';
   const kind = normalized ? 'sibling-prefix-bypass' : 'unnormalized-path-prefix';
@@ -299,41 +431,47 @@ function collectAndGuards(node, scope) {
   else if (node.type === 'UnaryExpression') collectAndGuards(node.argument, scope);
   else if (node.type === 'CallExpression') recordCallGuards(node, scope);
 }
-function walk(node, parent, scope, findings) {
+function walk(node, parent, ancestors, scope, findings) {
   if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) { for (const item of node) walk(item, parent, scope, findings); return; }
+  if (Array.isArray(node)) { for (const item of node) walk(item, parent, ancestors, scope, findings); return; }
   if (node.type === 'ImportDeclaration') {
     const kind = node.source && node.source.type === 'Literal' ? moduleKind(node.source.value) : null;
     if (kind) for (const s of node.specifiers || []) if (s.type === 'ImportSpecifier') bindModuleExport(scope, kind, s.imported.name || s.imported.value, s.local.name);
     return;
   }
-  if (node.type === 'VariableDeclarator') { walk(node.init, node, scope, findings); recordBinding(node.id, node.init, scope, false); if (node.id && node.id.type !== 'Identifier') walk(node.id, node, scope, findings); return; }
-  if (node.type === 'AssignmentExpression') { walk(node.right, node, scope, findings); recordBinding(node.left, node.right, scope, true, node.operator); if (node.left && node.left.type !== 'Identifier') walk(node.left, node, scope, findings); return; }
-  if (node.type === 'LogicalExpression' && node.operator === '&&') collectAndGuards(node, scope);
-  if (node.type === 'ForOfStatement') {
-    const id = node.left.type === 'VariableDeclaration' && node.left.declarations[0] && node.left.declarations[0].id.type === 'Identifier' ? node.left.declarations[0].id.name : idOrProp(node.left);
-    walk(node.right, node, scope, findings); walk(node.body, node, bindIterVar(node.right, id, scope), findings); return;
-  }
-  if (node.type === 'CallExpression') {
-    recordCallGuards(node, scope);
-    if (node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.property.name === 'startsWith') checkStartsWith(node, parent, scope, findings);
-    if (node.callee.type === 'MemberExpression' && !node.callee.computed && ITER_METHODS.has(node.callee.property.name)
-      && node.arguments[0] && (node.arguments[0].type === 'ArrowFunctionExpression' || node.arguments[0].type === 'FunctionExpression')) {
-      walk(node.callee, node, scope, findings);
-      const p0 = node.arguments[0].params[0];
-      walk(node.arguments[0].body, node.arguments[0], bindIterVar(node.callee.object, p0 && p0.type === 'Identifier' ? p0.name : null, scope), findings);
-      for (let i = 1; i < node.arguments.length; i += 1) walk(node.arguments[i], node, scope, findings);
-      return;
+  ancestors.push(node);
+  try {
+    if (node.type === 'VariableDeclarator') { walk(node.init, node, ancestors, scope, findings); recordBinding(node.id, node.init, scope, false); if (node.id && node.id.type !== 'Identifier') walk(node.id, node, ancestors, scope, findings); return; }
+    if (node.type === 'AssignmentExpression') { walk(node.right, node, ancestors, scope, findings); recordBinding(node.left, node.right, scope, true, node.operator); if (node.left && node.left.type !== 'Identifier') walk(node.left, node, ancestors, scope, findings); return; }
+    if (node.type === 'LogicalExpression' && node.operator === '&&') collectAndGuards(node, scope);
+    if (node.type === 'ForOfStatement') {
+      const id = node.left.type === 'VariableDeclaration' && node.left.declarations[0] && node.left.declarations[0].id.type === 'Identifier' ? node.left.declarations[0].id.name : idOrProp(node.left);
+      walk(node.right, node, ancestors, scope, findings); walk(node.body, node, ancestors, bindIterVar(node.right, id, scope), findings); return;
     }
-  }
-  const isFn = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type);
-  const nextScope = (isFn || node.type === 'BlockStatement') ? createScope(scope) : scope;
-  if (isFn && Array.isArray(node.params)) for (const p of node.params) if (p && p.type === 'Identifier') clearVarState(nextScope, p.name, true);
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
-    const child = node[key];
-    if (child && typeof child === 'object') walk(child, node, nextScope, findings);
-  }
+    if (node.type === 'CallExpression') {
+      recordCallGuards(node, scope);
+      if (node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.property.name === 'startsWith') checkStartsWith(node, parent, ancestors.slice(0, -1), scope, findings);
+      if (node.callee.type === 'MemberExpression' && !node.callee.computed && ITER_METHODS.has(node.callee.property.name)
+        && node.arguments[0] && (node.arguments[0].type === 'ArrowFunctionExpression' || node.arguments[0].type === 'FunctionExpression')) {
+        walk(node.callee, node, ancestors, scope, findings);
+        const cb = node.arguments[0]; const p0 = cb.params[0];
+        const iterScope = bindIterVar(node.callee.object, p0 && p0.type === 'Identifier' ? p0.name : null, scope);
+        iterScope.fnMeta = { hasFsSink: (scope.fnMeta && scope.fnMeta.hasFsSink) || bodyHasFsSink(cb.body, false) };
+        walk(cb.body, cb, ancestors, iterScope, findings);
+        for (let i = 1; i < node.arguments.length; i += 1) walk(node.arguments[i], node, ancestors, scope, findings);
+        return;
+      }
+    }
+    const isFn = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type);
+    const fnMeta = isFn ? { hasFsSink: bodyHasFsSink(node.body, false) } : undefined;
+    const nextScope = (isFn || node.type === 'BlockStatement') ? createScope(scope, fnMeta) : scope;
+    if (isFn && Array.isArray(node.params)) for (const p of node.params) if (p && p.type === 'Identifier') clearVarState(nextScope, p.name, true);
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
+      const child = node[key];
+      if (child && typeof child === 'object') walk(child, node, ancestors, nextScope, findings);
+    }
+  } finally { ancestors.pop(); }
 }
 function analyzePathPrefixAllowlist(source, options) {
   const opts = options && typeof options === 'object' ? options : {};
@@ -341,7 +479,7 @@ function analyzePathPrefixAllowlist(source, options) {
   const parsed = parseSourceAst(source, opts);
   if (!parsed.ok) return { status: 'not_checked', checked: false, unparsed: true, reason: parsed.reason, error: parsed.error || null, filePath, findings: [] };
   const findings = [];
-  walk(parsed.ast, null, createScope(null), findings);
+  walk(parsed.ast, null, [], createScope(null, { hasFsSink: bodyHasFsSink(parsed.ast, true) }), findings);
   return { status: findings.length > 0 ? 'warning' : 'passed', checked: true, unparsed: false, filePath, findings };
 }
 module.exports = { RULE_ID, analyzePathPrefixAllowlist };
