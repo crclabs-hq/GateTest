@@ -7,6 +7,7 @@ import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import FindingsPanel, { type Finding } from "@/app/components/FindingsPanel";
+import AiHandoffExport from "@/app/components/AiHandoffExport";
 import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components/ForensicFindingsTable";
 import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
@@ -194,11 +195,7 @@ export default function ScanStatus() {
           // No issue text: the server fixes the findings of the scan this purchase paid for (stored).
           tier: params.tier || "full",
           sessionId: params.id,
-          // The scanner gate's baseline and the file contents come from the stored scan and the server's own
-          // repository read: nothing about findings or files is sent from the browser.
-          // Optional one-shot PAT — server uses it ONLY for this request,
-          // never stores. When empty, server falls back to the GitHub
-          // App installation (if present) or the configured env token.
+          // Baseline and files come from the stored scan and server read; optional one-shot PAT is never stored.
           ...(customerPat ? { customerPat } : {}),
         }),
       });
@@ -358,17 +355,19 @@ export default function ScanStatus() {
               />
             )}
 
-            {/* Beautiful findings panel — severity, file:line, filter, search */}
             {scanResult && scanResult.modules.length > 0 && (
-              <FindingsPanel
-                modules={scanResult.modules}
-                repoUrl={params.repo}
-                tier={params.tier}
-                onUpgradeToFix={salesOpen ? (_f: Finding) => handleUpgradeToFix("scan_fix") : undefined}
-                scanId={params.id || undefined}
-                notChecked={notRunAll}
-                incomplete={totalIssues === 0 && !clean}
-              />
+              <>
+                <FindingsPanel
+                  modules={scanResult.modules}
+                  repoUrl={params.repo}
+                  tier={params.tier}
+                  onUpgradeToFix={salesOpen ? (_f: Finding) => handleUpgradeToFix("scan_fix") : undefined}
+                  scanId={params.id || undefined}
+                  notChecked={notRunAll}
+                  incomplete={totalIssues === 0 && !clean}
+                />
+                <AiHandoffExport modules={scanResult.modules} repoUrl={params.repo} tier={params.tier} />
+              </>
             )}
 
             {/* One question, once per scan — a bad answer opens an issue on

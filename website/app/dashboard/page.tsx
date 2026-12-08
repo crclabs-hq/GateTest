@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import FindingsPanel from "@/app/components/FindingsPanel";
+import AiHandoffExport from "@/app/components/AiHandoffExport";
 import { customerScanSummary } from "@/app/lib/not-checked-copy";
 import SiblingProducts from "@/app/components/SiblingProducts";
 import NewScanLink from "@/app/components/NewScanLink";
@@ -359,6 +360,7 @@ function ScanRow({ scan, expanded, onToggle }: { scan: ScanRecord; expanded: boo
                 })}
               </ul>
               <div className="mt-6"><FindingsPanel modules={modules as unknown as ModuleSummary[]} repoUrl={scan.repo_url} /></div>
+              <AiHandoffExport modules={modules as unknown as ModuleSummary[]} repoUrl={scan.repo_url} tier={scan.tier} className="mt-4" />
             </>
           ) : (
             <p>Not read: detailed module results are not available for this scan.</p>
