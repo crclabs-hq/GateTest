@@ -10,9 +10,11 @@ const crypto = require('node:crypto'), fs = require('node:fs'), path = require('
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const HOST_HARDENING_PREDICATE_TYPE = 'https://gatetest.io/schemas/systemd-cron-audit/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0, MAX_UNIT_BYTES = 1024 * 1024;
+const MAX_UNIT_BYTES = 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const CURL_PIPE_SH_RE = /\bcurl\b[^|\n]*\|\s*(?:sudo\s+)?(?:\/(?:usr\/)?bin\/(?:env\s+)?)?(?:ba|z|da|a|k)?sh\b/i;
 const WGET_PIPE_SH_RE = /\bwget\b[^|\n]*(?:-O\s*-|--output-document(?:=|\s+)-|-[a-zA-Z]*O\s*-)[^|\n]*\|\s*(?:sudo\s+)?(?:\/(?:usr\/)?bin\/(?:env\s+)?)?(?:ba|z|da|a|k)?sh\b/i;
@@ -42,45 +44,29 @@ const isTruth = (v) => v === 'true' || v === 'yes' || v === '1' || v === 'on';
 const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? (() => { const b = Buffer.from(b64, 'base64'); return b.toString('base64') === b64 ? b : null; })() : null);
 
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_UNIT_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal) {
-      const real = fs.realpathSync(filePath);
-      if (real !== opts.rootReal && !real.startsWith(`${opts.rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let root;
+  for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { root = o[k]; break; }
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_UNIT_BYTES;
+  const raw = typeof filePath === 'string' && filePath.trim() && !filePath.includes('\0') ? path.resolve(filePath) : filePath;
+  const target = process.platform === 'darwin' && typeof raw === 'string' && /^\/(?:tmp|var|etc)\//.test(raw) ? `/private${raw}` : raw;
+  const r = readRegularFileNoFollow(target, maxBytes, root === undefined ? null : (root === null ? '' : root));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
+  return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
 
-function writeTextAtomicNoFollow(targetPath, text) {
-  const resolved = path.resolve(String(targetPath));
-  let checkFd;
-  try {
-    checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(checkFd).isFile()) { const e = new Error(`Refusing non-regular output path: ${resolved}`); e.code = 'EINVAL'; throw e; }
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) { const e = new Error(`Symlink rejected (O_NOFOLLOW): ${resolved}`); e.code = 'ELOOP'; throw e; }
-    if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (checkFd !== undefined) try { fs.closeSync(checkFd); } catch { /* error-ok: fd cleanup */ } }
-  const parent = path.dirname(resolved);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o755 });
-  const tmp = path.join(fs.realpathSync(parent), `.gt-host-audit-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, Buffer.from(String(text), 'utf8')); fs.fsyncSync(fd); }
-  catch (err) { try { fs.closeSync(fd); } catch { /* error-ok: fd cleanup */ } try { fs.unlinkSync(tmp); } catch { /* error-ok: tmp cleanup */ } throw err; }
-  fs.closeSync(fd);
-  fs.renameSync(tmp, resolved);
-  return resolved;
+function writeTextAtomicNoFollow(targetPath, text, opts = {}) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(targetPath, typeof text === 'string' || Buffer.isBuffer(text) ? text : String(text), {
+    mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'host-audit', ...rootOpt,
+  });
 }
 
 function unwrapCommandTokens(segment) {
@@ -245,7 +231,7 @@ function auditHostFiles(opts = {}) {
     if (item.kind !== 'systemd-dropin') continue;
     const meta = parseDropinTarget(item.relPath);
     if (!meta) continue;
-    const read = readTextSafe(item.absPath, { rootReal });
+    const read = readTextSafe(item.absPath, rootReal ? { rootReal } : undefined);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     const list = dropinsByUnit.get(meta.unit.toLowerCase()) || [];
     list.push({ relPath: item.relPath, dropinName: meta.dropinName, content: read.content, sha256: read.sha256, bytes: read.bytes });
@@ -255,7 +241,7 @@ function auditHostFiles(opts = {}) {
   const usedDropins = new Set();
   for (const item of targets) {
     if (item.kind === 'systemd-dropin') continue;
-    const read = readTextSafe(item.absPath, { rootReal });
+    const read = readTextSafe(item.absPath, rootReal ? { rootReal } : undefined);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     const matchedDropins = item.kind === 'systemd' ? (dropinsByUnit.get(path.posix.basename(item.relPath.replace(/\\/g, '/')).toLowerCase()) || []) : [];
     const res = item.kind === 'systemd' ? auditSystemdContent(read.content, item.relPath, matchedDropins) : auditCronContent(read.content, item.relPath);
