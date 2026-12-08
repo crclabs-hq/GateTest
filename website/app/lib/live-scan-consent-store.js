@@ -17,6 +17,7 @@ const MAX_LIST_LIMIT = 200;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const FORBIDDEN_HOST_CHAR_RE = /[\s/:?#@*\\[\]]/;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(Z|([+-])(\d{2}):(\d{2}))$/;
 
 function assertTransactionalSql(sql) {
   if (!sql || typeof sql.transaction !== 'function') {
@@ -37,8 +38,12 @@ function normalizeTargetHost(host) {
   if (!normalized || normalized.length > MAX_HOST_LENGTH) {
     throw new Error(`targetHost must be between 1 and ${MAX_HOST_LENGTH} characters.`);
   }
-  if (!normalized.split('.').every((label) => DNS_LABEL_RE.test(label))) {
-    throw new Error('targetHost contains an invalid DNS label.');
+  const labels = normalized.split('.');
+  if (labels.length < 2 || normalized === 'localhost' || normalized.endsWith('.localhost')) {
+    throw new Error('targetHost must be a multi-label non-localhost DNS hostname.');
+  }
+  if (!labels.every((label) => DNS_LABEL_RE.test(label)) || /^\d+$/.test(labels[labels.length - 1])) {
+    throw new Error('targetHost contains an invalid DNS label or numeric TLD.');
   }
   return normalized;
 }
@@ -57,16 +62,25 @@ function parseOptionalTimestamp(value, label) {
     if (Number.isNaN(value.getTime())) throw new TypeError(`${label} must be a valid Date.`);
     return value.toISOString();
   }
-  if (typeof value === 'string' && value.trim()) {
-    const ms = Date.parse(value);
-    if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const m = ISO_TIMESTAMP_RE.exec(trimmed);
+    if (m) {
+      const [y, mo, d, h, mi, s] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])];
+      const tzOk = m[7] === 'Z' || (Number(m[9]) <= 23 && Number(m[10]) <= 59);
+      const cal = new Date(Date.UTC(y, mo - 1, d));
+      const calOk = mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h <= 23 && mi <= 59 && s <= 59 && tzOk
+        && cal.getUTCFullYear() === y && cal.getUTCMonth() === mo - 1 && cal.getUTCDate() === d;
+      const ms = calOk ? Date.parse(trimmed) : NaN;
+      if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+    }
   }
   throw new TypeError(`${label} must be a valid Date or ISO-8601 timestamp.`);
 }
 
 function clampListLimit(raw) {
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), MAX_LIST_LIMIT) : DEFAULT_LIST_LIMIT;
+  const floored = typeof raw === 'boolean' ? NaN : Math.floor(Number(raw));
+  return Number.isFinite(floored) && floored >= 1 ? Math.min(floored, MAX_LIST_LIMIT) : DEFAULT_LIST_LIMIT;
 }
 
 async function grantLiveScanConsent(sql, { tenantId, targetHost, grantedBy = null, expiresAt = null } = {}) {

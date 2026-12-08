@@ -42,6 +42,7 @@ describe('GT-F.124 Part 3: live-scan-consent-store controls', () => {
       null, undefined, 42, '', '   ', 'app.example.com\n', 'app\0.example.com', 'app example.com',
       'https://app.example.com', 'app.example.com/path', 'app.example.com:8443', '*.example.com',
       'app..example.com', 'app.example.com..', '-bad.example.com', 'bad-.example.com',
+      '127.0.0.1', '169.254.169.254', '0.0.0.0', 'localhost', 'sub.localhost', 'a', 'example.123',
       `${'a'.repeat(64)}.example.com`, `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.${'e'.repeat(20)}`,
     ];
     for (const bad of badHosts) assert.throws(() => consentStore.normalizeTargetHost(bad), `expected throw for ${JSON.stringify(bad)}`);
@@ -64,9 +65,9 @@ describe('GT-F.124 Part 3: live-scan-consent-store controls', () => {
     const listed = await consentStore.listLiveScanConsentsForTenant(sql, 'alice@acme.test', { limit: 999 });
     assert.equal(listed.length, 1);
     assert.equal(recorded[recorded.length - 1].values[1], 200, 'limit clamped to 200');
-    const listedAll = await consentStore.listLiveScanConsentsForTenant(sql, 'alice@acme.test', { includeRevoked: true, limit: 0 });
+    const listedAll = await consentStore.listLiveScanConsentsForTenant(sql, 'alice@acme.test', { includeRevoked: true, limit: 0.5 });
     assert.equal(listedAll.length, 1);
-    assert.equal(recorded[recorded.length - 1].values[1], 50, 'non-positive limit defaults to 50');
+    assert.equal(recorded[recorded.length - 1].values[1], 50, 'fractional limit < 1 defaults to 50 (never LIMIT 0)');
     assert.doesNotMatch(recorded[recorded.length - 1].text, /revoked_at IS NULL/);
     const revoked = await consentStore.revokeLiveScanConsent(sql, { tenantId: 'alice@acme.test', targetHost: 'app.example.com' });
     assert.deepEqual(revoked, { revokedCount: 1, ids: [11] });
@@ -93,7 +94,9 @@ describe('GT-F.124 Part 3: live-scan-consent-store controls', () => {
     const emptyTx = makeTxSql(() => []);
     await assert.rejects(() => consentStore.grantLiveScanConsent(emptyTx.sql, { tenantId: 'a@b.test', targetHost: 'app.example.com' }), /empty|no rows/i);
     await assert.rejects(() => consentStore.grantLiveScanConsent(emptyTx.sql, { tenantId: ' ', targetHost: 'app.example.com' }), isScopeErr);
-    await assert.rejects(() => consentStore.grantLiveScanConsent(emptyTx.sql, { tenantId: 'a@b.test', targetHost: 'app.example.com', expiresAt: 'not-a-date' }), TypeError);
+    for (const badTs of ['not-a-date', '0', '1', 'hello 2020', '2026-02-30T00:00:00Z', '2026-12-08']) {
+      await assert.rejects(() => consentStore.grantLiveScanConsent(emptyTx.sql, { tenantId: 'a@b.test', targetHost: 'app.example.com', expiresAt: badTs }), TypeError);
+    }
     await assert.rejects(() => consentStore.hasActiveLiveScanConsent(emptyTx.sql, { tenantId: 'a@b.test', targetHost: 'app.example.com', now: new Date('invalid') }), TypeError);
 
     schemaLedger.at(15);
@@ -131,6 +134,10 @@ describe('GT-F.124 Part 3: usage-ledger per-transaction RLS controls', () => {
     assert.deepEqual(listed.events.map((e) => e.id), [30, 20]);
     assert.equal(listed.nextCursor, 20);
 
+    const listedFrac = await usageLedger.listUsage(sql, 'email:a@acme.test', { limit: 0.5 });
+    assert.equal(listedFrac.events.length, 2, 'fractional limit < 1 defaults to 50 and returns rows (never LIMIT 0)');
+    assert.equal(recorded[recorded.length - 1].values[recorded[recorded.length - 1].values.length - 1], 51);
+
     const setQueries = recorded.filter((q) => q.text.includes('set_config'));
     assert.deepEqual(setQueries.map((q) => q.values), [
       ['email:a@acme.test', 'strict'],
@@ -138,19 +145,40 @@ describe('GT-F.124 Part 3: usage-ledger per-transaction RLS controls', () => {
       ['apikey:k1', 'strict'],
       ['email:a@acme.test', 'strict'],
       ['apikey:k1', 'strict'],
+      ['email:a@acme.test', 'strict'],
     ]);
-    assert.deepEqual(txOptsHistory, [undefined, { readOnly: true }, { readOnly: true }, { readOnly: true }, { readOnly: true }]);
+    assert.deepEqual(txOptsHistory, [undefined, { readOnly: true }, { readOnly: true }, { readOnly: true }, { readOnly: true }, { readOnly: true }]);
     const audit = verifyTransactionTenantScoping(recorded.map((q) => q.text));
     assert.equal(audit.status, 'passed');
-    assert.equal(audit.scopedStatements, 5);
+    assert.equal(audit.scopedStatements, 6);
   });
 
-  it('negative control: requireRls rejects bare sql with 0 queries and rejects control-char keys', async () => {
+  it('control pair: bare-SQL keeps distinct-cased keys for ANY(...) while tx SQL deduplicates case-insensitively', async () => {
+    const bareQueries = [];
+    const bareSql = (strings, ...values) => { bareQueries.push(values); return Promise.resolve([]); };
+    const win = { from: new Date('2026-12-08T00:00:00Z'), to: new Date('2026-12-08T23:59:59Z') };
+    await usageLedger.summarizeUsage(bareSql, ['Email:A@B.test', 'email:a@b.test'], win);
+    assert.deepEqual(bareQueries[0][0], ['Email:A@B.test', 'email:a@b.test']);
+    const tx = makeTxSql(() => []);
+    await usageLedger.summarizeUsage(tx.sql, ['Email:A@B.test', 'email:a@b.test'], win);
+    const sets = tx.recorded.filter((q) => q.text.includes('set_config'));
+    assert.deepEqual(sets.map((q) => q.values), [['email:a@b.test', 'strict']]);
+  });
+
+  it('negative control: requireRls fails closed across all entrypoints (incl. recordUsageDetailed & buildUsageReport)', async () => {
     let calls = 0;
     const bareSql = () => { calls += 1; return Promise.resolve([]); };
     await assert.rejects(() => usageLedger.recordUsage(bareSql, { accountKey: 'k1', surface: 'api' }, { requireRls: true }), isScopeErr);
     await assert.rejects(() => usageLedger.summarizeUsage(bareSql, 'k1', { requireRls: true }), isScopeErr);
     await assert.rejects(() => usageLedger.listUsage(bareSql, 'k1', { requireRls: true }), isScopeErr);
+    await assert.rejects(() => usageLedger.buildUsageReport(bareSql, 'k1', { requireRls: true }), isScopeErr);
+    const origWarn = console.warn;
+    console.warn = () => {};
+    let detailed;
+    try {
+      detailed = await usageLedger.recordUsageDetailed({ accountKey: 'email:a@b.test', surface: 'api' }, { sql: bareSql, requireRls: true });
+    } finally { console.warn = origWarn; }
+    assert.deepEqual(detailed, { ok: false, id: null, duplicate: false });
     await assert.rejects(() => usageLedger.summarizeUsage(bareSql, 'bad\0key'), isScopeErr);
     assert.equal(calls, 0);
   });

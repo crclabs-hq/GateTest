@@ -99,8 +99,8 @@ function normaliseAccountKeys(accountKey) {
   for (const raw of list) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
     const trimmed = raw.trim();
-    const norm = normalizeTenantId(trimmed);
-    if (!seen.has(norm)) { seen.add(norm); clean.push(trimmed); }
+    normalizeTenantId(trimmed);
+    if (!seen.has(trimmed)) { seen.add(trimmed); clean.push(trimmed); }
   }
   if (clean.length === 0) throw new Error('accountKey is required');
   return clean;
@@ -319,7 +319,7 @@ async function recordUsageDetailed(event, opts = {}) {
       const { createSql } = require('./db-driver');
       sql = createSql(process.env.DATABASE_URL);
     }
-    const out = await recordUsage(sql, event);
+    const out = await recordUsage(sql, event, { requireRls: Boolean(opts && opts.requireRls) });
     return { ok: true, id: out.id, duplicate: out.duplicate };
   } catch (err) { // error-ok — the ledger is observability, never the customer's critical path
     console.warn('[usage-ledger] recordUsage failed (continuing):', err && err.message ? err.message : err);
@@ -597,12 +597,13 @@ async function summarizeUsage(sql, accountKey, opts = {}) {
   let rows;
   if (typeof sql.transaction === 'function') {
     const pattern = suitePrefix === null ? null : likePrefixPattern(suitePrefix);
+    const tenantKeys = [...new Set(keys.map(normalizeTenantId))];
     rows = [];
-    for (const key of keys) {
+    for (const tenant of tenantKeys) {
       const part = await withTenantQuery(
         sql,
-        key,
-        (tx) => summarizeTenantQuery(tx, normalizeTenantId(key), fromIso, toIso, pattern, withCompute),
+        tenant,
+        (tx) => summarizeTenantQuery(tx, tenant, fromIso, toIso, pattern, withCompute),
         { readOnly: true },
       );
       if (Array.isArray(part)) rows.push(...part);
@@ -717,8 +718,8 @@ async function listUsage(sql, accountKey, opts = {}) {
   if (opts.requireRls === true && typeof sql.transaction !== 'function') {
     throw new TenantScopeError('usage-ledger requires a SQL client exposing .transaction() when requireRls is enabled.');
   }
-  const requested = Number(opts.limit);
-  const limit = Number.isFinite(requested) && requested > 0 ? Math.min(Math.floor(requested), MAX_LIST_LIMIT) : DEFAULT_LIST_LIMIT;
+  const floored = typeof opts.limit === 'boolean' ? NaN : Math.floor(Number(opts.limit));
+  const limit = Number.isFinite(floored) && floored >= 1 ? Math.min(floored, MAX_LIST_LIMIT) : DEFAULT_LIST_LIMIT;
   const cursorNum = opts.cursor != null && opts.cursor !== '' ? Number(opts.cursor) : null;
   const cursor = Number.isFinite(cursorNum) && cursorNum > 0 ? Math.floor(cursorNum) : null;
   const fetchN = limit + 1;
@@ -730,17 +731,18 @@ async function listUsage(sql, accountKey, opts = {}) {
   const toIso = window ? window.to.toISOString() : null;
   let rows;
   if (typeof sql.transaction === 'function') {
+    const tenantKeys = [...new Set(keys.map(normalizeTenantId))];
     const collected = [];
-    for (const key of keys) {
+    for (const tenant of tenantKeys) {
       const part = await withTenantQuery(
         sql,
-        key,
-        (tx) => listTenantQuery(tx, normalizeTenantId(key), cursor, fromIso, toIso, fetchN, withCompute),
+        tenant,
+        (tx) => listTenantQuery(tx, tenant, cursor, fromIso, toIso, fetchN, withCompute),
         { readOnly: true },
       );
       if (Array.isArray(part)) collected.push(...part);
     }
-    rows = keys.length > 1 ? mergeRowsByIdDesc(collected) : collected;
+    rows = tenantKeys.length > 1 ? mergeRowsByIdDesc(collected) : collected;
   } else if (withCompute) {
     rows = cursor === null
       ? await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
@@ -829,11 +831,14 @@ async function lookupCeilings(sql, email, now = new Date()) {
 /** Build GET /api/v1/usage payload. */
 async function buildUsageReport(sql, accountKey, opts = {}) {
   const summary = await summarizeUsage(sql, accountKey, opts);
-  const recentLimit = Number.isFinite(Number(opts.recentLimit)) && Number(opts.recentLimit) > 0
-    ? Math.min(Math.floor(Number(opts.recentLimit)), MAX_LIST_LIMIT)
+  const flooredRecent = typeof opts.recentLimit === 'boolean' ? NaN : Math.floor(Number(opts.recentLimit));
+  const recentLimit = Number.isFinite(flooredRecent) && flooredRecent >= 1
+    ? Math.min(flooredRecent, MAX_LIST_LIMIT)
     : DEFAULT_RECENT_LIMIT;
   const window = resolveWindow(opts);
-  const recent = await listUsage(sql, accountKey, { limit: recentLimit, from: window.from, to: window.to });
+  const recent = await listUsage(sql, accountKey, {
+    limit: recentLimit, from: window.from, to: window.to, requireRls: Boolean(opts && opts.requireRls),
+  });
   const { ceilings, ceilingsChecked } = await lookupCeilings(sql, opts.email, opts.now instanceof Date ? opts.now : new Date());
   return {
     summary: { window: summary.window, ...summary.totals }, series: summary.series,
