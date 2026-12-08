@@ -1,57 +1,14 @@
 /**
- * Usage ledger — the customer-facing usage meter's persistence layer
- * (Craig 2026-09-16: "the best most intelligent usage meter for customers
- * to monitor what they are doing"). One append-only table:
+ * Usage ledger — customer-facing usage meter persistence (`usage_events`).
+ * Keys on `em:<sha256(salt|email)>` (shared across web, API, MCP, push, and
+ * checkout doors; no raw PII at rest) with namespaced fallbacks (`apikey:`,
+ * `stripe:`, `checkout:`, `org:`). BYOK rows carry the same token/USD fields
+ * flagged `key_owner='byok'`.
  *
- *   usage_events(
- *     id                BIGSERIAL PRIMARY KEY,
- *     occurred_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
- *     account_key       TEXT NOT NULL,       -- customer identity, see below
- *     surface           TEXT NOT NULL,       -- where the work ran, see SURFACES
- *     repo              TEXT,                -- 'owner/name' only (redactRepo), never a URL/token
- *     suite             TEXT,                -- 'quick' | 'full' | 'deterministic' | 'nuclear' | ...
- *     modules_run       INTEGER NOT NULL DEFAULT 0,
- *     findings_total    INTEGER NOT NULL DEFAULT 0,
- *     findings_blocking INTEGER NOT NULL DEFAULT 0,
- *     ai_calls          INTEGER NOT NULL DEFAULT 0,
- *     tokens_in         BIGINT  NOT NULL DEFAULT 0,
- *     tokens_out        BIGINT  NOT NULL DEFAULT 0,
- *     usd_estimated     DOUBLE PRECISION NOT NULL DEFAULT 0,
- *     key_owner         TEXT NOT NULL DEFAULT 'gatetest',  -- 'gatetest' | 'byok'
- *     model_tier        TEXT,                -- 'standard' | 'deep' (vendor-neutral, never a model id)
- *     scan_id           TEXT,
- *     tier              TEXT                 -- paid tier the run was billed at
- *   )
- *
- * IDENTITY — why account_key is a hashed e-mail
- * --------------------------------------------
- * The customer reaches GateTest through five doors and each door has its
- * own record: `api_keys.customer_email` (gt_live_ REST keys),
- * `mcp_subscriptions.customer_email` (gtmcp_ hosted-MCP keys),
- * `continuous_subscriptions.customer_email` (the $49/mo push scans), the
- * OAuth session cookie (its VERIFIED e-mail, lib/verified-account-core.js) on the dashboard, and the Stripe
- * checkout session (`customer_details.email`) on every pay-per-scan run.
- * The ONE field all five share is the customer's e-mail. API-key ids,
- * Stripe customer ids and OAuth logins each exist on only some doors, so a
- * ledger keyed on any of them would split one customer's usage into
- * several views. The ledger therefore keys on `em:<sha256(salt|email)>`:
- * stable across surfaces, and no PII at rest (same approach as
- * scan-history-store's hashRepoUrl). When no e-mail is known at write
- * time the row is still written under a namespaced fallback
- * (`apikey:<id>`, `stripe:<cus_…>`, `checkout:<cs_…>`, `org:<host>/<owner>`)
- * so nothing is lost; the read side queries every key the caller owns
- * (accountKeysForApiKey), never a key it does not.
- *
- * BYOK rows carry the same token counts and the same estimated USD (from
- * budget-tracker's price table) as GateTest-paid rows, flagged
- * key_owner='byok' — the customer sees one view whoever paid.
- *
- * Conventions: same as continuous-subscription-store.js — the caller
- * injects the tagged-template `sql`; every helper is a single query or a
- * fixed sequence of them; no in-memory state (serverless rule).
- * `recordUsageIfConfigured` is the best-effort writer for request paths:
- * it never throws and logs one warning on failure, so a ledger outage can
- * never fail a customer's scan or fix.
+ * Stateless per request; transactional clients (`sql.transaction`) run every
+ * `usage_events` read/write inside `withTenantQuery()` with transaction-local
+ * `app.tenant_id` and `app.rls_enforce = 'strict'` (GT-F.124).
+ * `recordUsageIfConfigured` is best-effort and never throws on request paths.
  */
 
 'use strict';
@@ -59,6 +16,7 @@
 const crypto = require('crypto');
 const { assertSchema, requireSchema } = require('./migrate/require-schema');
 const { publicError } = require('./api-error');
+const { TenantScopeError, normalizeTenantId, withTenantQuery } = require('./tenant-rls');
 const scanCost = require('./scan-cost-meter');
 const computeMeter = require('./usage-compute-meter');
 
@@ -136,9 +94,27 @@ function accountKeysForApiKey(key) {
 
 function normaliseAccountKeys(accountKey) {
   const list = Array.isArray(accountKey) ? accountKey : [accountKey];
-  const clean = list.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim());
+  const seen = new Set();
+  const clean = [];
+  for (const raw of list) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const trimmed = raw.trim();
+    const norm = normalizeTenantId(trimmed);
+    if (!seen.has(norm)) { seen.add(norm); clean.push(trimmed); }
+  }
   if (clean.length === 0) throw new Error('accountKey is required');
   return clean;
+}
+
+function runUsageTenantQuery(sql, tenantKey, buildQuery, txOpts, requireRls = false) {
+  const tenant = normalizeTenantId(tenantKey);
+  if (typeof sql.transaction === 'function') {
+    return withTenantQuery(sql, tenant, (tx) => buildQuery(tx, tenant), txOpts);
+  }
+  if (requireRls) {
+    throw new TenantScopeError('usage-ledger requires a SQL client exposing .transaction() when requireRls is enabled.');
+  }
+  return buildQuery(sql, tenant);
 }
 
 // ---------------------------------------------------------------------------
@@ -292,14 +268,19 @@ async function ensureSchema() {
  * account: re-sending it inserts nothing and reports `duplicate: true`.
  * @returns {Promise<{ id: number|null, duplicate: boolean }>}
  */
-async function recordUsage(sql, event) {
+async function recordUsage(sql, event, opts = {}) {
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
   const row = normalizeUsageEvent(event);
+  const requireRls = Boolean(opts && opts.requireRls);
+  normalizeTenantId(row.account_key);
+  if (requireRls && typeof sql.transaction !== 'function') {
+    throw new TenantScopeError('usage-ledger requires a SQL client exposing .transaction() when requireRls is enabled.');
+  }
   const hasCompute = row.duration_ms !== null || row.assigned_size !== null || row.compute_units !== null;
   if (hasCompute) await assertSchema(computeMeter.COMPUTE_METERING_SCHEMA_VERSION);
   else await ensureSchema(sql);
-  const rows = hasCompute
-    ? await sql`INSERT INTO usage_events
+  const rows = await runUsageTenantQuery(sql, row.account_key, (q) => (hasCompute
+    ? q`INSERT INTO usage_events
       (occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
        ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, source_event_id,
        duration_ms, assigned_size, compute_units)
@@ -310,7 +291,7 @@ async function recordUsage(sql, event) {
        ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier}, ${row.source_event_id},
        ${row.duration_ms}, ${row.assigned_size}, ${row.compute_units})
     ON CONFLICT DO NOTHING RETURNING id`
-    : await sql`INSERT INTO usage_events
+    : q`INSERT INTO usage_events
       (occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
        ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, source_event_id)
     VALUES
@@ -318,31 +299,18 @@ async function recordUsage(sql, event) {
        ${row.modules_run}, ${row.findings_total}, ${row.findings_blocking},
        ${row.ai_calls}, ${row.tokens_in}, ${row.tokens_out}, ${row.usd_estimated},
        ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier}, ${row.source_event_id})
-    ON CONFLICT DO NOTHING RETURNING id`;
+    ON CONFLICT DO NOTHING RETURNING id`), {}, requireRls);
   const id = rows && rows[0] ? rows[0].id : null;
   return { id, duplicate: id === null && row.source_event_id !== null };
 }
 
-/**
- * Best-effort writer for request paths. Never throws. Returns the inserted
- * id, or null when the database is not configured or the write failed (one
- * console.warn, no rethrow — the customer's scan/fix must not depend on it).
- *
- * @param {object} event   see normalizeUsageEvent
- * @param {{ sql?: Function }} [opts]  test hook — inject a tagged-template
- */
+/** Best-effort writer for request paths; never throws. */
 async function recordUsageIfConfigured(event, opts = {}) {
   const out = await recordUsageDetailed(event, opts);
   return out.id;
 }
 
-/**
- * recordUsageIfConfigured with the outcome spelled out, for a caller that must
- * tell "the ledger failed" from "this event was already booked":
- *   { ok: true,  id, duplicate: false }  inserted
- *   { ok: true,  id: null, duplicate: true }  same sourceEventId already booked
- *   { ok: false, id: null, duplicate: false } no database, or the write failed
- */
+/** Detailed best-effort writer: distinguishes inserted, duplicate, and failure. */
 async function recordUsageDetailed(event, opts = {}) {
   let sql = opts.sql;
   try {
@@ -359,61 +327,25 @@ async function recordUsageDetailed(event, opts = {}) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Local-surface writes (the Fifty, move 51 WP5)
-// ---------------------------------------------------------------------------
-
-// The surfaces a local scan can report (engine: src/core/scan-telemetry.js).
+// Local-surface writes (src/core/scan-telemetry.js).
 const LOCAL_SURFACES = Object.freeze(['action', 'mcp', 'cli', 'vscode']);
 
-/**
- * The usage event for one sanitized telemetry record uploaded under a valid
- * API key, or null when the record names no local surface. `repo` is ALWAYS
- * null: the telemetry payload carries no repo identity and this row must not
- * gain one. Local scans are deterministic, so ai_calls is 0 and tokens come
- * only from counts the record itself carries.
- *
- * @param {object} record  output of scan-telemetry-sanitize.sanitizeRecord
- * @param {{ id?: string, customer_email?: string|null }} key  api_keys row
- */
+/** Map one sanitized local telemetry record + API key into a usage event (repo always null). */
 function usageEventForLocalRecord(record, key) {
   if (!record || typeof record !== 'object') return null;
   const surface = typeof record.surface === 'string' ? record.surface : '';
   if (!LOCAL_SURFACES.includes(surface)) return null;
-  const accountKey = resolveAccountKey({
-    email: key && key.customer_email,
-    apiKeyId: key && key.id != null ? String(key.id) : null,
-  });
+  const accountKey = resolveAccountKey({ email: key && key.customer_email, apiKeyId: key && key.id != null ? String(key.id) : null });
   if (!accountKey) return null;
   return {
-    accountKey,
-    surface,
-    repo: null,
-    suite: record.suite,
-    modulesRun: record.moduleCount,
+    accountKey, surface, repo: null, suite: record.suite, modulesRun: record.moduleCount,
     findingsTotal: nonNegInt(record.totalErrors) + nonNegInt(record.totalWarnings),
     findingsBlocking: record.gateStatus === 'BLOCKED' ? nonNegInt(record.totalErrors) : 0,
-    aiCalls: 0,
-    tokensIn: record.tokensIn,
-    tokensOut: record.tokensOut,
-    keyOwner: 'gatetest',
-    sourceEventId: record.eventId,
+    aiCalls: 0, tokensIn: record.tokensIn, tokensOut: record.tokensOut, keyOwner: 'gatetest', sourceEventId: record.eventId,
   };
 }
 
-/**
- * Write one usage row per accepted record of a telemetry upload. Best-effort
- * and three-state — the upload response never depends on it:
- *   written     every row landed, or was already booked (`duplicates` says how
- *               many: a re-sent batch is `written: 0, duplicates: N`, never a double)
- *   failed      a write failed (or no database): stops at the first failure,
- *               so a broken ledger costs ONE warning per request, not one per record
- *   not_checked no valid key, or no record named a local surface
- *
- * @param {{ key: object|null, records: object[] }} input  sanitized records
- * @param {{ sql?: Function }} [opts]  test hook, passed to recordUsageIfConfigured
- * @returns {Promise<{ state: 'written'|'failed'|'not_checked', written: number, duplicates: number, attempted: number }>}
- */
+/** Write one usage row per accepted local telemetry record (best-effort, three-state). */
 async function recordLocalSurfaceUsage(input, opts = {}) {
   const key = input && input.key;
   const records = Array.isArray(input && input.records) ? input.records : [];
@@ -631,9 +563,31 @@ function aggregateUsageRows(rows, window) {
  * @param {string|string[]} accountKey   every key the caller owns
  * @param {{ from?: Date, to?: Date, suitePrefix?: string }} [opts]
  */
+function summarizeTenantQuery(tx, tenant, fromIso, toIso, pattern, withCompute) {
+  return withCompute
+    ? tx`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+      surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
+      COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
+      COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+      COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated,
+      COUNT(compute_units)::int AS compute_measured_events, SUM(duration_ms)::bigint AS duration_ms, SUM(compute_units)::double precision AS compute_units
+    FROM usage_events WHERE LOWER(account_key) = ${tenant} AND occurred_at >= ${fromIso}::timestamptz AND occurred_at <= ${toIso}::timestamptz
+      AND (${pattern}::text IS NULL OR suite LIKE ${pattern}) GROUP BY 1, 2, 3 ORDER BY 1 ASC`
+    : tx`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+      surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
+      COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
+      COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+      COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
+    FROM usage_events WHERE LOWER(account_key) = ${tenant} AND occurred_at >= ${fromIso}::timestamptz AND occurred_at <= ${toIso}::timestamptz
+      AND (${pattern}::text IS NULL OR suite LIKE ${pattern}) GROUP BY 1, 2, 3 ORDER BY 1 ASC`;
+}
+
 async function summarizeUsage(sql, accountKey, opts = {}) {
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
   const keys = normaliseAccountKeys(accountKey);
+  if (opts.requireRls === true && typeof sql.transaction !== 'function') {
+    throw new TenantScopeError('usage-ledger requires a SQL client exposing .transaction() when requireRls is enabled.');
+  }
   const window = resolveWindow(opts);
   const suitePrefix = typeof opts.suitePrefix === 'string' && opts.suitePrefix !== '' ? opts.suitePrefix : null;
   await ensureSchema(sql);
@@ -641,38 +595,48 @@ async function summarizeUsage(sql, accountKey, opts = {}) {
   const fromIso = window.from.toISOString();
   const toIso = window.to.toISOString();
   let rows;
-  if (withCompute) {
+  if (typeof sql.transaction === 'function') {
+    const pattern = suitePrefix === null ? null : likePrefixPattern(suitePrefix);
+    rows = [];
+    for (const key of keys) {
+      const part = await withTenantQuery(
+        sql,
+        key,
+        (tx) => summarizeTenantQuery(tx, normalizeTenantId(key), fromIso, toIso, pattern, withCompute),
+        { readOnly: true },
+      );
+      if (Array.isArray(part)) rows.push(...part);
+    }
+  } else if (withCompute) {
     rows = suitePrefix === null
-      ? await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-        surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
-        COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
-        COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
-        COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated,
-        COUNT(compute_units)::int AS compute_measured_events, SUM(duration_ms)::bigint AS duration_ms, SUM(compute_units)::double precision AS compute_units
-      FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso}
-      GROUP BY 1, 2, 3 ORDER BY 1 ASC`
-      : await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-        surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
-        COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
-        COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
-        COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated,
-        COUNT(compute_units)::int AS compute_measured_events, SUM(duration_ms)::bigint AS duration_ms, SUM(compute_units)::double precision AS compute_units
+      ? await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, surface, key_owner,
+        COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run, COALESCE(SUM(findings_total), 0)::bigint AS findings_total,
+        COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking, COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls,
+        COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in, COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+        COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated, COUNT(compute_units)::int AS compute_measured_events,
+        SUM(duration_ms)::bigint AS duration_ms, SUM(compute_units)::double precision AS compute_units
+      FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso} GROUP BY 1, 2, 3 ORDER BY 1 ASC`
+      : await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, surface, key_owner,
+        COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run, COALESCE(SUM(findings_total), 0)::bigint AS findings_total,
+        COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking, COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls,
+        COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in, COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+        COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated, COUNT(compute_units)::int AS compute_measured_events,
+        SUM(duration_ms)::bigint AS duration_ms, SUM(compute_units)::double precision AS compute_units
       FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso}
         AND suite LIKE ${likePrefixPattern(suitePrefix)} GROUP BY 1, 2, 3 ORDER BY 1 ASC`;
   } else {
     rows = suitePrefix === null
-      ? await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-        surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
-        COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
-        COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
-        COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
-      FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso}
-      GROUP BY 1, 2, 3 ORDER BY 1 ASC`
-      : await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-        surface, key_owner, COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
-        COALESCE(SUM(findings_total), 0)::bigint AS findings_total, COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
-        COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls, COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
-        COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out, COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
+      ? await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, surface, key_owner,
+        COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run, COALESCE(SUM(findings_total), 0)::bigint AS findings_total,
+        COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking, COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls,
+        COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in, COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+        COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
+      FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso} GROUP BY 1, 2, 3 ORDER BY 1 ASC`
+      : await sql`SELECT to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, surface, key_owner,
+        COUNT(*)::int AS events, COALESCE(SUM(modules_run), 0)::bigint AS modules_run, COALESCE(SUM(findings_total), 0)::bigint AS findings_total,
+        COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking, COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls,
+        COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in, COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+        COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
       FROM usage_events WHERE account_key = ANY(${keys}) AND occurred_at >= ${fromIso} AND occurred_at <= ${toIso}
         AND suite LIKE ${likePrefixPattern(suitePrefix)} GROUP BY 1, 2, 3 ORDER BY 1 ASC`;
   }
@@ -722,13 +686,39 @@ function publicRow(r) {
  * @param {{ limit?: number, cursor?: number|string|null, from?: Date, to?: Date }} [opts]
  * @returns {Promise<{ events: Array<object>, nextCursor: number|null }>}
  */
+function listTenantQuery(tx, tenant, cursor, fromIso, toIso, fetchN, withCompute) {
+  return withCompute
+    ? tx`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
+      findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier,
+      duration_ms, assigned_size, compute_units FROM usage_events
+    WHERE LOWER(account_key) = ${tenant} AND (${cursor}::bigint IS NULL OR id < ${cursor}::bigint)
+      AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
+      AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`
+    : tx`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
+      findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier
+    FROM usage_events WHERE LOWER(account_key) = ${tenant} AND (${cursor}::bigint IS NULL OR id < ${cursor}::bigint)
+      AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
+      AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`;
+}
+
+function mergeRowsByIdDesc(rows) {
+  const byId = new Map();
+  for (const r of rows) {
+    if (!r) continue;
+    const id = Number(r.id);
+    if (!byId.has(id)) byId.set(id, r);
+  }
+  return [...byId.values()].sort((a, b) => Number(b.id) - Number(a.id));
+}
+
 async function listUsage(sql, accountKey, opts = {}) {
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
   const keys = normaliseAccountKeys(accountKey);
+  if (opts.requireRls === true && typeof sql.transaction !== 'function') {
+    throw new TenantScopeError('usage-ledger requires a SQL client exposing .transaction() when requireRls is enabled.');
+  }
   const requested = Number(opts.limit);
-  const limit = Number.isFinite(requested) && requested > 0
-    ? Math.min(Math.floor(requested), MAX_LIST_LIMIT)
-    : DEFAULT_LIST_LIMIT;
+  const limit = Number.isFinite(requested) && requested > 0 ? Math.min(Math.floor(requested), MAX_LIST_LIMIT) : DEFAULT_LIST_LIMIT;
   const cursorNum = opts.cursor != null && opts.cursor !== '' ? Number(opts.cursor) : null;
   const cursor = Number.isFinite(cursorNum) && cursorNum > 0 ? Math.floor(cursorNum) : null;
   const fetchN = limit + 1;
@@ -739,28 +729,37 @@ async function listUsage(sql, accountKey, opts = {}) {
   const fromIso = window ? window.from.toISOString() : null;
   const toIso = window ? window.to.toISOString() : null;
   let rows;
-  if (withCompute) {
+  if (typeof sql.transaction === 'function') {
+    const collected = [];
+    for (const key of keys) {
+      const part = await withTenantQuery(
+        sql,
+        key,
+        (tx) => listTenantQuery(tx, normalizeTenantId(key), cursor, fromIso, toIso, fetchN, withCompute),
+        { readOnly: true },
+      );
+      if (Array.isArray(part)) collected.push(...part);
+    }
+    rows = keys.length > 1 ? mergeRowsByIdDesc(collected) : collected;
+  } else if (withCompute) {
     rows = cursor === null
-      ? await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
-          findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier,
-          duration_ms, assigned_size, compute_units FROM usage_events
-        WHERE account_key = ANY(${keys}) AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
+      ? await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
+          ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, duration_ms, assigned_size, compute_units
+        FROM usage_events WHERE account_key = ANY(${keys}) AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
           AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`
-      : await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
-          findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier,
-          duration_ms, assigned_size, compute_units FROM usage_events
-        WHERE account_key = ANY(${keys}) AND id < ${cursor}
+      : await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
+          ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, duration_ms, assigned_size, compute_units
+        FROM usage_events WHERE account_key = ANY(${keys}) AND id < ${cursor}
           AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
           AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`;
   } else {
     rows = cursor === null
-      ? await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
-          findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier
-        FROM usage_events WHERE account_key = ANY(${keys})
-          AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
+      ? await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
+          ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier
+        FROM usage_events WHERE account_key = ANY(${keys}) AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
           AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`
-      : await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total,
-          findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier
+      : await sql`SELECT id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
+          ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier
         FROM usage_events WHERE account_key = ANY(${keys}) AND id < ${cursor}
           AND (${fromIso}::timestamptz IS NULL OR occurred_at >= ${fromIso}::timestamptz)
           AND (${toIso}::timestamptz IS NULL OR occurred_at <= ${toIso}::timestamptz) ORDER BY id DESC LIMIT ${fetchN}`;
@@ -771,31 +770,12 @@ async function listUsage(sql, accountKey, opts = {}) {
   return { events: page.map(publicRow), nextCursor };
 }
 
-// ---------------------------------------------------------------------------
-// Ceilings — the customer's own cumulative limits, with alert levels
-// (THE-FIFTY Move 51: alerts at 50 / 80 / 100%).
-//
-// Today the only customer-facing cumulative ceiling is the Continuous tier's
-// monthly AI allowance (continuous-subscription-store.js: monthlyAiBudgetUsd,
-// the continuous_ai_ledger table). Per-request caps in budget-tracker.js are
-// NOT cumulative and are not ceilings. The owner's server-key ceiling
-// (GATETEST_DAILY_API_BUDGET_USD, account server:gatetest) is never shown to
-// customers. At 100% the scan worker drops the repo's scans to the
-// deterministic tier: AI reviews pause, deterministic scans continue.
-// ---------------------------------------------------------------------------
-
+// Ceilings — customer cumulative limits with alert thresholds at 50 / 80 / 100%.
 const CEILING_NOTICE_PCT = 50;
 const CEILING_WARN_PCT = 80;
 const CEILING_EXCEEDED_PCT = 100;
 const CONTINUOUS_CEILING_NAME = 'continuous-ai-allowance';
 
-/**
- * Level for a percentage of a ceiling used: `ok` (<50), `notice` (>=50),
- * `warn` (>=80), `exceeded` (>=100). Callers pass computed percentages.
- *
- * @param {number} pct
- * @returns {'ok'|'notice'|'warn'|'exceeded'}
- */
 function ceilingLevel(pct) {
   const n = Number(pct);
   if (n >= CEILING_EXCEEDED_PCT) return 'exceeded';
@@ -804,33 +784,15 @@ function ceilingLevel(pct) {
   return 'ok';
 }
 
-/**
- * Pure derivation of one ceiling entry. The percentage is computed from
- * integer micro-dollars and FLOORED to one decimal, so it can never read
- * as having crossed a threshold the spend has not (49.99% is 49.9, `ok`).
- */
+/** Derive one ceiling entry from integer micro-dollars, flooring pct to one decimal. */
 function buildCeiling({ name, limitUsd, spentUsd, period, resetsAt }) {
   const limitMicros = Math.round(Number(limitUsd) * 1e6);
   const spentMicros = Math.max(0, Math.round(Number(spentUsd) * 1e6) || 0);
   const pct = limitMicros > 0 ? Math.floor((spentMicros * 1000) / limitMicros) / 10 : 0;
-  return {
-    name,
-    limitUsd: limitMicros / 1e6,
-    spentUsd: spentMicros / 1e6,
-    pct,
-    level: ceilingLevel(pct),
-    period,
-    resetsAt,
-  };
+  return { name, limitUsd: limitMicros / 1e6, spentUsd: spentMicros / 1e6, pct, level: ceilingLevel(pct), period, resetsAt };
 }
 
-/**
- * Best-effort ceilings lookup. Never throws: a failure (or an identity with
- * no e-mail to find a subscription by) yields `ceilingsChecked: false` so
- * the reader can say "not checked" instead of showing no ceiling.
- *
- * @returns {Promise<{ ceilings: object[], ceilingsChecked: boolean }>}
- */
+/** Best-effort ceilings lookup; yields `ceilingsChecked: false` when unavailable. */
 async function lookupCeilings(sql, email, now = new Date()) {
   const addr = typeof email === 'string' ? email.trim().toLowerCase() : '';
   if (!addr || !addr.includes('@')) return { ceilings: [], ceilingsChecked: false };
@@ -864,12 +826,7 @@ async function lookupCeilings(sql, email, now = new Date()) {
   }
 }
 
-/**
- * The GET /api/v1/usage payload:
- * `{ summary, series, bySurface, recent, nextCursor, ceilings, ceilingsChecked }`.
- * `opts.email` is the caller's e-mail (a Continuous subscription is found by
- * it); without one, ceilings are reported as not checked.
- */
+/** Build GET /api/v1/usage payload. */
 async function buildUsageReport(sql, accountKey, opts = {}) {
   const summary = await summarizeUsage(sql, accountKey, opts);
   const recentLimit = Number.isFinite(Number(opts.recentLimit)) && Number(opts.recentLimit) > 0
@@ -879,29 +836,12 @@ async function buildUsageReport(sql, accountKey, opts = {}) {
   const recent = await listUsage(sql, accountKey, { limit: recentLimit, from: window.from, to: window.to });
   const { ceilings, ceilingsChecked } = await lookupCeilings(sql, opts.email, opts.now instanceof Date ? opts.now : new Date());
   return {
-    summary: { window: summary.window, ...summary.totals },
-    series: summary.series,
-    bySurface: summary.bySurface,
-    recent: recent.events,
-    nextCursor: recent.nextCursor,
-    ceilings,
-    ceilingsChecked,
+    summary: { window: summary.window, ...summary.totals }, series: summary.series,
+    bySurface: summary.bySurface, recent: recent.events, nextCursor: recent.nextCursor, ceilings, ceilingsChecked,
   };
 }
 
-/**
- * Route logic for GET /api/v1/usage, framework-free so it is unit-testable.
- * The Next route authenticates with the same helper /api/v1/scans uses and
- * hands the result here.
- *
- * @param {{
- *   auth: { ok: true, key: { id: string, customer_email?: string|null } } | { ok: false, status: number, error: string },
- *   searchParams: { get: (k: string) => string|null } | Record<string,string> | null,
- *   getSql: () => Function,
- *   now?: Date,
- * }} args
- * @returns {Promise<{ status: number, body: object }>}
- */
+/** Framework-free route handler for GET /api/v1/usage. */
 async function handleUsageRequest({ auth, searchParams, getSql, now = new Date() }) {
   if (!auth || auth.ok !== true) {
     return {
@@ -940,36 +880,13 @@ async function handleUsageRequest({ auth, searchParams, getSql, now = new Date()
 }
 
 module.exports = {
-  SURFACES, KEY_OWNERS, DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
-  accountKeyForEmail,
-  resolveAccountKey,
-  accountKeysForApiKey,
-  redactRepo,
-  modelTierFor,
-  countBlockingFindings,
-  aiTotalsFromModules,
-  normalizeUsageEvent,
-  ensureSchema,
-  recordUsage,
-  recordUsageIfConfigured,
-  recordUsageDetailed,
-  LOCAL_SURFACES,
-  usageEventForLocalRecord,
-  recordLocalSurfaceUsage,
-  parseUsageWindow,
-  startOfUtcDay,
-  likePrefixPattern,
-  aggregateUsageRows,
-  summarizeUsage,
-  listUsage,
-  CEILING_NOTICE_PCT,
-  CEILING_WARN_PCT,
-  CEILING_EXCEEDED_PCT,
-  CONTINUOUS_CEILING_NAME,
-  ceilingLevel,
-  buildCeiling,
-  lookupCeilings,
-  buildUsageReport, handleUsageRequest,
+  SURFACES, KEY_OWNERS, DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, LOCAL_SURFACES,
+  CEILING_NOTICE_PCT, CEILING_WARN_PCT, CEILING_EXCEEDED_PCT, CONTINUOUS_CEILING_NAME,
+  accountKeyForEmail, resolveAccountKey, accountKeysForApiKey, redactRepo, modelTierFor, countBlockingFindings,
+  aiTotalsFromModules, normalizeUsageEvent, ensureSchema, recordUsage, recordUsageIfConfigured, recordUsageDetailed,
+  usageEventForLocalRecord, recordLocalSurfaceUsage, parseUsageWindow, startOfUtcDay, likePrefixPattern,
+  aggregateUsageRows, summarizeUsage, listUsage, ceilingLevel, buildCeiling, lookupCeilings, buildUsageReport,
+  handleUsageRequest,
   COMPUTE_METERING_SCHEMA_VERSION: computeMeter.COMPUTE_METERING_SCHEMA_VERSION,
   COMPUTE_SIZE_TIERS: computeMeter.COMPUTE_SIZE_TIERS,
   assignScanComputeTier: computeMeter.assignScanComputeTier,
