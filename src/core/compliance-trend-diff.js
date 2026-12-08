@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 
 const TREND_PREDICATE_TYPE = 'https://gatetest.io/attestations/compliance-trend-report/v1';
 const VALID_VERDICTS = Object.freeze(new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']));
@@ -163,20 +164,12 @@ function compareComplianceSnapshots(snapshots, opts = {}) {
   return report;
 }
 
-function readRegularFileNoFollow(filePath, maxBytes = MAX_SNAPSHOT_BYTES) {
-  const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const isSym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: err.code || 'EIO', reason: isSym ? 'symlink refused by O_NOFOLLOW' : `open failed: ${err.code || err.message}` };
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, code: 'EINVAL', reason: 'path is not a regular file' };
-    if (stat.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${stat.size} > ${maxBytes} bytes)` };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } finally { fs.closeSync(fd); }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_SNAPSHOT_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  if (r.ok) return { ok: true, content: r.content };
+  const reason = r.reason === 'symlink-refused' ? 'symlink refused by O_NOFOLLOW' : (r.reason === 'file-too-large' ? `file exceeds size ceiling (${r.size} > ${maxBytes} bytes)` : (r.reason === 'not-regular-file' ? 'path is not a regular file' : r.reason));
+  return { ok: false, code: r.code, reason };
+};
 
 function writeFileAtomicNoFollow(destPath, content) {
   const resolved = path.resolve(String(destPath));
