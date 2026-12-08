@@ -33,6 +33,20 @@ describe('GT-F.144 precision hardening (Bugs A, B, C control pairs)', () => {
     const badNestedInvalidate = run('const fs = require("fs"), path = require("path");\nfunction check(root, p, rawInput, cond) {\n  const realRoot = fs.realpathSync(root);\n  let target = fs.realpathSync(p);\n  if (cond) { target = rawInput; }\n  return target.startsWith(realRoot + path.sep);\n}');
     assert.equal(badNestedInvalidate.findings.length, 1);
     assert.equal(badNestedInvalidate.findings[0].kind, 'unnormalized-path-prefix');
+
+    const badCrossFn = run('const fs = require("fs"), path = require("path");\nfunction check(root, p) {\n  const realRoot = fs.realpathSync(root);\n  let target;\n  const neverCalled = () => { target = fs.realpathSync(p); };\n  return target.startsWith(realRoot + path.sep);\n}');
+    assert.equal(badCrossFn.findings.length, 1);
+    assert.equal(badCrossFn.findings[0].kind, 'unnormalized-path-prefix');
+
+    const badBraceless = run('const fs = require("fs"), path = require("path");\nfunction a(r, p, c) { let t; if (c) t = fs.realpathSync(p); return t.startsWith(r + path.sep); }\nfunction b(r, p, raw, c) { let t; if (c) t = raw; else t = fs.realpathSync(p); return t.startsWith(r + path.sep); }\nfunction d(r, p, c) { let t; c && (t = fs.realpathSync(p)); return t.startsWith(r + path.sep); }\nfunction e(r, p, c) { let t; c ? (t = fs.realpathSync(p)) : null; return t.startsWith(r + path.sep); }');
+    assert.deepEqual(badBraceless.findings.map((f) => f.line), [2, 3, 4, 5]);
+
+    const badEmptyCatch = run('const fs = require("fs"), path = require("path");\nfunction check(root, p) {\n  const realRoot = fs.realpathSync(root);\n  let target;\n  try { target = fs.realpathSync(p); } catch {}\n  return target.startsWith(realRoot + path.sep);\n}');
+    assert.equal(badEmptyCatch.findings.length, 1);
+    assert.equal(badEmptyCatch.findings[0].kind, 'unnormalized-path-prefix');
+
+    const safeFinally = run('const fs = require("fs"), path = require("path");\nfunction check(root, p, done) {\n  const realRoot = fs.realpathSync(root);\n  let target;\n  try { target = fs.realpathSync(p); } finally { done(); }\n  return target.startsWith(realRoot + path.sep);\n}');
+    assert.equal(safeFinally.status, 'passed');
   });
 
   it('Bug B (HTTP/URL route classification): pure URL route prefix checks stay quiet', () => {
@@ -75,17 +89,59 @@ describe('GT-F.144 precision hardening (Bugs A, B, C control pairs)', () => {
     const badUrlNoTrailingSlash = run('function check(raw) { const u = new URL(raw); return u.pathname.startsWith("/admin"); }');
     assert.equal(badUrlNoTrailingSlash.findings.length, 1);
     assert.equal(badUrlNoTrailingSlash.findings[0].kind, 'sibling-prefix-bypass');
+
+    const badClosureAndDestructured = run([
+      'const fs = require("fs"); const { join } = require("path");',
+      'function serveClosure(pathname) { const isPub = () => pathname.startsWith("/public/"); return isPub() ? fs.readFileSync(pathname) : null; }',
+      'function serveJoin(pathname) { if (pathname.startsWith("/public/")) return join("/srv", pathname); return null; }',
+      'function serveLocalJoin(route) { const { join: j } = require("node:path"); const ok = () => route.startsWith("/public/"); return ok() ? j("/srv", route) : null; }',
+    ].join('\n'));
+    assert.deepEqual(badClosureAndDestructured.findings.map((f) => f.line), [2, 3, 4]);
+
+    const badEsmJoin = run('import { join } from "node:path";\nexport function serve(route) { if (route.startsWith("/public/")) return join("/srv", route); return null; }');
+    assert.equal(badEsmJoin.findings.length, 1);
+    assert.equal(badEsmJoin.findings[0].line, 2);
+
+    const safeArrayJoin = run('function isApi(pathname) { const tag = ["a", "b"].join("/"); return tag && pathname.startsWith("/api/"); }');
+    assert.equal(safeArrayJoin.status, 'passed');
   });
 
-  it('Bug C (TypeScript enum & parameter properties): transform fallback parses cleanly and fails closed on syntax error', () => {
-    const tsEnumBad = run([
+  it('Bug C (TypeScript enum & parameter properties): transform fallback maps exact original lines and fails closed', () => {
+    const singleLineEnum = run([
       'export enum Mode { Fast = "fast", Safe = "safe" }',
-      'export class Loader { constructor(public readonly rootDir: string) {} allow(spec: string): boolean { return spec.startsWith("react/"); } }',
-    ].join('\n'), { filePath: 'src/loader.ts' });
-    assert.equal(tsEnumBad.unparsed, false);
-    assert.equal(tsEnumBad.status, 'warning');
-    assert.equal(tsEnumBad.findings.length, 1);
-    assert.equal(tsEnumBad.findings[0].ruleId, RULE_ID);
+      'export function allow(spec: string): boolean {',
+      '  return spec.startsWith("react/");',
+      '}',
+    ].join('\n'), { filePath: 'src/enum-single.ts' });
+    assert.equal(singleLineEnum.unparsed, false);
+    assert.equal(singleLineEnum.findings.length, 1);
+    assert.equal(singleLineEnum.findings[0].ruleId, RULE_ID);
+    assert.equal(singleLineEnum.findings[0].line, 3);
+
+    const multiLineEnum = run([
+      'export enum Mode {',
+      '  Fast = "fast",',
+      '  Safe = "safe",',
+      '}',
+      'export function allow(spec: string): boolean {',
+      '  return spec.startsWith("react/");',
+      '}',
+    ].join('\n'), { filePath: 'src/enum-multi.ts' });
+    assert.equal(multiLineEnum.unparsed, false);
+    assert.equal(multiLineEnum.findings.length, 1);
+    assert.equal(multiLineEnum.findings[0].line, 6);
+
+    const paramProp = run([
+      'export class Loader {',
+      '  constructor(public readonly rootDir: string) {}',
+      '  allow(spec: string): boolean {',
+      '    return spec.startsWith("react/");',
+      '  }',
+      '}',
+    ].join('\n'), { filePath: 'src/param-prop.ts' });
+    assert.equal(paramProp.unparsed, false);
+    assert.equal(paramProp.findings.length, 1);
+    assert.equal(paramProp.findings[0].line, 4);
 
     const tsEnumClean = run([
       'import path from "node:path";',
