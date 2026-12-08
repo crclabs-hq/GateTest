@@ -12,6 +12,7 @@ const { tsToEstree } = require('./ts-estree-adapter');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 const { honoured } = require('./inline-markers');
 const { buildIdentifierShapeFinder, extractQuotedSlot, quotedLiteralContinues } = require('./ast-secrets-shapes');
+const { walkAst } = require('./ast-walk');
 
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
@@ -183,49 +184,17 @@ function evalStaticString(node, bindings, visited = new Set(), depth = 0) {
 const isRegExpConstructor = (node) => Boolean(node && (node.type === 'NewExpression' || node.type === 'CallExpression')
   && node.callee && node.callee.type === 'Identifier' && node.callee.name === 'RegExp');
 
-const MAX_AST_DEPTH = 128;
-const MAX_AST_NODES = 100000;
-
-function walkAst(root, fn) {
-  if (!root || typeof root !== 'object') return;
-  const visited = new WeakSet();
-  const stack = [{ node: root, parent: null, depth: 0 }];
-  let visitedNodes = 0;
-
-  while (stack.length > 0) {
-    const { node, parent, depth } = stack.pop();
-    if (!node || typeof node !== 'object') continue;
-    if (Array.isArray(node)) {
-      for (let i = node.length - 1; i >= 0; i -= 1) {
-        const item = node[i];
-        if (item && typeof item === 'object') stack.push({ node: item, parent, depth });
-      }
-      continue;
-    }
-    if (typeof node.type !== 'string') continue;
-    if (visited.has(node)) continue;
-    visited.add(node);
-    if (depth > MAX_AST_DEPTH || visitedNodes >= MAX_AST_NODES) continue;
-    if (isRegExpConstructor(node)) continue; // never scan regex pattern assembly
-    visitedNodes += 1;
-
+function walkSecretNodes(root, fn) {
+  walkAst(root, (node, parent) => {
+    if (isRegExpConstructor(node)) return false; // never scan regex pattern assembly
     fn(node, parent);
-
-    const keys = Object.keys(node);
-    for (let i = keys.length - 1; i >= 0; i -= 1) {
-      const key = keys[i];
-      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-      const child = node[key];
-      if (child && typeof child === 'object') {
-        stack.push({ node: child, parent: node, depth: depth + 1 });
-      }
-    }
-  }
+    return undefined;
+  });
 }
 
 function collectBindings(ast, lines) {
   const bindings = new Map();
-  walkAst(ast, (node) => {
+  walkSecretNodes(ast, (node) => {
     if (node.type !== 'VariableDeclarator' || !node.id || node.id.type !== 'Identifier' || !node.init) return;
     const declLine = lineOf(node);
     const lnText = lines[declLine - 1] || '';
@@ -279,7 +248,7 @@ function findAstReconstructedSecrets(filePath, content, options = {}) {
   const hits = [];
   const seen = new Set();
 
-  walkAst(ast, (node, parent) => {
+  walkSecretNodes(ast, (node, parent) => {
     const isCandidate = (
       (node.type === 'BinaryExpression' && node.operator === '+' && !(parent && parent.type === 'BinaryExpression' && parent.operator === '+'))
       || (node.type === 'TemplateLiteral' && node.expressions && node.expressions.length > 0)
@@ -309,7 +278,7 @@ function findAstReconstructedSecrets(filePath, content, options = {}) {
 
 
 const findIdentifierShapeCandidates = buildIdentifierShapeFinder({
-  JS_TS_EXTS, lineOf, evalStaticString, parseToEstree, collectBindings, walkAst,
+  JS_TS_EXTS, lineOf, evalStaticString, parseToEstree, collectBindings, walkAst: walkSecretNodes,
 });
 
 module.exports = { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues, parseToEstree };
