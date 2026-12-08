@@ -80,6 +80,7 @@ const { diagnoseCiFailure, sourceExcerpt } = require('../heal/diagnose');
 const { repoPathFor } = require('../heal/repo-path');
 const ciLog = require('../heal/ci-log');
 const { logsFromAnswer } = require('../heal/ci-run');
+const { checkServerSpend } = require('../server-spend-guard');
 const budget = require('./budget');
 const { CONTROL_FIXER } = require('./store');
 // The secrets scanner's own redaction (one pattern table for the scanner
@@ -202,9 +203,10 @@ async function treatRun(deps, ctx, row, { repoCfg, host, booking, run }) {
   }
   const sourced = await sourceFromLog(host, repoCfg, logs.logTail);
 
+  const spendCheck = (deps.spendGuard && deps.spendGuard.checkServerSpend) || checkServerSpend;
   const diag = await diagnoseCiFailure(
     { workflow: logs.workflow || run.workflow, runNumber: run.runNumber, sha: run.sha, failedSteps: logs.failedSteps, logTail: logs.logTail },
-    { fetch: deps.fetch || globalThis.fetch, env: deps.env, source: sourced ? { path: sourced.path, excerpt: sourced.excerpt } : null },
+    { fetch: deps.fetch || globalThis.fetch, env: deps.env, meter: { check: () => spendCheck({ sql: deps.sql, now: deps.now }) }, source: sourced ? { path: sourced.path, excerpt: sourced.excerpt } : null },
   );
   await bookDiagnosis(deps, { route: budget.FIXER_ROUTE, diag, booking });
   if (!diag.ok) {

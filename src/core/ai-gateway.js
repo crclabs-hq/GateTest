@@ -9,6 +9,34 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { redactText } = require('./redact');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiUrl: anthropicApiUrl, apiVersion: anthropicVersion, headers: anthropicHeaders } = require('./anthropic-config');
 const { usdFor } = require('./budget-tracker');
+const { guardedFetch } = require('./guarded-fetch');
+
+const NATIVE_FETCH = globalThis.fetch;
+const HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
+const HEADER_VALUE_BAD_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+const PROTECTED_HEADERS = new Set([
+  'x-api-key', 'anthropic-version', 'content-type', 'host', 'authorization',
+  'proxy-authorization', 'cookie', 'transfer-encoding', 'content-length',
+  'connection', 'te', 'upgrade',
+]);
+
+function isPlainObject(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+function scrubErrorTree(val, apiKey, seen = new WeakSet(), depth = 0) {
+  if (typeof val === 'string') return scrubError(val, apiKey);
+  if (!val || typeof val !== 'object') return val;
+  if (depth >= 8) return '[Truncated]';
+  if (seen.has(val)) return '[Circular]';
+  seen.add(val);
+  if (Array.isArray(val)) return val.map((item) => scrubErrorTree(item, apiKey, seen, depth + 1));
+  const out = {};
+  for (const [k, v] of Object.entries(val)) out[k] = scrubErrorTree(v, apiKey, seen, depth + 1);
+  return out;
+}
 
 const aiUsageMeterStore = new AsyncLocalStorage();
 
@@ -141,11 +169,49 @@ async function checkInjectedEndpoint(rawUrl) {
   return { ok: true, hostname: host };
 }
 
+function buildSystemSafe(system) {
+  try {
+    if (Array.isArray(system) && system.length > 0 && system.some((b) => b && typeof b === 'object' && !isUntrusted(b) && !isTrusted(b))) {
+      const blocks = [];
+      for (const b of system) {
+        if (!isPlainObject(b) || b.type !== 'text' || !('text' in b)) {
+          return { ok: false, reason: 'Structured system blocks must be plain { type: "text", text } objects' };
+        }
+        if (b.cache_control !== undefined && !isPlainObject(b.cache_control)) {
+          return { ok: false, reason: 'system block cache_control must be a plain object' };
+        }
+        const text = buildPrompt(b.text);
+        blocks.push({ type: 'text', text, ...(b.cache_control !== undefined ? { cache_control: b.cache_control } : {}) });
+      }
+      return { ok: true, value: blocks };
+    }
+    return { ok: true, value: buildPrompt(system) };
+  } catch (err) {
+    return { ok: false, reason: err && err.message ? err.message : 'Invalid system prompt' };
+  }
+}
+
+function sanitizeExtraHeaders(extraHeaders) {
+  if (extraHeaders === undefined || extraHeaders === null) return { ok: true, headers: null };
+  if (!isPlainObject(extraHeaders)) {
+    return { ok: false, reason: 'extraHeaders must be a plain object' };
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    if (!HEADER_NAME_RE.test(k) || typeof v !== 'string' || HEADER_VALUE_BAD_RE.test(v) || PROTECTED_HEADERS.has(k.toLowerCase())) {
+      return { ok: false, reason: 'extraHeaders contains an invalid or protected header' };
+    }
+    out[k] = v;
+  }
+  return { ok: true, headers: out };
+}
+
 /** Execute a model call through the single gateway with fail-closed gates and redaction. */
 async function callModel(opts = {}) {
   const {
     provider = 'anthropic', model, system, messages, apiKey,
-    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS, temperature,
+    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS,
+    temperature, extraHeaders, outputConfig, fallbacks,
   } = opts;
 
   if (process.env.GATETEST_OFFLINE === '1') {
@@ -168,28 +234,48 @@ async function callModel(opts = {}) {
   if (temperature !== undefined && (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 1)) {
     return { ok: false, status: 'not_checked', code: 'INVALID_TEMPERATURE', reason: 'temperature must be a finite number between 0 and 1' };
   }
+  const extraCheck = sanitizeExtraHeaders(extraHeaders);
+  if (!extraCheck.ok) {
+    return { ok: false, status: 'not_checked', code: 'INVALID_HEADERS', reason: extraCheck.reason };
+  }
 
-  const payload = {
-    model,
-    max_tokens: maxTokens,
-    messages: messages.map((m) => ({ role: String(m.role || 'user'), content: buildPrompt(m.content) })),
-  };
-  if (system !== undefined && system !== null) payload.system = buildPrompt(system);
+  let builtMessages;
+  try {
+    builtMessages = messages.map((m) => ({ role: String(m.role || 'user'), content: buildPrompt(m.content) }));
+  } catch (err) {
+    return { ok: false, status: 'not_checked', code: 'INVALID_MESSAGES', reason: scrubError(err && err.message, trimmedKey) };
+  }
+  const payload = { model, max_tokens: maxTokens, messages: builtMessages };
+  if (system !== undefined && system !== null) {
+    const sysRes = buildSystemSafe(system);
+    if (!sysRes.ok) {
+      return { ok: false, status: 'not_checked', code: 'INVALID_SYSTEM', reason: scrubError(sysRes.reason, trimmedKey) };
+    }
+    payload.system = sysRes.value;
+  }
   if (temperature !== undefined) payload.temperature = temperature;
+  if (outputConfig !== undefined && outputConfig !== null) payload.output_config = outputConfig;
+  if (fallbacks !== undefined && fallbacks !== null) payload.fallbacks = fallbacks;
 
   const url = anthropicApiUrl('/v1/messages');
-  const reqHeaders = anthropicHeaders(trimmedKey);
+  const reqHeaders = extraCheck.headers ? { ...extraCheck.headers, ...anthropicHeaders(trimmedKey) } : anthropicHeaders(trimmedKey);
   const body = JSON.stringify(payload);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const { guardedFetch } = require('./guarded-fetch');
-    const fetchOpts = typeof fetchImpl === 'function' ? { fetchImpl, validate: checkInjectedEndpoint } : {};
+    const useCustomFetch = typeof fetchImpl === 'function' && fetchImpl !== NATIVE_FETCH;
+    const fetchOpts = useCustomFetch ? { fetchImpl, validate: checkInjectedEndpoint } : {};
     const { response } = await guardedFetch(url, { method: 'POST', headers: reqHeaders, body, signal: controller.signal }, fetchOpts);
-    const rawText = typeof response.text === 'function'
-      ? await response.text()
-      : (typeof response.json === 'function' ? JSON.stringify(await response.json()) : '');
+    let rawText = '';
+    let readFailed = false;
+    try {
+      rawText = typeof response.text === 'function'
+        ? await response.text()
+        : (typeof response.json === 'function' ? JSON.stringify(await response.json()) : '');
+    } catch {
+      readFailed = true; // error-ok — non-2xx still classifies by status; 2xx reports INVALID_RESPONSE
+    }
     if (!response.ok) {
       const retryAfter = getHeaderIgnoreCase(response.headers, 'retry-after');
       return {
@@ -198,12 +284,17 @@ async function callModel(opts = {}) {
         reason: scrubError(rawText || `HTTP ${response.status}`, apiKey),
       };
     }
-    const data = rawText ? JSON.parse(rawText) : {};
-    if (data && data.error) {
-      if (typeof data.error === 'string') data.error = scrubError(data.error, apiKey);
-      else if (typeof data.error === 'object' && data.error.message != null) {
-        data.error = { ...data.error, message: scrubError(data.error.message, apiKey) };
-      }
+    if (readFailed) {
+      return { ok: false, status: 'error', code: 'INVALID_RESPONSE', httpStatus: response.status, reason: 'Provider response body unreadable' };
+    }
+    let data;
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      return { ok: false, status: 'error', code: 'INVALID_RESPONSE', httpStatus: response.status, reason: 'Provider returned unparseable JSON' };
+    }
+    if (data && data.error != null) {
+      data.error = scrubErrorTree(data.error, apiKey);
     }
     if (data && data.usage) recordAiUsage({ model: data.model || model, usage: data.usage });
     if (keySource === 'server' && meter && typeof meter.record === 'function') {

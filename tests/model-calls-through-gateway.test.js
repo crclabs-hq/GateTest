@@ -12,13 +12,11 @@ const ROOT = path.join(__dirname, '..');
 const SCAN_TREES = ['src', 'lib', 'bin', 'scripts', 'website/app', 'packages', 'vscode-extension'];
 const GATEWAY_AND_CONFIG = new Set(['src/core/ai-gateway.js', 'src/core/anthropic-config.js', 'website/app/lib/anthropic-config.js']);
 // ADR-030 §4 shrink-only ratchet: exact legacy direct provider call sites on live tree.
-const MAX_LEGACY_CALLERS = 10;
+const MAX_LEGACY_CALLERS = 6;
 const LEGACY_DIRECT_PROVIDER_CALLERS = Object.freeze([
   'website/app/api/admin/health/route.ts', 'website/app/api/scan/fix/route.ts',
   'website/app/api/scan/guidance/route.ts', 'website/app/api/scan/server-fix/route.ts',
-  'website/app/api/watches/tick/route.ts', 'website/app/lib/heal/diagnose.js',
-  'website/app/lib/hn-reply-assistant/drafter.js', 'website/app/lib/scan-modules/ai.ts',
-  'website/app/lib/secrets/liveness.js', 'website/app/lib/support/model.js',
+  'website/app/api/watches/tick/route.ts', 'website/app/lib/secrets/liveness.js',
 ]);
 const DIRECT_CALL_PATTERNS = [
   /require\s*\(\s*['"][^'"]*anthropic-config(?:\.js)?['"]\s*\)/, /\bfrom\s+['"][^'"]*anthropic-config(?:\.js)?['"]/,

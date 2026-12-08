@@ -318,18 +318,14 @@ describe('guidance route', () => {
 
 describe('AI review module', () => {
   function run(modelText, outbound) {
-    const realRequest = https.request;
+    require('../src/core/guarded-fetch');
+    const realFetch = globalThis.fetch;
     const realLoad3 = Module._load;
-    https.request = (opts, cb) => {
-      const req = new EventEmitter();
-      let payload = '';
-      req.write = (c) => { payload += c; }; req.setTimeout = () => req; req.destroy = () => {};
-      req.end = () => {
-        outbound.push(payload);
-        const res = new EventEmitter(); res.statusCode = 200;
-        setImmediate(() => { cb(res); res.emit('data', Buffer.from(JSON.stringify({ content: [{ type: 'text', text: modelText }], usage: { input_tokens: 5, output_tokens: 5 } }))); res.emit('end'); });
-      };
-      return req;
+    const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    globalThis.fetch = async (_url, init) => {
+      outbound.push(init.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ content: [{ type: 'text', text: modelText }], usage: { input_tokens: 5, output_tokens: 5 } }) };
     };
     Module._load = function load(request, ...rest) {
       if (/server-spend-guard$/.test(request)) return { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({}), describeNotChecked: () => ({ message: '' }), isPaidRun: () => true };
@@ -339,7 +335,7 @@ describe('AI review module', () => {
     const file = path.join(ROOT, 'website/app/lib/scan-modules/ai.ts');
     delete require.cache[file];
     const mod = require(file);
-    const restore = () => { https.request = realRequest; Module._load = realLoad3; delete require.cache[file]; };
+    const restore = () => { globalThis.fetch = realFetch; Module._load = realLoad3; delete require.cache[file]; if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = savedBaseUrl; };
     return mod.aiReview({ fileContents: [{ path: 'src/lib/a.js', content: FILE }] }).finally(restore);
   }
 
