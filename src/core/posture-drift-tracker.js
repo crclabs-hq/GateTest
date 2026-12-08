@@ -1,11 +1,9 @@
 'use strict';
 
 /** Offline Zero-Egress Sovereign Posture Drift, Regression & Remediation-SLA Tracker (O_NOFOLLOW, Ed25519 DSSE v1, in-toto Statement v1). */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { writeFileAtomic } = require('./atomic-write');
@@ -13,17 +11,14 @@ const { writeFileAtomic } = require('./atomic-write');
 const DRIFT_PREDICATE_TYPE = 'https://gatetest.io/attestation/posture-drift/v1';
 const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024; const MAX_KEY_BYTES = 256 * 1024; const MS_PER_DAY = 86_400_000;
 const DEFAULT_MAX_BLOCKER_AGE_DAYS = 7; const DEFAULT_MAX_ADVISORY_AGE_DAYS = 30;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const KEY_PROBE_ERR_RE = /^(Invalid public key|Expected ed25519 public key)/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
 const escMd = (v) => String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const normPath = (p) => String(p || '').trim().replace(/^file:\/\//i, '').replace(/\\/g, '/').replace(/^(\.\/)+/, '') || '<unknown>';
 const parseIsoMs = (v) => (typeof v === 'string' && v.trim() && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length > 0 && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
-const decodeStrictB64 = (b64) => { if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null; const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null; };
 const normSev = (raw) => (['BLOCKED', 'ERROR', 'CRITICAL', 'HIGH'].includes(String(raw || '').trim().toUpperCase()) ? 'BLOCKED' : 'ADVISORY');
 
 const DRIFT_ERR_CODES = Object.freeze({ 'invalid-path': 'invalid-path', 'not-regular-file': 'not-regular-file', 'file-too-large': 'file-too-large', 'symlink-refused': 'symlink-refused', 'path-escape-refused': 'path-escape-refused', 'not-found': 'file-not-found' });
@@ -37,27 +32,9 @@ const readRegularFileNoFollow = (filePath, maxBytes = MAX_SNAPSHOT_BYTES, rootRe
 
 const writeFileAtomicNoFollow = (outPath, content) => writeFileAtomic(typeof outPath === 'string' ? outPath.trim() : outPath, content, { mode: 0o600, ensureDir: true, label: 'O_NOFOLLOW output' });
 
-function parsePublicKey(pem) {
-  try {
-    const pubKey = crypto.createPublicKey(pem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Public key must be ed25519, got "${pubKey.asymmetricKeyType}"` };
-    return { ok: true, pubKey, keyId: keyIdForPublicKey(pubKey) };
-  } catch (err) { return { ok: false, reason: `Invalid Ed25519 public key: ${err.message}` }; }
-}
-
-function verifyDsseSig(envelope, parsedPub) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, reason: 'Invalid or unsupported DSSE payloadType' };
-  const payloadBuf = decodeStrictB64(envelope.payload);
-  if (!payloadBuf) return { ok: false, reason: 'DSSE payload is not valid canonical base64' };
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, reason: 'DSSE envelope has no signatures' };
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  for (const s of envelope.signatures) {
-    if (!s || typeof s !== 'object') continue;
-    if (typeof s.keyid === 'string' && s.keyid.trim() && !safeHexEqual(s.keyid.trim(), parsedPub.keyId)) continue;
-    const sigBuf = decodeStrictB64(s.sig);
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, parsedPub.pubKey, sigBuf)) return { ok: true, keyId: parsedPub.keyId, payloadBuf };
-  }
-  return { ok: false, reason: 'Ed25519 DSSE PAE signature verification failed against trusted public key' };
+function validatePublicKeyPem(pem) {
+  const res = verifyDsseStatement({ payloadType: DSSE_PAYLOAD_TYPE, payload: 'e30=', signatures: [{ keyid: '00', sig: 'AAAA' }] }, pem);
+  return (res.status === 'not-checked' || KEY_PROBE_ERR_RE.test(res.reason || '')) ? { ok: false, reason: res.reason } : { ok: true };
 }
 
 function extractFindings(doc) {
@@ -83,7 +60,7 @@ function extractFindings(doc) {
   return byFp;
 }
 
-function loadSnapshot(input, label, parsedPub, rootReal = null) {
+function loadSnapshot(input, label, publicKeyPem, rootReal = null) {
   let raw = input;
   if (typeof input === 'string') {
     const r = readRegularFileNoFollow(input, MAX_SNAPSHOT_BYTES, rootReal);
@@ -94,11 +71,11 @@ function loadSnapshot(input, label, parsedPub, rootReal = null) {
   const isDsse = typeof raw.payloadType === 'string' && typeof raw.payload === 'string' && Array.isArray(raw.signatures);
   let doc = raw; let signatureStatus = isDsse ? 'unverified' : 'unsigned'; let signatureError = null; let signerKeyId = null;
   if (isDsse) {
-    if (parsedPub) {
-      const s = verifyDsseSig(raw, parsedPub);
+    if (publicKeyPem) {
+      const s = verifyDsseStatement(raw, publicKeyPem);
       if (s.ok) { signatureStatus = 'verified'; signerKeyId = s.keyId; } else { signatureStatus = 'invalid'; signatureError = s.reason; }
     }
-    const buf = decodeStrictB64(raw.payload);
+    const buf = decodeStrictBase64(raw.payload);
     if (!buf) return signatureError ? { ok: true, label, name: path.basename(label), isDsse, signatureStatus, signatureError, signerKeyId, generatedAt: null, generatedAtMs: null, findingsMap: new Map() } : { ok: false, path: label, reason: 'invalid-dsse-payload: not canonical base64' };
     let dec;
     try { dec = JSON.parse(buf.toString('utf8')); } catch (err) {
@@ -114,7 +91,7 @@ function loadSnapshot(input, label, parsedPub, rootReal = null) {
   return { ok: true, label, name: path.basename(label), isDsse, signatureStatus, signatureError, signerKeyId, generatedAt: generatedAtMs !== null ? new Date(generatedAtMs).toISOString() : null, generatedAtMs, findingsMap: extractFindings(doc) };
 }
 
-function collectHistorySnapshots(historyDir, parsedPub) {
+function collectHistorySnapshots(historyDir, publicKeyPem) {
   const resolved = path.resolve(String(historyDir));
   let st;
   try { st = fs.lstatSync(resolved); } catch (err) { return { snapshots: [], notChecked: [{ path: historyDir, reason: `history-dir-unavailable: ${err.code || err.message}` }] }; }
@@ -126,7 +103,7 @@ function collectHistorySnapshots(historyDir, parsedPub) {
     const full = path.join(realDir, e.name);
     if (e.isSymbolicLink()) { notChecked.push({ path: full, reason: `symlink-refused: ${e.name}` }); continue; }
     if (!e.isFile()) continue;
-    const loaded = loadSnapshot(full, e.name, parsedPub, realDir);
+    const loaded = loadSnapshot(full, e.name, publicKeyPem, realDir);
     if (!loaded.ok) notChecked.push({ path: loaded.path, reason: loaded.reason }); else snapshots.push(loaded);
   }
   snapshots.sort((a, b) => (a.generatedAtMs !== null && b.generatedAtMs !== null && a.generatedAtMs !== b.generatedAtMs) ? (a.generatedAtMs - b.generatedAtMs) : (a.generatedAtMs !== null && b.generatedAtMs === null ? -1 : (a.generatedAtMs === null && b.generatedAtMs !== null ? 1 : cmpStr(a.name, b.name))));
@@ -150,14 +127,18 @@ function trackPostureDrift(opts = {}) {
     if (!kr.ok) return abort([{ path: opts.publicKeyPath, reason: `Cannot read verify-pub: ${kr.reason}` }]);
     pubPem = kr.buf.toString('utf8');
   }
-  let parsedPub = null;
-  if (pubPem) { const pk = parsePublicKey(pubPem); if (!pk.ok) return abort([{ path: opts.publicKeyPath || 'verify-pub', reason: pk.reason }]); parsedPub = pk; }
+  if (pubPem) {
+    const pk = validatePublicKeyPem(pubPem);
+    if (!pk.ok) return abort([{ path: opts.publicKeyPath || 'verify-pub', reason: pk.reason }]);
+  }
 
   let snapshots = []; const notChecked = [];
-  if (opts.historyDir) { const col = collectHistorySnapshots(opts.historyDir, parsedPub); snapshots = col.snapshots; notChecked.push(...col.notChecked); }
-  else if (opts.baseline !== undefined && opts.current !== undefined) {
-    const b = loadSnapshot(opts.baseline, typeof opts.baseline === 'string' ? opts.baseline : 'baseline.json', parsedPub);
-    const c = loadSnapshot(opts.current, typeof opts.current === 'string' ? opts.current : 'current.json', parsedPub);
+  if (opts.historyDir) {
+    const col = collectHistorySnapshots(opts.historyDir, pubPem);
+    snapshots = col.snapshots; notChecked.push(...col.notChecked);
+  } else if (opts.baseline !== undefined && opts.current !== undefined) {
+    const b = loadSnapshot(opts.baseline, typeof opts.baseline === 'string' ? opts.baseline : 'baseline.json', pubPem);
+    const c = loadSnapshot(opts.current, typeof opts.current === 'string' ? opts.current : 'current.json', pubPem);
     if (!b.ok) notChecked.push({ path: b.path, reason: b.reason });
     if (!c.ok) notChecked.push({ path: c.path, reason: c.reason });
     if (b.ok && c.ok) snapshots = [b, c];
@@ -223,28 +204,29 @@ function renderDriftMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function signDriftReport(report, privateKeyPem) {
+function signDriftReport(report, privateKeyPem, opts = {}) {
   if (!report || typeof report !== 'object' || !VALID_VERDICTS.has(report.verdict) || !report.evidenceDigestSha256) throw new TypeError('Valid drift report is required for signing');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: 'sovereign-posture-drift', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: DRIFT_PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: DRIFT_PREDICATE_TYPE,
+    keyId: opts && opts.keyId,
+    buildSubjects: (r) => [{ name: 'sovereign-posture-drift', digest: { sha256: r.evidenceDigestSha256 } }],
+    buildPredicate: (r) => r,
+  });
 }
 
 function verifyDriftEnvelope(envelope, publicKeyPem) {
-  const parsedPub = parsePublicKey(publicKeyPem);
-  if (!parsedPub.ok) return { ok: false, verified: false, configError: true, status: 'not-checked', reason: parsedPub.reason };
-  const sigRes = verifyDsseSig(envelope, parsedPub);
-  if (!sigRes.ok) return { ok: false, verified: false, status: 'invalid', reason: sigRes.reason };
-  let st;
-  try { st = JSON.parse(sigRes.payloadBuf.toString('utf8')); } catch (err) { return { ok: false, verified: false, status: 'invalid', reason: `Invalid statement JSON: ${err.message}` }; }
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== DRIFT_PREDICATE_TYPE) return { ok: false, verified: false, status: 'invalid', reason: 'Unexpected in-toto statement or predicateType' };
-  const pred = st.predicate;
-  const subDigest = Array.isArray(st.subject) && st.subject[0] && st.subject[0].digest && st.subject[0].digest.sha256;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict) || !safeHexEqual(subDigest, pred.evidenceDigestSha256)) return { ok: false, verified: false, status: 'invalid', reason: 'Invalid drift predicate or subject digest mismatch' };
-  if (pred.verdict === 'PASSED' && ((Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED')) || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return { ok: false, verified: false, status: 'invalid', reason: 'Honesty violation in attested drift report' };
-  return { ok: true, verified: true, status: 'verified', keyId: sigRes.keyId, verdict: pred.verdict, evidenceDigestSha256: pred.evidenceDigestSha256, statement: st, reason: `Ed25519 DSSE drift attestation verified (keyid=${sigRes.keyId}, verdict=${pred.verdict})` };
+  const fail = (reason, status = 'invalid', extra = {}) => ({ ok: false, verified: false, ...extra, status, reason });
+  if (!publicKeyPem) return fail('No Ed25519 public key provided', 'not-checked', { configError: true });
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: DRIFT_PREDICATE_TYPE });
+  if (!res.ok) {
+    const isCfg = res.status === 'not-checked' || KEY_PROBE_ERR_RE.test(res.reason || '');
+    return fail(res.reason, isCfg ? 'not-checked' : 'invalid', isCfg ? { configError: true } : {});
+  }
+  const pred = res.predicate;
+  const subDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
+  if (!VALID_VERDICTS.has(pred.verdict) || !safeHexEqual(subDigest, pred.evidenceDigestSha256)) return fail('Invalid drift predicate or subject digest mismatch');
+  if (pred.verdict === 'PASSED' && ((Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED')) || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Honesty violation in attested drift report');
+  return { ok: true, verified: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, evidenceDigestSha256: pred.evidenceDigestSha256, statement: res.statement, reason: `Ed25519 DSSE drift attestation verified (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 module.exports = { DRIFT_PREDICATE_TYPE, DEFAULT_MAX_BLOCKER_AGE_DAYS, DEFAULT_MAX_ADVISORY_AGE_DAYS, readRegularFileNoFollow, writeFileAtomicNoFollow, trackPostureDrift, renderDriftMarkdown, signDriftReport, verifyDriftEnvelope };

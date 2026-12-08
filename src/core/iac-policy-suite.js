@@ -7,7 +7,6 @@
  * four-state verdicts, SHA-256 digests, Markdown reports, and Ed25519 DSSE v1 signing.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
@@ -15,7 +14,7 @@ const { scanTerraformFiles } = require('./terraform-iac-prover');
 const { scanK8sManifest } = require('./k8s-iac-prover');
 const { scanSqlSource } = require('./sql-migration-prover');
 const { hasBlockingStanding } = require('./rule-standing-gate');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
 
 const IAC_SUITE_PREDICATE_TYPE = 'https://gatetest.io/attestations/iac-policy-suite/v1';
@@ -89,66 +88,26 @@ function formatMarkdownReport(report) {
 }
 
 function signIacPolicyReport(report, privateKeyPem, opts = {}) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const subjectName = opts.subjectName || (report.rootDir ? path.basename(report.rootDir) : 'iac-target') || 'iac-target';
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(subjectName), digest: { sha256: report.iacDigestSha256 } }],
+  const subjectName = opts.subjectName || (report && report.rootDir ? path.basename(report.rootDir) : 'iac-target') || 'iac-target';
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: IAC_SUITE_PREDICATE_TYPE,
-    predicate: {
-      issuedAt: opts.issuedAt || null, verdict: report.verdict, iacDigestSha256: report.iacDigestSha256,
-      summary: report.summary, domains: report.domains, scannedFiles: report.scannedFiles,
-      notChecked: report.notChecked, findings: report.findings,
-    },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
+    keyId: opts.keyId,
+    buildSubjects: (r) => [{ name: String(subjectName), digest: { sha256: r.iacDigestSha256 } }],
+    buildPredicate: (r) => ({
+      issuedAt: opts.issuedAt || null, verdict: r.verdict, iacDigestSha256: r.iacDigestSha256,
+      summary: r.summary, domains: r.domains, scannedFiles: r.scannedFiles,
+      notChecked: r.notChecked, findings: r.findings,
+    }),
+  });
 }
 
 function verifyIacPolicyDsse(dsseEnvelope, publicKeyPem) {
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Trusted Ed25519 public key PEM is required', 'not-checked');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(dsseEnvelope.signatures) || dsseEnvelope.signatures.length === 0) return fail('DSSE envelope missing signatures array');
-
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-
-  const matching = dsseEnvelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No signature entry matches trusted public key "${expectedKeyId}"`);
-
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  let sigOk = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { sigOk = true; break; } }
-    catch (err) { return fail(`Ed25519 signature verification error: ${err.message}`); }
-  }
-  if (!sigOk) return fail('DSSE Ed25519 signature verification failed');
-
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); }
-  catch (err) { return fail(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-
-  if (!statement || typeof statement !== 'object' || Array.isArray(statement)) return fail('Decoded DSSE payload must be a JSON object');
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE) return fail(`Invalid statement _type "${statement._type}"`);
-  if (statement.predicateType !== IAC_SUITE_PREDICATE_TYPE) return fail(`Unsupported predicateType "${statement.predicateType}"`);
-  const sub = Array.isArray(statement.subject) ? statement.subject[0] : null;
-  const pred = statement.predicate;
-  if (!sub || !sub.digest || typeof sub.digest.sha256 !== 'string' || !pred || typeof pred !== 'object') return fail('Statement missing valid subject digest or predicate');
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: IAC_SUITE_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const sub = res.statement.subject[0];
+  const pred = res.predicate;
+  if (!sub || !sub.digest || typeof sub.digest.sha256 !== 'string') return fail('Statement missing valid subject digest or predicate');
   if (!VALID_VERDICTS.has(pred.verdict)) return fail(`Invalid IaC policy verdict "${pred.verdict}"`);
   if (!safeHexEqual(sub.digest.sha256, pred.iacDigestSha256)) return fail('Subject sha256 digest does not match predicate iacDigestSha256');
   if (pred.verdict === 'PASSED' && (!pred.summary || pred.summary.filesScanned === 0 || pred.summary.blocked > 0)) {
@@ -156,8 +115,8 @@ function verifyIacPolicyDsse(dsseEnvelope, publicKeyPem) {
   }
   return {
     verified: true, ok: true, status: 'verified',
-    reason: `DSSE v1 Ed25519 IaC policy attestation verified (keyid=${expectedKeyId}, verdict=${pred.verdict})`,
-    keyId: expectedKeyId, verdict: pred.verdict, iacDigestSha256: pred.iacDigestSha256, statement,
+    reason: `DSSE v1 Ed25519 IaC policy attestation verified (keyid=${res.keyId}, verdict=${pred.verdict})`,
+    keyId: res.keyId, verdict: pred.verdict, iacDigestSha256: pred.iacDigestSha256, statement: res.statement,
   };
 }
 
