@@ -6,10 +6,8 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isTestPath } = require('./test-paths');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
@@ -21,7 +19,6 @@ const MAX_FILE_BYTES = 512 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const DEFAULT_MAX_KEY_AGE_DAYS = 90;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TEMPLATE_ENV_SUFFIXES = new Set(['example', 'sample', 'template', 'dist', 'defaults', 'schema']);
 const EXAMPLE_ENV_NAMES = new Set(['.env.example', '.env.sample', '.env.template']);
 const KEY_EXTS = new Set(['.pem', '.key', '.p8', '.pkcs8', '.pub']);
@@ -32,11 +29,9 @@ const PEM_END = '-----';
 const PRIV_MARKER = ['PRIVATE', 'KEY'].join(' ');
 const PUB_MARKER = ['PUBLIC', 'KEY'].join(' ');
 const PRIV_KEY_ALGOS = new Set(['', 'RSA', 'EC', 'OPENSSH', 'ED25519', 'DSA', 'PGP', 'ENCRYPTED']);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isDotenvSecretName = (n) => n === '.env' || (n.startsWith('.env.') && n.length > 5 && !TEMPLATE_ENV_SUFFIXES.has(n.slice(5).toLowerCase()));
 const makeFinding = (ruleId, verdict, cwe, file, key, line, message, extra) => ({ ruleId, verdict, severity: verdict === 'BLOCKED' ? 'error' : 'warning', cwe, file, key, line, message, ...extra });
-const safeStrEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64.length > 0 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? (() => { const b = Buffer.from(b64, 'base64'); return b.toString('base64') === b64 ? b : null; })() : null);
+const safeTextEq = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 
 function openDirNoFollow(targetPath) {
   let fd;
@@ -161,45 +156,29 @@ function scanRotationManifest(rel, text, nowMs, strictRotation, findings, notChe
   }
 }
 
-const computeHygieneDigest = (b) => sha256(canonicalJson({ predicateType: ENV_HYGIENE_PREDICATE_TYPE, verdict: b.verdict, strictRotation: Boolean(b.strictRotation), auditedFiles: b.auditedFiles, findings: b.findings, notChecked: b.notChecked }));
+const computeHygieneDigest = (b) => sha256Hex(canonicalJson({ predicateType: ENV_HYGIENE_PREDICATE_TYPE, verdict: b.verdict, strictRotation: Boolean(b.strictRotation), auditedFiles: b.auditedFiles, findings: b.findings, notChecked: b.notChecked }));
 
-function signEnvHygieneDsse(report, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(report.targetDir || 'workspace') || 'workspace', digest: { sha256: report.hygieneDigestSha256 } }],
-    predicateType: ENV_HYGIENE_PREDICATE_TYPE,
-    predicate: { schemaVersion: report.schemaVersion, verdict: report.verdict, nowIso: report.nowIso, strictRotation: report.strictRotation, summary: report.summary, auditedFiles: report.auditedFiles, findings: report.findings, notChecked: report.notChecked, hygieneDigestSha256: report.hygieneDigestSha256 },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signEnvHygieneDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: ENV_HYGIENE_PREDICATE_TYPE,
+  keyId: typeof opts === 'string' ? opts : (opts && opts.keyId),
+  buildSubjects: (r) => [{ name: path.basename(r.targetDir || 'workspace') || 'workspace', digest: { sha256: r.hygieneDigestSha256 } }],
+  buildPredicate: (r) => ({ schemaVersion: r.schemaVersion, verdict: r.verdict, nowIso: r.nowIso, strictRotation: r.strictRotation, summary: r.summary, auditedFiles: r.auditedFiles, findings: r.findings, notChecked: r.notChecked, hygieneDigestSha256: r.hygieneDigestSha256 }),
+});
 
-function verifyEnvHygieneDsse(dsseEnvelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, reason });
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope) || !publicKeyPem) return fail('Invalid DSSE envelope or missing public key');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf || !Array.isArray(dsseEnvelope.signatures) || !dsseEnvelope.signatures.length) return fail('Invalid DSSE payload or missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  const sigOk = dsseEnvelope.signatures.some((s) => s && typeof s === 'object' && safeStrEqual(s.keyid, expectedKeyId) && (() => { const sb = decodeStrictBase64(s.sig); return Boolean(sb && sb.length === 64 && crypto.verify(null, pae, pubKey, sb)); })());
-  if (!sigOk) return fail('Ed25519 DSSE signature verification failed');
-  let st;
-  try { st = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  const p = st && st.predicate;
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== ENV_HYGIENE_PREDICATE_TYPE || !p || !VALID_VERDICTS.has(p.verdict) || !Array.isArray(p.auditedFiles) || !Array.isArray(p.findings) || !Array.isArray(p.notChecked)) return fail('Invalid in-toto statement or predicate structure');
+function verifyEnvHygieneDsse(dsseEnvelope, publicKeyPem, opts = {}) {
+  const fail = (reason, status = 'tampered') => ({ verified: false, ok: false, status, reason });
+  const wantedKeyId = opts && typeof opts === 'object' ? opts.keyId : null;
+  const target = wantedKeyId && dsseEnvelope && typeof dsseEnvelope === 'object' && !Array.isArray(dsseEnvelope) && Array.isArray(dsseEnvelope.signatures)
+    ? { ...dsseEnvelope, signatures: dsseEnvelope.signatures.filter((s) => s && typeof s === 'object' && safeTextEq(s.keyid, wantedKeyId)) }
+    : dsseEnvelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: ENV_HYGIENE_PREDICATE_TYPE, requireKeyIdMatch: !wantedKeyId });
+  if (!res.ok) return fail(res.reason, res.status);
+  const p = res.predicate;
+  if (!VALID_VERDICTS.has(p.verdict) || !Array.isArray(p.auditedFiles) || !Array.isArray(p.findings) || !Array.isArray(p.notChecked)) return fail('Invalid in-toto statement or predicate structure');
   const recomputed = computeHygieneDigest(p);
-  const subjDigest = Array.isArray(st.subject) && st.subject[0] && st.subject[0].digest && st.subject[0].digest.sha256;
-  if (!safeStrEqual(recomputed, p.hygieneDigestSha256) || !safeStrEqual(recomputed, subjDigest)) return fail('Hygiene digest mismatch');
-  return { verified: true, ok: true, keyId: expectedKeyId, verdict: p.verdict, hygieneDigestSha256: recomputed, statement: st, reason: `Verified Ed25519 DSSE env-secrets-hygiene attestation (${p.verdict})` };
+  const subjDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
+  if (!safeHexEqual(recomputed, p.hygieneDigestSha256) || !safeHexEqual(recomputed, subjDigest)) return fail('Hygiene digest mismatch');
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: p.verdict, hygieneDigestSha256: recomputed, statement: res.statement, reason: `Verified Ed25519 DSSE env-secrets-hygiene attestation (${p.verdict})` };
 }
 
 function finalizeReport(targetDir, nowIso, strictRotation, auditedFiles, findings, notChecked, privateKeyPem) {

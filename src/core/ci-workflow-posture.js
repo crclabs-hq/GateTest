@@ -6,14 +6,12 @@
  * workflows: SHA-256 digests, four-state honesty, SARIF 2.1.0 + Markdown, Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const fs = require('node:fs'), path = require('node:path');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
 
 const CI_POSTURE_PREDICATE_TYPE = 'https://gatetest.io/schemas/ci-workflow-posture/v1';
 const MAX_WORKFLOW_BYTES = 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA40_RE = /^[0-9a-f]{40}$/;
 const DOCKER_PIN_RE = /^docker:\/\/[^\s@]+@sha256:[0-9a-f]{64}$/;
 const CHECKOUT_RE = /^(?:actions\/checkout|[^/\s]+\/checkout)(?:@|$)/i;
@@ -33,14 +31,9 @@ const RULES = Object.freeze({
   'ci:missing-explicit-permissions': defRule('ci:missing-explicit-permissions', 'MissingExplicitPermissions', 'ADVISORY', 'Workflow omits a top-level permissions declaration', 'Declare top-level permissions (e.g. contents: read) for least privilege.'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const makeFinding = (ruleId, file, line, message) => ({ ruleId, severity: RULES[ruleId].severity, file, line, message, remediation: RULES[ruleId].remediation });
 const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
+const safeTextEq = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 
 const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
@@ -232,40 +225,21 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
-function signCiPostureReport(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subjects = (report.workflows || []).length ? report.workflows.map((w) => ({ name: w.path, digest: { sha256: w.sha256 } })) : [{ name: report.target || 'ci-workflows', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: CI_POSTURE_PREDICATE_TYPE, predicate: report };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signCiPostureReport = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: CI_POSTURE_PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => ((r.workflows || []).length ? r.workflows.map((w) => ({ name: w.path, digest: { sha256: w.sha256 } })) : [{ name: r.target || 'ci-workflows', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
 
-function verifyCiPostureEnvelope(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('Invalid DSSE envelope');
-  if (!publicKeyPem) return fail('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('Malformed base64 DSSE payload');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Missing DSSE signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); }
-  catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => {
-    const sigBuf = e && decodeStrictBase64(e.sig);
-    if (!sigBuf || sigBuf.length !== 64) return false;
-    try { return crypto.verify(null, pae, pubKey, sigBuf); } catch { return false; /* error-ok: signature rejected */ }
-  });
-  if (!matched) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== CI_POSTURE_PREDICATE_TYPE) return fail('Statement type or predicateType mismatch');
-  const report = statement.predicate;
-  if (!report || typeof report.verdict !== 'string') return fail('Statement missing posture verdict');
-  return { ok: true, status: 'verified', verdict: report.verdict, keyId: matched.keyid || keyIdForPublicKey(pubKey), statement, report };
+function verifyCiPostureEnvelope(envelope, publicKeyPem, opts = {}) {
+  const wantedKeyId = opts && typeof opts === 'object' ? opts.keyId : null;
+  const target = wantedKeyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeTextEq(s.keyid, wantedKeyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: CI_POSTURE_PREDICATE_TYPE, requireKeyIdMatch: false });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  if (typeof res.predicate.verdict !== 'string') return fail('Statement missing posture verdict');
+  return { ok: true, status: 'verified', verdict: res.predicate.verdict, keyId: res.keyId, statement: res.statement, report: res.predicate };
 }
 
 module.exports = { CI_POSTURE_PREDICATE_TYPE, RULES, readTextSafe, discoverWorkflowFiles, auditWorkflowContent, auditCiWorkflows, toSarif, renderMarkdown, signCiPostureReport, verifyCiPostureEnvelope };
