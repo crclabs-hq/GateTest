@@ -3,11 +3,13 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const {
   auditDistributionCopyTruth,
   auditDistributionManifests,
+  auditLegalDirectory,
 } = require('../src/core/distribution-truth-audit');
 
 const REPO = path.resolve(__dirname, '..');
@@ -177,10 +179,71 @@ describe('GT-D.2 auditDistributionManifests', () => {
     const manifestRes = auditDistributionManifests([
       { path: 'package.json', content: readRepo('package.json') },
       { path: 'vscode-extension/package.json', content: readRepo('vscode-extension/package.json') },
+      { path: 'arena-scaffold/package.json', content: readRepo('arena-scaffold/package.json') },
       { path: 'server.json', content: readRepo('server.json') },
       { path: 'action.yml', content: readRepo('action.yml') },
     ]);
     assert.equal(manifestRes.status, 'PASSED', JSON.stringify(manifestRes.violations));
-    assert.equal(manifestRes.checkedCount, 4);
+    assert.equal(manifestRes.checkedCount, 5);
+  });
+});
+
+describe('GT-D.2 auditLegalDirectory (website/app/legal/** guard)', () => {
+  it('audits real website/app/legal/** and support-facts.json with zero MIT/open-source claims', () => {
+    const res = auditLegalDirectory(REPO);
+    assert.equal(res.status, 'PASSED', JSON.stringify(res.violations));
+    assert.ok(res.checkedCount >= 20, `expected >= 20 legal files checked, got ${res.checkedCount}`);
+    assert.deepEqual(res.violations, []);
+  });
+
+  it('control pair: catches planted MIT/open-source claim in website/app/legal/ and passes proprietary wording', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-legal-audit-'));
+    try {
+      const refundsDir = path.join(tmpRoot, 'website', 'app', 'legal', 'refunds');
+      fs.mkdirSync(refundsDir, { recursive: true });
+      const filePath = path.join(refundsDir, 'refunds-content.ts');
+
+      // Positive control: planted MIT + open-source claim must BLOCK
+      fs.writeFileSync(
+        filePath,
+        'export const BODY = [{ p: "The GateTest CLI tool is free and open source under the MIT License." }];\n',
+        'utf8',
+      );
+      const planted = auditLegalDirectory(tmpRoot);
+      assert.equal(planted.status, 'BLOCKED', JSON.stringify(planted));
+      assert.equal(planted.checkedCount, 1);
+      const plantedRules = new Set(planted.violations.map((v) => v.rule));
+      assert.ok(plantedRules.has('false-open-source-claim'), JSON.stringify(planted.violations));
+      assert.ok(plantedRules.has('false-mit-claim'), JSON.stringify(planted.violations));
+
+      // Negative control: truthful proprietary wording + third-party OS disclosure must PASS
+      fs.writeFileSync(
+        filePath,
+        [
+          'export const BODY = [',
+          '  { p: "The GateTest CLI tool is free to run locally under our proprietary license (it is not open source)." },',
+          '  { p: "**Open source.** The Service includes open-source components licensed under their own terms." },',
+          '];',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      const clean = auditLegalDirectory(tmpRoot);
+      assert.equal(clean.status, 'PASSED', JSON.stringify(clean.violations));
+      assert.equal(clean.checkedCount, 1);
+      assert.deepEqual(clean.violations, []);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('returns NOT CHECKED when the legal directory is missing', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-legal-missing-'));
+    try {
+      assert.deepEqual(auditLegalDirectory(tmpRoot), { status: 'NOT CHECKED', checkedCount: 0, violations: [] });
+      assert.deepEqual(auditLegalDirectory(''), { status: 'NOT CHECKED', checkedCount: 0, violations: [] });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

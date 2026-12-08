@@ -1,10 +1,11 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('path');
 
 const OPEN_SOURCE_RE = /\b(?:free\s+and\s+open[- ]source|open[- ]source|foss)\b/gi;
 const NEGATION_PREFIX_RE = /\b(?:not|never|no\s+longer|isn['’]t|aren['’]t|neither)\s+(?:a\s+|an\s+|free\s+and\s+)?$/i;
-const THIRD_PARTY_OS_RE = /\b(?:third[- ]party|upstream|external|runtime|bundled|transitive)\b[^.\n]{0,36}\b(?:open[- ]source|foss)\b|\b(?:open[- ]source|foss)\s+(?:dependenc(?:y|ies)|librar(?:y|ies)|packages?|repositor(?:y|ies)|repos?|projects?|benchmarks?)\b/i;
+const THIRD_PARTY_OS_RE = /\b(?:third[- ]party|upstream|external|runtime|bundled|transitive)\b[^.\n]{0,36}\b(?:open[- ]source|foss)\b|\b(?:open[- ]source|foss)\s+(?:dependenc(?:y|ies)|librar(?:y|ies)|packages?|repositor(?:y|ies)|repos?|projects?|benchmarks?|vulnerabilit(?:y|ies)|components?\s+licensed\s+under\s+their\s+own\s+terms|software\s+we\s+build\s+on)\b|\bfair\s+use\b[^.\n]{0,40}\bopen[- ]source\s+licen[cs]e\b/i;
 
 const MIT_RE = /\bMIT(?:[- ]licens(?:e|ed))?\b/g;
 const MIT_LOWER_RE = /\bmit[- ]licens(?:e|ed)\b/gi;
@@ -235,4 +236,48 @@ function auditDistributionManifests(manifests, options) {
   return { status: computeStatus(checkedCount, unreadableCount, violations), checkedCount, violations };
 }
 
-module.exports = { auditDistributionCopyTruth, auditDistributionManifests };
+const LEGAL_FILE_RE = /\.(?:tsx?|jsx?|mjs|cjs)$/i;
+
+function walkLegalFiles(dir, root, out) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name === '.next') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkLegalFiles(full, root, out);
+    else if (LEGAL_FILE_RE.test(entry.name)) {
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      try {
+        out.push({ path: rel, content: fs.readFileSync(full, 'utf8') });
+      } catch {
+        out.push({ path: rel, content: null, unreadable: true }); // error-ok: unreadable legal file surfaces as NOT CHECKED
+      }
+    }
+  }
+}
+
+function auditLegalDirectory(repoRoot, options) {
+  if (typeof repoRoot !== 'string' || !repoRoot.trim()) {
+    return { status: 'NOT CHECKED', checkedCount: 0, violations: [] };
+  }
+  const root = path.resolve(repoRoot);
+  const legalRelDir = (options && options.legalRelDir) || path.join('website', 'app', 'legal');
+  const legalDir = path.join(root, legalRelDir);
+  if (!fs.existsSync(legalDir) || !fs.statSync(legalDir).isDirectory()) {
+    return { status: 'NOT CHECKED', checkedCount: 0, violations: [] };
+  }
+  const docs = [];
+  walkLegalFiles(legalDir, root, docs);
+  if (!options || options.includeSupportFacts !== false) {
+    const factsPath = path.join(root, 'website', 'app', 'data', 'support-facts.json');
+    if (fs.existsSync(factsPath)) {
+      try {
+        docs.push({ path: 'website/app/data/support-facts.json', content: fs.readFileSync(factsPath, 'utf8') });
+      } catch {
+        docs.push({ path: 'website/app/data/support-facts.json', content: null, unreadable: true }); // error-ok: unreadable facts file surfaces as NOT CHECKED
+      }
+    }
+  }
+  return auditDistributionCopyTruth(docs);
+}
+
+module.exports = { auditDistributionCopyTruth, auditDistributionManifests, auditLegalDirectory };

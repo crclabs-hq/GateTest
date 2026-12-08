@@ -43,7 +43,7 @@ node bin/gatetest.js --list 2>&1 | grep -E "^  [a-z]" | wc -l   → 102
 node --test tests/*.test.js 2>&1 | tail                          → 3900 pass, 0 fail
 website/package.json → next 16.2.4, tailwindcss ^4
 package.json → version 1.0.0
-LICENSE → MIT (not Apache-2.0)
+LICENSE → Proprietary (superseded 2026-11-29: GateTest is proprietary, NOT MIT/Apache-2.0/open source)
 ```
 
 | Claim | Where stated | Actual value | Match? |
@@ -64,8 +64,8 @@ LICENSE → MIT (not Apache-2.0)
 | Vercel-native | `README.md:209`, `how-it-works/page.tsx:22` | verified — `vercel.json` present, deploy target | YES |
 | Crontech.ai used | `HomeTrust.tsx:70-77`, `README.md:225` (proof doc), `listing-draft.md:74`, `MARKETING.md` indirect | CLAUDE.md PROTECTED PLATFORMS confirms Crontech is Craig-owned and "INTEGRATING" status | YES — Craig-owned, OK to reference as long as language is "we use it" not "customer of ours" |
 | Gluecron.com used | `HomeTrust.tsx:80-87`, `README.md:225`, `listing-draft.md:74` | Same — Craig-owned, "INTEGRATING" | YES — same caveat |
-| MIT license | `README.md:11,213,252`, `legal/refunds:202`, `legal/terms:249` | LICENSE = MIT | YES |
-| Apache-2.0 license | `HomeCode.tsx:118` | LICENSE = MIT | NO — drift |
+| Proprietary license *(was MIT in May 2026 draft)* | `README.md`, `legal/refunds`, `legal/terms` | LICENSE = Proprietary (not MIT, not Apache-2.0, not open source; superseded 2026-11-29) | SUPERSEDED — all public & legal copy updated to Proprietary |
+| Apache-2.0 license *(stale May 2026 drift)* | `HomeCode.tsx:118` | LICENSE = Proprietary (not Apache-2.0, not MIT) | NO — drift (removed; GateTest is proprietary) |
 | "gatetest.io" canonical OG | `layout.tsx:47` (openGraph.url) | site is gatetest.io | NO — wrong TLD typo |
 | "v1.42 · 91 modules live" badge | `Hero.tsx:60` | version in `package.json` = 1.0.0; CLAUDE.md mentions v1.41.0/v1.42.0 | UNVERIFIED — v1.42 string is from CLAUDE.md but `package.json` says 1.0.0 |
 | "claude-sonnet-4-20250514" | `CLAUDE.md` (internal — out of scope) | n/a | n/a |
@@ -221,14 +221,14 @@ LICENSE → MIT (not Apache-2.0)
 ### 1.10 `docs/marketplace/listing-draft.md:61` + `install-guide.md:163` — "Free for OSS"
 
 ```
-listing-draft.md:61: - Free for public open-source repos via the open-source workflow.
+listing-draft.md:61: - [historical May 2026 draft claimed a free public-repo workflow — GateTest is proprietary, not open source]
 install-guide.md:163: | Free (OSS) | $0 | Full gate, public repos only |
 ```
 
 **Risk:** This pricing tier is not implemented anywhere in `website/app/api/checkout/route.ts` (the actual TIERS object) and not in `Pricing.tsx`. Publishing this in the Marketplace listing creates a contract obligation that the implementation doesn't honor.
 
 **Suggested redline:**
-> Either ship the free-OSS workflow before Marketplace submission, OR drop the "Free for OSS" line and replace with "Open-source maintainers — contact us for a project sponsorship plan." Craig decides.
+> Drop any "Free for OSS" / open-source claim (GateTest is proprietary, not open source). Describe only the real free local CLI / free public-repo PR comment tiers actually implemented in code. Craig decides.
 
 ---
 
@@ -610,16 +610,16 @@ Same as 3.11.
 
 ---
 
-### 3.13 `website/app/components/HomeCode.tsx:118` — "Apache-2.0" but LICENSE is MIT
+### 3.13 `website/app/components/HomeCode.tsx:118` — stale "Apache-2.0" / "MIT" license drift *(superseded 2026-11-29)*
 
 ```
-118: <a ...>on GitHub</a> — Apache-2.0. The CLI itself is free; the auto-fix tiers are paid.
+118: <a ...>on GitHub</a> — [historical May 2026 drift claimed Apache-2.0]. The CLI itself is free to run locally; the hosted tiers are paid.
 ```
 
-**Risk:** LICENSE file at repo root is MIT. Saying Apache-2.0 to a customer who relies on the license terms (e.g. a corporate buyer doing legal review) is a misrepresentation.
+**Risk:** GateTest is proprietary software (NOT MIT, NOT Apache-2.0, NOT open source — per root `LICENSE` and owner decision 2026-11-29). Claiming Apache-2.0 or MIT to a corporate buyer doing legal review is a misrepresentation.
 
 **Suggested redline:**
-> Change "Apache-2.0" → "MIT".
+> Remove both "Apache-2.0" and "MIT" claims; state that GateTest is proprietary software (free local CLI under our proprietary LICENSE, not open source).
 
 ---
 
