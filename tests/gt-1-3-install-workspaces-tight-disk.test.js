@@ -295,3 +295,146 @@ describe('scripts/install-workspaces.sh — GT-1.3 tight-disk, cache safety, and
     }
   });
 });
+
+function loadWorkflowYaml(text) {
+  return require('js-yaml').load(text);
+}
+
+/** Check GT-1.3 phase 2D install-prune wiring in the merge-gate workflow. */
+function ciInstallPruneProblems(ymlText) {
+  const problems = [];
+  let wf;
+  try {
+    wf = loadWorkflowYaml(ymlText);
+  } catch (err) {
+    return [`workflow YAML failed to parse: ${err.message}`];
+  }
+  const steps = Object.values((wf && wf.jobs) || {}).flatMap((j) => (j && j.steps) || []);
+  const installStep = steps.find((s) => s && s.name === 'Install all workspaces');
+  if (!installStep) return ['missing Install all workspaces step'];
+
+  const stepEnv = (installStep.env && typeof installStep.env === 'object') ? installStep.env : {};
+  if (String(stepEnv.INSTALL_WORKSPACES_CLEAN_CACHE ?? '').trim() === '1') {
+    problems.push('Install all workspaces must not unconditionally set INSTALL_WORKSPACES_CLEAN_CACHE=1 in step env');
+  }
+
+  const runCode = String(installStep.run || '').replace(/^\s*#.*$/gm, '');
+  if (/(?:^|[\s;&(])(?:export\s+)?INSTALL_WORKSPACES_CLEAN_CACHE=(?:"1"|'1'|1)(?=$|[\s;&)\\])/.test(runCode)) {
+    problems.push('Install all workspaces must not force INSTALL_WORKSPACES_CLEAN_CACHE=1 unconditionally');
+  }
+
+  // Join backslash-continued lines into logical commands so prefix env vars stay bound to their command.
+  const logicalCmds = runCode.replace(/\\\r?\n/g, ' ').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const installIdx = logicalCmds.findIndex((cmd) => /\bbash\s+scripts\/install-workspaces\.sh\b/.test(cmd));
+  if (installIdx < 0) {
+    problems.push('Install all workspaces must invoke bash scripts/install-workspaces.sh');
+    return problems;
+  }
+
+  const installCmd = logicalCmds[installIdx];
+  const beforeScript = installCmd.slice(0, installCmd.indexOf('scripts/install-workspaces.sh'));
+  const prefixMatch = /\bINSTALL_WORKSPACES_PRUNE_DIRS=(?:"([^"]*)"|'([^']*)'|([^\s;&|]+))/.exec(beforeScript);
+  const exportedBefore = logicalCmds.slice(0, installIdx)
+    .map((cmd) => /\bexport\s+INSTALL_WORKSPACES_PRUNE_DIRS=(?:"([^"]*)"|'([^']*)'|([^\s;&|]+))/.exec(cmd))
+    .filter(Boolean)
+    .pop();
+  const rawPrune = (prefixMatch && (prefixMatch[1] ?? prefixMatch[2] ?? prefixMatch[3]))
+    ?? (exportedBefore && (exportedBefore[1] ?? exportedBefore[2] ?? exportedBefore[3]))
+    ?? (stepEnv.INSTALL_WORKSPACES_PRUNE_DIRS != null ? String(stepEnv.INSTALL_WORKSPACES_PRUNE_DIRS) : null);
+
+  if (rawPrune == null) {
+    problems.push('Install all workspaces must pass INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension" to scripts/install-workspaces.sh');
+  } else {
+    const dirs = rawPrune.split(/[:,]/).map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+    if (!dirs.includes('vscode-extension')) {
+      problems.push(`INSTALL_WORKSPACES_PRUNE_DIRS must include vscode-extension (got ${JSON.stringify(rawPrune)})`);
+    }
+  }
+  return problems;
+}
+
+describe('merge-gate workflow — GT-1.3 phase 2D INSTALL_WORKSPACES_PRUNE_DIRS wiring', { skip: !HAVE_BASH && 'bash not available' }, () => {
+  const requiredChecks = require('../scripts/ops/required-checks');
+  const mergeGate = Object.values(requiredChecks).find((v) => v && typeof v === 'object' && v.workflow);
+  const ciRaw = fs.readFileSync(path.join(ROOT, mergeGate.workflow), 'utf8');
+
+  it('POSITIVE CONTROL: ci.yml passes INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension" and leaves INSTALL_WORKSPACES_CLEAN_CACHE unset', () => {
+    assert.deepEqual(ciInstallPruneProblems(ciRaw), []);
+  });
+
+  it('NEGATIVE CONTROLS: catches missing/wrong/late prune dir and unconditional INSTALL_WORKSPACES_CLEAN_CACHE=1', () => {
+    const pruneLineRe = /^\s*INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension"\s*\\\r?\n/m;
+    const withoutPrune = ciRaw.replace(pruneLineRe, '');
+    assert.notEqual(withoutPrune, ciRaw, 'INSTALL_WORKSPACES_PRUNE_DIRS anchor must exist in ci.yml');
+    assert.ok(ciInstallPruneProblems(withoutPrune).some((p) => /INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension"/.test(p)));
+
+    const wrongPrune = ciRaw.replace('INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension"', 'INSTALL_WORKSPACES_PRUNE_DIRS="other-dir"');
+    assert.notEqual(wrongPrune, ciRaw);
+    assert.ok(ciInstallPruneProblems(wrongPrune).some((p) => /must include vscode-extension/.test(p)));
+
+    const latePrune = withoutPrune.replace(
+      '          bash scripts/install-workspaces.sh\n',
+      '          bash scripts/install-workspaces.sh\n          INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension"\n',
+    );
+    assert.notEqual(latePrune, withoutPrune);
+    assert.ok(ciInstallPruneProblems(latePrune).some((p) => /INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension"/.test(p)));
+
+    const forcedCleanInline = ciRaw.replace(
+      '          bash scripts/install-workspaces.sh\n',
+      '          INSTALL_WORKSPACES_CLEAN_CACHE=1 \\\n          bash scripts/install-workspaces.sh\n',
+    );
+    assert.ok(ciInstallPruneProblems(forcedCleanInline).some((p) => /INSTALL_WORKSPACES_CLEAN_CACHE=1/.test(p)));
+
+    const forcedCleanEnv = ciRaw.replace(
+      '      - name: Install all workspaces\n        run: |',
+      '      - name: Install all workspaces\n        env:\n          INSTALL_WORKSPACES_CLEAN_CACHE: "1"\n        run: |',
+    );
+    assert.notEqual(forcedCleanEnv, ciRaw);
+    assert.ok(ciInstallPruneProblems(forcedCleanEnv).some((p) => /INSTALL_WORKSPACES_CLEAN_CACHE=1/.test(p)));
+  });
+
+  it('END-TO-END: exact ci.yml install command prunes vscode-extension before website and preserves roomy npm cache', () => {
+    const wf = loadWorkflowYaml(ciRaw);
+    const steps = Object.values(wf.jobs).flatMap((j) => j.steps || []);
+    const installStep = steps.find((s) => s && s.name === 'Install all workspaces');
+    const logicalCmds = String(installStep.run || '').replace(/^\s*#.*$/gm, '').replace(/\\\r?\n/g, ' ').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const installCmd = logicalCmds.find((cmd) => /\bbash\s+scripts\/install-workspaces\.sh\b/.test(cmd));
+    assert.ok(installCmd, 'ci.yml must contain bash scripts/install-workspaces.sh invocation');
+
+    const fixture = makeFixture([
+      { rel: 'website', name: 'website', lockSize: 9000 },
+      { rel: 'vscode-extension', name: 'vscode-extension', lockSize: 100 },
+      { rel: 'packages/mcp', name: 'mcp', lockSize: 200 },
+    ]);
+    writeFakeNpm(fixture.binDir);
+    const cacheDir = path.join(fixture.root, '.gatetest', 'npm-cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, 'seed.txt'), 'warm-cache\n');
+
+    const cmdForFixture = installCmd.replace('bash scripts/install-workspaces.sh', `bash "${INSTALL_SCRIPT}" "$PWD"`);
+    const res = spawnSync('bash', ['-c', `set -euo pipefail\n${cmdForFixture}\n`], {
+      cwd: fixture.root,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: {
+        ...process.env,
+        PATH: `${fixture.binDir}:${process.env.PATH}`,
+        ACTIVE_DIR: fixture.activeDir,
+        TRACE_FILE: fixture.traceFile,
+        FIXTURE_ROOT: fixture.root,
+        INSTALL_WORKSPACES_TIGHT_DISK_MB: '0',
+        INSTALL_WORKSPACES_MAX_ATTEMPTS: '1',
+      },
+    });
+    const out = `${res.stdout}${res.stderr}`;
+    assert.equal(res.status, 0, out);
+    assert.match(out, /installed=3 failed=0/);
+    const enterLines = fs.readFileSync(fixture.traceFile, 'utf8').trim().split('\n').filter((l) => l.startsWith('enter:'));
+    assert.match(enterLines[0], /^enter:vscode-extension:args=ci:/, `expected vscode-extension first, got: ${enterLines[0]}`);
+    const websiteLine = enterLines.find((l) => l.startsWith('enter:website:'));
+    assert.match(websiteLine, /vscode_nm=0/, `vscode-extension/node_modules must be pruned before website starts, got: ${websiteLine}`);
+    assert.equal(fs.existsSync(path.join(fixture.root, 'vscode-extension', 'node_modules')), false);
+    assert.equal(fs.existsSync(path.join(fixture.root, 'website', 'node_modules', '.installed')), true);
+    assert.equal(fs.existsSync(path.join(cacheDir, 'seed.txt')), true, 'roomy ci.yml install must preserve warm .gatetest/npm-cache');
+  });
+});
