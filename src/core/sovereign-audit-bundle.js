@@ -14,7 +14,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex: sha256Buf, safeHexEqual } = require('./dsse-envelope');
 const { renderReport } = require('./report-renderer');
 const { validateSarif210 } = require('./sarif-validator');
 const { IN_TOTO_STATEMENT_TYPE, PREDICATE_TYPE, createMergeAttestation, verifyMergeAttestation } = require('./merge-attestation');
@@ -30,18 +30,10 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const SAFE_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-const sha256Buf = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const comparePaths = (a, b) => (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0));
 const verifyResult = (ok, verdict, filesVerified, signatureVerified, sarifValid, errors) => (
   { ok, verdict, filesVerified, signatureVerified, sarifValid, errors }
 );
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function resolveContainedFile(realRoot, filename) {
   if (typeof realRoot !== 'string' || !realRoot.trim() || realRoot.includes('\0')) return null;
