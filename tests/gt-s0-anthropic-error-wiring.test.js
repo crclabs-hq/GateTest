@@ -168,7 +168,15 @@ describe('hosted AI callers over real loopback HTTP server', () => {
     assert.match(ok.details[0], /Unchecked null dereference/);
   });
 
-  it('api/scan/guidance/route.ts: admin callers get classified providerError & aiGenerated=0 on outages/fallbacks; non-admin customer/MCP callers stay strictly vendor-neutral', async () => {
+  it('api/scan/guidance/route.ts: admin callers get classified providerError & aiGenerated=0 on outages/fallbacks; non-admin customer/MCP callers stay strictly vendor-neutral', async (t) => {
+    const realFetch = globalThis.fetch;
+    const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
+    t.after(() => {
+      globalThis.fetch = realFetch;
+      if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = savedBaseUrl;
+    });
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    globalThis.fetch = (_url, init) => realFetch(`http://127.0.0.1:${port}/v1/messages`, init);
     const baseMocks = {
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
       '@/app/lib/server-spend-guard': { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({ recorded: true }) },
