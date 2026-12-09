@@ -1,6 +1,8 @@
 'use strict';
 /**
  * ruby:system-interp — what an interpolated value in a shell command can be.
+ * (Also ruby:eval helpers at the end: declaration, shadowing, and the
+ * fail-closed source-file loader downgrade.)
  *
  * The rule's shape (`system "…#{x}…"`, `` `…#{x}…` ``) says a string reaches a
  * shell. Whether it is a DEFECT depends on who controls the value. A shape
@@ -248,4 +250,230 @@ const isRubyEvalDecl = (ctx) => /^\s*(?:def\s+(?:self\.)?|alias\s+)(?:instance_|
 /** True when bare `eval(...)` is shadowed by a same-file `def eval` instance method. */
 const isShadowedRubyEval = (line, _lines, _i, match, content) => Boolean(match && /^eval\b/.test(match[0]) && !/::\s*$/.test(line.slice(0, match.index)) && /^\s*def\s+eval\b/m.test(content));
 
-module.exports = { shellInterpDowngrade, classifyInterpolation, isTainted, isRubyEvalDecl, isShadowedRubyEval };
+// ─────────────────────────────────────────────────────────────────────────────
+// ruby:eval — source-file loader idiom (`instance_eval(File.read(p), p.to_s)`).
+// Evaluates a Ruby source FILE as itself (Kernel#load semantics with receiver).
+// Downgrades to warning only with positive, fail-closed proof across the
+// statement and its entire enclosing `def ... end` method.
+
+const READ_CALL = /^(?:File|IO)\.(?:read|binread)\(\s*([a-z_]\w*)\s*\)$/;
+const EVAL_CALL_RE = /(?<![.\w])(?<!(?<!:):)(instance_|class_|module_)?eval\s*\(/;
+const EVAL_TOKEN_G = /(?<![.\w])(?<!(?<!:):)(?:instance_|class_|module_)?eval\b/g;
+const CALL_PREFIX_OK = /^\s*(?:(?:[A-Za-z_@$][\w.@$]*\s*=\s*|return\s+))?(?:(?:Kernel)?::)?$/;
+const RAW_SOURCES = /\bENV\b|\bARGV\b|\$stdin\b|\bSTDIN\b|\bgets\b|\bNet::HTTP\b|\bURI\.open\b/;
+const INTERPOLATION = /#\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g;
+const DEF_LINE_RE = /^(\s*)def\s+(?:self\.)?[\w?!=]+\s*(?:\(([^)]*)\)|([^\n#;=]*))?(.*)$/;
+const ENDLESS_DEF_RE = /^\s*def\s+(?:self\.)?[\w?!=]+\s*(?:\([^)]*\))?\s*=(?![=~>])/;
+const SCOPE_OPEN_RE = /^(\s*)(?:class|module)\b/;
+const END_LINE_RE = /^(\s*)end\b/;
+const BINDING_ARG_RE = /^(?:binding|TOPLEVEL_BINDING|[a-z_]\w*(?:\.binding)?)$/;
+const INTERNAL_ROOT_RE = /^(?:__dir__|__FILE__|Rails\.root|@[a-z_]\w*(?:\.(?:first|last|root|dir|path|to_s|to_path))?|(?:::)?[A-Z][A-Z0-9_]+(?:::[A-Z][A-Z0-9_]+)*(?:\.(?:root|dir|path|to_s|to_path))?)$/;
+const ROOTED_INIT_RE = /^(?:__dir__|__FILE__|Rails\.root|@[a-z_]\w*\b|(?:::)?[A-Z][A-Z0-9_]+(?:::[A-Z][A-Z0-9_]+)*\b|"[^"#\\\n]*"|'[^'\\\n]*')/;
+const PATH_BUILDER_RE = /^(File\.(?:join|expand_path|realpath|absolute_path)|Pathname\.new|Rails\.root\.join|(?:(?:::)?[A-Z][A-Z0-9_]+(?:::[A-Z][A-Z0-9_]+)*|@[a-z_]\w*|[a-z_]\w*)\.join)\((.*)\)$/;
+const INTERP_RB_PATH_RE = /^"([^"\n]*\/[^"\n]*)\.rb"$/;
+const MUTATOR_TAIL = String.raw`(?:<<|\+=|\|\|=|&&=|\[[^\]\n]*\]\s*(?:=(?![=~])|<<|\+=)|\.(?:(?:replace|concat|prepend|insert|clear|push|append|unshift)(?![\w?!])|[a-z_]+!(?!\w)))`;
+
+function carriesInput(text) {
+  if (isTainted(text) || RAW_SOURCES.test(text)) return true;
+  for (const m of text.matchAll(INTERPOLATION)) if (carriesInput(m[1])) return true;
+  return false;
+}
+
+/** Quote- and escape-aware comma split of an argument list. */
+function splitArgsQuoted(src) {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let cur = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < src.length) { cur += src[i + 1]; i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if ('([{'.includes(ch)) depth += 1;
+    else if (')]}'.includes(ch)) depth -= 1;
+    if (ch === ',' && depth === 0) { parts.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+/** Index of closing `)` for call opening at `open`, agreeing on raw and masked lines, or -1. */
+function parenClose(raw, masked, open) {
+  let depth = 1;
+  let quote = null;
+  for (let i = open; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < raw.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return masked[i] === ')' ? i : -1;
+    }
+  }
+  return -1;
+}
+
+/** Find the matching closing `end` line index for a `def` at `defIdx` with `defIndent`, or -1. */
+function findMethodEnd(maskedLines, defIdx, defIndent) {
+  for (let k = defIdx + 1; k < maskedLines.length; k += 1) {
+    const ml = (maskedLines[k] || '').replace(/\r$/, '');
+    if (!ml.trim()) continue;
+    const ind = ml.search(/\S/);
+    if (ind > defIndent) continue;
+    if (END_LINE_RE.test(ml)) return k;
+    return -1;
+  }
+  return -1;
+}
+
+/** Enclosing multi-line `def ... end` containing `index`, or null (fail closed). */
+function enclosingMethod(rawLines, maskedLines, index) {
+  const evalIndent = (maskedLines[index] || '').search(/\S/);
+  if (evalIndent <= 0) return null;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const ml = (maskedLines[i] || '').replace(/\r$/, '');
+    if (!ml.trim()) continue;
+    const dm = DEF_LINE_RE.exec(ml);
+    if (dm) {
+      const defIndent = dm[1].length;
+      if (defIndent >= evalIndent) continue;
+      if (ENDLESS_DEF_RE.test(ml) || /;|\bend\b/.test(ml.slice(defIndent + 3))) continue;
+      const endIdx = findMethodEnd(maskedLines, i, defIndent);
+      if (endIdx > index) return { defIdx: i, endIdx, defLine: rawLines[i], defMasked: ml };
+      if (defIndent === 0) return null;
+      continue;
+    }
+    const sm = SCOPE_OPEN_RE.exec(ml);
+    if (sm && sm[1].length < evalIndent) return null;
+  }
+  return null;
+}
+
+function paramNames(defMasked) {
+  const m = DEF_LINE_RE.exec(defMasked);
+  const list = (m && (m[2] || m[3])) || '';
+  return splitArgsQuoted(list)
+    .map((p) => p.replace(/^[*&]+/, '').split(/[:=\s]/)[0])
+    .filter((p) => /^[a-z_]\w*$/.test(p));
+}
+
+/** Verify every binding/mutation of local `name` in `[from, to)` is a clean plain `=` before `evalIdx`. */
+function collectCleanLocalAssignments(name, rawLines, maskedLines, from, evalIdx, endIdx) {
+  const mutRe = new RegExp(`\\b${name}\\s*${MUTATOR_TAIL}`);
+  const plainRe = new RegExp(`^\\s*${name}\\s*=(?![=~>])\\s*(.+)$`);
+  const anyAssignRe = new RegExp(`(?:^|[^\\w.@$:])${name}\\s*(?:[+\\-*/%&|^]|&&|\\|\\|)?=(?![=~>])|,\\s*${name}\\s*=|\\b${name}\\s*,[^=]*=|\\|[^|\\n]*\\b${name}\\b[^|\\n]*\\|`);
+  const assigns = [];
+  for (let i = from; i < endIdx; i += 1) {
+    if (i === evalIdx) continue;
+    const ml = (maskedLines[i] || '').replace(/\r$/, '');
+    const rl = (rawLines[i] || '').replace(/\r$/, '');
+    if (mutRe.test(ml)) return null;
+    if (i > evalIdx) { if (anyAssignRe.test(ml)) return null; continue; }
+    if (!anyAssignRe.test(ml)) continue;
+    const pm = plainRe.exec(rl);
+    if (!pm || !plainRe.test(ml) || ml.includes(';')) return null;
+    assigns.push(pm[1].trim());
+  }
+  return assigns.length > 0 ? assigns : null;
+}
+
+/** True when `name` is a non-param local assigned solely from internal roots before `evalIdx`. */
+function isGroundedLocal(name, rawLines, maskedLines, from, evalIdx, endIdx, params) {
+  if (!/^[a-z_]\w*$/.test(name) || params.has(name)) return false;
+  const assigns = collectCleanLocalAssignments(name, rawLines, maskedLines, from, evalIdx, endIdx);
+  if (!assigns) return false;
+  return assigns.every((rhs) => !carriesInput(rhs) && ROOTED_INIT_RE.test(rhs));
+}
+
+function isInternalOrGrounded(expr, ctxInfo) {
+  const e = expr.trim();
+  if (!e || carriesInput(e)) return false;
+  if (LITERAL_RE.test(e) || INTERNAL_ROOT_RE.test(e)) return true;
+  return isGroundedLocal(e, ctxInfo.rawLines, ctxInfo.maskedLines, ctxInfo.from, ctxInfo.evalIdx, ctxInfo.endIdx, ctxInfo.params);
+}
+
+/** Positive check that `rhs` constructs a rooted file path (never a bare parameter or unproven call). */
+function isRootedPathExpr(rhs, ctxInfo) {
+  const e = rhs.trim();
+  if (!e || carriesInput(e)) return false;
+  if (LITERAL_RE.test(e)) return true;
+  const bm = PATH_BUILDER_RE.exec(e);
+  if (bm) {
+    const fn = bm[1];
+    const args = splitArgsQuoted(bm[2]);
+    if (args.length === 0 || args.some((a) => carriesInput(a))) return false;
+    if (fn === 'File.expand_path') {
+      if (args.length === 1) return isInternalOrGrounded(args[0], ctxInfo);
+      return args.length === 2 && isInternalOrGrounded(args[1], ctxInfo) && (LITERAL_RE.test(args[0]) || /\.rb["']$/.test(args[0]));
+    }
+    if (fn.startsWith('File.') || fn === 'Pathname.new') return isInternalOrGrounded(args[0], ctxInfo);
+    if (/^(?:Rails\.root|(?:::)?[A-Z][A-Z0-9_]+(?:::[A-Z][A-Z0-9_]+)*|@[a-z_]\w*)\.join$/.test(fn)) return true;
+    if (fn.endsWith('.join')) return isInternalOrGrounded(fn.slice(0, -5), ctxInfo);
+    return false;
+  }
+  const im = INTERP_RB_PATH_RE.exec(e);
+  if (!im) return false;
+  const head = im[1].split('/')[0];
+  const rootHole = /^#\{([^}]+)\}$/.exec(head);
+  if (rootHole) return isInternalOrGrounded(rootHole[1], ctxInfo);
+  return head.length > 0 && !head.includes('#{');
+}
+
+/** Verify exact eval call shape, arity, and matching source-location argument; returns local `p` or ''. */
+function parseLoaderEvalCall(raw, masked) {
+  if ((masked.match(EVAL_TOKEN_G) || []).length !== 1) return '';
+  const call = EVAL_CALL_RE.exec(masked);
+  if (!call || !CALL_PREFIX_OK.test(masked.slice(0, call.index))) return '';
+  const open = call.index + call[0].length;
+  const close = parenClose(raw, masked, open);
+  if (close < 0 || !/^\s*(?:\}|end\b)?\s*$/.test(masked.slice(close + 1))) return '';
+  const args = splitArgsQuoted(raw.slice(open, close));
+  const read = args[0] && READ_CALL.exec(args[0]);
+  if (!read) return '';
+  const p = read[1];
+  const locRe = new RegExp(`^${p}(?:\\.to_s|\\.to_path)?$`);
+  const isReceiverEval = Boolean(call[1]);
+  if (isReceiverEval) {
+    if (args.length < 2 || args.length > 3 || !locRe.test(args[1])) return '';
+    if (args.length === 3 && !/^\d+$/.test(args[2])) return '';
+  } else {
+    if (args.length < 3 || args.length > 4 || !BINDING_ARG_RE.test(args[1]) || !locRe.test(args[2])) return '';
+    if (args.length === 4 && !/^\d+$/.test(args[3])) return '';
+  }
+  if (carriesInput(raw.slice(0, call.index) + ' ' + raw.slice(open, close))) return '';
+  return p;
+}
+
+/** Downgrade reason for a ruby:eval match that is a proven source-file loader idiom, or '' when unproven. */
+function rubyEvalLoaderDowngrade(line, _content, ctx) {
+  if (!ctx || !Array.isArray(ctx.rawLines) || !Array.isArray(ctx.maskedLines)) return '';
+  const raw = (ctx.rawLines[ctx.index] || line || '').replace(/\r$/, '');
+  const masked = (ctx.maskedLines[ctx.index] || '').replace(/\r$/, '');
+  const p = parseLoaderEvalCall(raw, masked);
+  if (!p) return '';
+  const method = enclosingMethod(ctx.rawLines, ctx.maskedLines, ctx.index);
+  if (!method) return '';
+  const params = new Set(paramNames(method.defMasked));
+  if (params.has(p)) return '';
+  for (let i = method.defIdx; i < method.endIdx; i += 1) {
+    if (i === ctx.index) continue;
+    if (carriesInput((ctx.maskedLines[i] || '').replace(/\r$/, ''))) return '';
+  }
+  const assigns = collectCleanLocalAssignments(p, ctx.rawLines, ctx.maskedLines, method.defIdx + 1, ctx.index, method.endIdx);
+  if (!assigns) return '';
+  const ctxInfo = { rawLines: ctx.rawLines, maskedLines: ctx.maskedLines, from: method.defIdx + 1, evalIdx: ctx.index, endIdx: method.endIdx, params };
+  if (!assigns.every((rhs) => isRootedPathExpr(rhs, ctxInfo))) return '';
+  return `file-loader idiom: evaluates the Ruby source file at \`${p}\` as that file (Kernel#load semantics), and no request input reaches the path`;
+}
+
+module.exports = { shellInterpDowngrade, classifyInterpolation, isTainted, isRubyEvalDecl, isShadowedRubyEval, rubyEvalLoaderDowngrade };
