@@ -9,16 +9,24 @@ const EVIDENCE_ACTIONS = Object.freeze({
   REPORT_VIEWED: 'report.viewed', REPORT_DOWNLOADED: 'report.downloaded',
   REPORT_EMAIL_DELIVERED: 'report.email_delivered', REPORT_GIT_POSTED: 'report.git_posted', MCP_API_CALLED: 'mcp.api_called',
 });
-const DELIVERY_ACTIONS = new Set([
-  EVIDENCE_ACTIONS.REPORT_VIEWED, EVIDENCE_ACTIONS.REPORT_DOWNLOADED,
-  EVIDENCE_ACTIONS.REPORT_EMAIL_DELIVERED, EVIDENCE_ACTIONS.REPORT_GIT_POSTED, EVIDENCE_ACTIONS.MCP_API_CALLED,
+const CUSTOMER_DELIVERY_ACTIONS = new Set([
+  EVIDENCE_ACTIONS.REPORT_VIEWED, EVIDENCE_ACTIONS.REPORT_DOWNLOADED, EVIDENCE_ACTIONS.MCP_API_CALLED,
 ]);
+const SYSTEM_DELIVERY_ACTIONS = new Set([
+  EVIDENCE_ACTIONS.REPORT_EMAIL_DELIVERED, EVIDENCE_ACTIONS.REPORT_GIT_POSTED,
+]);
+const DELIVERY_ACTIONS = new Set([...CUSTOMER_DELIVERY_ACTIONS, ...SYSTEM_DELIVERY_ACTIONS]);
+const SYSTEM_ACTORS = new Set(['system', 'sys']);
+const NON_CUSTOMER_ACTOR_RE = /^(?:system|sys|admin|support|staff|internal|bot|anonymous|anon|unknown|guest|cron|worker|medic)(?:[:/_\s-].*)?$/i;
+
 const FORBIDDEN_PRIVACY_KEYS = new Set([
   'keystrokes', 'keystroke', 'keydown', 'keyup', 'rawinput', 'inputtext', 'formtext', 'domsnapshot', 'sessionreplay',
   'password', 'passwd', 'secret', 'apikey', 'token', 'sourcecode', 'code', 'filecontent', 'cookie', 'cookies', 'cardnumber', 'cvv', 'cvc', 'pan',
 ]);
-const HASH_KEY_SET = new Set(['ipHash', 'emailHash', 'userAgentHash', 'targetHash']);
+const PII_HASH_KEYS = new Set(['ipHash', 'emailHash', 'userAgentHash']);
+const HASH_KEY_SET = new Set([...PII_HASH_KEYS, 'targetHash']);
 const HEX_HASH_RE = /^[0-9a-f]{32,64}$/;
+const MIN_HMAC_SECRET_LEN = 16;
 const SAFE_METADATA_KEYS = new Set([
   'policyVersion', 'policySetDate', 'b2bInTrade', 'immediateDeliveryConsent', 'targetAuthorised', 'checkoutSessionId',
   'authMethod', 'targetType', 'tier', 'modulesCount', 'findingsCount', 'verdict', 'commitSha', 'failureOrigin',
@@ -33,10 +41,33 @@ const EU_UK_JURISDICTIONS = new Set([
 ]);
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 const ABUSE_THRESHOLD = 2;
+const CHAIN_INTEGRITY_DISCLOSURE = 'Audit rows are SHA-256 hash-chained in PostgreSQL (audit_log) and verified across the spanning global chain [minId..maxId] before packet generation. Known limitation (audit-log-store.js): the chain tail is not externally anchored, so mid-chain alteration or deletion is detected, while deletion of the newest rows after the verified span is not externally anchored.';
 
 const normKey = (k) => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+const normActor = (v) => (typeof v === 'string' ? v.trim() : '');
+const isNonCustomerActor = (actor) => { const a = normActor(actor); return !a || NON_CUSTOMER_ACTOR_RE.test(a); };
 const cleanText = (v, max = 200) => String(v).replace(/[\r\n]/g, ' ').slice(0, max);
-const hashEvidenceField = (domain, val) => crypto.createHash('sha256').update(`gt-evidence:${domain}:${String(val).trim().toLowerCase()}`).digest('hex').slice(0, 32);
+
+function resolveHmacSecret(hmacSecret) {
+  const secret = typeof hmacSecret === 'string' ? hmacSecret : (process.env.GATETEST_EVIDENCE_HMAC_SECRET || '');
+  return secret.trim().length >= MIN_HMAC_SECRET_LEN ? secret : null;
+}
+
+function hashEvidenceField(domain, val, { hmacSecret } = {}) {
+  const secret = resolveHmacSecret(hmacSecret);
+  if (!secret) {
+    throw new Error(`GATETEST_EVIDENCE_HMAC_SECRET must be set (>= ${MIN_HMAC_SECRET_LEN} chars) to hash evidence fields`);
+  }
+  return crypto.createHmac('sha256', secret).update(`gt-evidence:${domain}:${String(val).trim().toLowerCase()}`).digest('hex').slice(0, 32);
+}
+
+function stripExternalPiiHashes(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (!PII_HASH_KEYS.has(k)) out[k] = v;
+  }
+  return out;
+}
 
 function assertNoNestedForbiddenKeys(obj, depth = 0) {
   if (!obj || typeof obj !== 'object' || depth > 6) return;
@@ -49,7 +80,7 @@ function assertNoNestedForbiddenKeys(obj, depth = 0) {
   }
 }
 
-function sanitizeEvidenceMetadata(raw, { strict = true } = {}) {
+function sanitizeEvidenceMetadata(raw, { strict = true, hmacSecret } = {}) {
   if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
     if (strict) throw new Error('evidence metadata must be a plain object');
     return {};
@@ -66,9 +97,11 @@ function sanitizeEvidenceMetadata(raw, { strict = true } = {}) {
     if (val === undefined || val === null) continue;
     if (Object.prototype.hasOwnProperty.call(HASH_ON_INGEST_LOWER, nk)) {
       if (typeof val === 'string' && val.trim().length > 0) {
-        const dest = HASH_ON_INGEST_LOWER[nk];
-        clean[dest] = hashEvidenceField(nk, val);
-        hashedFromRaw.add(dest);
+        if (strict || resolveHmacSecret(hmacSecret)) {
+          const dest = HASH_ON_INGEST_LOWER[nk];
+          clean[dest] = hashEvidenceField(nk, val, { hmacSecret });
+          hashedFromRaw.add(dest);
+        }
       }
       continue;
     }
@@ -99,6 +132,23 @@ const formatIso = (v) => { const ms = parseTs(v); return ms === null ? null : ne
 const outcome = (decision, reason, recommendedAction, policyRef, summary, deliveryProof = [], abuseFlag = false) =>
   ({ decision, reason, recommendedAction, policyRef, abuseFlag, summary, deliveryProof });
 
+function isQualifyingDeliveryEvent(event, { claimActor, consentActor }) {
+  if (!event || !DELIVERY_ACTIONS.has(event.action)) return false;
+  const actor = normActor(event.actor);
+  if (!actor) return false;
+  if (CUSTOMER_DELIVERY_ACTIONS.has(event.action)) {
+    if (isNonCustomerActor(actor)) return false;
+    if (claimActor && (isNonCustomerActor(claimActor) || actor !== claimActor)) return false;
+    if (consentActor && actor !== consentActor) return false;
+    return true;
+  }
+  if (SYSTEM_ACTORS.has(actor.toLowerCase())) return true;
+  if (isNonCustomerActor(actor)) return false;
+  if (claimActor && (isNonCustomerActor(claimActor) || actor !== claimActor)) return false;
+  if (consentActor && actor !== consentActor) return false;
+  return Boolean(claimActor || consentActor);
+}
+
 function evaluateRefundEligibility(events, claimInput) {
   const claim = claimInput && typeof claimInput === 'object' ? claimInput : {};
   const list = Array.isArray(events) ? events.filter((e) => e && typeof e === 'object') : [];
@@ -119,7 +169,9 @@ function evaluateRefundEligibility(events, claimInput) {
   const consentEvent = lastOf(EVIDENCE_ACTIONS.CONSENT_ACCEPTED);
   const completedEvent = lastOf(EVIDENCE_ACTIONS.SCAN_COMPLETED);
   const latestFailedEvent = lastOf(EVIDENCE_ACTIONS.SCAN_FAILED);
-  const deliveryEvents = list.filter((e) => DELIVERY_ACTIONS.has(e.action));
+  const claimActor = normActor(claim.customerActor ?? claim.ownerActor);
+  const consentActor = consentEvent && !isNonCustomerActor(consentEvent.actor) ? normActor(consentEvent.actor) : '';
+  const deliveryEvents = list.filter((e) => isQualifyingDeliveryEvent(e, { claimActor, consentActor }));
   const consentMeta = consentEvent ? sanitizeEvidenceMetadata(consentEvent.metadata, { strict: false }) : null;
   const deliveryProof = deliveryEvents.map((e) => {
     const m = sanitizeEvidenceMetadata(e.metadata, { strict: false });
@@ -152,7 +204,7 @@ function evaluateRefundEligibility(events, claimInput) {
     return outcome('DOES_NOT_QUALIFY', 'DELIVERED_FINAL_B2B_CGA_FTA_EXCLUDED', 'Decline refund citing delivered digital service + NZ CGA s 43 / FTA s 5D B2B contracting-out; attach Dispute Evidence Packet if charged back.', '/legal/refunds#scan-delivered-no-refund', summary, deliveryProof, abuseFlag);
   }
   if (claimReason === 'statutory_substantial_failure') {
-    return outcome('HUMAN_LEGAL_REVIEW', 'CONSUMER_STATUTORY_REMEDY_CHECK', 'Route to human support/counsel to verify NZ CGA 1993 / ACL / UK CRA statutory guarantee claim.', '/legal/refunds#your-legal-rights', summary, deliveryProof, abuseFlag);
+    return outcome('HUMAN_LEGAL_REVIEW', 'CONSUMER_STATUTORY_REMEDY_CHECK', 'Route to human support/counsel to verify NZ CGA 1993 / ACL / UK CRA statutory guarantee claim.', '/legal/refunds#scan-delivered-no-refund', summary, deliveryProof, abuseFlag);
   }
 
   const consentJurisdiction = consentMeta && typeof consentMeta.jurisdiction === 'string' ? consentMeta.jurisdiction.trim().toUpperCase() : '';
@@ -160,7 +212,7 @@ function evaluateRefundEligibility(events, claimInput) {
   const purchaseMs = parseTs(consentEvent && (consentEvent.created_at ?? consentEvent.createdAt)) ?? parseTs(completedEvent && (completedEvent.created_at ?? completedEvent.createdAt));
   const within14Days = purchaseMs === null ? true : (nowMs - purchaseMs) <= FOURTEEN_DAYS_MS;
   if (EU_UK_JURISDICTIONS.has(effectiveJurisdiction) && within14Days && !immediateConsent) {
-    return outcome('HUMAN_LEGAL_REVIEW', 'EU_UK_WITHDRAWAL_WAIVER_MISSING', 'EU/UK consumer within 14 days (or missing timestamp) without affirmative immediate-delivery waiver: verify withdrawal right.', '/legal/refunds#your-legal-rights', summary, deliveryProof);
+    return outcome('HUMAN_LEGAL_REVIEW', 'EU_UK_WITHDRAWAL_WAIVER_MISSING', 'EU/UK consumer within 14 days (or missing timestamp) without affirmative immediate-delivery waiver: verify withdrawal right.', '/legal/refunds#scan-delivered-no-refund', summary, deliveryProof);
   }
   const reason = consentEvent ? 'DELIVERED_FINAL_WITH_CONSENT' : 'DELIVERED_FINAL_NO_CLICKWRAP_RECORD';
   const action = consentEvent
@@ -181,11 +233,11 @@ function buildDisputeEvidencePacket(events, metaInput) {
   const activityLog = list.map((e) => ({
     timestamp: formatIso(e.created_at ?? e.createdAt), action: e.action,
     resourceId: e.resource_id || e.resourceId || meta.scanId || null,
-    metadata: sanitizeEvidenceMetadata(e.metadata, { strict: false }),
+    metadata: stripExternalPiiHashes(sanitizeEvidenceMetadata(e.metadata, { strict: false })),
     rowHash: typeof (e.row_hash ?? e.rowHash) === 'string' ? (e.row_hash ?? e.rowHash) : null,
   }));
   const serviceDate = completed ? formatIso(completed.created_at ?? completed.createdAt) : null;
-  const consentMeta = consent ? sanitizeEvidenceMetadata(consent.metadata, { strict: false }) : null;
+  const consentMeta = consent ? stripExternalPiiHashes(sanitizeEvidenceMetadata(consent.metadata, { strict: false })) : null;
   const deliveryLines = assessment.deliveryProof.map(
     (d) => `- ${d.at || 'recorded'}: ${d.action} (channel=${d.channel}${d.format ? `, format=${d.format}` : ''}${d.externalRef ? `, ref=${d.externalRef}` : ''}, sha256=${d.rowHash || 'n/a'})`,
   );
@@ -200,20 +252,23 @@ function buildDisputeEvidencePacket(events, metaInput) {
     '## 2. Server-Side Delivery & Consumption Proof (Zero Keystroke Logging)',
     ...(deliveryLines.length ? deliveryLines : ['- No delivery events recorded.']),
     '## 3. Rebuttal Summary', assessment.recommendedAction,
+    '## 4. Ledger Integrity & Known Limitation', CHAIN_INTEGRITY_DISCLOSURE,
   ].join('\n');
 
   return {
-    schemaVersion: '1.0', scanId: meta.scanId || null, decision: assessment.decision, reason: assessment.reason, abuseFlag: assessment.abuseFlag,
+    schemaVersion: '1.1', scanId: meta.scanId || null, decision: assessment.decision, reason: assessment.reason, abuseFlag: assessment.abuseFlag,
     product_description: `GateTest automated digital code/site analysis (${safeTier}), delivered immediately on demand.`,
     service_date: serviceDate,
     cancellation_policy_disclosure: 'Published at https://gatetest.io/legal/refunds and https://gatetest.io/legal/terms (and full compendium at /legal-compendium).',
     cancellation_rebuttal: assessment.recommendedAction,
+    chain_integrity_disclosure: CHAIN_INTEGRITY_DISCLOSURE,
     consent_receipt: consentMeta ? { at: formatIso(consent.created_at ?? consent.createdAt), ...consentMeta, rowHash: consent.row_hash || consent.rowHash || null } : null,
     access_activity_log: activityLog, markdown,
   };
 }
 
 module.exports = {
-  EVIDENCE_ACTIONS, DELIVERY_ACTIONS, FORBIDDEN_PRIVACY_KEYS, SAFE_METADATA_KEYS, EU_UK_JURISDICTIONS,
+  EVIDENCE_ACTIONS, DELIVERY_ACTIONS, CUSTOMER_DELIVERY_ACTIONS, SYSTEM_DELIVERY_ACTIONS,
+  FORBIDDEN_PRIVACY_KEYS, PII_HASH_KEYS, SAFE_METADATA_KEYS, EU_UK_JURISDICTIONS, CHAIN_INTEGRITY_DISCLOSURE,
   hashEvidenceField, sanitizeEvidenceMetadata, evaluateRefundEligibility, buildDisputeEvidencePacket,
 };
