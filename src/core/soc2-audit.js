@@ -23,11 +23,11 @@ const {
   readRegularFileNoFollow, atomicWriteNoFollow,
   collectRepoEvidence, evaluatePolicyManifest, collectHostEvidence, ingestScanJson,
 } = require('./soc2-evidence');
+const { buildSarifReport } = require('./sarif-builder');
 const PKG_VERSION = require('../../package.json').version;
 
 const SOC2_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/soc2-tsc-audit/v1';
 const DISCLAIMER = 'Automated technical and manifest evidence for SOC 2 Type II audit readiness only. This report is NOT a CPA SOC 2 Type II opinion, attestation, or legal compliance certification.';
-const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['EVIDENCED', 'PARTIAL', 'EXCEPTION', 'NOT CHECKED']);
 
@@ -178,55 +178,11 @@ function renderSoc2Markdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function toSarif(report) {
-  const rulesById = new Map();
-  const results = (report.exceptions || []).map((ex) => {
-    if (!rulesById.has(ex.ruleId)) {
-      rulesById.set(ex.ruleId, {
-        id: ex.ruleId,
-        shortDescription: { text: `SOC 2 TSC exception (${ex.criteria.join(', ')})` },
-        defaultConfiguration: { level: 'error' },
-        properties: { criteria: ex.criteria },
-      });
-    }
-    return {
-      ruleId: ex.ruleId,
-      level: 'error',
-      message: { text: ex.message },
-      locations: [{
-        physicalLocation: {
-          artifactLocation: { uri: toPosix(ex.file) },
-          region: { startLine: ex.line > 0 ? ex.line : 1 },
-        },
-      }],
-      properties: { criteria: ex.criteria },
-    };
-  });
-  return {
-    $schema: SARIF_SCHEMA,
-    version: '2.1.0',
-    runs: [{
-      tool: {
-        driver: {
-          name: 'GateTest SOC 2 Type II TSC Auditor',
-          version: PKG_VERSION,
-          informationUri: 'https://gatetest.io',
-          rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d),
-        },
-      },
-      results,
-      properties: {
-        disclaimer: DISCLAIMER,
-        platform: report.platform,
-        verdict: report.verdict,
-        counts: report.counts,
-        evidenceDigestSha256: report.evidenceDigestSha256,
-        reportDigestSha256: report.reportDigestSha256,
-        seriesSummary: report.seriesSummary,
-      },
-    }],
-  };
-}
+const toSarif = (report) => buildSarifReport({
+  name: 'GateTest SOC 2 Type II TSC Auditor', toolVersion: PKG_VERSION, items: report.exceptions, sortRules: 'codepoint',
+  runProperties: { disclaimer: DISCLAIMER, platform: report.platform, verdict: report.verdict, counts: report.counts, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, seriesSummary: report.seriesSummary },
+  mapItem: (ex) => ({ ruleId: ex.ruleId, level: 'error', message: ex.message, uri: toPosix(ex.file), line: ex.line > 0 ? ex.line : 1, properties: { criteria: ex.criteria }, ruleText: `SOC 2 TSC exception (${ex.criteria.join(', ')})`, ruleDefaultLevel: 'error', ruleProperties: { criteria: ex.criteria } }),
+});
 
 function signSoc2Report(report, privateKeyPem, keyId) {
   return signDsseStatement(report, privateKeyPem, {
