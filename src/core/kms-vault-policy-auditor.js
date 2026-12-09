@@ -4,46 +4,35 @@
  * Zero-egress, O_NOFOLLOW bounded reads, AST/lexer-backed HCL + YAML parsing, four-state
  * honesty (PASSED | BLOCKED | ADVISORY | NOT CHECKED), SARIF 2.1.0, Markdown, and Ed25519 DSSE v1.
  */
-const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const fs = require('node:fs'), path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes'), { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { maskHcl, skipString, matchDelim, lineIndex, evalHclExpr } = require('./ast-hcl-lexer');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance'), { buildSovereignSarif } = require('./sovereign-sarif');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSovereignSarif } = require('./sovereign-sarif');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/kms-vault-policy/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 1024 * 1024, MAX_FILES = 4000, MAX_DEPTH = 25;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const BROAD_VAULT_PATHS = new Set(['*', '/*', 'secret/*', 'sys/*', 'auth/*', 'secret/data/*', 'secret/metadata/*', '+']);
 const EFFECTIVE_VAULT_CAPS = new Set(['create', 'update', 'delete', 'list', 'read', 'patch', 'sudo', '*']);
 const SOPS_KEY_FIELDS = Object.freeze(['kms', 'age', 'gcp_kms', 'azure_kv', 'pgp', 'hc_vault_transit_uri', 'key_groups']);
 const STATIC_REF_KEYS = new Set(['secretRef', 'accessKeyIDSecretRef', 'secretAccessKeySecretRef', 'sessionTokenSecretRef', 'tokenSecretRef', 'passwordSecretRef', 'clientSecretSecretRef', 'apiKeySecretRef', 'privateKeySecretRef', 'secretKeySecretRef', 'authSecretRef', 'credentialsSecretRef']);
 
-const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? (() => { const b = Buffer.from(b64, 'base64'); return b.toString('base64') === b64 ? b : null; })() : null);
 const isInsideRoot = (root, target) => target === root || (() => { const r = path.relative(root, target); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); })();
 const addFinding = (findings, rule, standing, file, line, message, suggestion) => {
   const blk = standing === 'BLOCKING';
   findings.push({ rule, ruleId: rule, prover: 'kms-vault-policy-auditor', standing: blk ? 'blocking' : 'advisory', verdict: blk ? 'BLOCKED' : 'ADVISORY', severity: blk ? 'error' : 'warning', file, line: Number.isInteger(line) && line > 0 ? line : 1, message, suggestion });
 };
 
-function readRegularFileNoFollow(absPath, canonicalRoot, maxBytes = MAX_FILE_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (stat.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes` };
-    if (canonicalRoot && !isInsideRoot(canonicalRoot, fs.realpathSync(absPath))) return { ok: false, reason: 'realpath-escape' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    const code = (err && err.code) || 'read-error';
-    return { ok: false, reason: code === 'ELOOP' || code === 'EMLINK' ? 'symlink-refused' : code };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } } }
-}
+const readRegularFileNoFollow = (absPath, canonicalRoot = null, maxBytes = MAX_FILE_BYTES) => {
+  const res = readFileNoFollow(absPath, maxBytes, canonicalRoot);
+  if (res.ok) return { ok: true, content: res.content };
+  const reason = res.reason === 'file-too-large' ? `exceeds-${maxBytes}-bytes`
+    : (res.reason === 'path-escape-refused' ? 'realpath-escape' : (res.reason === 'symlink-refused' || res.reason === 'not-regular-file' ? res.reason : (res.code || res.reason)));
+  return { ok: false, reason };
+};
 
 function auditVaultPolicyRules(relPath, entries, findings) {
   for (const { pattern, caps, line } of entries) {
@@ -206,44 +195,21 @@ function formatMarkdown(report) {
 
 const formatSarif = (report) => buildSovereignSarif({ verdict: report.status, findings: report.findings, notChecked: report.notChecked });
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  if (!report || typeof report !== 'object' || !privateKeyPem) throw new TypeError('report and Ed25519 private key PEM are required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(opts.subjectName || path.basename(report.target || 'kms-vault-audit') || 'kms-vault-audit'), digest: { sha256: report.digestSha256 } }],
-    predicateType: PREDICATE_TYPE,
-    predicate: { issuedAt: opts.issuedAt || null, status: report.status, digestSha256: report.digestSha256, summary: report.summary, findings: report.findings, notChecked: report.notChecked },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: String(opts.subjectName || path.basename(r.target || 'kms-vault-audit') || 'kms-vault-audit'), digest: { sha256: r.digestSha256 } }],
+  buildPredicate: (r) => ({ issuedAt: opts.issuedAt || null, status: r.status, digestSha256: r.digestSha256, summary: r.summary, findings: r.findings, notChecked: r.notChecked }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Trusted Ed25519 public key PEM is required', 'not-checked');
-  const payloadBuf = envelope.payloadType === DSSE_PAYLOAD_TYPE ? decodeStrictBase64(envelope.payload) : null;
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('Invalid DSSE payloadType, payload, or signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (matching.length === 0 || !matching.some((e) => { const b = decodeStrictBase64(e.sig); return b && b.length === 64 && crypto.verify(null, pae, pubKey, b); })) return fail('DSSE Ed25519 signature verification failed');
-  let stmt;
-  try { stmt = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid DSSE JSON payload: ${err.message}`); }
-  const sub = stmt && Array.isArray(stmt.subject) ? stmt.subject[0] : null;
-  const pred = stmt && stmt.predicate;
-  if (!stmt || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== PREDICATE_TYPE || !sub || !sub.digest || !pred || !VALID_STATUSES.has(pred.status) || !safeHexEqual(sub.digest.sha256, pred.digestSha256)) return fail('Invalid in-toto statement metadata or digest mismatch');
-  if (pred.status === 'PASSED' && (!pred.summary || pred.summary.filesAudited === 0 || pred.summary.blocking > 0)) return fail('Honesty violation in PASSED attestation');
-  return { verified: true, ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.status, statement: stmt };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  if (!res.ok) return res;
+  const sub = res.statement.subject[0];
+  const pred = res.predicate;
+  if (!sub || !sub.digest || !VALID_STATUSES.has(pred.status) || !safeHexEqual(sub.digest.sha256, pred.digestSha256)) return { verified: false, ok: false, valid: false, status: 'tampered', reason: 'Invalid in-toto statement metadata or digest mismatch' };
+  if (pred.status === 'PASSED' && (!pred.summary || pred.summary.filesAudited === 0 || pred.summary.blocking > 0)) return { verified: false, ok: false, valid: false, status: 'tampered', reason: 'Honesty violation in PASSED attestation' };
+  return { ...res, verdict: pred.status };
+};
 
 function auditSingleFile(absPath, relPath, canonicalRoot, maxBytes, state) {
   const base = path.basename(relPath).toLowerCase(), ext = path.extname(base);

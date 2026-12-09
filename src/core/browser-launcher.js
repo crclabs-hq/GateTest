@@ -27,6 +27,7 @@
  */
 
 const fs = require('node:fs');
+const Module = require('module');
 const os = require('node:os');
 const path = require('node:path');
 const { AsyncLocalStorage } = require('node:async_hooks');
@@ -174,4 +175,51 @@ async function launchBrowser(engine, options = {}, seams = {}) {
   return ownClose(browser, dir, fsp, wait);
 }
 
-module.exports = { launchBrowser, sweepPending, pendingDirs: () => [...pending], DIR_PREFIX };
+const fnSource = (fn) => (typeof fn === 'function' ? Function.prototype.toString.call(fn) : '');
+const isBuiltinLoad = (fn) => {
+  const s = fnSource(fn);
+  return s.includes('Module._cache') && s.includes('relativeResolveCache');
+};
+const isBuiltinResolve = (fn) => {
+  const s = fnSource(fn);
+  return s.includes('Module._resolveLookupPaths') && s.includes('Module._findPath');
+};
+
+/**
+ * Resolve optional `playwright` without throwing when absent.
+ * Respects Node 22 `Module._resolveFilename` / `Module._load` test hooks
+ * (bypassing `relativeResolveCache` when `_resolveFilename` is hooked) and
+ * falls back across workspace `website/` directories before returning `null`.
+ *
+ * @param {{ cwd?: string, extraPaths?: string[] }} [options]
+ * @returns {object|null}
+ */
+function resolvePlaywright(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  try {
+    if (!isBuiltinResolve(Module._resolveFilename)) {
+      const resolved = require.resolve('playwright');
+      return isBuiltinLoad(Module._load) ? require(resolved) : require('playwright');
+    }
+    return require('playwright');
+  } catch { /* error-ok — direct playwright resolution failed; try workspace fallback directories */ }
+
+  const cwd = typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : process.cwd();
+  const rawCandidates = [
+    path.join(__dirname, '..', '..', 'website'),
+    path.join(cwd, 'website'),
+    ...(Array.isArray(opts.extraPaths) ? opts.extraPaths : []),
+  ];
+  const seen = new Set();
+  for (const fromDir of rawCandidates) {
+    if (typeof fromDir !== 'string' || !fromDir || seen.has(fromDir)) continue;
+    seen.add(fromDir);
+    try {
+      const resolved = require.resolve('playwright', { paths: [fromDir] });
+      return require(resolved);
+    } catch { /* error-ok — playwright not resolvable from this candidate; try next or return null */ }
+  }
+  return null;
+}
+
+module.exports = { launchBrowser, resolvePlaywright, sweepPending, pendingDirs: () => [...pending], DIR_PREFIX };

@@ -28,6 +28,7 @@ const RE = {
   iconH: /(?<![\w-])h-(?:8|9|10|11|12|14)(?![\w-])/,
   iconSize: /(?<![\w-])size-(?:8|9|10|11|12|14)(?![\w-])/,
   iconFlex: /(?<![\w-])(?:inline-)?flex(?![\w-])/,
+  flexCol: /(?<![\w-])flex-col(?:-reverse)?(?![\w-])/,
   iconPad: /(?<![\w-])p-(?:2|2\.5|3)(?![\w-])/,
   accentSide: /(?<![\w-])border-[lt]-(?:4|8)(?![\w-])/,
   accentColor: /(?<![\w-])border-(?:[lt]-)?(?:purple|violet|indigo|blue|sky|cyan|teal|emerald|green|lime|yellow|amber|orange|red|rose|pink|fuchsia)-(?:400|500|600)(?![\w-])/,
@@ -144,6 +145,27 @@ function isIconBoxClasses(classes) {
   return hasSquare || (RE.iconFlex.test(classes) && RE.iconPad.test(classes));
 }
 
+function isHorizontalFlexClasses(classes) {
+  return Boolean(classes && RE.iconFlex.test(classes) && !RE.flexCol.test(classes));
+}
+
+function isInHorizontalFlexRow(bodyRaw, bodyMask, bodyTags, endCache, innerIdx, headingPos) {
+  const innerStart = bodyTags[innerIdx].tagStart;
+  for (let j = innerIdx - 1; j >= 0; j -= 1) {
+    const cand = bodyTags[j];
+    if (cand.selfClosing || cand.tagStart >= innerStart) continue;
+    let end = endCache[j];
+    if (end === undefined) {
+      end = findMatchingElementEnd(bodyMask, cand);
+      endCache[j] = end;
+    }
+    if (end > headingPos) {
+      return isHorizontalFlexClasses(extractClassesAt(bodyRaw, bodyMask, cand.attrsStart, cand.attrsEnd));
+    }
+  }
+  return false;
+}
+
 function detectBadgeAboveH1(source, masked, tags, starts) {
   const findings = [];
   for (const tag of tags) {
@@ -172,13 +194,19 @@ function detectIconOnTopCardGrid(source, masked, tags, starts) {
     if (closeEnd < 0) continue;
     const bodyMask = masked.slice(tag.tagEnd, closeEnd);
     const bodyRaw = source.slice(tag.tagEnd, closeEnd);
+    const bodyTags = scanOpeningTags(bodyMask);
+    const endCache = new Array(bodyTags.length);
     let pairs = 0;
-    for (const inner of scanOpeningTags(bodyMask)) {
+    for (let i = 0; i < bodyTags.length; i += 1) {
+      const inner = bodyTags[i];
       const innerName = inner.tagName.toLowerCase();
       if (innerName !== 'div' && innerName !== 'span') continue;
       if (!isIconBoxClasses(extractClassesAt(bodyRaw, bodyMask, inner.attrsStart, inner.attrsEnd))) continue;
       const after = bodyMask.slice(inner.tagEnd, inner.tagEnd + 450).split(/<\/(?:article|li)\s*>/i)[0];
-      if (/<h[34]\b/i.test(after)) pairs += 1;
+      const hMatch = /<h[34]\b/i.exec(after);
+      if (!hMatch) continue;
+      if (isInHorizontalFlexRow(bodyRaw, bodyMask, bodyTags, endCache, i, inner.tagEnd + hMatch.index)) continue;
+      pairs += 1;
     }
     const isMapped = /\.map\s*\(/.test(bodyMask);
     if (pairs >= 3 || (isMapped && pairs >= 1)) {

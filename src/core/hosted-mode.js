@@ -29,8 +29,8 @@
 
 'use strict';
 
-const os = require('os');
-const path = require('path');
+const os = require('node:os');
+const path = require('node:path');
 
 const ENGINE_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -82,7 +82,7 @@ function isInside(parent, child) {
  *   scanned project. A match inside it is skipped, not trusted.
  */
 function resolveOwnTypeScript(roots, notInside) {
-  const fs = require('fs');
+  const fs = require('node:fs');
   const starts = Array.isArray(roots) ? roots : [ENGINE_ROOT, path.join(ENGINE_ROOT, 'website')];
   for (const start of starts) {
     for (let dir = path.resolve(start); ; dir = path.dirname(dir)) {
@@ -283,7 +283,7 @@ function gitSync(args, options = {}) {
     assertHostedExec('git', args);
     execOptions.env = hostedGitEnv(execOptions.env);
   }
-  return require('child_process').execFileSync('git', args, execOptions);
+  return require('node:child_process').execFileSync('git', args, execOptions);
 }
 
 /**

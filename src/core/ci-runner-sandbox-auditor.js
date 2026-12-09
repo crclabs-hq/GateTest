@@ -5,16 +5,15 @@
  * and Buildkite agent configs with O_NOFOLLOW bounded reads, four-state honesty,
  * SARIF 2.1.0 + Markdown reports, and Ed25519 DSSE v1 attestations.
  */
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const SCHEMA = 'https://gatetest.io/schemas/ci-runner-sandbox-audit/v1';
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/ci-runner-sandbox/v1';
 const MAX_CONFIG_BYTES = 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TOKEN_KEYS = new Set(['token', 'registration_token', 'runner_token', 'auth_token', 'agent_token', 'access_token']);
 const URL_KEYS = new Set(['url', 'endpoint', 'server', 'instance', 'coordinator', 'forge_url', 'gitlab_url', 'github_url']);
 const MOUNT_KEYS = new Set(['volumes', 'mounts', 'binds', 'docker_volumes']);
@@ -29,34 +28,20 @@ const RULES = Object.freeze({
   'tls-security:runner-tls-disabled': defRule('tls-security:runner-tls-disabled', 'RunnerTlsDisabled', 'BLOCKING', 'CI runner disables TLS verification or uses a plaintext HTTP coordinator endpoint', 'Enable TLS certificate verification and use an https:// coordinator endpoint.'),
 });
 
-const sha256Hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const normKey = (k) => String(k || '').trim().toLowerCase().replace(/-/g, '_');
 const addFinding = (out, rule, file, line, message) => out.push({ rule, severity: RULES[rule].severity, file, line: Number(line) || 1, message, remediation: RULES[rule].remediation });
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
+
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_CONFIG_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal) {
-      const real = fs.realpathSync(filePath);
-      if (real !== opts.rootReal && !real.startsWith(`${opts.rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes root directory' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rk = ['rootReal', 'realRoot', 'rootDir'].find((k) => Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined);
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_CONFIG_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, rk ? (o[rk] === null ? '' : normDarwin(o[rk])) : null);
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  const errs = { 'symlink-refused': ['SYMLINK_REJECTED', 'Symlink rejected (O_NOFOLLOW)'], 'not-regular-file': ['NOT_A_FILE', 'Target path is not a regular file'], 'file-too-large': ['FILE_TOO_LARGE', `File exceeds ${maxBytes} byte limit`], 'path-escape-refused': ['PATH_ESCAPE', 'Resolved path escapes root directory'] };
+  const [code, reason] = Object.prototype.hasOwnProperty.call(errs, r.reason) ? errs[r.reason] : [r.code || 'READ_ERROR', r.reason || 'Unreadable file'];
+  return { ok: false, code, reason };
 }
 
 function classifyConfigFile(baseName) {
@@ -90,7 +75,9 @@ function sanitizeUrlForMessage(raw) {
 const isDockerSockMount = (val) => /(?:^|[:/\\])docker\.sock(?:$|:|\s)/i.test(String(val || ''));
 const isSharedHostMount = (val) => {
   const parts = String(val || '').trim().split(':');
-  const host = parts.length >= 2 ? parts[0].trim() : '';
+  const rawHost = parts.length >= 2 ? parts[0].trim() : '';
+  if (!rawHost) return false;
+  const host = path.posix.normalize(rawHost);
   return host === '/' || host === '/tmp' || host.startsWith('/tmp/');
 };
 
@@ -201,24 +188,25 @@ function discoverRunnerConfigs(targetPath) {
   try { lstat = fs.lstatSync(abs); } catch (err) { notChecked.push({ path: targetPath, code: (err && err.code) || 'ENOENT', reason: (err && err.message) || 'Target not accessible' }); return { rootReal: null, discovered, notChecked }; }
   if (lstat.isSymbolicLink()) { notChecked.push({ path: targetPath, code: 'SYMLINK_REJECTED', reason: 'Target symlink rejected (O_NOFOLLOW)' }); return { rootReal: null, discovered, notChecked }; }
   if (lstat.isFile()) {
+    const realFile = fs.realpathSync(abs);
     const meta = classifyConfigFile(path.basename(abs)) || { kind: abs.endsWith('.json') ? 'json' : /\.ya?ml$/i.test(abs) ? 'yaml' : 'gitlab', requireRunnersHeader: false };
-    discovered.push({ absPath: abs, relPath: path.basename(abs), ...meta });
-    return { rootReal: fs.realpathSync(path.dirname(abs)), discovered, notChecked };
+    discovered.push({ absPath: realFile, relPath: path.basename(abs), ...meta });
+    return { rootReal: path.dirname(realFile), discovered, notChecked };
   }
   if (!lstat.isDirectory()) { notChecked.push({ path: targetPath, code: 'NOT_A_FILE', reason: 'Target is neither a regular file nor directory' }); return { rootReal: null, discovered, notChecked }; }
   const rootReal = fs.realpathSync(abs);
   const walk = (dir, ancestors) => {
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) { notChecked.push({ path: path.relative(abs, dir) || '.', code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable directory' }); return; }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) { notChecked.push({ path: path.relative(rootReal, dir) || '.', code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable directory' }); return; }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) { if (!isExcludedDirAt(ancestors, entry.name)) walk(full, ancestors.concat(entry.name)); }
-      else if (entry.isFile()) { const meta = classifyConfigFile(entry.name); if (meta) discovered.push({ absPath: full, relPath: path.relative(abs, full).split(path.sep).join('/'), ...meta }); }
+      else if (entry.isFile()) { const meta = classifyConfigFile(entry.name); if (meta) discovered.push({ absPath: full, relPath: path.relative(rootReal, full).split(path.sep).join('/'), ...meta }); }
     }
   };
-  walk(abs, []);
+  walk(rootReal, []);
   return { rootReal, discovered, notChecked };
 }
 
@@ -227,7 +215,7 @@ function auditCiRunnerConfigs(targetPath, opts = {}) {
   const files = [], findings = [];
   let gitlabRunners = 0, genericRunners = 0;
   for (const item of discovered) {
-    const read = readTextSafe(item.absPath, { rootReal });
+    const read = readTextSafe(item.absPath, rootReal ? { rootReal } : undefined);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     const audited = (item.kind === 'gitlab' || item.kind === 'cfg') ? auditTomlOrCfg(read.content, item.relPath, item.requireRunnersHeader, findings)
       : item.kind === 'yaml' ? auditYaml(read.content, item.relPath, findings) : auditJson(read.content, item.relPath, findings, notChecked);
@@ -268,33 +256,13 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem) {
-  if (!report || typeof report !== 'object' || !privateKeyPem) throw new TypeError('Report object and Ed25519 private key PEM are required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const subjects = (report.files || []).length > 0 ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: path.basename(report.target || 'target'), digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, status: 'invalid', reason: 'Invalid DSSE v1 envelope' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return { ok: false, status: 'invalid', reason: 'Invalid DSSE payload or signatures' };
-  let pubKey, expectedKeyId;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, status: 'invalid', reason: 'Public key must be ed25519' }; expectedKeyId = keyIdForPublicKey(pubKey); }
-  catch (err) { return { ok: false, status: 'invalid', reason: `Invalid public key: ${err.message}` }; }
-  const pae = dssePae(envelope.payloadType, payloadBuf), expBuf = Buffer.from(expectedKeyId, 'utf8');
-  const validSig = envelope.signatures.some((e) => {
-    if (!e || typeof e.keyid !== 'string') return false;
-    const gotBuf = Buffer.from(e.keyid, 'utf8'), sigBuf = decodeStrictBase64(e.sig);
-    return gotBuf.length === expBuf.length && crypto.timingSafeEqual(gotBuf, expBuf) && sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf);
-  });
-  if (!validSig) return { ok: false, status: 'invalid', reason: 'Ed25519 DSSE signature verification failed' };
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return { ok: false, status: 'invalid', reason: `Invalid JSON payload: ${err.message}` }; }
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return { ok: false, status: 'invalid', reason: 'Unexpected in-toto statement type or predicateType' };
-  return { ok: true, status: 'verified', keyid: expectedKeyId, verdict: statement.predicate && statement.predicate.status, statement };
-}
+const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => ((r.files || []).length > 0 ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: path.basename(r.target || 'target'), digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, verdict: res.predicate.status } : res;
+};
 
 module.exports = { SCHEMA, PREDICATE_TYPE, RULES, readTextSafe, discoverRunnerConfigs, auditCiRunnerConfigs, formatMarkdown, formatSarif, signDsse, verifyDsse };

@@ -39,13 +39,13 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { splitDiagnostics, diagnosticText } = require('../core/diagnostic');
 const { botUserAgent, FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
 const PAYMENT_FIELD_PATTERNS = [
   /card.?number/i, /cc.?number/i, /cardnum/i, /\bcvv\b/i, /\bcvc\b/i,
@@ -73,24 +73,6 @@ const ERROR_TEXT_RE = /\berror\b|failed|invalid|required field|something went wr
 const DEFAULT_MAX_PAGES = 10;
 const DEFAULT_MAX_FORMS_PER_PAGE = 10;
 const DEFAULT_WAIT_MS = 1000;
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
-}
 
 // `_fillForm` builds selector strings in Node.js, not inside a
 // page.evaluate() callback — the browser-only `CSS.escape` global does
@@ -168,7 +150,8 @@ class FormTestingModule extends BaseModule {
     const maxPages = moduleCfg.maxPages || DEFAULT_MAX_PAGES;
     const maxFormsPerPage = moduleCfg.maxFormsPerPage || DEFAULT_MAX_FORMS_PER_PAGE;
     const waitMs = typeof moduleCfg.waitMs === 'number' ? moduleCfg.waitMs : DEFAULT_WAIT_MS;
-    const timeout = moduleCfg.timeout || 20000;
+    const timeout = typeof moduleCfg.timeout === 'number' && Number.isFinite(moduleCfg.timeout) && moduleCfg.timeout > 0 ? moduleCfg.timeout : 20000;
+    const evalTimeout = Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS);
 
     const stats = {
       formsChecked: 0,
@@ -221,16 +204,20 @@ class FormTestingModule extends BaseModule {
           }
           continue;
         }
-        stats.pagesLoaded++;
+        const links = await withPageTimeout(
+          () => page.locator('a[href]').evaluateAll((anchors, base) => anchors.map((a) => a.href).filter((h) => h.startsWith(base) && !h.includes('#')), baseUrl),
+          evalTimeout, 'form-testing.discover-links',
+        ).catch(() => []); // error-ok: best-effort link discovery; page forms are still checked below
+        for (const link of links) if (!visited.has(link) && !queue.includes(link)) queue.push(link);
 
-        const links = await page.$$eval('a[href]', (anchors, base) =>
-          anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
-        ).catch(() => []);
-        for (const link of links) {
-          if (!visited.has(link) && !queue.includes(link)) queue.push(link);
+        let forms;
+        try { forms = await this._discoverForms(page, evalTimeout); } catch (err) {
+          const error = diagnosticText(err);
+          if (url === baseUrl && !stats.start) stats.start = { error };
+          stats.submitErrors.push({ label: `form discovery on ${url}`, pageUrl: url, error });
+          continue;
         }
-
-        const forms = await this._discoverForms(page);
+        stats.pagesLoaded++;
         for (const form of forms.slice(0, maxFormsPerPage)) {
           await this._checkForm({ page, pageUrl: url, form, waitMs, timeout, stats });
         }
@@ -242,8 +229,9 @@ class FormTestingModule extends BaseModule {
     return stats;
   }
 
-  async _discoverForms(page) {
-    return page.evaluate(
+  async _discoverForms(page, timeout) {
+    const evalTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS) : DEFAULT_PAGE_CALL_TIMEOUT_MS;
+    return withPageTimeout(() => page.evaluate(
       ({ paymentFieldPatterns, paymentAutocomplete, paymentSelectors, captchaSelectors }) => {
         function reFromStrings(list) {
           return list.map((p) => new RegExp(p.source, p.flags));
@@ -298,7 +286,7 @@ class FormTestingModule extends BaseModule {
         paymentSelectors: PAYMENT_ELEMENT_SELECTORS,
         captchaSelectors: CAPTCHA_SELECTORS,
       },
-    );
+    ), evalTimeout, 'form-testing.discover-forms');
   }
 
   async _checkForm({ page, pageUrl, form, waitMs, timeout, stats }) {
@@ -325,8 +313,13 @@ class FormTestingModule extends BaseModule {
       return; // nothing to submit — not a finding either way
     }
 
+    const evalTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS) : DEFAULT_PAGE_CALL_TIMEOUT_MS;
+    const nonTimeout = (fallback) => (err) => { if (err && err.code === 'PAGE_CALL_TIMEOUT') throw err; return fallback; };
     const beforeUrl = page.url();
-    const beforeHtmlLen = await page.evaluate(() => document.body.innerHTML.length).catch(() => 0);
+    let beforeHtmlLen;
+    try {
+      beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing.before-html-len').catch(nonTimeout(0));
+    } catch (err) { stats.submitErrors.push({ label, pageUrl, error: diagnosticText(err) }); return; }
 
     const consoleErrors = [];
     const onPageError = (err) => consoleErrors.push(err.message || String(err));
@@ -352,8 +345,11 @@ class FormTestingModule extends BaseModule {
       stats.submitErrors.push({ label, pageUrl, message: consoleErrors[0] });
     } else {
       const afterUrl = page.url();
-      const afterHtmlLen = await page.evaluate(() => document.body.innerHTML.length).catch(() => 0);
-      const bodyText = await page.evaluate(() => document.body.innerText || '').catch(() => '');
+      let afterHtmlLen, bodyText;
+      try {
+        afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), evalTimeout, 'form-testing.after-html-len').catch(nonTimeout(0));
+        bodyText = await withPageTimeout(() => page.evaluate(() => document.body.innerText || ''), evalTimeout, 'form-testing.body-text').catch(nonTimeout(''));
+      } catch (err) { stats.submitErrors.push({ label, pageUrl, error: diagnosticText(err) }); return; }
 
       const urlChanged = beforeUrl !== afterUrl;
       const domChanged = Math.abs(afterHtmlLen - beforeHtmlLen) > 30;
@@ -412,7 +408,7 @@ class FormTestingModule extends BaseModule {
         } else if (field.type === 'radio') {
           await locator.check({ timeout: 2000 }).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
         } else if (field.type === 'select') {
-          await locator.selectOption({ index: 1 }).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
+          await locator.selectOption({ index: 1 }, { timeout: 2000 }).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
         } else {
           await locator.fill(String(inferFieldValue(field)), { timeout: 2000 }).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
         }

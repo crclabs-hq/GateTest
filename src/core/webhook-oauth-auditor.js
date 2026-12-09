@@ -1,14 +1,13 @@
 'use strict';
 /** Offline Zero-Dependency OAuth2/OIDC & Webhook Security Auditor (SHA-256, four-state, SARIF 2.1.0, Ed25519 DSSE v1). */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const WEBHOOK_OAUTH_PREDICATE_TYPE = 'https://gatetest.io/schemas/webhook-oauth-audit/v1';
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const OAUTH_FILE_RE = /^(?:(?:oauth|oidc)[^/]*|openid-configuration)\.json$/i;
 const WEBHOOK_FILE_RE = /^webhooks?[^/]*\.json$/i;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -23,61 +22,34 @@ const RULES = Object.freeze({
   'webhook-payload:missing-replay-window': { standing: 'ADVISORY', severity: 'warning', cwe: 'CWE-294', description: 'Signed webhook endpoint omits replay protection (timestampHeader / maxSkewSeconds / toleranceSeconds).' },
 });
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const byAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const toStrList = (v) => (Array.isArray(v) ? v : (typeof v === 'string' ? [v] : [])).filter((x) => typeof x === 'string' && x.trim() !== '').map((x) => x.trim());
-const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* error-ok: best-effort close */ void e; } } };
 const isContainedInRoot = (root, target) => { const r = path.relative(root, target); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); };
 const classifyFileName = (name) => (OAUTH_FILE_RE.test(name) ? 'oauth' : (WEBHOOK_FILE_RE.test(name) ? 'webhook' : null));
 const makeFinding = (ruleId, file, message) => ({ ruleId, standing: RULES[ruleId].standing, severity: RULES[ruleId].severity, cwe: RULES[ruleId].cwe, file, message });
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null;
-};
-const safeStrEqual = (a, b) => {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const x = Buffer.from(a, 'utf8'); const y = Buffer.from(b, 'utf8'); return x.length === y.length && crypto.timingSafeEqual(x, y);
+const safeStrEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
+
+const readRegularFileNoFollow = (filePath, maxBytes = 4 * 1024 * 1024, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : { ok: false, reason: r.reason === 'symlink-refused' ? 'symlink-rejected' : r.reason };
 };
 
-/** Atomically read a regular file via O_RDONLY | O_NOFOLLOW + fstatSync (zero TOCTOU). */
-function readRegularFileNoFollow(filePath, maxBytes = 4 * 1024 * 1024) {
-  if (typeof filePath !== 'string' || filePath.trim() === '' || filePath.includes('\0')) return { ok: false, reason: 'invalid-path' };
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: 'file-too-large' };
-    const buf = fs.readFileSync(fd); return { ok: true, content: buf.toString('utf8'), bytes: st.size, sha256: sha256(buf) };
-  } catch (err) {
-    const code = (err && err.code) || 'EIO'; return { ok: false, reason: code === 'ELOOP' ? 'symlink-rejected' : code };
-  } finally { closeQuiet(fd); }
-}
-
-/** Atomically write a regular file using O_CREAT | O_EXCL | O_NOFOLLOW + rename. */
-function atomicWriteNoFollow(targetPath, content) {
+/** Atomically write a regular file via canonical atomic-write (O_CREAT | O_EXCL | O_NOFOLLOW + rename). */
+const atomicWriteNoFollow = (targetPath, content, opts) => {
   if (typeof targetPath !== 'string' || targetPath.trim() === '' || targetPath.includes('\0')) return { ok: false, reason: 'invalid-output-path' };
-  let probeFd = null;
+  const extra = opts && typeof opts === 'object' ? opts : {};
   try {
-    probeFd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    if (!fs.fstatSync(probeFd).isFile()) return { ok: false, reason: `Refused non-regular output path: ${targetPath}` };
+    writeFileAtomic(targetPath, content, { mode: 0o644, dirMode: 0o755, ensureDir: true, label: 'output', ...extra });
+    return { ok: true };
   } catch (err) {
-    if (err && err.code === 'ELOOP') return { ok: false, reason: `Refused symlinked output path: ${targetPath}` };
-    if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Cannot inspect output path (${err && err.code}): ${targetPath}` };
-  } finally { closeQuiet(probeFd); }
-  try { fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o755 }); } catch (err) { return { ok: false, reason: `Cannot create output directory: ${err.message}` }; }
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o644);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, targetPath); return { ok: true };
-  } catch (err) {
-    closeQuiet(fd); try { fs.unlinkSync(tmpPath); } catch (e) { /* error-ok: best-effort tmp unlink */ void e; }
+    const code = err && err.code;
+    if (code === 'ELOOP') return { ok: false, reason: `Refused symlinked output path: ${targetPath}` };
+    if (code === 'EISDIR' || code === 'ERR_NON_REGULAR_FILE') return { ok: false, reason: `Refused non-regular output path: ${targetPath}` };
+    if (code === 'ENOTDIR') return { ok: false, reason: `Cannot create output directory: ${err.message}` };
     return { ok: false, reason: `Atomic write failed for ${targetPath}: ${err.message}` };
   }
-}
+};
 
 function isLoopbackHttpUri(uri) {
   try { const h = new URL(uri).hostname.toLowerCase(); return h === '::1' || h === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(h); }
@@ -170,7 +142,7 @@ function collectDirConfigs(targetDir, notChecked, maxFiles, maxDepth, maxFileByt
         catch (err) { notChecked.push({ path: rel, reason: (err && err.code) || 'dir-realpath-error' }); }
       } else if (entry.isFile()) {
         const kind = classifyFileName(entry.name); if (!kind) continue;
-        const read = readRegularFileNoFollow(full, maxFileBytes);
+        const read = readRegularFileNoFollow(full, maxFileBytes, realRoot);
         if (!read.ok) { notChecked.push({ path: rel, reason: read.reason }); continue; }
         collected.push({ path: rel, kind, bytes: read.bytes, sha256: read.sha256, content: read.content });
       }
@@ -220,7 +192,7 @@ function auditWebhookOauth(opts = {}) {
     files.push({ path: item.path, kind: item.kind, bytes: item.bytes, sha256: item.sha256 });
     findings.push(...auditConfigObject(parsed, item.path));
   }
-  const configDigest = sha256(canonicalJson(files));
+  const configDigest = sha256Hex(canonicalJson(files));
   const blocked = findings.filter((f) => f.standing === 'BLOCKED').length;
   const advisory = findings.filter((f) => f.standing === 'ADVISORY').length;
   const verdict = files.length === 0 ? 'NOT CHECKED' : (blocked > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
@@ -231,45 +203,26 @@ function auditWebhookOauth(opts = {}) {
 
 function signWebhookOauthReport(report, privateKeyPem, keyId) {
   if (!isObj(report) || !VALID_VERDICTS.has(report.verdict)) throw new TypeError('Valid webhook/OAuth audit report is required');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const resolvedKeyId = (typeof keyId === 'string' && keyId.trim()) ? keyId.trim() : keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const subject = (Array.isArray(report.files) && report.files.length > 0) ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: 'webhook-oauth-audit', digest: { sha256: report.configDigest || sha256(canonicalJson([])) } }];
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject, predicateType: WEBHOOK_OAUTH_PREDICATE_TYPE, predicate: { verdict: report.verdict, configDigest: report.configDigest, summary: report.summary, files: report.files, findings: report.findings, notChecked: report.notChecked } };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: resolvedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: WEBHOOK_OAUTH_PREDICATE_TYPE,
+    keyId: typeof keyId === 'string' && keyId.trim() ? keyId.trim() : undefined,
+    buildSubjects: (r) => ((Array.isArray(r.files) && r.files.length > 0) ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: 'webhook-oauth-audit', digest: { sha256: r.configDigest || sha256Hex(canonicalJson([])) } }]),
+    buildPredicate: (r) => ({ verdict: r.verdict, configDigest: r.configDigest, summary: r.summary, files: r.files, findings: r.findings, notChecked: r.notChecked }),
+  });
 }
 
 function verifyWebhookOauthEnvelope(envelope, publicKeyPem, opts = {}) {
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!isObj(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${String(envelope.payloadType || '')}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-  let pubKey; let defaultKeyId;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`); defaultKeyId = keyIdForPublicKey(pubKey); }
-  catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const candidates = opts.expectedKeyId ? envelope.signatures.filter((s) => isObj(s) && safeStrEqual(s.keyid, opts.expectedKeyId)) : envelope.signatures.filter((s) => isObj(s) && typeof s.sig === 'string');
-  if (candidates.length === 0) return fail('No matching DSSE signature entry found');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let matchedKeyId = null;
-  for (const entry of candidates) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { matchedKeyId = entry.keyid || defaultKeyId; break; } } catch (err) { return fail(`Ed25519 verification error: ${err.message}`); }
-  }
-  if (!matchedKeyId) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-  if (!isObj(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== WEBHOOK_OAUTH_PREDICATE_TYPE) return fail(`Unexpected predicateType "${String(statement.predicateType || '')}"`);
-  const pred = statement.predicate;
-  if (!isObj(pred) || !VALID_VERDICTS.has(pred.verdict)) return fail('Statement missing valid predicate verdict');
+  const wantedKeyId = opts && typeof opts === 'object' ? (opts.expectedKeyId || opts.keyId) : null;
+  const target = wantedKeyId && isObj(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => isObj(s) && safeStrEqual(s.keyid, wantedKeyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: WEBHOOK_OAUTH_PREDICATE_TYPE, requireKeyIdMatch: false });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return fail('Statement missing valid predicate verdict');
   if (pred.verdict === 'PASSED' && (!isObj(pred.summary) || pred.summary.filesInspected < 1 || pred.summary.blocked > 0)) return fail('Honesty violation: PASSED verdict inconsistent with predicate summary');
-  return { verified: true, ok: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, statement, reason: `Verified webhook/OAuth DSSE attestation (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, statement: res.statement, reason: `Verified webhook/OAuth DSSE attestation (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 module.exports = { WEBHOOK_OAUTH_PREDICATE_TYPE, RULES, readRegularFileNoFollow, atomicWriteNoFollow, auditConfigObject, auditWebhookOauth, toSarif, renderMarkdown, signWebhookOauthReport, verifyWebhookOauthEnvelope };

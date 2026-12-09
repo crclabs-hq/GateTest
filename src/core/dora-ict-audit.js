@@ -1,14 +1,14 @@
 'use strict';
 
 /** Offline Zero-Egress EU DORA (Reg. 2022/2554) ICT Resilience, RTO/RPO SLA, Incident & Exit-Strategy Auditor (O_NOFOLLOW, Ed25519 DSSE v1). */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
 const { stripJsonc } = require('./jsonc');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const DORA_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/dora-ict-audit/v1';
 const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
@@ -40,67 +40,26 @@ const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 const MAX_WALK_DEPTH = 8;
 const DEFAULT_MAX_TEST_AGE_DAYS = 365;
 const MS_PER_DAY = 86_400_000;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-const WR_EXCL_NF = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
 
-const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\/+/, '');
 const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isNonNegNum = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
-const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; /* error-ok: descriptor cleanup */ } } };
-const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-const decodeStrictBase64 = (b64) => { if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null; const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null; };
+const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
+const KEY_ERR_RE = /^(?:Invalid public key|Expected ed25519 public key)/;
 
-/** Atomically read a regular file with O_RDONLY | O_NOFOLLOW and optional canonical root containment. */
-function readRegularFileNoFollow(filePath, maxBytes = MAX_MANIFEST_BYTES, rootPrefix = null) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'EINVAL', reason: 'invalid-path' };
-  const resolved = path.resolve(filePath); let fd = null;
-  try {
-    fd = fs.openSync(resolved, RDONLY_NF);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOTFILE', reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: 'file-too-large' };
-    if (rootPrefix) {
-      const real = fs.realpathSync(resolved);
-      if (!real.startsWith(rootPrefix)) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
-      if (real !== resolved) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) {
-    const code = (err && err.code) || 'EIO';
-    return { ok: false, code, reason: (code === 'ELOOP' || code === 'EMLINK') ? 'symlink-refused' : `read-error:${code}` };
-  } finally { closeQuiet(fd); }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_MANIFEST_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : r;
+};
 
-/** Atomically write a file via O_CREAT | O_EXCL | O_NOFOLLOW temp file + fsync + rename. */
-function atomicWriteNoFollow(targetPath, content) {
-  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) return { ok: false, reason: 'Invalid output path' };
-  const resolved = path.resolve(targetPath); const parentDir = path.dirname(resolved);
-  let dirFd = null; let probeFd = null; let fd = null;
-  try { fs.mkdirSync(parentDir, { recursive: true, mode: 0o755 }); dirFd = fs.openSync(parentDir, RDONLY_NF); if (!fs.fstatSync(dirFd).isDirectory()) return { ok: false, reason: `Parent is not a directory: ${parentDir}` }; }
-  catch (err) { return { ok: false, reason: err && err.code === 'ELOOP' ? `Refused symlinked parent dir: ${parentDir}` : `Cannot access parent dir: ${err.message}` }; }
-  finally { closeQuiet(dirFd); }
-  try { probeFd = fs.openSync(resolved, RDONLY_NF); if (!fs.fstatSync(probeFd).isFile()) return { ok: false, reason: `Refused non-regular output file: ${resolved}` }; }
-  catch (err) { if (err && err.code === 'ELOOP') return { ok: false, reason: `Refused symlinked output file: ${resolved}` }; if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Cannot inspect output file: ${err.message}` }; }
-  finally { closeQuiet(probeFd); }
-  const tmpPath = `${resolved}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fd = fs.openSync(tmpPath, WR_EXCL_NF, 0o600);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, resolved);
-    return { ok: true, path: resolved };
-  } catch (err) {
-    closeQuiet(fd);
-    try { fs.rmSync(tmpPath, { force: true }); } catch (rmErr) { void rmErr; /* error-ok: temp cleanup */ }
-    return { ok: false, reason: `Failed atomic write: ${err.message}` };
-  }
-}
+const atomicWriteNoFollow = (targetPath, content) => {
+  try { return { ok: true, path: writeFileAtomic(targetPath, content, { mode: 0o600, ensureDir: true, dirMode: 0o755 }) }; }
+  catch (err) { return { ok: false, code: (err && err.code) || 'EIO', reason: (err && err.message) || String(err) }; }
+};
 
 function discoverManifests(targetDir) {
   const files = []; const notChecked = [];
@@ -214,45 +173,33 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function signDoraEnvelope(report, privateKeyPem) {
+function signDoraEnvelope(report, privateKeyPem, keyId) {
   if (!isPlainObj(report) || !VALID_VERDICTS.has(report.verdict) || !SHA256_HEX_RE.test(String(report.reportDigestSha256 || ''))) throw new TypeError('Valid DORA audit report is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'dora-ict-audit', digest: { sha256: report.manifestDigestSha256 } }], predicateType: DORA_PREDICATE_TYPE, predicate: { disclaimer: DISCLAIMER, selfDeclaredNote: report.selfDeclaredNote, verdict: report.verdict, exitCode: report.exitCode, evaluatedAt: report.evaluatedAt, maxTestAgeDays: report.maxTestAgeDays, manifestDigestSha256: report.manifestDigestSha256, reportDigestSha256: report.reportDigestSha256, manifests: report.manifests, controls: report.controls, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: DORA_PREDICATE_TYPE,
+    keyId,
+    buildSubjects: (r) => [{ name: r.subjectName || 'dora-ict-audit', digest: { sha256: r.manifestDigestSha256 } }],
+    buildPredicate: (r) => ({ disclaimer: DISCLAIMER, selfDeclaredNote: r.selfDeclaredNote, verdict: r.verdict, exitCode: r.exitCode, evaluatedAt: r.evaluatedAt, maxTestAgeDays: r.maxTestAgeDays, manifestDigestSha256: r.manifestDigestSha256, reportDigestSha256: r.reportDigestSha256, manifests: r.manifests, controls: r.controls, findings: r.findings, notChecked: r.notChecked }),
+  });
 }
 
-function verifyDoraEnvelope(envelope, publicKeyPem) {
+function verifyDoraEnvelope(envelope, publicKeyPem, opts = {}) {
+  const safeOpts = isPlainObj(opts) ? opts : {};
   const fail = (reason, status = 'invalid') => ({ ok: false, verified: false, status, reason });
-  if (!isPlainObj(envelope) || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail('Invalid DSSE v1 envelope');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or invalid canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope has no signatures');
-  let pubKey; let expectedKeyId;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`, 'not-checked'); expectedKeyId = keyIdForPublicKey(pubKey); }
-  catch (err) { return fail(`Invalid public key PEM: ${err.message}`, 'not-checked'); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let matchedKeyId = null;
-  for (const s of envelope.signatures) {
-    if (!isPlainObj(s) || (typeof s.keyid === 'string' && s.keyid.trim() && !safeEqualText(s.keyid.trim(), expectedKeyId))) continue;
-    const sigBuf = decodeStrictBase64(s.sig);
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)) { matchedKeyId = expectedKeyId; break; }
-  }
-  if (!matchedKeyId) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!isPlainObj(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== DORA_PREDICATE_TYPE) return fail('Unexpected in-toto statement or predicateType');
-  const pred = statement.predicate;
-  if (!isPlainObj(pred) || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.manifestDigestSha256 || ''))) return fail('Invalid DORA predicate');
+  const target = safeOpts.keyId && isPlainObj(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => isPlainObj(s) && safeEqualText(s.keyid, safeOpts.keyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: DORA_PREDICATE_TYPE, requireKeyIdMatch: !safeOpts.keyId });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' || KEY_ERR_RE.test(res.reason || '') ? 'not-checked' : 'invalid');
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.manifestDigestSha256 || ''))) return fail('Invalid DORA predicate');
   if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, manifestDigestSha256: pred.manifestDigestSha256, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
   const hasBlockingFinding = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
   if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
   if (pred.verdict === 'BLOCKED' && !hasBlockingFinding) return fail('Predicate verdict contradicts findings/coverage');
   if (pred.verdict === 'PASSED' && (!Array.isArray(pred.controls) || pred.controls.some((c) => c.status !== 'PASSED'))) return fail('Predicate verdict contradicts findings/coverage');
-  if (pred.verdict === 'PASSED' && ((Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED')) || !Array.isArray(pred.manifests) || pred.manifests.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Predicate verdict contradicts findings/coverage');
-  return { ok: true, verified: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, statement, reason: `Verified Ed25519 DSSE DORA audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
+  if (pred.verdict === 'PASSED' && (hasBlockingFinding || !Array.isArray(pred.manifests) || pred.manifests.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Predicate verdict contradicts findings/coverage');
+  return { ok: true, verified: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, statement: res.statement, reason: `Verified Ed25519 DSSE DORA audit (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 function auditDoraResilience(targetDir, options = {}) {
@@ -300,7 +247,7 @@ function auditDoraResilience(targetDir, options = {}) {
   const reportDigestSha256 = sha256Hex(canonicalJson({ verdict, manifestDigestSha256, findings, notChecked }));
   const report = { schema: DORA_PREDICATE_TYPE, schemaVersion: 1, disclaimer: DISCLAIMER, ...(manifests.length > 0 ? { selfDeclaredNote: SELF_DECLARED_NOTE } : {}), subjectName, verdict, exitCode, ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}), controls, evidence, evaluatedAt: nowRes.ok ? nowRes.iso : null, maxTestAgeDays: Number.isFinite(maxTestAgeDays) ? maxTestAgeDays : DEFAULT_MAX_TEST_AGE_DAYS, manifestDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, manifests, findings, notChecked };
   report.markdown = renderMarkdown(report);
-  report.dsse = opts.privateKeyPem ? signDoraEnvelope(report, opts.privateKeyPem) : null;
+  report.dsse = opts.privateKeyPem ? signDoraEnvelope(report, opts.privateKeyPem, opts.keyId) : null;
   return report;
 }
 

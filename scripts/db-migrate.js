@@ -101,7 +101,9 @@ async function consoleApply(env = process.env, dir = CONSOLE_DIR, makeAdapter = 
   return { code: 0, lines: ['db:migrate console CURRENT: nothing pending'] };
 }
 
-const SNAPSHOT_EXIT = { no_url: 2, pg_dump_missing: 3, dump_failed: 4, verify_failed: 5, version_unknown: 6, version_mismatch: 7 };
+const SNAPSHOT_EXIT = {
+  no_url: 2, pg_dump_missing: 3, dump_failed: 4, rls_partial_dump_refused: 4, verify_failed: 5, version_unknown: 6, version_mismatch: 7,
+};
 
 /** --snapshot DIR --from N --to M: a verified pg_dump before the migrations apply. */
 async function snapshot(argv, env = process.env, snap = takeSnapshot) {

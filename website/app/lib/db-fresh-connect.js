@@ -11,19 +11,30 @@
  * the caller skips this for them (`driverFor`).
  */
 
+const { redactText } = require('../../../src/core/redact');
+
 const CONNECT_TIMEOUT_MS = 3000;
+const TRUNCATED_PEM_RE = /-{5}BEGIN (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}[\s\S]*?(?:-{5}END (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}|$)/g;
+const EMPTY_USER_DSN_RE = /(\b[a-z][a-z0-9+.-]{1,15}:\/\/):[^\s@"'`<>]+@/gi;
+
+function safeDecode(value) {
+  try { return decodeURIComponent(value); } catch { return ''; /* error-ok: malformed percent-encoding falls back to raw password */ }
+}
 
 /** The error text with credentials, hosts and addresses removed, bounded in length. */
 function redactDbError(err, url) {
   let text = err && err.message ? String(err.message) : String(err);
+  text = text.replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted]');
+  text = redactText(text.replace(TRUNCATED_PEM_RE, '[REDACTED:pem_private_key]')).replace(EMPTY_USER_DSN_RE, '$1[REDACTED:url_credentials]@');
   const secrets = [];
   try {
     const u = new URL(url);
-    for (const s of [u.password, u.username, u.hostname, decodeURIComponent(u.password || '')]) if (s) secrets.push(s);
-  } catch { /* an unparseable URL has nothing to strip */ }
-  for (const s of secrets) text = text.split(s).join('[redacted]');
-  text = text.replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted]').replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[redacted]');
-  text = text.replace(/\s+/g, ' ').trim();
+    for (const s of [u.password, u.username, u.hostname]) if (s) secrets.push(s);
+    const decoded = u.password ? safeDecode(u.password) : '';
+    if (decoded) secrets.push(decoded);
+  } catch { /* error-ok: an unparseable URL has nothing to strip */ }
+  for (const s of [...new Set(secrets)].sort((a, b) => b.length - a.length)) text = text.split(s).join('[redacted]');
+  text = text.replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[redacted]').replace(/\s+/g, ' ').trim();
   return text.slice(0, 160) || 'unknown error';
 }
 

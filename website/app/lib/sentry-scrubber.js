@@ -19,6 +19,8 @@
 // USAGE: Import scrubEvent + scrubBreadcrumb and wire into Sentry.init
 // via beforeSend / beforeSendTransaction / beforeBreadcrumb.
 
+const { redactText } = require("../../../src/core/redact");
+
 const SENSITIVE_KEYS = new Set([
   "body",
   "prompt",
@@ -92,13 +94,16 @@ function redactedOversize(byteLen) {
   return `[redacted: oversize ${kb} KB]`;
 }
 
+function scrubString(value) {
+  const byteLen = utf8ByteLength(value);
+  if (byteLen > MAX_STRING_BYTES) return redactedOversize(byteLen);
+  return redactText(value);
+}
+
 function scrubValue(key, value) {
   if (isSensitiveKey(key)) return redactedSensitive();
-  if (typeof value === "string") {
-    const byteLen = utf8ByteLength(value);
-    if (byteLen > MAX_STRING_BYTES) return redactedOversize(byteLen);
-    return value;
-  }
+  if (typeof value === "string") return scrubString(value);
+  if (value && typeof value === "object") return scrubObject(value);
   return value;
 }
 
@@ -107,7 +112,11 @@ function scrubObject(obj, depth = 0) {
   if (depth > 6) return "[redacted: depth]"; // bound recursion
   if (obj === null || obj === undefined) return obj;
   if (Array.isArray(obj)) {
-    return obj.map((v) => (typeof v === "object" ? scrubObject(v, depth + 1) : v));
+    return obj.map((v) => {
+      if (typeof v === "string") return scrubString(v);
+      if (typeof v === "object" && v !== null) return scrubObject(v, depth + 1);
+      return v;
+    });
   }
   if (typeof obj !== "object") return obj;
 
@@ -118,12 +127,7 @@ function scrubObject(obj, depth = 0) {
       continue;
     }
     if (typeof value === "string") {
-      const byteLen = utf8ByteLength(value);
-      if (byteLen > MAX_STRING_BYTES) {
-        out[key] = redactedOversize(byteLen);
-        continue;
-      }
-      out[key] = value;
+      out[key] = scrubString(value);
       continue;
     }
     if (typeof value === "object" && value !== null) {
@@ -150,16 +154,19 @@ function scrubFrameVars(vars) {
   return out;
 }
 
-// Scrub request payload — strip body, cookies, sensitive headers.
+// Scrub request payload — strip body, cookies, sensitive headers, and redact surviving strings.
 function scrubRequest(request) {
   if (!request || typeof request !== "object") return request;
   const out = { ...request };
   if ("data" in out) out.data = redactedSensitive();
   if ("cookies" in out) out.cookies = redactedSensitive();
+  if (typeof out.url === "string") out.url = scrubString(out.url);
+  if (typeof out.query_string === "string") out.query_string = scrubString(out.query_string);
+  else if (out.query_string && typeof out.query_string === "object") out.query_string = scrubObject(out.query_string);
   if (out.headers && typeof out.headers === "object") {
     const headers = {};
     for (const [k, v] of Object.entries(out.headers)) {
-      headers[k] = isSensitiveKey(k) ? redactedSensitive() : v;
+      headers[k] = isSensitiveKey(k) ? redactedSensitive() : scrubValue(k, v);
     }
     out.headers = headers;
   }
@@ -171,12 +178,31 @@ function scrubRequest(request) {
 function scrubEvent(event) {
   if (!event || typeof event !== "object") return event;
 
-  // Scrub stack-frame locals on every exception frame.
+  if (typeof event.message === "string") event.message = scrubString(event.message);
+  if (event.logentry && typeof event.logentry === "object") {
+    const logentry = { ...event.logentry };
+    if (typeof logentry.message === "string") logentry.message = scrubString(logentry.message);
+    if (typeof logentry.formatted === "string") logentry.formatted = scrubString(logentry.formatted);
+    if (logentry.params && typeof logentry.params === "object") logentry.params = scrubObject(logentry.params);
+    event.logentry = logentry;
+  }
+
+  // Scrub exception messages, source context lines, and stack-frame locals.
   if (event.exception && Array.isArray(event.exception.values)) {
     for (const ex of event.exception.values) {
+      if (!ex || typeof ex !== "object") continue;
+      if (typeof ex.value === "string") ex.value = scrubString(ex.value);
       if (ex.stacktrace && Array.isArray(ex.stacktrace.frames)) {
         for (const frame of ex.stacktrace.frames) {
+          if (!frame || typeof frame !== "object") continue;
           if (frame.vars) frame.vars = scrubFrameVars(frame.vars);
+          if (typeof frame.context_line === "string") frame.context_line = scrubString(frame.context_line);
+          if (Array.isArray(frame.pre_context)) {
+            frame.pre_context = frame.pre_context.map((l) => (typeof l === "string" ? scrubString(l) : l));
+          }
+          if (Array.isArray(frame.post_context)) {
+            frame.post_context = frame.post_context.map((l) => (typeof l === "string" ? scrubString(l) : l));
+          }
         }
       }
     }
@@ -202,6 +228,8 @@ function scrubEvent(event) {
   // Breadcrumbs may carry HTTP data — scrub each.
   if (Array.isArray(event.breadcrumbs)) {
     event.breadcrumbs = event.breadcrumbs.map((bc) => scrubBreadcrumb(bc));
+  } else if (event.breadcrumbs && Array.isArray(event.breadcrumbs.values)) {
+    event.breadcrumbs = { ...event.breadcrumbs, values: event.breadcrumbs.values.map((bc) => scrubBreadcrumb(bc)) };
   }
 
   return event;
@@ -211,6 +239,9 @@ function scrubEvent(event) {
 function scrubBreadcrumb(breadcrumb) {
   if (!breadcrumb || typeof breadcrumb !== "object") return breadcrumb;
   const out = { ...breadcrumb };
+  if (typeof out.message === "string") {
+    out.message = scrubString(out.message);
+  }
   if (out.data && typeof out.data === "object") {
     out.data = scrubObject(out.data);
   }

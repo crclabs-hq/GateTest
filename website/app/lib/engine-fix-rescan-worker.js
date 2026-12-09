@@ -29,7 +29,7 @@ const {
   parseOpenPrHeadsResponse,
   classifyCallbackResponse,
 } = require('../../../src/core/engine-fix-rescan');
-const { guardedFetch, GuardedFetchError } = require('../../../src/core/guarded-fetch');
+const { fetchGithubOpenPrHeads, parseGithubOpenPrsResponse, dispatchGuarded } = require('./engine-fix-rescan-github');
 
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -141,6 +141,7 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
     if (base.protocol !== 'https:') {
       return { status: 'NOT_CHECKED', ok: false, reason: 'insecure_host_protocol', pullRequests: [] };
     }
+    if (base.username || base.password) return { status: 'NOT_CHECKED', ok: false, reason: 'credentials_in_url', pullRequests: [] };
     const u = new URL(`/api/hooks/gatetest/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/open-pr-heads`, base);
     u.searchParams.set('per_page', String(boundedPerPage));
     if (Number.isInteger(before) && before > 0) u.searchParams.set('before', String(before));
@@ -150,7 +151,7 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
   }
 
   try {
-    const { response: res } = await guardedFetch(
+    const { response: res } = await dispatchGuarded(
       url,
       {
         method: 'GET',
@@ -159,11 +160,7 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
           ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
           : undefined,
       },
-      {
-        follow: false,
-        ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
-        ...(dnsAdapter ? { dnsAdapter } : {}),
-      },
+      { fetchImpl, dnsAdapter },
     );
     const httpStatus = res && typeof res.status === 'number' ? res.status : 0;
     if (httpStatus >= 300 && httpStatus < 400) {
@@ -173,7 +170,7 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
     try { body = res && typeof res.json === 'function' ? await res.json() : null; } catch { body = null; }
     return parseOpenPrHeadsResponse(body, { httpStatus });
   } catch (err) {
-    if (err instanceof GuardedFetchError || (err && err.name === 'GuardedFetchError')) {
+    if (err && err.name === 'GuardedFetchError') {
       return { status: 'NOT_CHECKED', ok: false, reason: `ssrf_blocked:${err.reason || 'blocked'}`, pullRequests: [] };
     }
     return { status: 'NOT_CHECKED', ok: false, reason: 'discovery_fetch_error', pullRequests: [] };
@@ -346,5 +343,7 @@ module.exports = {
   applyEngineFixCallbackMetadata,
   formatGithubEngineFixNote,
   fetchOpenPrHeads,
+  fetchGithubOpenPrHeads,
+  parseGithubOpenPrsResponse,
   runEngineFixRescanSweep,
 };

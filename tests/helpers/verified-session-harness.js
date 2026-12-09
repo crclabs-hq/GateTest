@@ -79,6 +79,10 @@ function recordingSql(answer = () => []) {
     calls.push({ text, values });
     return Promise.resolve(answer(text, values));
   };
+  sql.transaction = async (queriesOrFn) => {
+    const queries = typeof queriesOrFn === 'function' ? queriesOrFn(sql) : queriesOrFn;
+    return Promise.all(queries);
+  };
   sql.calls = calls;
   return sql;
 }

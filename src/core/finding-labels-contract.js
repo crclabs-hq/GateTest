@@ -63,12 +63,43 @@ function pairingAndMarker(label, at, errs) {
   if (named !== null && !knownMarker(named)) errs.push(`marker ${at}.evidence`);
 }
 
+const UNTRUSTED_MARKER_WEIGHT = 0.25;
+const NEARBY_RE = /^fix-touched-nearby\(([1-9]|10)\)$/;
+const ISO_UTC_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/;
+const parseNearby = (ev) => { const m = NEARBY_RE.exec(String(ev || '')); return m ? Number(m[1]) : null; };
+
+/** Strict UTC ISO-8601 parser rejecting V8 rollover dates (e.g. 2026-02-31) that fail Postgres TIMESTAMPTZ. */
+function parseStrictEmittedAt(v) {
+  const m = typeof v === 'string' ? ISO_UTC_RE.exec(v) : null;
+  if (!m) return NaN;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return NaN;
+  const ts = Date.UTC(y, mo - 1, d, h, mi, s, Number((m[7] || '0').padEnd(3, '0')));
+  const dt = new Date(ts);
+  return (dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === mo && dt.getUTCDate() === d) ? ts : NaN;
+}
+
+/** Canonical write-time weight (ADR-025 §2.3 & §3.2): only inline markers step down 0.5 -> 0.25 when untrusted. */
+function evidenceWeight(ev, trusted = true) {
+  if (ev === 'fix-touched-line') return 1.0;
+  const n = parseNearby(ev);
+  if (n !== null) return n <= 3 ? 0.5 : 0.25;
+  if (ev === 'gatetestignore') return 0.5;
+  return (ev === 'error-ok' || String(ev).startsWith('inline-marker:')) ? (trusted === true ? 0.5 : UNTRUSTED_MARKER_WEIGHT) : 0;
+}
+
 /** @returns {string[]} errors, empty when the batch is valid */
 function validateBatch(batch, schema = loadSchema()) {
   const errs = [];
   validate(schema, batch, '$', errs);
-  if (errs.length === 0) batch.labels.forEach((l, i) => pairingAndMarker(l, `$.labels[${i}]`, errs));
+  if (errs.length === 0) {
+    if (!Number.isFinite(parseStrictEmittedAt(batch.emittedAt))) errs.push('date $.emittedAt');
+    batch.labels.forEach((l, i) => pairingAndMarker(l, `$.labels[${i}]`, errs));
+  }
   return errs;
 }
 
-module.exports = { validateBatch, validate, loadSchema, loadFixture, knownMarker, CONTRACT_DIR };
+module.exports = {
+  validateBatch, validate, loadSchema, loadFixture, knownMarker,
+  parseNearby, parseStrictEmittedAt, evidenceWeight, UNTRUSTED_MARKER_WEIGHT, CONTRACT_DIR,
+};

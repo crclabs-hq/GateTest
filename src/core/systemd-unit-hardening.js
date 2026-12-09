@@ -26,7 +26,12 @@ const notCheckedUnit = (unitName, reason) => ({
 const notCheckedRepo = (unitsDir, reason) => ({
   status: 'NOT CHECKED', unitsDir, total: 0, passed: 0, blocked: 0, notChecked: 0, units: [], reason,
 });
-const lastVal = (svc, key) => (Array.isArray(svc[key]) && svc[key].length > 0 ? svc[key][svc[key].length - 1] : null);
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const ownList = (svc, key) => (hasOwn(svc, key) && Array.isArray(svc[key]) ? svc[key] : []);
+const lastVal = (svc, key) => {
+  const arr = ownList(svc, key);
+  return arr.length > 0 ? arr[arr.length - 1] : null;
+};
 const isTrue = (val) => typeof val === 'string' && TRUE_VALUES.has(val.trim().toLowerCase());
 
 function joinContinuedLines(unitText) {
@@ -51,7 +56,7 @@ function parseSystemdUnit(unitText) {
   if (typeof unitText !== 'string' || !unitText.trim()) {
     return { ok: false, sections: {}, reason: 'empty-or-invalid-unit' };
   }
-  const sections = {};
+  const sections = Object.create(null);
   let section = null;
   for (const line of joinContinuedLines(unitText)) {
     if (!line) continue;
@@ -59,7 +64,7 @@ function parseSystemdUnit(unitText) {
       if (!line.endsWith(']') || line.length < 3) return { ok: false, sections: {}, reason: 'malformed-section-header' };
       section = line.slice(1, -1).trim();
       if (!section) return { ok: false, sections: {}, reason: 'malformed-section-header' };
-      if (!sections[section]) sections[section] = {};
+      if (!sections[section]) sections[section] = Object.create(null);
       continue;
     }
     if (!section) return { ok: false, sections: {}, reason: 'directive-outside-section' };
@@ -120,8 +125,8 @@ function isInlineSecretEnv(key, value) {
 }
 
 function checkCapabilities(svc, violations) {
-  const entries = svc.CapabilityBoundingSet;
-  if (!Array.isArray(entries) || entries.length === 0) {
+  const entries = ownList(svc, 'CapabilityBoundingSet');
+  if (entries.length === 0) {
     violations.push(fail('SYSTEMD_CAPABILITY_BOUNDING_SET', 'CapabilityBoundingSet',
       'CapabilityBoundingSet= must be declared (empty to drop all capabilities, or bounded)'));
     return;
@@ -147,7 +152,7 @@ function checkSandboxDirectives(svc, directives, violations, options) {
     violations.push(fail('SYSTEMD_PRIVATE_TMP', 'PrivateTmp', 'PrivateTmp=yes|true is required'));
   }
   const ps = (directives.ProtectSystem || '').toLowerCase();
-  const hasRoRoot = (svc.TemporaryFileSystem || []).some((v) => v.trim().toLowerCase() === '/:ro');
+  const hasRoRoot = ownList(svc, 'TemporaryFileSystem').some((v) => v.trim().toLowerCase() === '/:ro');
   const strictOk = ps === 'strict' || hasRoRoot;
   if (!(options.requireStrictProtectSystem ? strictOk : (strictOk || ps === 'full'))) {
     violations.push(fail('SYSTEMD_PROTECT_SYSTEM', 'ProtectSystem',
@@ -176,7 +181,7 @@ function checkRuntimeAndSecrets(svc, directives, violations, options) {
   if (needRestart && !RESTART_OK.has((directives.Restart || '').trim().toLowerCase())) {
     violations.push(fail('SYSTEMD_RESTART_POLICY', 'Restart', 'Restart= policy (e.g. on-failure) is required'));
   }
-  for (const envLine of svc.Environment || []) {
+  for (const envLine of ownList(svc, 'Environment')) {
     for (const { key, value } of parseEnvAssignments(envLine)) {
       if (isInlineSecretEnv(key, value)) {
         violations.push(fail('SYSTEMD_INLINE_ENV_SECRET', 'Environment',
@@ -186,13 +191,11 @@ function checkRuntimeAndSecrets(svc, directives, violations, options) {
   }
 }
 
-function auditSystemdUnitHardening(unitName, unitText, options = {}) {
+function auditParsedSystemdUnit(unitName, sections, options = {}) {
   const safeName = typeof unitName === 'string' && unitName.trim() ? unitName.trim() : 'unknown.service';
-  if (typeof unitText !== 'string' || !unitText.trim()) return notCheckedUnit(safeName, 'empty-or-missing-unit');
-  const parsed = parseSystemdUnit(unitText);
-  if (!parsed.ok) return notCheckedUnit(safeName, parsed.reason);
-  const svc = parsed.sections.Service;
-  if (!svc) return notCheckedUnit(safeName, 'no-service-section');
+  if (!sections || typeof sections !== 'object' || Array.isArray(sections)) return notCheckedUnit(safeName, 'invalid-parsed-sections');
+  const svc = hasOwn(sections, 'Service') ? sections.Service : null;
+  if (!svc || typeof svc !== 'object' || Array.isArray(svc)) return notCheckedUnit(safeName, 'no-service-section');
   const user = lastVal(svc, 'User');
   const directives = {
     Type: lastVal(svc, 'Type'),
@@ -207,7 +210,7 @@ function auditSystemdUnitHardening(unitName, unitText, options = {}) {
     MemoryMax: lastVal(svc, 'MemoryMax'),
     Restart: lastVal(svc, 'Restart'),
     StandardInput: lastVal(svc, 'StandardInput'),
-    EnvironmentFile: svc.EnvironmentFile || [],
+    EnvironmentFile: ownList(svc, 'EnvironmentFile'),
   };
   const violations = [];
   if (!user || !user.trim()) {
@@ -218,6 +221,14 @@ function auditSystemdUnitHardening(unitName, unitText, options = {}) {
   checkSandboxDirectives(svc, directives, violations, options);
   checkRuntimeAndSecrets(svc, directives, violations, options);
   return { status: violations.length > 0 ? 'BLOCKED' : 'PASSED', unitName: safeName, user: user || null, directives, violations };
+}
+
+function auditSystemdUnitHardening(unitName, unitText, options = {}) {
+  const safeName = typeof unitName === 'string' && unitName.trim() ? unitName.trim() : 'unknown.service';
+  if (typeof unitText !== 'string' || !unitText.trim()) return notCheckedUnit(safeName, 'empty-or-missing-unit');
+  const parsed = parseSystemdUnit(unitText);
+  if (!parsed.ok) return notCheckedUnit(safeName, parsed.reason);
+  return auditParsedSystemdUnit(safeName, parsed.sections, options);
 }
 
 function auditRepoSystemdUnits(unitsDir, options = {}) {
@@ -242,4 +253,4 @@ function auditRepoSystemdUnits(unitsDir, options = {}) {
   return { status, unitsDir: resolved, total: units.length, passed, blocked, notChecked, units };
 }
 
-module.exports = { parseSystemdUnit, auditSystemdUnitHardening, auditRepoSystemdUnits };
+module.exports = { parseSystemdUnit, auditParsedSystemdUnit, auditSystemdUnitHardening, auditRepoSystemdUnits };

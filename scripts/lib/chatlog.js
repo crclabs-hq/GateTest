@@ -13,6 +13,8 @@
 // scripts/chatlog.js; the enforcement is tests/chatlog.test.js. Design:
 // docs/plans/HANDOFF_CHATLOG_DESIGN_2026-10-19.md.
 
+const { redactText } = require('../../src/core/redact');
+
 /** Characters a Claude reply is cut to (at a line or sentence boundary). */
 const DEFAULT_MAX_CLAUDE_CHARS = 700;
 
@@ -281,9 +283,39 @@ function looksLikeValue(v) {
   return v.length >= 8 || (v.length >= 4 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v));
 }
 
-const alreadyRedacted = (v) => v.includes('[redacted:');
+const alreadyRedacted = (v) => /^["']?\[redacted:[a-z0-9_-]+\]["']?$/i.test(v);
 
-/** Every secret-shaped substring replaced with `[redacted:<shape>]`. */
+const CHATLOG_MARKER_RE = /\[redacted:[a-z0-9-]+\](?=$|[\s"'`,;)}\]@])/g;
+const AUTH_SHORT_PROSE_RE = /(\bAuthorization["']?[ \t]*[:=][ \t]*["']?(?:Bearer|Basic)[ \t]+)([A-Za-z]{1,7})(?=$|[\s"'`,;)}\]])/gi;
+
+/**
+ * Authoritative canonical redaction pass via `src/core/redact.js` (ADR-030 / GT-S.17).
+ * Preserves chatlog's hyphenated `[redacted:<id>]` markers at token/URL boundaries
+ * and short pure-word prose look-alikes (`Authorization: Bearer tokens`).
+ */
+function applyCanonicalRedactor(text) {
+  const saved = [];
+  const used = new Set();
+  let seq = 0;
+  const nextToken = (kind, original) => {
+    let token;
+    do {
+      token = `[REDACTED:${kind}:${(seq++).toString(16)}]`;
+    } while (text.includes(token) || used.has(token));
+    used.add(token);
+    saved.push([token, original]);
+    return token;
+  };
+  let staged = text.replace(CHATLOG_MARKER_RE, (m) => nextToken('chatlog_marker', m));
+  staged = staged.replace(AUTH_SHORT_PROSE_RE, (_whole, lead, word) => `${lead}${nextToken('chatlog_prose', word)}`);
+  let out = redactText(staged);
+  for (let i = saved.length - 1; i >= 0; i -= 1) {
+    out = out.split(saved[i][0]).join(saved[i][1]);
+  }
+  return out;
+}
+
+/** Every secret-shaped substring replaced with `[redacted:<shape>]` or canonical `[REDACTED:<kind>]`. */
 function redactSecrets(text) {
   let out = String(text);
   for (const { id, pattern, replace } of SHAPES) {
@@ -312,7 +344,7 @@ function redactSecrets(text) {
     if (alreadyRedacted(value) || (!quoted && !looksLikeValue(bare))) return whole;
     return `${name}${quote}${colon}[redacted:env-value]`;
   });
-  return out;
+  return applyCanonicalRedactor(out);
 }
 
 /** Cut at the last newline or sentence end before `max`; mark the cut. */

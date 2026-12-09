@@ -6,32 +6,16 @@
  * honesty, refuses symlinks via O_NOFOLLOW, and optionally signs/verifies Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const TREND_PREDICATE_TYPE = 'https://gatetest.io/attestations/compliance-trend-report/v1';
 const VALID_VERDICTS = Object.freeze(new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']));
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toNonNegInt = (v, fb = null) => (v === undefined || v === null || v === '' ? fb : (!Number.isFinite(Number(v)) || Number(v) < 0 ? Number.NaN : Math.trunc(Number(v))));
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8'); const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function normalizeVerdict(raw, fallback = 'NOT CHECKED') {
   const s = String(raw || '').trim().toUpperCase();
@@ -77,19 +61,10 @@ function diffRuleMaps(prevMap, currMap) {
   return { newlyIntroducedRules, resolvedRules };
 }
 
-const computeTrendDigest = (p) => sha256(canonicalJson({
+const computeTrendDigest = (p) => sha256Hex(canonicalJson({
   schemaVersion: 1, verdict: p.verdict, direction: p.direction,
   snapshots: p.snapshots, deltas: p.deltas, periods: p.periods, notChecked: p.notChecked,
 }));
-
-function signTrendStatement(statement, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
-}
 
 function formatMarkdownReport(r) {
   const fmt = (n) => (n > 0 ? `+${n}` : String(n));
@@ -157,48 +132,25 @@ function compareComplianceSnapshots(snapshots, opts = {}) {
   const deltas = { blockingDelta, advisoryDelta, notCheckedDelta, sbomComponentDelta, newlyIntroducedRules, resolvedRules, signatureRegressions };
   const base = { schemaVersion: 1, ok: verdict !== 'NOT CHECKED', verdict, exitCode, direction, reason, generatedAt, snapshotCount: valid.length, blockingDelta, advisoryDelta, notCheckedDelta, newlyIntroducedRules, resolvedRules, signatureRegressions, deltas, baseline, latest, snapshots: valid, periods, notChecked };
   const trendDigestSha256 = computeTrendDigest(base);
-  const dsse = opts.privateKeyPem ? signTrendStatement({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: opts.subjectName || 'compliance-trend-diff', digest: { sha256: trendDigestSha256 } }], predicateType: TREND_PREDICATE_TYPE, predicate: { generatedAt, verdict, direction, snapshotCount: valid.length, deltas, periods, snapshots: valid, notChecked, trendDigestSha256 } }, opts.privateKeyPem) : null;
+  const predicate = { generatedAt, verdict, direction, snapshotCount: valid.length, deltas, periods, snapshots: valid, notChecked, trendDigestSha256 };
+  const dsse = opts.privateKeyPem ? signDsseStatement(predicate, opts.privateKeyPem, {
+    predicateType: TREND_PREDICATE_TYPE,
+    keyId: opts.keyId,
+    buildSubjects: () => [{ name: opts.subjectName || 'compliance-trend-diff', digest: { sha256: trendDigestSha256 } }],
+  }) : null;
   const report = { ...base, trendDigestSha256, dsse };
   report.markdownReport = formatMarkdownReport(report);
   return report;
 }
 
-function readRegularFileNoFollow(filePath, maxBytes = MAX_SNAPSHOT_BYTES) {
-  const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const isSym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: err.code || 'EIO', reason: isSym ? 'symlink refused by O_NOFOLLOW' : `open failed: ${err.code || err.message}` };
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, code: 'EINVAL', reason: 'path is not a regular file' };
-    if (stat.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${stat.size} > ${maxBytes} bytes)` };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } finally { fs.closeSync(fd); }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_SNAPSHOT_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(filePath, maxBytes, rootPrefix);
+  if (r.ok) return { ok: true, content: r.content };
+  const reason = r.reason === 'symlink-refused' ? 'symlink refused by O_NOFOLLOW' : (r.reason === 'file-too-large' ? `file exceeds size ceiling (${r.size} > ${maxBytes} bytes)` : (r.reason === 'not-regular-file' ? 'path is not a regular file' : r.reason));
+  return { ok: false, code: r.code, reason };
+};
 
-function writeFileAtomicNoFollow(destPath, content) {
-  const resolved = path.resolve(String(destPath));
-  const checkNoSym = () => {
-    try { if (fs.lstatSync(resolved).isSymbolicLink()) { const e = new Error(`Symlink destination refused by O_NOFOLLOW: ${resolved}`); e.code = 'ELOOP'; throw e; } } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
-  };
-  checkNoSym();
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  const tmpPath = path.join(fs.realpathSync(path.dirname(resolved)), `.gt-trend-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-  try { fs.writeFileSync(fd, Buffer.from(content, 'utf8')); fs.fsyncSync(fd); } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmpPath); } catch (uErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${uErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  try { checkNoSym(); fs.renameSync(tmpPath, resolved); } catch (err) {
-    try { fs.unlinkSync(tmpPath); } catch (uErr) { throw new Error(`Finalize failed (${err.message}); cleanup failed (${uErr.message})`); }
-    throw err;
-  }
-  return resolved;
-}
+const writeFileAtomicNoFollow = (destPath, content) => writeFileAtomic(destPath, content, { mode: 0o644, ensureDir: true, dirMode: 0o755, label: 'O_NOFOLLOW output' });
 
 function extractSnapshotFromDocument(doc, fallbackLabel) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
@@ -247,37 +199,14 @@ function compareSnapshotFiles(filePaths, opts = {}) {
 
 function verifyComplianceTrendDsse(dsseEnvelope, publicKeyPem) {
   const fail = (reason, status = 'invalid') => ({ ok: false, verified: false, status, reason });
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or invalid canonical base64');
-  if (!Array.isArray(dsseEnvelope.signatures) || !dsseEnvelope.signatures.length) return fail('DSSE envelope missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = dsseEnvelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (!matching.length) return fail(`No signature matches trusted public key "${expectedKeyId}"`);
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  let sigOk = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { sigOk = true; break; } } catch (err) { return fail(`Ed25519 verification error: ${err.message}`); }
-  }
-  if (!sigOk) return fail('Ed25519 cryptographic signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-  if (!statement || typeof statement !== 'object' || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== TREND_PREDICATE_TYPE) return fail('Invalid in-toto statement type or predicateType');
-  const pred = statement.predicate;
-  if (!pred || typeof pred !== 'object' || !VALID_VERDICTS.has(pred.verdict)) return fail('Invalid or missing compliance trend predicate verdict');
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: TREND_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return fail('Invalid or missing compliance trend predicate verdict');
   const expectedDigest = computeTrendDigest({ verdict: pred.verdict, direction: pred.direction, snapshots: pred.snapshots || [], deltas: pred.deltas || null, periods: pred.periods || [], notChecked: pred.notChecked || [] });
-  const subjDigest = Array.isArray(statement.subject) && statement.subject[0] && statement.subject[0].digest && statement.subject[0].digest.sha256;
+  const subjDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
   if (!safeHexEqual(pred.trendDigestSha256, expectedDigest) || !safeHexEqual(subjDigest, expectedDigest)) return fail('Compliance trend digest mismatch inside signed DSSE payload');
-  return { ok: true, verified: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, direction: pred.direction, trendDigestSha256: expectedDigest, statement, reason: `Compliance trend DSSE v1 Ed25519 verified (keyId=${expectedKeyId}, verdict=${pred.verdict})` };
+  return { ok: true, verified: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, direction: pred.direction, trendDigestSha256: expectedDigest, statement: res.statement, reason: `Compliance trend DSSE v1 Ed25519 verified (keyId=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 module.exports = { TREND_PREDICATE_TYPE, MAX_KEY_BYTES, compareComplianceSnapshots, compareSnapshotFiles, verifyComplianceTrendDsse, extractSnapshotFromDocument, readRegularFileNoFollow, writeFileAtomicNoFollow };

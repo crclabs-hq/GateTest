@@ -22,6 +22,7 @@
  */
 
 const { parseToEstree } = require('./ast-prompt-parse');
+const { walkAst } = require('./ast-walk');
 
 const PUBLIC_ENV_PREFIX = /^(?:NEXT_PUBLIC_|VITE_|REACT_APP_|EXPO_PUBLIC_|PUBLIC_)/;
 const KEYISH_SUFFIX = /(?:API_KEY|APIKEY|SECRET|TOKEN|PRIVATE_KEY)$/;
@@ -92,14 +93,17 @@ function isPublicSecretEnvName(name) {
 function exprToPath(node) {
   if (!node) return null;
   if (node.type === 'Identifier') return node.name;
-  if (node.type === 'MemberExpression') {
-    const obj = exprToPath(node.object);
-    if (!obj) return null;
-    const prop = keyNameOf(node.property, node.computed);
+  const parts = [];
+  let cur = node;
+  while (cur && cur.type === 'MemberExpression') {
+    const prop = keyNameOf(cur.property, cur.computed);
     if (!prop) return null;
-    return `${obj}.${prop}`;
+    parts.push(prop);
+    cur = cur.object;
   }
-  return null;
+  if (!cur || cur.type !== 'Identifier') return null;
+  parts.push(cur.name);
+  return parts.reverse().join('.');
 }
 
 function looksUserControlled(exprPath) {
@@ -252,38 +256,17 @@ function isUnboundedLoopNode(node) {
   return false;
 }
 
-function flattenPlusChain(node, out = []) {
-  if (node && node.type === 'BinaryExpression' && node.operator === '+') {
-    flattenPlusChain(node.left, out);
-    flattenPlusChain(node.right, out);
-  } else if (node) {
-    out.push(node);
-  }
-  return out;
-}
-
-function walkAst(node, visitor, state, parent = null) {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) {
-    for (const item of node) walkAst(item, visitor, state, parent);
-    return;
-  }
-  if (typeof node.type !== 'string') return;
-
-  const prevLoop = state.inUnboundedLoop;
-  if (isUnboundedLoopNode(node)) state.inUnboundedLoop = true;
-
-  visitor(node, parent, state);
-
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-    const child = node[key];
-    if (child && typeof child === 'object') {
-      walkAst(child, visitor, state, node);
+function flattenPlusChain(root, out = []) {
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node && node.type === 'BinaryExpression' && node.operator === '+') {
+      stack.push(node.right, node.left);
+    } else if (node) {
+      out.push(node);
     }
   }
-
-  state.inUnboundedLoop = prevLoop;
+  return out;
 }
 
 /**
@@ -325,10 +308,12 @@ function analyzePromptSafetyAst(filePath, content, options = {}) {
         if (num !== null) numberBindings.set(node.id.name, num);
       }
     }
-  }, { inUnboundedLoop: false });
+  }, { pruneOnFalse: false });
 
   // Pass 2: detect AST-only security issues & spread-capped false positives.
-  walkAst(ast, (node, parent, state) => {
+  let unboundedLoopDepth = 0;
+  walkAst(ast, (node, parent) => {
+    if (isUnboundedLoopNode(node)) unboundedLoopDepth += 1;
     // 1a. process.env.NEXT_PUBLIC_* / process.env['NEXT_PUBLIC_*'] / import.meta.env.*
     if (node.type === 'MemberExpression' && isEnvRoot(node.object)) {
       const name = keyNameOf(node.property, node.computed);
@@ -379,7 +364,7 @@ function analyzePromptSafetyAst(filePath, content, options = {}) {
               kind: llm.kind,
               line: callLine,
               clientIdent: llm.clientIdent,
-              inUnboundedLoop: state.inUnboundedLoop,
+              inUnboundedLoop: unboundedLoopDepth > 0,
               argName: arg0.name,
             });
           }
@@ -452,7 +437,12 @@ function analyzePromptSafetyAst(filePath, content, options = {}) {
         }
       }
     }
-  }, { inUnboundedLoop: false });
+  }, {
+    pruneOnFalse: false,
+    leave: (node) => {
+      if (isUnboundedLoopNode(node)) unboundedLoopDepth -= 1;
+    },
+  });
 
   return {
     ok: true,

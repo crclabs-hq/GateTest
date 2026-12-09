@@ -15,6 +15,7 @@
 const crypto = require('node:crypto');
 const { DEFAULT_RESERVATION_TTL_MS } = require('../../../src/core/ai-spend-reservation');
 const { usdFor } = require('../../../src/core/budget-tracker');
+const { withTenantTransaction, withTenantQuery } = require('./tenant-rls');
 
 const RESERVE_SUITE_PREFIX = 'reserve:';
 const EXPIRY_TAG_PREFIX = 'exp:';
@@ -113,7 +114,7 @@ function createSpendReservationHelpers(deps) {
 
   async function reservePostgres(dbSql, p) {
     const lockKey = `gatetest:spend-reserve:${SERVER_ACCOUNT_KEY}:${p.dayStartIso.slice(0, 10)}`;
-    const results = await dbSql.transaction((tx) => [
+    const results = await withTenantTransaction(dbSql, SERVER_ACCOUNT_KEY, (tx) => [
       tx`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`,
       tx`DELETE FROM usage_events WHERE account_key = ${SERVER_ACCOUNT_KEY}
           AND suite LIKE 'reserve:%'
@@ -250,7 +251,7 @@ function createSpendReservationHelpers(deps) {
     try {
       await ensureSchema(dbSql);
       if (typeof dbSql.transaction === 'function') {
-        const rows = await dbSql`WITH prior AS (
+        const rows = await withTenantQuery(dbSql, SERVER_ACCOUNT_KEY, (tx) => tx`WITH prior AS (
             SELECT id, usd_estimated AS prior_usd, suite AS prior_suite, model_tier AS prior_model_tier
             FROM usage_events
             WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${id} AND suite LIKE 'reserve:%'
@@ -264,7 +265,7 @@ function createSpendReservationHelpers(deps) {
                 tier = NULL
             FROM prior WHERE u.id = prior.id RETURNING u.id
           )
-          SELECT updated.id, prior.prior_usd FROM updated JOIN prior ON prior.id = updated.id`;
+          SELECT updated.id, prior.prior_usd FROM updated JOIN prior ON prior.id = updated.id`);
         const row = Array.isArray(rows) ? rows[0] : null;
         if (row) {
           const reservedMicros = toMicros(row.prior_usd);
@@ -274,8 +275,8 @@ function createSpendReservationHelpers(deps) {
           };
         }
         // Slow call finished after TTL expiry: record actual spend idempotently unless already settled.
-        const existing = await dbSql`SELECT id FROM usage_events
-          WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${id} LIMIT 1`;
+        const existing = await withTenantQuery(dbSql, SERVER_ACCOUNT_KEY, (tx) => tx`SELECT id FROM usage_events
+          WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${id} LIMIT 1`);
         if (Array.isArray(existing) && existing.length > 0) {
           return { settled: false, mode: 'postgres', reason: 'already-settled', reservationId: id };
         }
@@ -327,9 +328,9 @@ function createSpendReservationHelpers(deps) {
     try {
       await ensureSchema(dbSql);
       if (typeof dbSql.transaction === 'function') {
-        const rows = await dbSql`DELETE FROM usage_events
+        const rows = await withTenantQuery(dbSql, SERVER_ACCOUNT_KEY, (tx) => tx`DELETE FROM usage_events
           WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${id} AND suite LIKE 'reserve:%'
-          RETURNING id, usd_estimated`;
+          RETURNING id, usd_estimated`);
         const row = Array.isArray(rows) ? rows[0] : null;
         return row
           ? { released: true, mode: 'postgres', reservationId: id, releasedMicros: toMicros(row.usd_estimated), reason }

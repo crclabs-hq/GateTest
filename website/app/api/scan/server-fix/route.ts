@@ -18,15 +18,19 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _serverFixLimiter = dbLimiter({ namespace: "scan-server-fix", preset: "scanFix", failMode: "closed" });
-import https from "https";
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+const { callModel, untrusted, scrubError } = require("../../../../../src/core/ai-gateway") as {
+  callModel: (opts: Record<string, unknown>) => Promise<{ ok: boolean; status: string; code?: string; httpStatus?: number; reason?: string; data?: Record<string, unknown>; text?: string }>;
+  untrusted: (label: string, value: unknown) => unknown;
+  scrubError: (raw: unknown, apiKey?: string) => string;
+};
 
 // Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — the Forensic branch
 // below runs on OUR Anthropic key with no per-request payment (Quick/Full
@@ -104,7 +108,10 @@ const { diagnoseFindings, renderDiagnosesReport } = require("@/app/lib/nuclear-d
   ) => string;
 };
 
-const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
+const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
+const MAX_BODY_BYTES = 1024 * 1024; // full multi-module forensic finding payloads (1 MiB)
+
+type ServerFixBody = { hostname?: string; modules?: ModResult[]; tier?: string; scanContext?: { platform?: string; stack?: string[] }; scanStats?: { modulesPassed?: number; modulesTotal?: number; errors?: number; warnings?: number; checksPerformed?: number; durationMs?: number } };
 
 interface ModResult {
   name: string;
@@ -370,76 +377,46 @@ RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]`,
  * 6 attempts) without duplicating the full helper.
  */
 async function askClaudeForDiagnosis(prompt: string, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<string> {
-  if (!ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY not set");
-  const body = JSON.stringify({
-    model: CHEAP_MODEL,
-    max_tokens: 2048,
-    messages: [{ role: "user", content: prompt }],
-  });
-
-  const doCall = () => new Promise<{ status: number; data: Record<string, unknown> }>((resolve, reject) => {
-    const req = https.request({
-      hostname: anthropicEndpoint().hostname,
-      port: anthropicEndpoint().port,
-      path: anthropicApiPath("/v1/messages"),
-      method: "POST",
-      headers: {
-        "x-api-key": ANTHROPIC_API_KEY,
-        "anthropic-version": anthropicVersion(),
-        "content-type": "application/json",
-        "content-length": String(Buffer.byteLength(body)),
-      },
-    }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () => {
-        try { resolve({ status: res.statusCode || 0, data: JSON.parse(Buffer.concat(chunks).toString("utf-8")) }); }
-        catch (e) { reject(e); }
-      });
-    });
-    req.on("error", reject);
-    req.setTimeout(60_000, () => { req.destroy(); reject(new Error("AI provider request timed out")); });
-    req.write(body);
-    req.end();
-  });
-
+  const apiKey = ANTHROPIC_API_KEY;
+  if (!apiKey) throw new Error("ANTHROPIC_API_KEY not set");
+  const meter = { check: () => checkServerSpend({}) };
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt > 0) {
       await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 500)));
     }
-    try {
-      const res = await doCall();
-      if (res.status === 200) {
-        const usage = res.data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
-        if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
-        const content = res.data.content as Array<{ type: string; text: string }>;
-        return content?.[0]?.text || "";
-      }
-      // Non-200 with non-retryable status — bail
-      if (res.status !== 429 && res.status < 500) {
-        throw new Error(`AI provider error ${res.status}: ${JSON.stringify(res.data).slice(0, 200)}`);
-      }
-    } catch (err) {
-      if (attempt === 3) throw err;
+    const gw = await callModel({
+      model: CHEAP_MODEL, maxTokens: 2048, timeoutMs: 60_000, apiKey, keySource: "server", meter,
+      messages: [{ role: "user", content: untrusted("server_fix_diagnosis", prompt) }],
+    });
+    if (gw.ok) {
+      if (gw.data && gw.data.error) throw new Error(`AI provider error: ${scrubError(JSON.stringify(gw.data.error), apiKey)}`);
+      const usage = gw.data?.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+      if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
+      return gw.text || "";
     }
+    if (gw.code === "PROVIDER_ERROR") {
+      const status = gw.httpStatus ?? 0;
+      const err = new Error(`AI provider error ${status}: ${scrubError(gw.reason || "", apiKey).slice(0, 200)}`);
+      if ((status !== 429 && status < 500) || attempt === 3) throw err;
+      continue;
+    }
+    if (gw.code !== "NETWORK_ERROR" && gw.code !== "TIMEOUT") {
+      throw new Error(`AI gateway ${gw.code}: ${scrubError(gw.reason || gw.code, apiKey)}`);
+    }
+    if (attempt === 3) throw new Error(scrubError(gw.reason || gw.code, apiKey));
   }
   throw new Error("AI provider unreachable after retries");
 }
 
 export async function POST(req: NextRequest) {
-  let body: {
-    hostname?: string;
-    modules?: ModResult[];
-    tier?: string;
-    scanContext?: { platform?: string; stack?: string[] };
-    scanStats?: { modulesPassed?: number; modulesTotal?: number; errors?: number; warnings?: number; checksPerformed?: number; durationMs?: number };
-  };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const parsedBody = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!parsedBody.ok) {
+    return NextResponse.json({ error: parsedBody.status === 413 ? "Request body too large" : "Invalid request" }, { status: parsedBody.status });
   }
+  const body = parsedBody.body as ServerFixBody;
 
-  const hostname = body.hostname || "your-domain.com";
-  const modules = body.modules || [];
+  const hostname = typeof body.hostname === "string" && body.hostname ? body.hostname : "your-domain.com";
+  const modules = Array.isArray(body.modules) ? body.modules : [];
 
   const rl = await _serverFixLimiter.guard(req);
   if (!rl.allowed) {

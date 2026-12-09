@@ -7,31 +7,11 @@
  */
 
 const path = require('path');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
-
-let _acorn;
-let _ts;
-let _stripTs;
-
-function loadAcorn() {
-  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
-  return _acorn;
-}
-function loadTypeScript() {
-  if (_ts === undefined) { try { _ts = require('typescript'); } catch { _ts = null; } }
-  return _ts;
-}
-function loadStripTs() {
-  if (_stripTs === undefined) {
-    try {
-      const m = require('module');
-      _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null;
-    } catch { _stripTs = null; }
-  }
-  return _stripTs;
-}
 
 function tsLoc(sf, node) {
   const pos = typeof node.getStart === 'function' ? node.getStart(sf) : node.pos;
@@ -108,7 +88,10 @@ function normalizeTs(node, sf, ts) {
   if (ts.isBlock(node)) return { type: 'BlockStatement', body: node.statements.map((s) => normalizeTs(s, sf, ts)).filter(Boolean), loc };
   if (ts.isReturnStatement(node)) return { type: 'ReturnStatement', argument: normalizeTs(node.expression, sf, ts), loc };
   if (ts.isIfStatement(node)) return { type: 'IfStatement', test: normalizeTs(node.expression, sf, ts), consequent: normalizeTs(node.thenStatement, sf, ts), alternate: normalizeTs(node.elseStatement, sf, ts), loc };
-  if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) return { type: 'FunctionBodyWrapper', body: normalizeTs(node.body, sf, ts), loc };
+  if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)
+    || ts.isMethodDeclaration(node) || (ts.isConstructorDeclaration && ts.isConstructorDeclaration(node))) {
+    return { type: 'FunctionBodyWrapper', body: normalizeTs(node.body, sf, ts), loc };
+  }
   if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) return { type: 'ClassBodyWrapper', body: node.members.map((m) => normalizeTs(m, sf, ts)).filter(Boolean), loc };
   if (ts.isPropertyDeclaration(node)) return { type: 'ClassPropWrapper', value: normalizeTs(node.initializer, sf, ts), loc };
   if (ts.isTryStatement(node)) return { type: 'TryStatement', block: normalizeTs(node.tryBlock, sf, ts), handler: node.catchClause ? { body: normalizeTs(node.catchClause.block, sf, ts) } : null, finalizer: normalizeTs(node.finallyBlock, sf, ts), loc };
@@ -131,21 +114,38 @@ function parseWithAcorn(code, ext) {
 }
 
 function parseProgram(code, filePath, options = {}) {
+  const opts = options || {};
   const ext = path.extname(String(filePath || '')).toLowerCase();
-  if (JS_EXTS.has(ext) || !ext) return parseWithAcorn(code, ext);
+  const hasCustomTs = TS_EXTS.has(ext) && opts.ts !== undefined && (opts.ts === null || opts.ts !== (opts.parseIndex && opts.parseIndex._ts));
+  if (!hasCustomTs && opts.parseIndex && typeof opts.parseIndex.parse === 'function') {
+    const entry = opts.parseIndex.parse(filePath, code);
+    if (entry && entry.ok && entry.ast) {
+      if (entry.dialect === 'estree') return { ok: true, program: entry.ast, sourceMap: null };
+      if (entry.dialect === 'typescript') {
+        const ts = opts.parseIndex._ts || loadTypeScript();
+        if (ts) return { ok: true, program: normalizeTs(entry.ast, entry.ast, ts), sourceMap: null };
+      }
+    }
+  }
+  if (JS_EXTS.has(ext) || !ext) {
+    const parsed = parseWithAcorn(code, ext);
+    return parsed.ok ? { ...parsed, sourceMap: null } : parsed;
+  }
   if (TS_EXTS.has(ext)) {
-    const ts = options.ts || loadTypeScript();
+    const ts = opts.ts === null ? null : (opts.ts || loadTypeScript());
     if (ts) {
       const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
       const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
       if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) return { ok: false, reason: 'parse_error' };
-      return { ok: true, program: normalizeTs(sf, sf, ts) };
+      return { ok: true, program: normalizeTs(sf, sf, ts), sourceMap: null };
     }
     if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
-      const stripTs = loadStripTs();
-      if (stripTs) {
-        try { return parseWithAcorn(stripTs(code, { mode: 'strip' }), ext); } catch { return { ok: false, reason: 'parse_error' }; }
-      }
+      const stripped = stripTypeScriptWithSourceMap(code);
+      if (!stripped.ok) return { ok: false, reason: stripped.reason };
+      const parsed = parseWithAcorn(stripped.code, ext);
+      if (!parsed.ok) return parsed;
+      remapAstLocations(parsed.program, stripped.sourceMap, code, { strippedCode: stripped.code, remapRanges: false });
+      return { ok: true, program: parsed.program, sourceMap: stripped.sourceMap };
     }
     return { ok: false, reason: 'parser_unavailable' };
   }

@@ -25,6 +25,8 @@ const path = require('node:path');
 const https = require('node:https');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
+// Pre-load guarded-fetch before mocking globalThis.fetch so NATIVE_FETCH captures real fetch.
+require('../src/core/guarded-fetch');
 
 const { loadRoute, ROOT } = require('./helpers/route-harness');
 const guard = require('../website/app/lib/server-spend-guard');
@@ -37,7 +39,7 @@ afterEach(() => ledger.reset());
 const ENV_KEYS = [
   'GATETEST_ADMIN_PASSWORD',
   'GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'CRON_SECRET', 'GITHUB_TOKEN',
-  'GATETEST_GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'GATETEST_PUBLIC_BASE_URL', 'NEXT_PUBLIC_BASE_URL',
+  'GATETEST_GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'GATETEST_PUBLIC_BASE_URL', 'NEXT_PUBLIC_BASE_URL',
 ];
 const NOT_CHECKED_TEXT = 'not checked: daily AI budget reached';
 
@@ -295,22 +297,11 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
 
   beforeEach(() => {
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
     modelCalls = 0;
-    mock.method(https, 'request', (opts, cb) => {
+    mock.method(globalThis, 'fetch', async () => {
       modelCalls += 1;
-      const req = new EventEmitter();
-      req.setTimeout = () => {};
-      req.write = () => {};
-      req.end = () => {
-        const res = new EventEmitter();
-        res.statusCode = 200;
-        cb(res);
-        res.emit('data', Buffer.from(JSON.stringify({
-          usage: { input_tokens: 1000, output_tokens: 200 }, content: [{ type: 'text', text: '[]' }],
-        })));
-        res.emit('end');
-      };
-      return req;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ usage: { input_tokens: 1000, output_tokens: 200 }, content: [{ type: 'text', text: '[]' }] }) };
     });
     ({ aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {}));
   });
@@ -480,6 +471,7 @@ describe('HN reply drafter under the daily ceiling', () => {
   let modelCalls;
   beforeEach(() => {
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
     modelCalls = 0;
     global.fetch = async () => {
       modelCalls += 1;
@@ -672,16 +664,11 @@ describe('ai-generators: a forged key gets no scan; entitlement decides paid', (
   beforeEach(() => {
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
     scans = []; reviews = [];
-    mock.method(https, 'request', (opts, cb) => {
-      const req = new EventEmitter();
-      req.setTimeout = () => {}; req.write = () => {};
-      req.end = () => {
-        const res = new EventEmitter(); res.statusCode = 200; cb(res);
-        res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 500, output_tokens: 50 }, content: [{ type: 'text', text: '[]' }] })));
-        res.emit('end');
-      };
-      return req;
-    });
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    mock.method(globalThis, 'fetch', async () => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify({ usage: { input_tokens: 500, output_tokens: 50 }, content: [{ type: 'text', text: '[]' }] }),
+    }));
     const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
     ({ POST } = loadRoute('website/app/api/integrations/ai-generators/route.ts', {
       '@/app/lib/api-key': { authenticateApiKey: async (r) => auth(r) },
@@ -761,19 +748,16 @@ describe('ai-generators: a forged key gets no scan; entitlement decides paid', (
 
 // ── Stripe webhook paid scans and /api/v1/scan ─────────────────────────────
 
-/** An https double that answers the review call; counts the model calls. */
+/** A fetch double that answers the review call; counts the model calls. */
 function reviewDouble() {
   const state = { calls: 0 };
-  mock.method(https, 'request', (opts, cb) => {
+  process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+  mock.method(globalThis, 'fetch', async () => {
     state.calls += 1;
-    const req = new EventEmitter();
-    req.setTimeout = () => {}; req.write = () => {};
-    req.end = () => {
-      const res = new EventEmitter(); res.statusCode = 200; cb(res);
-      res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 400, output_tokens: 40 }, content: [{ type: 'text', text: '[]' }] })));
-      res.emit('end');
+    return {
+      ok: true, status: 200,
+      text: async () => JSON.stringify({ usage: { input_tokens: 400, output_tokens: 40 }, content: [{ type: 'text', text: '[]' }] }),
     };
-    return req;
   });
   const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
   const ctx = { owner: 'o', repo: 'r', files: ['src/api/a.js'], fileContents: [{ path: 'src/api/a.js', content: 'export const x = 1;\n' }] };

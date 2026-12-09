@@ -107,27 +107,24 @@ const FLAG_SPEC = [
   { flags: ['--eaa'], key: 'eaa', type: 'boolean' },
   { flags: ['--pci'], key: 'pci', type: 'value' },
   { flags: ['--pci-baseline'], key: 'pciBaseline', type: 'value' },
-  // Complaint C22: every scan wrote reports + memory into the scanned
-  // checkout with no opt-out. --no-artifacts suppresses all of it (console
-  // summary and --format json's stdout document are unaffected — see
-  // src/index.js and src/core/report-paths.js).
+  // Complaint C22: suppress on-disk reports/memory writes (stdout JSON and console unaffected; src/core/report-paths.js).
   { flags: ['--no-artifacts'], key: 'noArtifacts', type: 'boolean' },
-  // Launch board move 6: a measured-flaky test's failure is a quarantined
-  // warning for a while instead of a block. `--no-quarantine` keeps the
-  // measuring and blocks on every failure again (`flaky.quarantine: false` in
-  // `.gatetest.json` is the persistent form; src/core/flaky-ledger.js).
+  // Launch move 6: keep measuring flaky tests but block on every failure (`flaky.quarantine: false`; src/core/flaky-ledger.js).
   { flags: ['--no-quarantine'], key: 'noQuarantine', type: 'boolean' },
-  // The Fifty, move 14: opt INTO letting a model-judged finding block the
-  // gate on its own (default: report-only, `wouldBlock` preserved). See
-  // `gate.modelVerdictsBlock` in `.gatetest.json` and env
-  // `GATETEST_MODEL_VERDICTS_BLOCK=1` for the other two ways to set it.
+  // Move 14: opt model-judged findings into blocking (`gate.modelVerdictsBlock` / GATETEST_MODEL_VERDICTS_BLOCK=1).
   { flags: ['--model-verdicts-block'], key: 'modelVerdictsBlock', type: 'boolean' },
   // ADR-021 Stage 2 (KI 242): standing enforced by default on CLI & hosted scans; --no-enforce-standing or GATETEST_ENFORCE_STANDING=0 opts out.
   { flags: ['--enforce-standing'], key: 'enforceStanding', type: 'boolean' },
   { flags: ['--no-enforce-standing'], key: 'noEnforceStanding', type: 'boolean' },
-  // Sovereign appliance posture: strict standing enforcement (zero unproven
-  // blocking), air-gapped offline mode, and telemetry suppression in one flag.
+  // ADR-034 section 9 (GT-F.329): opt-in demote-only BYOK AI referee (off by default; --no-ai-referee wins if paired).
+  { flags: ['--ai-referee'], key: 'aiReferee', type: 'boolean' },
+  { flags: ['--no-ai-referee'], key: 'noAiReferee', type: 'boolean' },
+  // Sovereign appliance posture: strict standing enforcement, air-gapped offline mode, and telemetry suppression.
   { flags: ['--sovereign'], key: 'sovereign', type: 'boolean', also: ['enforceStanding', 'offline', 'noTelemetry'] },
+  // ADR-027 (GT-F.240): sign and POST uncapped full-suite scan report to daily estate intake (exit 4 on failure).
+  { flags: ['--submit'], key: 'submit', type: 'boolean' },
+  { flags: ['--submit-url'], key: 'submitUrl', type: 'value' },
+  { flags: ['--submit-repo'], key: 'submitRepo', type: 'value' },
   { flags: ['--feedback'], key: 'feedback', type: 'boolean' },
   { flags: ['--monitor-heal'], key: 'monitorHeal', type: 'boolean' },
   // `--json` is `--format json` spelled the way most CLIs spell it. Same key,
@@ -185,17 +182,9 @@ const FLAG_SPEC = [
   { flags: ['--monitor-interval'], key: 'monitorInterval', type: 'int' },
   { flags: ['--confidence-threshold'], key: 'confidenceThreshold', type: 'float01' },
 
-  // Issue #767: file discovery skips a repo's .gitignore (root + nested)
-  // plus a built-in build-output name set (`.next`/`.next-*`, dist, build,
-  // out, coverage, .turbo, .cache, .nuxt, .svelte-kit, target) by default —
-  // see src/core/gitignore.js `getScanIgnoreMatcher`. This opts back in.
+  // Issue #767: opt back into scanning .gitignore and build-output paths (src/core/gitignore.js).
   { flags: ['--include-ignored'], key: 'includeIgnored', type: 'boolean' },
-
-  // Issue #770: every module's elapsed already exists (TestResult.duration)
-  // but console output only ever surfaced it in the top-5 "Slowest:" line —
-  // a 4-app monorepo whose 22-minute run needed "where did the time go"
-  // had no full accounting. This prints every module's own elapsed plus a
-  // running total after the run; default output (no flag) is unchanged.
+  // Issue #770: print every module's elapsed time plus running total after the run.
   { flags: ['--timings'], key: 'timings', type: 'boolean' },
 ];
 
@@ -354,6 +343,8 @@ function parseArgs(argv) {
     }
   }
 
+  // Fail closed: explicit --no-ai-referee always wins if paired with --ai-referee.
+  if (args.noAiReferee === true) args.aiReferee = false;
   if (args.modules) args.module = args.modules.join(',');
   if (unknownArgs.length) args.unknownArgs = unknownArgs;
   if (missingValues.length) args.missingValues = missingValues;

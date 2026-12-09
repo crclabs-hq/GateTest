@@ -14,6 +14,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { SITE_URL } from "@/app/lib/site-url";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
@@ -72,6 +73,8 @@ const _fleetLimiter = dbLimiter({ namespace: "scan-fleet", preset: "scanRun", fa
 
 // GitHub's own login rule: 1-39 chars, alphanumeric or inner hyphens.
 const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+// 16 KiB wire cap: body only carries { org, tier }.
+const MAX_BODY_BYTES = 16 * 1024;
 
 export const maxDuration = 60;
 
@@ -123,10 +126,14 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  let body: { org?: string; tier?: string };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: read.status === 413 ? "Request body too large" : "Invalid request" },
+      { status: read.status },
+    );
   }
+  const body = read.body as { org?: string; tier?: string };
 
   const org = (typeof body.org === "string" ? body.org : "").trim();
   const tier = body.tier || "quick";

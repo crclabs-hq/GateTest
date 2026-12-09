@@ -12,14 +12,17 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFile } = require('child_process');
 
 const RUNNER = path.join(__dirname, '..', 'scripts', 'run-tests.js');
-let root;
-function write(rel, body) { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); return f; }
-function run(files, extra = [], env = process.env) {
-  const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd: root, encoding: 'utf-8', env });
-  return { code: r.status, out: r.stdout + r.stderr };
+function writeIn(dir, rel, body) { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); return f; }
+function runExec(cwd, files, extra = [], env = process.env, { timeout = 30000 } = {}) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd, encoding: 'utf-8', env, timeout }, (error, stdout = '', stderr = '') => {
+      const code = error ? (typeof error.code === 'number' ? error.code : null) : 0;
+      resolve({ code, out: stdout + stderr, stdout, stderr, error: error && typeof error.code !== 'number' ? error : null });
+    });
+  });
 }
 const line = (out, key) => { const m = new RegExp(`^# ${key} (\\d+)$`, 'm').exec(out); return m ? Number(m[1]) : null; };
 // The runner's own wall clock for the whole run — asserting on it instead
@@ -27,10 +30,12 @@ const line = (out, key) => { const m = new RegExp(`^# ${key} (\\d+)$`, 'm').exec
 // a fake timer, which would defeat a test about real child processes.
 const seconds = (out) => { const m = /^# duration_s ([\d.]+)$/m.exec(out); return m ? Number(m[1]) : Infinity; };
 
-describe('scripts/run-tests.js — every file must report its summary', () => {
-  let passing, failing, leaking, exiting, empty;
+describe('scripts/run-tests.js — every file must report its summary', { concurrency: 4 }, () => {
+  let root, passing, failing, leaking, exiting, empty;
+  const run = (files, extra = [], env = process.env) => runExec(root, files, extra, env);
   before(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-'));
+    const write = (rel, body) => writeIn(root, rel, body);
     passing = write('t/pass.test.js', "const { test } = require('node:test'); const assert = require('node:assert');\ntest('one', () => assert.ok(true));\ntest('two', () => assert.ok(true));\n");
     failing = write('t/fail.test.js', "const { test } = require('node:test'); const assert = require('node:assert');\ntest('good', () => assert.ok(true));\ntest('bad', () => assert.strictEqual(1, 2));\n");
     // A leaked interval keeps the child's event loop alive. Node <=22 then
@@ -56,27 +61,27 @@ describe('scripts/run-tests.js — every file must report its summary', () => {
   });
   after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  it('POSITIVE CONTROL — a passing file: exit 0, its tests counted, SUITE: PASSED', () => {
-    const { code, out } = run([passing]);
+  it('POSITIVE CONTROL — a passing file: exit 0, its tests counted, SUITE: PASSED', async () => {
+    const { code, out } = await run([passing]);
     assert.strictEqual(code, 0, out);
     assert.strictEqual(line(out, 'tests'), 2);
     assert.strictEqual(line(out, 'pass'), 2);
     assert.match(out, /SUITE: PASSED/);
   });
 
-  it('a failing file fails the suite and its `not ok` is shown', () => {
-    const { code, out } = run([passing, failing]);
+  it('a failing file fails the suite and its `not ok` is shown', async () => {
+    const { code, out } = await run([passing, failing]);
     assert.strictEqual(code, 1, out);
     assert.strictEqual(line(out, 'fail'), 1);
     assert.match(out, /not ok 2 - bad/);
     assert.match(out, /SUITE: FAILED — 1 of 2 file\(s\)/);
   });
 
-  it('a file that leaks a timer is a failure with the leak named, its green test still counted, and the runner does not hang on it', () => {
-    // --test-timeout 5 s is where Node <=22 cancels the file; the 8 s file
+  it('a file that leaks a timer is a failure with the leak named, its green test still counted, and the runner does not hang on it', async () => {
+    // --test-timeout 3 s is where Node <=22 cancels the file; the 6 s file
     // timeout is where the runner steps in on Node 24. Either way the
     // leaked interval (alive for ever) is not waited on.
-    const { code, out } = run([leaking], ['--file-timeout', '8000']);
+    const { code, out } = await run([leaking], ['--timeout', '3000', '--file-timeout', '6000']);
     assert.strictEqual(code, 1, out);
     assert.strictEqual(line(out, 'pass'), 1, 'the green test inside it is still counted');
     assert.strictEqual(line(out, 'fail') + line(out, 'cancelled'), 1, 'the file itself is the one failure');
@@ -85,8 +90,8 @@ describe('scripts/run-tests.js — every file must report its summary', () => {
     assert.ok(seconds(out) < 15, `must not wait for the leaked interval (${seconds(out)} s)`);
   });
 
-  it('NEGATIVE CONTROL — a file still running at the file timeout is a failure, not a silent partial count', () => {
-    const { code, out } = run([passing, exiting], ['--timeout', '60000', '--file-timeout', '3000']);
+  it('NEGATIVE CONTROL — a file still running at the file timeout is a failure, not a silent partial count', async () => {
+    const { code, out } = await run([passing, exiting], ['--timeout', '60000', '--file-timeout', '3000']);
     assert.strictEqual(code, 1, out);
     assert.match(out, /hang\.test\.js: (did not finish within the file timeout|.*still running at the file timeout)/);
     assert.doesNotMatch(out, /SUITE: PASSED/);
@@ -98,8 +103,8 @@ describe('scripts/run-tests.js — every file must report its summary', () => {
     assert.ok(seconds(out) < 20, `ended at the file timeout (${seconds(out)} s)`);
   });
 
-  it('a file that reports zero tests is a failure', () => {
-    const { code, out } = run([empty]);
+  it('a file that reports zero tests is a failure', async () => {
+    const { code, out } = await run([empty]);
     assert.strictEqual(code, 1, out);
     assert.match(out, /reported zero tests/);
   });
@@ -110,31 +115,32 @@ describe('scripts/run-tests.js — every file must report its summary', () => {
 // runs with its own TMPDIR; what it leaves there fails the file, and the
 // runner removes it either way. Measured with the runner's own TMPDIR set to
 // a fresh dir: after the run it must be EMPTY, leak or no leak.
-describe('scripts/run-tests.js — a file that leaves temp entries behind fails, and /tmp stays clean', () => {
-  let outer, tidy, leaky, cached;
+describe('scripts/run-tests.js — a file that leaves temp entries behind fails, and /tmp stays clean', { concurrency: 4 }, () => {
+  let root, outer, tidy, leaky, cached;
   const fresh = () => fs.mkdtempSync(path.join(outer, 't'));
   const envWithTmp = (dir) => ({ ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir });
+  const run = (files, extra = [], env = process.env) => runExec(root, files, extra, env);
   before(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-tmp-'));
     outer = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-outer-'));
     const head = "const { test } = require('node:test'); const fs = require('fs'); const os = require('os'); const path = require('path');\n";
-    tidy = write('t/tidy.test.js', `${head}test('cleans up', () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-tidy-')); fs.rmSync(d, { recursive: true }); });\n`);
-    leaky = write('t/leaky.test.js', `${head}test('forgets', () => { fs.mkdtempSync(path.join(os.tmpdir(), 'gt-leaky-')); fs.writeFileSync(path.join(os.tmpdir(), 'gt-stray.json'), '{}'); });\n`);
-    cached = write('t/cached.test.js', `${head}test('a shared cache', () => { fs.mkdirSync(path.join(os.tmpdir(), 'node-compile-cache')); });\n`);
+    tidy = writeIn(root, 't/tidy.test.js', `${head}test('cleans up', () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-tidy-')); fs.rmSync(d, { recursive: true }); });\n`);
+    leaky = writeIn(root, 't/leaky.test.js', `${head}test('forgets', () => { fs.mkdtempSync(path.join(os.tmpdir(), 'gt-leaky-')); fs.writeFileSync(path.join(os.tmpdir(), 'gt-stray.json'), '{}'); });\n`);
+    cached = writeIn(root, 't/cached.test.js', `${head}test('a shared cache', () => { fs.mkdirSync(path.join(os.tmpdir(), 'node-compile-cache')); });\n`);
   });
   after(() => { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(outer, { recursive: true, force: true }); });
 
-  it('POSITIVE CONTROL — a file that removes its temp dir passes, and the TMPDIR is empty afterwards', () => {
+  it('POSITIVE CONTROL — a file that removes its temp dir passes, and the TMPDIR is empty afterwards', async () => {
     const tmp = fresh();
-    const { code, out } = run([tidy], [], envWithTmp(tmp));
+    const { code, out } = await run([tidy], [], envWithTmp(tmp));
     assert.strictEqual(code, 0, out);
     assert.strictEqual(line(out, 'files that left temp entries'), 0, out);
     assert.deepStrictEqual(fs.readdirSync(tmp), [], 'the runner removed its own per-file temp dirs');
   });
 
-  it('NEGATIVE CONTROL — a file that leaves a dir and a file in os.tmpdir() fails with both named, and they do not reach the real TMPDIR', () => {
+  it('NEGATIVE CONTROL — a file that leaves a dir and a file in os.tmpdir() fails with both named, and they do not reach the real TMPDIR', async () => {
     const tmp = fresh();
-    const { code, out } = run([tidy, leaky], [], envWithTmp(tmp));
+    const { code, out } = await run([tidy, leaky], [], envWithTmp(tmp));
     assert.strictEqual(code, 1, out);
     assert.match(out, /leaky\.test\.js: left 2 entries in its temp dir \(gt-leaky-\w{6}, gt-stray\.json\)/);
     assert.doesNotMatch(out, /tidy\.test\.js:/);
@@ -143,32 +149,32 @@ describe('scripts/run-tests.js — a file that leaves temp entries behind fails,
     assert.deepStrictEqual(fs.readdirSync(tmp), [], 'removed by the runner even though the file leaked');
   });
 
-  it('an allow-listed name (node-compile-cache) is not a leak, and is still removed', () => {
+  it('an allow-listed name (node-compile-cache) is not a leak, and is still removed', async () => {
     const tmp = fresh();
-    const { code, out } = run([cached], [], envWithTmp(tmp));
+    const { code, out } = await run([cached], [], envWithTmp(tmp));
     assert.strictEqual(code, 0, out);
     assert.deepStrictEqual(fs.readdirSync(tmp), []);
   });
 
-  it('the per-file TMPDIR and the runner root can be passed through by another account (0711): initdb as `postgres` under a root run', { skip: process.platform === 'win32' && 'no POSIX modes' }, () => {
-    const probe = write('t/mode.test.js', "const { test } = require('node:test'); const assert = require('node:assert'); const fs = require('fs'); const os = require('os'); const path = require('path');\n"
+  it('the per-file TMPDIR and the runner root can be passed through by another account (0711): initdb as `postgres` under a root run', { skip: process.platform === 'win32' && 'no POSIX modes' }, async () => {
+    const probe = writeIn(root, 't/mode.test.js', "const { test } = require('node:test'); const assert = require('node:assert'); const fs = require('fs'); const os = require('os'); const path = require('path');\n"
       + "test('modes', () => { for (const d of [os.tmpdir(), path.dirname(os.tmpdir())]) { const m = fs.statSync(d).mode & 0o777; assert.strictEqual(m & 0o011, 0o011, `${d} is ${m.toString(8)}: others cannot traverse it`); assert.strictEqual(m & 0o044, 0, `${d} is ${m.toString(8)}: listable by others`); } });\n");
     const tmp = fresh();
-    const { code, out } = run([probe], [], envWithTmp(tmp));
+    const { code, out } = await run([probe], [], envWithTmp(tmp));
     assert.strictEqual(code, 0, out);
     assert.strictEqual(line(out, 'pass'), 1, out);
   });
 
-  it('--shared-tmp turns isolation and the check off: the file sees the caller TMPDIR', () => {
+  it('--shared-tmp turns isolation and the check off: the file sees the caller TMPDIR', async () => {
     const tmp = fresh();
-    const { code, out } = run([leaky], ['--shared-tmp'], envWithTmp(tmp));
+    const { code, out } = await run([leaky], ['--shared-tmp'], envWithTmp(tmp));
     assert.strictEqual(code, 0, out);
     assert.strictEqual(line(out, 'files that left temp entries'), null);
     assert.ok(fs.readdirSync(tmp).includes('gt-stray.json'), 'the leak landed where the caller pointed TMPDIR');
   });
 
-  it('shares a runner-owned NODE_COMPILE_CACHE across files outside per-file TMPDIR and cleans it up', () => {
-    const record = write('t/cc-a.test.js', "const { test } = require('node:test'); const assert = require('node:assert'); const os = require('os'); const path = require('path');\n"
+  it('shares a runner-owned NODE_COMPILE_CACHE across files outside per-file TMPDIR and cleans it up', async () => {
+    const record = writeIn(root, 't/cc-a.test.js', "const { test } = require('node:test'); const assert = require('node:assert'); const os = require('os'); const path = require('path');\n"
       + "test('compile cache is outside per-file tmpdir', () => {\n"
       + "  const cc = process.env.NODE_COMPILE_CACHE;\n"
       + "  assert.ok(cc && cc.length > 0, 'NODE_COMPILE_CACHE must be set');\n"
@@ -178,16 +184,17 @@ describe('scripts/run-tests.js — a file that leaves temp entries behind fails,
     const tmp = fresh();
     const cleanEnv = { ...envWithTmp(tmp) };
     delete cleanEnv.NODE_COMPILE_CACHE;
-    const { code, out } = run([record], [], cleanEnv);
+    delete cleanEnv.NODE_DISABLE_COMPILE_CACHE;
+    const { code, out } = await run([record], [], cleanEnv);
     assert.strictEqual(code, 0, out);
     assert.strictEqual(line(out, 'files that left temp entries'), 0, out);
     assert.deepStrictEqual(fs.readdirSync(tmp), [], 'shared compile cache is cleaned up with tmpRoot');
 
     // Control: an explicit caller NODE_COMPILE_CACHE is preserved
     const customDir = fresh();
-    const customCheck = write('t/cc-custom.test.js', "const { test } = require('node:test'); const assert = require('node:assert');\n"
+    const customCheck = writeIn(root, 't/cc-custom.test.js', "const { test } = require('node:test'); const assert = require('node:assert');\n"
       + `test('preserves caller cache', () => assert.strictEqual(process.env.NODE_COMPILE_CACHE, ${JSON.stringify(customDir)}));\n`);
-    const r2 = run([customCheck], [], { ...envWithTmp(tmp), NODE_COMPILE_CACHE: customDir });
+    const r2 = await run([customCheck], [], { ...envWithTmp(tmp), NODE_COMPILE_CACHE: customDir });
     assert.strictEqual(r2.code, 0, r2.out);
   });
 });
@@ -253,23 +260,20 @@ describe('scripts/run-tests.js — every skipped test is listed with its reason'
     assert.strictEqual(renderSkips([{ file: 'tests/b.test.js', lines: ['ok 1 - b'] }]), '# skipped tests listed 0\n');
   });
 
-  describe('end to end through the runner', () => {
+  describe('end to end through the runner', { concurrency: 2 }, () => {
     let dir;
     before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-skips-')); });
     after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const runIn = (files) => {
-      const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...files], { cwd: dir, encoding: 'utf-8' });
-      return { code: r.status, out: r.stdout + r.stderr };
-    };
+    const runIn = (files) => runExec(dir, files);
 
-    it('a file with a skipped test, a skipped suite and a runtime t.skip: exit 0, all three listed with their reasons, though Node counts 2', () => {
+    it('a file with a skipped test, a skipped suite and a runtime t.skip: exit 0, all three listed with their reasons, though Node counts 2', async () => {
       const f = path.join(dir, 'skips.test.js');
       fs.writeFileSync(f, "const { test, describe, it } = require('node:test');\n"
         + "test('static', { skip: 'needs a GPU' }, () => {});\n"
         + "describe('group', { skip: 'no network here' }, () => { it('inner', () => {}); });\n"
         + "test('runtime', (t) => t.skip('no browser: chromium.launch failed'));\n"
         + "test('runs', () => {});\n");
-      const { code, out } = runIn([f]);
+      const { code, out } = await runIn([f]);
       assert.strictEqual(code, 0, out);
       assert.strictEqual(line(out, 'skipped'), 2, 'Node does not count the skipped suite — the reason the list exists');
       assert.match(out, /# skipped tests listed 3 /);
@@ -279,10 +283,10 @@ describe('scripts/run-tests.js — every skipped test is listed with its reason'
       assert.ok(out.indexOf('# skipped tests listed') < out.indexOf('SUITE: PASSED'), 'the list sits in the summary, before the verdict line');
     });
 
-    it('POSITIVE CONTROL — a file with no skips lists none', () => {
+    it('POSITIVE CONTROL — a file with no skips lists none', async () => {
       const f = path.join(dir, 'plain.test.js');
       fs.writeFileSync(f, "const { test } = require('node:test');\ntest('runs', () => {});\n");
-      const { code, out } = runIn([f]);
+      const { code, out } = await runIn([f]);
       assert.strictEqual(code, 0, out);
       assert.match(out, /^# skipped tests listed 0$/m);
     });
@@ -324,7 +328,7 @@ describe('scripts/run-tests.js — --timings writes one { file, ms, status } rec
     assert.strictEqual(renderSlowest(records, 0), '');
   });
 
-  describe('end to end through the runner', () => {
+  describe('end to end through the runner', { concurrency: 4 }, () => {
     let dir, good, bad;
     before(() => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-timings-'));
@@ -334,44 +338,46 @@ describe('scripts/run-tests.js — --timings writes one { file, ms, status } rec
       fs.writeFileSync(bad, "const { test } = require('node:test'); const assert = require('node:assert');\ntest('no', () => assert.strictEqual(1, 2));\n");
     });
     after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const runWith = (extra, files = [good, bad]) => {
-      const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd: dir, encoding: 'utf-8' });
-      return { code: r.status, out: r.stdout, err: r.stderr };
+    const runWith = async (extra, files = [good, bad]) => {
+      const r = await runExec(dir, files, extra);
+      return { code: r.code, out: r.stdout, err: r.stderr };
     };
 
-    it('POSITIVE CONTROL — the file holds one record per test file with the right status and a real duration, and --slowest prints them', () => {
-      const out = path.join(dir, 'nested', 'timings.json');
-      const r = runWith(['--timings', out, '--slowest', '5']);
-      assert.strictEqual(r.code, 1, 'the failing file still fails the suite');
-      const records = JSON.parse(fs.readFileSync(out, 'utf-8'));
-      assert.strictEqual(records.length, 2);
-      assert.deepStrictEqual(records.map((x) => [path.basename(x.file), x.status]).sort(), [['bad.test.js', 'fail'], ['good.test.js', 'pass']]);
-      for (const x of records) assert.ok(Number.isInteger(x.ms) && x.ms > 0, `${x.file}: ms is a measured duration, not a placeholder`);
-      assert.match(r.out, /^# slowest 2 of 2 file\(s\)/m);
-      assert.ok(r.out.indexOf('# slowest') < r.out.indexOf('SUITE: FAILED'), 'the list sits before the verdict line');
+    it('POSITIVE CONTROL — the file holds one record per test file with the right status and a real duration, and --slowest prints them', async () => {
+      const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-timings-out-'));
+      try {
+        const out = path.join(outDir, 'nested', 'timings.json');
+        const r = await runWith(['--timings', out, '--slowest', '5']);
+        assert.strictEqual(r.code, 1, 'the failing file still fails the suite');
+        const records = JSON.parse(fs.readFileSync(out, 'utf-8'));
+        assert.strictEqual(records.length, 2);
+        assert.deepStrictEqual(records.map((x) => [path.basename(x.file), x.status]).sort(), [['bad.test.js', 'fail'], ['good.test.js', 'pass']]);
+        for (const x of records) assert.ok(Number.isInteger(x.ms) && x.ms > 0, `${x.file}: ms is a measured duration, not a placeholder`);
+        assert.match(r.out, /^# slowest 2 of 2 file\(s\)/m);
+        assert.ok(r.out.indexOf('# slowest') < r.out.indexOf('SUITE: FAILED'), 'the list sits before the verdict line');
+      } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
     });
 
-    it('NEGATIVE CONTROL — without the flags nothing is written and nothing extra is printed (behaviour unchanged)', () => {
+    it('NEGATIVE CONTROL — without the flags nothing is written and nothing extra is printed (behaviour unchanged)', async () => {
       const before = fs.readdirSync(dir).sort();
-      const r = runWith([], [good]);
+      const r = await runWith([], [good]);
       assert.strictEqual(r.code, 0, r.out);
       assert.deepStrictEqual(fs.readdirSync(dir).sort(), before, 'no timings file appeared');
       assert.doesNotMatch(r.out, /# slowest/);
       assert.doesNotMatch(r.err, /timings/);
     });
 
-    it('a timings path that cannot be written is NOT CHECKED on stderr, and the verdict and exit code are untouched', () => {
-      const r = runWith(['--timings', path.join(good, 'under-a-file.json')], [good]);
+    it('a timings path that cannot be written is NOT CHECKED on stderr, and the verdict and exit code are untouched', async () => {
+      const r = await runWith(['--timings', path.join(good, 'under-a-file.json')], [good]);
       assert.strictEqual(r.code, 0, 'the suite verdict is the tests\' own');
       assert.match(r.out, /SUITE: PASSED/);
       assert.match(r.err, /NOT CHECKED — the timings file .* was not written/);
     });
 
-    it('--timings with no path, and --slowest with a bad count, stop the runner instead of being ignored', () => {
-      const a = runWith(['--timings', '--slowest', '3'], [good]);
+    it('--timings with no path, and --slowest with a bad count, stop the runner instead of being ignored', async () => {
+      const [a, b] = await Promise.all([runWith(['--timings', '--slowest', '3'], [good]), runWith(['--slowest', '0'], [good])]);
       assert.strictEqual(a.code, 2);
       assert.match(a.err, /--timings needs a path/);
-      const b = runWith(['--slowest', '0'], [good]);
       assert.strictEqual(b.code, 2);
       assert.match(b.err, /--slowest needs a whole number/);
     });
@@ -380,7 +386,7 @@ describe('scripts/run-tests.js — --timings writes one { file, ms, status } rec
 
 // The merge gate's runner kills a step silent for 10 minutes (PR 8591). The suite prints nothing while
 // files run, so the runner itself says it is alive: a line on STDERR, leaving stdout untouched.
-describe('scripts/run-tests.js — progress heartbeat', () => {
+describe('scripts/run-tests.js — progress heartbeat', { concurrency: 4 }, () => {
   const { heartbeatLine } = require('../scripts/run-tests');
   let dir; let fast; let slow;
   before(() => {
@@ -388,32 +394,35 @@ describe('scripts/run-tests.js — progress heartbeat', () => {
     fast = path.join(dir, 'fast.test.js');
     slow = path.join(dir, 'slow.test.js');
     fs.writeFileSync(fast, "const { test } = require('node:test'); test('one', () => {});\n");
-    fs.writeFileSync(slow, "const { test } = require('node:test'); test('slow', async () => { await new Promise((r) => setTimeout(r, 1500)); });\n");
+    fs.writeFileSync(slow, "const { test } = require('node:test'); test('slow', async () => { await new Promise((r) => setTimeout(r, 450)); });\n");
   });
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const go = (extra, files) => {
-    const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd: dir, encoding: 'utf-8', timeout: 30000 });
-    // A heartbeat timer left running keeps the runner alive after the summary: spawnSync times out, status is null.
+  const go = async (extra, files) => {
+    const r = await runExec(dir, files, extra, process.env, { timeout: 30000 });
+    // A heartbeat timer left running keeps the runner alive after the summary: execFile times out, error is set.
     assert.ok(!r.error, `the runner did not exit (${r.error && r.error.message}): a heartbeat timer was not cleared`);
-    return { code: r.status, out: r.stdout, err: r.stderr };
+    return { code: r.code, out: r.stdout, err: r.stderr };
   };
 
-  it('a slow file prints at least one heartbeat on stderr, naming it; stdout carries none', () => {
-    const r = go(['--heartbeat', '300', '--concurrency', '1'], [slow]);
+  it('a slow file prints at least one heartbeat on stderr, naming it; stdout carries none', async () => {
+    const r = await go(['--heartbeat', '100', '--concurrency', '1'], [slow]);
     assert.strictEqual(r.code, 0, r.out + r.err);
     assert.match(r.err, /^# runner: heartbeat 0\/1 files done, 1 running, slowest running: .*slow\.test\.js \d+ s$/m);
     assert.doesNotMatch(r.out, /heartbeat/);
   });
 
-  it('CONTROL: a fast suite prints no heartbeat at the default interval, and --heartbeat 0 silences a slow one', () => {
-    assert.doesNotMatch(go([], [fast]).err, /heartbeat/);
-    assert.doesNotMatch(go(['--heartbeat', '0'], [slow]).err, /heartbeat/);
+  it('CONTROL: a fast suite prints no heartbeat at the default interval, and --heartbeat 0 silences a slow one', async () => {
+    const [rFast, rOff] = await Promise.all([go([], [fast]), go(['--heartbeat', '0'], [slow])]);
+    assert.doesNotMatch(rFast.err, /heartbeat/);
+    assert.doesNotMatch(rOff.err, /heartbeat/);
   });
 
-  it('the summary is unchanged by the heartbeat: same stdout lines with it on and off, same exit code', () => {
+  it('the summary is unchanged by the heartbeat: same stdout lines with it on and off, same exit code', async () => {
     const shape = (o) => o.replace(/^# duration_s .*$/m, '# duration_s X').replace(/\d+ ms/g, 'N ms');
-    const on = go(['--heartbeat', '200', '--concurrency', '1'], [fast, slow]);
-    const off = go(['--heartbeat', '0', '--concurrency', '1'], [fast, slow]);
+    const [on, off] = await Promise.all([
+      go(['--heartbeat', '100', '--concurrency', '1'], [fast, slow]),
+      go(['--heartbeat', '0', '--concurrency', '1'], [fast, slow]),
+    ]);
     assert.strictEqual(on.code, off.code);
     assert.strictEqual(shape(on.out), shape(off.out));
     assert.match(on.out, /^SUITE: PASSED — every one of 2 file\(s\) reported its summary$/m);
@@ -426,8 +435,8 @@ describe('scripts/run-tests.js — progress heartbeat', () => {
     assert.strictEqual(heartbeatLine(3, 3, new Map(), 42000), '# runner: heartbeat 3/3 files done, 0 running');
   });
 
-  it('a bad --heartbeat stops the runner', () => {
-    const r = go(['--heartbeat', '-5'], [fast]);
+  it('a bad --heartbeat stops the runner', async () => {
+    const r = await go(['--heartbeat', '-5'], [fast]);
     assert.strictEqual(r.code, 2);
     assert.match(r.err, /--heartbeat needs a whole number/);
   });
@@ -436,19 +445,16 @@ describe('scripts/run-tests.js — progress heartbeat', () => {
 // Doctrine 1: a file where one describe THROWS beside a passing one printed `not ok N - <suite>`
 // (type: 'suite') but Node's summary said `# fail 0` and exited 0, so the runner reported SUITE: PASSED
 // and the throwing describe's tests silently never ran (measured 2026-11-14, tests/badge-free-scan-honesty).
-describe('scripts/run-tests.js — a suite that fails to load fails the file', () => {
+describe('scripts/run-tests.js — a suite that fails to load fails the file', { concurrency: 4 }, () => {
   let dir;
   const HEAD = "const { describe, it, test } = require('node:test'); const assert = require('node:assert');\n";
   const make = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, HEAD + body); return f; };
-  const go = (f) => {
-    const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', f], { cwd: dir, encoding: 'utf-8', timeout: 60000 });
-    return { code: r.status, out: r.stdout + r.stderr };
-  };
+  const go = (f) => runExec(dir, [f], [], process.env, { timeout: 60000 });
   before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-suite-')); });
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it('(e) one describe throws while another passes: FAILED, exit 1, naming the suite and its error', () => {
-    const r = go(make('e.test.js', "describe('boom', () => { throw new Error('kaboom'); });\ndescribe('fine', () => { it('ok', () => {}); });\n"));
+  it('(e) one describe throws while another passes: FAILED, exit 1, naming the suite and its error', async () => {
+    const r = await go(make('e.test.js', "describe('boom', () => { throw new Error('kaboom'); });\ndescribe('fine', () => { it('ok', () => {}); });\n"));
     assert.strictEqual(r.code, 1, r.out);
     assert.match(r.out, /1 suite failed to load.*boom.*kaboom/);
     assert.match(r.out, /SUITE: FAILED/);
@@ -460,15 +466,15 @@ describe('scripts/run-tests.js — a suite that fails to load fails the file', (
     ['c', '(c) a missing require inside a describe', "describe('m', () => { require('./no-such-module-xyz'); it('a', () => {}); });\n"],
     ['d', '(d) zero tests', "const unused = 1;\n"],
   ]) {
-    it(`CONTROL ${label}: still FAILED`, () => {
-      const r = go(make(`c-${id}.test.js`, body));
+    it(`CONTROL ${label}: still FAILED`, async () => {
+      const r = await go(make(`c-${id}.test.js`, body));
       assert.strictEqual(r.code, 1, r.out);
       assert.match(r.out, /SUITE: FAILED/);
     });
   }
 
-  it('CONTROL: a passing file with a SKIP and a TODO that fails stays passed (TAP semantics: TODO failures are expected)', () => {
-    const r = go(make('ok.test.js', "it('p', () => {});\nit('s', { skip: 'why' }, () => {});\nit('t', { todo: true }, () => { assert.fail('expected'); });\n"));
+  it('CONTROL: a passing file with a SKIP and a TODO that fails stays passed (TAP semantics: TODO failures are expected)', async () => {
+    const r = await go(make('ok.test.js', "it('p', () => {});\nit('s', { skip: 'why' }, () => {});\nit('t', { todo: true }, () => { assert.fail('expected'); });\n"));
     assert.strictEqual(r.code, 0, r.out);
     assert.match(r.out, /SUITE: PASSED/);
   });

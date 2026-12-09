@@ -8,9 +8,8 @@
  * Ed25519 DSSE v1 / in-toto v1 signing. Zero external deps, vendor-neutral copy.
  */
 
-const crypto = require('crypto');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey, verifyMergeAttestation } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { verifyMergeAttestation } = require('./merge-attestation');
 const { TRUST, disclosureSentence, totalOf } = require('./trust-context');
 
 const SCHEMA_VERSION = 'gatetest.eu-ai-act-conformity.v1';
@@ -19,7 +18,6 @@ const EU_AI_ACT_PREDICATE_TYPE = 'https://gatetest.io/attestations/eu-ai-act-con
 const VALID_RISK_TIERS = Object.freeze(['minimal', 'limited', 'gpai', 'high-risk']);
 const VALID_VERDICTS = Object.freeze(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const ARTICLE_ORDER = Object.freeze(['ART-11', 'ART-12', 'ART-14', 'ART-15', 'ART-53']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const MUTABLE_VERSION_RE = /^(?:latest|main|master|head|unpinned|unspecified|canary|nightly|\*|)$/i;
 const BOUNDARY_MODULE_RE = /(?:prompt[-_]?safety|agent[-_]?boundary|mcp[-_]?schema|mcp[-_]?pin|ai[-_]?guard)/i;
@@ -42,21 +40,8 @@ const EU_AI_ACT_ARTICLES = Object.freeze({
 });
 
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const escapeMd = (v) => String(v === null || v === undefined ? '' : v).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
 const failVerify = (reason, status = 'invalid') => ({ ok: false, status, reason });
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a.toLowerCase(), 'utf8'); const bb = Buffer.from(b.toLowerCase(), 'utf8');
-  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function isNotCheckedMarker(val) {
   if (val === null || val === undefined) return true;
@@ -347,56 +332,40 @@ function validateDossierIntegrity(dossier) {
 function signAiActDossier(dossier, privateKeyPem, opts = {}) {
   const err = validateDossierIntegrity(dossier);
   if (err) throw new Error(err);
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = typeof privateKeyPem === 'object' && privateKeyPem.type === 'private' ? privateKeyPem : crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const digest = { sha256: sha256Hex(canonicalJson(dossier)) };
   const commitSha = (opts && opts.commitSha) || dossier.commitSha;
   if (commitSha) digest.gitCommit = String(commitSha);
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: String((opts && opts.repo) || dossier.systemName || 'eu-ai-act-system'), digest }], predicateType: EU_AI_ACT_PREDICATE_TYPE, predicate: dossier };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  try {
+    return signDsseStatement(dossier, privateKeyPem, {
+      predicateType: EU_AI_ACT_PREDICATE_TYPE,
+      keyId: opts && opts.keyId,
+      buildSubjects: () => [{ name: String((opts && opts.repo) || dossier.systemName || 'eu-ai-act-system'), digest }],
+    });
+  } catch (signErr) {
+    if (signErr && /^Expected ed25519 private key/i.test(signErr.message)) {
+      throw new Error(`Unsupported signing key (${signErr.message}); expected ed25519`);
+    }
+    throw signErr;
+  }
 }
 
 /** Verify a signed EU AI Act conformity DSSE v1 Ed25519 envelope fail-closed. */
 function verifyAiActDossier(envelope, publicKeyPem, expected = {}) {
-  if (!isPlainObj(envelope)) return failVerify('Dossier envelope is not a JSON object');
-  if (!publicKeyPem) return failVerify('No trusted Ed25519 public key supplied', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return failVerify(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return failVerify('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return failVerify('DSSE envelope missing signatures array');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = typeof publicKeyPem === 'object' && publicKeyPem.type === 'public' ? publicKeyPem : crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return failVerify(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return failVerify(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => isPlainObj(s) && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return failVerify(`DSSE keyid mismatch: no signature matches trusted key "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let verified = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { verified = true; break; } } catch (err) { return failVerify(`Ed25519 verification error: ${err.message}`); }
-  }
-  if (!verified) return failVerify('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return failVerify(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-  if (!isPlainObj(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== EU_AI_ACT_PREDICATE_TYPE) return failVerify('Invalid in-toto statement type or EU AI Act predicateType');
-  if (!Array.isArray(statement.subject) || statement.subject.length === 0 || !isPlainObj(statement.subject[0].digest)) return failVerify('in-toto statement missing subject digest');
-  const dossierErr = validateDossierIntegrity(statement.predicate);
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: EU_AI_ACT_PREDICATE_TYPE });
+  if (!res.ok) return failVerify(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const stmt = res.statement;
+  const pred = res.predicate;
+  if (!isPlainObj(stmt.subject[0].digest)) return failVerify('in-toto statement missing subject digest');
+  const dossierErr = validateDossierIntegrity(pred);
   if (dossierErr) return failVerify(dossierErr);
-  const recomputedSha = sha256Hex(canonicalJson(statement.predicate));
-  if (!safeHexEqual(statement.subject[0].digest.sha256, recomputedSha)) return failVerify('Subject SHA-256 digest does not match dossier predicate');
-  if (expected.requireVerdict && statement.predicate.verdict !== expected.requireVerdict) return failVerify(`Verdict mismatch: required "${expected.requireVerdict}", got "${statement.predicate.verdict}"`);
-  if (expected.commitSha && statement.subject[0].digest.gitCommit !== expected.commitSha) return failVerify(`Commit SHA mismatch: expected "${expected.commitSha}"`);
+  const recomputedSha = sha256Hex(canonicalJson(pred));
+  if (!safeHexEqual(stmt.subject[0].digest.sha256, recomputedSha)) return failVerify('Subject SHA-256 digest does not match dossier predicate');
+  if (expected.requireVerdict && pred.verdict !== expected.requireVerdict) return failVerify(`Verdict mismatch: required "${expected.requireVerdict}", got "${pred.verdict}"`);
+  if (expected.commitSha && stmt.subject[0].digest.gitCommit !== expected.commitSha) return failVerify(`Commit SHA mismatch: expected "${expected.commitSha}"`);
   return {
-    ok: true, status: 'verified', keyId: expectedKeyId, keyid: expectedKeyId, verdict: statement.predicate.verdict, riskTier: statement.predicate.riskTier,
-    dossierSha256: recomputedSha, statement, dossier: statement.predicate,
-    reason: `DSSE v1 Ed25519 EU AI Act conformity dossier verified (keyid=${expectedKeyId}, verdict=${statement.predicate.verdict})`,
+    ok: true, status: 'verified', keyId: res.keyId, keyid: res.keyId, verdict: pred.verdict, riskTier: pred.riskTier,
+    dossierSha256: recomputedSha, statement: stmt, dossier: pred,
+    reason: `DSSE v1 Ed25519 EU AI Act conformity dossier verified (keyid=${res.keyId}, verdict=${pred.verdict})`,
   };
 }
 

@@ -7,9 +7,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const https = require('node:https');
 const Module = require('node:module');
-const { EventEmitter } = require('node:events');
+// Pre-load guarded-fetch before mocking globalThis.fetch so NATIVE_FETCH captures real fetch.
+require('../src/core/guarded-fetch');
 
 const cliModels = require('../src/core/engine-models');
 const webModels = require('../website/app/lib/engine-models');
@@ -37,7 +37,7 @@ function makeFakeSql({ spentUsd = 0 } = {}) {
 }
 
 const refusalRes = (model, inTok = 1000, outTok = 10) => ({ status: 200, data: { model, stop_reason: 'refusal', usage: { input_tokens: inTok, output_tokens: outTok }, content: [] } });
-const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY'];
+const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'];
 let savedEnv;
 
 beforeEach(() => {
@@ -185,26 +185,20 @@ describe('production caller wiring (ai-fix-engine.js & scan-modules/ai.ts)', () 
 
   it('website/app/lib/scan-modules/ai.ts retries once on FALLBACK_MODEL and records a fallback ledger row', async () => {
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
     process.env.GATETEST_DAILY_API_BUDGET_USD = '25';
     process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
     const fakeSql = makeFakeSql({ spentUsd: 1 });
     const realLoad = Module._load;
     Module._load = (req, ...rest) => (req === '@neondatabase/serverless' ? { neon: () => fakeSql } : realLoad.call(Module, req, ...rest));
     const models = [];
-    mock.method(https, 'request', (_opts, cb) => {
-      const req = Object.assign(new EventEmitter(), { setTimeout: () => {}, buf: '' });
-      req.write = (c) => { req.buf += String(c); };
-      req.end = () => {
-        const { model } = JSON.parse(req.buf);
-        models.push(model);
-        const res = Object.assign(new EventEmitter(), { statusCode: 200 });
-        cb(res);
-        res.emit('data', Buffer.from(JSON.stringify(models.length === 1
-          ? { model, stop_reason: 'refusal', usage: { input_tokens: 600, output_tokens: 10 }, content: [] }
-          : { model, stop_reason: 'end_turn', usage: { input_tokens: 600, output_tokens: 120 }, content: [{ type: 'text', text: '[{"file":"src/api/a.js","severity":"high","issue":"Missing validation","line":1}]' }] })));
-        res.emit('end');
-      };
-      return req;
+    mock.method(globalThis, 'fetch', async (_url, init) => {
+      const { model } = JSON.parse(init.body);
+      models.push(model);
+      const body = models.length === 1
+        ? { model, stop_reason: 'refusal', usage: { input_tokens: 600, output_tokens: 10 }, content: [] }
+        : { model, stop_reason: 'end_turn', usage: { input_tokens: 600, output_tokens: 120 }, content: [{ type: 'text', text: '[{"file":"src/api/a.js","severity":"high","issue":"Missing validation","line":1}]' }] };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body) };
     });
     try {
       const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});

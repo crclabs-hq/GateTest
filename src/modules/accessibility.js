@@ -17,6 +17,7 @@ const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
 const { NAMED_COLORS } = require('./accessibility-colors');
 const { cssHasMotion, REDUCED_MOTION_HOOKS, REDUCED_MOTION_PACKAGES, staticModuleEdges, fileProvesReducedMotion, isReducedMotionHookName } = require('./accessibility-motion');
@@ -1339,23 +1340,21 @@ class AccessibilityModule extends BaseModule {
       return;
     }
 
-    let playwright;
-    try {
-      playwright = require('playwright');
-    } catch {
-      result.addCheck('a11y:contrast-live', false, {
-        severity: 'info', notChecked: true,
-        message: 'Playwright not available — skipping live contrast check. Install playwright for full coverage.',
-      });
-      return;
+    let playwright = config && config.playwright;
+    if (!playwright) {
+      try { playwright = require('playwright'); } catch {
+        result.addCheck('a11y:contrast-live', false, { severity: 'info', notChecked: true, message: 'Playwright not available — skipping live contrast check. Install playwright for full coverage.' });
+        return;
+      }
     }
-
+    const rawTimeout = config && (config.timeoutMs !== undefined ? config.timeoutMs : (config.options && config.options.timeoutMs));
+    const pageTimeoutMs = rawTimeout !== undefined ? rawTimeout : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     let browser;
     try {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true }), this._isHosted(config));
       const page = await browser.newPage();
       await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
-      const elements = await page.evaluate(() => {
+      const elements = await withPageTimeout(() => page.evaluate(() => {
         const els = document.querySelectorAll('p, span, a, li, td, th, h1, h2, h3, h4, h5, h6, label, button, div, section, article');
         const results = [];
         for (const el of els) {
@@ -1375,7 +1374,7 @@ class AccessibilityModule extends BaseModule {
           if (results.length >= 200) break;
         }
         return results;
-      });
+      }), pageTimeoutMs, 'accessibility.liveContrast');
 
       let issueCount = 0;
       for (const el of elements) {

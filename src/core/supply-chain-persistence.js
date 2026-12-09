@@ -161,7 +161,7 @@ function inspectJsCall(node, env, ctx, out) {
 
 function analyzeJsSource(source, file, hook) {
   let ast = null; let lastErr = null;
-  for (const sourceType of ['script', 'module']) { try { ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowHashBang: true, locations: true }); break; } catch (err) { lastErr = err; } }
+  for (const sourceType of ['script', 'module']) { try { ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', locations: true }); break; } catch (err) { lastErr = err; } }
   if (!ast) return { parsed: false, error: lastErr ? lastErr.message : 'parse failed', findings: [] };
   const env = new Map(); const findings = [];
   const visit = (n) => {

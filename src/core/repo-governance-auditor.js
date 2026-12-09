@@ -7,14 +7,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const PKG_VERSION = require('../../package.json').version;
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const REPO_GOV_PREDICATE_TYPE = 'https://gatetest.io/schemas/repo-governance-audit/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const TOOL_INFO_URI = 'https://gatetest.io';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const BINARY_EXTS = new Set(['.exe', '.dll', '.so', '.dylib', '.jar', '.class', '.whl', '.pyc', '.zip', '.tgz']);
 const CODEOWNERS_PATHS = Object.freeze(['CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS']);
 const SECURITY_POLICY_PATHS = Object.freeze(['SECURITY.md', '.github/SECURITY.md']);
@@ -28,28 +27,22 @@ const RULE_META = Object.freeze({
   'security:repo-missing-codeowners': { cwe: 'CWE-284', title: 'Missing or empty CODEOWNERS policy', remediation: 'Add CODEOWNERS (or .github/CODEOWNERS) with at least one valid owner rule.' },
   'security:repo-missing-security-policy': { cwe: 'CWE-1059', title: 'Missing vulnerability disclosure policy', remediation: 'Add SECURITY.md (or .github/SECURITY.md) describing vulnerability reporting.' },
 });
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const isBinaryArtifactName = (name) => { const l = String(name || '').toLowerCase(); return l.endsWith('.tar.gz') || BINARY_EXTS.has(path.extname(l)); };
 const isInsideRoot = (root, target) => { if (target === root) return true; const r = path.relative(root, target); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); };
-const safeHexEqual = (a, b) => { if (typeof a !== 'string' || typeof b !== 'string') return false; const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8'); return ba.length === bb.length && crypto.timingSafeEqual(ba, bb); };
-const decodeStrictBase64 = (b64) => { if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null; const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null; };
+const safeTextEq = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* error-ok: fd cleanup */ void e; } } };
 
 function readRegularNoFollow(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || 2 * 1024 * 1024; let fd = null;
-  try {
-    fd = fs.openSync(path.resolve(filePath), fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (opts.canonicalRoot && !isInsideRoot(opts.canonicalRoot, fs.realpathSync(filePath))) return { ok: false, reason: 'realpath-escape' };
-    if (st.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes`, size: st.size };
-    const buf = fs.readFileSync(fd);
-    return { ok: true, buf, content: buf.toString('utf8'), bytes: st.size, sha256: sha256Hex(buf) };
-  } catch (err) {
-    const code = err && err.code ? err.code : 'read-error';
-    return { ok: false, reason: code === 'ELOOP' ? 'symlink-refused' : code };
-  } finally { closeQuiet(fd); }
+  const maxBytes = typeof opts.maxBytes === 'number' ? opts.maxBytes : 2 * 1024 * 1024;
+  const res = readRegularFileNoFollow(filePath, maxBytes, opts.canonicalRoot === undefined ? null : opts.canonicalRoot);
+  if (!res.ok) {
+    if (res.reason === 'file-too-large') return { ok: false, reason: `exceeds-${maxBytes}-bytes`, size: res.size };
+    if (res.reason === 'path-escape-refused') return { ok: false, reason: 'realpath-escape' };
+    if (res.reason === 'not-found') return { ok: false, reason: 'ENOENT' };
+    return { ok: false, reason: res.reason === 'symlink-refused' || res.reason === 'not-regular-file' ? res.reason : (res.code || 'read-error') };
+  }
+  return { ok: true, buf: res.buffer, content: res.content, bytes: res.bytes, sha256: sha256Hex(res.buffer) };
 }
 
 function writeAtomicNoFollow(filePath, content) {
@@ -155,45 +148,28 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function signRepoGovernanceReport(report, privateKeyPem, opts = {}) {
-  if (!report || typeof report !== 'object' || !privateKeyPem) throw new TypeError('report object and Ed25519 privateKeyPem are required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const subjectName = String(opts.subjectName || (report.rootDir ? path.basename(report.rootDir) : 'repository') || 'repository');
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: subjectName, digest: { sha256: report.governanceDigestSha256 } }], predicateType: REPO_GOV_PREDICATE_TYPE, predicate: { issuedAt: opts.issuedAt || null, verdict: report.verdict, governanceDigestSha256: report.governanceDigestSha256, summary: report.summary, controls: [...CONTROLS], notChecked: report.notChecked, findings: report.findings } };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signRepoGovernanceReport = (report, privateKeyPem, opts = {}) => {
+  const o = typeof opts === 'string' ? { keyId: opts } : (opts || {});
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: REPO_GOV_PREDICATE_TYPE,
+    keyId: o.keyId,
+    buildSubjects: (r) => [{ name: String(o.subjectName || (r.rootDir ? path.basename(r.rootDir) : 'repository') || 'repository'), digest: { sha256: r.governanceDigestSha256 } }],
+    buildPredicate: (r) => ({ issuedAt: o.issuedAt || null, verdict: r.verdict, governanceDigestSha256: r.governanceDigestSha256, summary: r.summary, controls: [...CONTROLS], notChecked: r.notChecked, findings: r.findings }),
+  });
+};
 
-function verifyRepoGovernanceEnvelope(envelope, publicKeyPem) {
+function verifyRepoGovernanceEnvelope(envelope, publicKeyPem, opts = {}) {
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Trusted Ed25519 public key PEM is required', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope missing valid base64 payload or signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No signature matches trusted key "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf); let sigOk = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { sigOk = true; break; } } catch (err) { return fail(`Ed25519 verification error: ${err.message}`); }
-  }
-  if (!sigOk) return fail('DSSE Ed25519 signature verification failed');
-  let st;
-  try { st = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  const sub = st && Array.isArray(st.subject) ? st.subject[0] : null; const pred = st && st.predicate;
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== REPO_GOV_PREDICATE_TYPE || !sub || !sub.digest || !pred || !VALID_VERDICTS.has(pred.verdict) || !safeHexEqual(sub.digest.sha256, pred.governanceDigestSha256)) return fail('Statement type, predicateType, digest, or verdict validation failed');
+  const wantedKeyId = opts && typeof opts === 'object' ? opts.keyId : null;
+  const target = wantedKeyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeTextEq(s.keyid, wantedKeyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: REPO_GOV_PREDICATE_TYPE, requireKeyIdMatch: !wantedKeyId });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const sub = res.statement.subject[0]; const pred = res.predicate;
+  if (!sub || !sub.digest || !VALID_VERDICTS.has(pred.verdict) || !safeHexEqual(sub.digest.sha256, pred.governanceDigestSha256)) return fail('Statement type, predicateType, digest, or verdict validation failed');
   if (pred.verdict === 'PASSED' && (!pred.summary || pred.summary.filesAudited < 1 || pred.summary.blocked > 0 || pred.summary.advisory > 0)) return fail('Honesty violation: PASSED verdict requires audited files and zero findings');
-  return { verified: true, ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, governanceDigestSha256: pred.governanceDigestSha256, statement: st, reason: `Verified repo governance envelope (keyid=${expectedKeyId}, verdict=${pred.verdict})` };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, governanceDigestSha256: pred.governanceDigestSha256, statement: res.statement, reason: `Verified repo governance envelope (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 function loadBranchProtection(canonicalRoot, opts) {
   if (opts.branchProtection && typeof opts.branchProtection === 'object' && !Array.isArray(opts.branchProtection)) return { status: 'loaded', file: 'branch-protection.json', policy: opts.branchProtection, digest: sha256Hex(canonicalJson(opts.branchProtection)) };

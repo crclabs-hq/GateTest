@@ -4,10 +4,20 @@
  * Canonical secret & credential redactor (ADR-030 / GT-S.17).
  * Literal regular expressions only (zero dynamic RegExp construction).
  */
+/** Return true if a matched Authorization / Bearer / Basic token has credential shape. */
+function isAuthTokenShape(prefix, token) {
+  if (typeof prefix !== 'string' || typeof token !== 'string' || !token) return false;
+  if (/^authorization/i.test(prefix)) return true;
+  if (/^[A-Z]+(?:_[A-Z]+)+$/.test(token)) return false;
+  if (/^[A-Za-z][A-Za-z0-9_]*=$/.test(token) && (token.length % 4 !== 0 || token.includes('_') || /^[a-z]+=$|^[A-Z]+=$/.test(token))) return false;
+  if (/^basic\b/i.test(prefix)) return token.length >= 16 && !/^[A-Za-z_-]+$/.test(token);
+  return token.length >= 24 || !/^[A-Za-z_-]+$/.test(token);
+}
+
 const REDACT_RULES = Object.freeze([
-  // PEM private key blocks (full block first, then truncated header fallback)
-  { kind: 'pem_private_key', re: /-{5}BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}[\s\S]*?-{5}END (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}/g, replace: '[REDACTED:pem_private_key]' },
-  { kind: 'pem_private_key', re: /-{5}BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}/g, replace: '[REDACTED:pem_private_key]' },
+  // PEM private key blocks (full block first, then standalone header/footer fallback)
+  { kind: 'pem_private_key', re: /-{5}BEGIN (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}(?:(?!-{5}BEGIN )[\s\S]){0,16384}?-{5}END (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}/g, replace: '[REDACTED:pem_private_key]' },
+  { kind: 'pem_private_key', re: /-{5}(?:BEGIN|END) (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}/g, replace: '[REDACTED:pem_private_key]' },
   // Anthropic keys (must precede generic OpenAI sk- rule)
   { kind: 'anthropic_key', re: /\bsk-ant-(?:api\d{2}-|admin\d{2}-)?[A-Za-z0-9_-]{20,}\b/g, replace: '[REDACTED:anthropic_key]' },
   // Stripe live / restricted keys and webhook signing secrets
@@ -18,20 +28,31 @@ const REDACT_RULES = Object.freeze([
   // AWS access key IDs and keyed secret access keys
   { kind: 'aws_access_key', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replace: '[REDACTED:aws_access_key]' },
   { kind: 'aws_secret_key', re: /(\bAWS_SECRET_ACCESS_KEY\s*[:=]\s*["']?)[A-Za-z0-9/+=]{32,64}(["']?)/g, replace: '$1[REDACTED:aws_secret_key]$2' },
-  // GitHub, GitLab, Slack, npm, GateTest MCP, Google tokens
+  // GitHub, GitLab, Slack, npm, GateTest MCP, Google, HuggingFace tokens
   { kind: 'github_token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b/g, replace: '[REDACTED:github_token]' },
   { kind: 'gitlab_token', re: /\bglpat-[A-Za-z0-9_-]{20,}\b/g, replace: '[REDACTED:gitlab_token]' },
   { kind: 'slack_token', re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replace: '[REDACTED:slack_token]' },
   { kind: 'npm_token', re: /\bnpm_[A-Za-z0-9]{20,}\b/g, replace: '[REDACTED:npm_token]' },
   { kind: 'gatetest_mcp_token', re: /\bgtmcp_[A-Za-z0-9]{8,}\b/g, replace: '[REDACTED:gatetest_mcp_token]' },
   { kind: 'google_api_key', re: /\bAIza[0-9A-Za-z_-]{35}\b/g, replace: '[REDACTED:google_api_key]' },
+  { kind: 'huggingface_token', re: /\bhf_[A-Za-z0-9]{20,}\b/g, replace: '[REDACTED:huggingface_token]' },
   // Authorization Bearer / Basic headers and standalone bearer/basic tokens
-  { kind: 'auth_header', re: /(\bAuthorization\s*[:=]\s*["']?(?:Bearer|Basic)\s+)(?!\[REDACTED:[a-z_]+\](?:[\s"',;)}\]]|$))(?:\[REDACTED:[a-z_]+\])?[^\s"',;)}\]]+/gi, replace: '$1[REDACTED:auth_header]' },
-  { kind: 'auth_header', re: /(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{20,}\b/g, replace: '$1[REDACTED:auth_header]' },
+  {
+    kind: 'auth_header',
+    re: /(\bAuthorization["']?[ \t]*[:=][ \t]*["']?(?:Bearer|Basic)[ \t]+)(?!\[REDACTED:[A-Za-z_]+(?::[0-9a-f]+)?\](?:$|[\s"'`,;)}\]]))((?:\[REDACTED:[A-Za-z_]+(?::[0-9a-f]+)?\])?[^\s"'`,;)}\]]+)/gi,
+    replace: '$1[REDACTED:auth_header]',
+    guard: isAuthTokenShape,
+  },
+  {
+    kind: 'auth_header',
+    re: /(\b(?:Bearer|Basic)[ \t]+)([A-Za-z0-9_~+/-][A-Za-z0-9._~+/=-]{6,}[A-Za-z0-9_~+/=-])(?!\.?[A-Za-z0-9_~+/=-])/gi,
+    replace: '$1[REDACTED:auth_header]',
+    guard: isAuthTokenShape,
+  },
   // Standalone three-segment JWTs
   { kind: 'jwt', re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{3,}(?![A-Za-z0-9_-])/g, replace: '[REDACTED:jwt]' },
   // URLs with embedded user:pass credentials (scheme://user:pass@host)
-  { kind: 'url_credentials', re: /(\b[a-z][a-z0-9+.-]{1,15}:\/\/)([^/\s:@"'`<>]+):([^/\s@"'`<>]+)@/gi, replace: '$1[REDACTED:url_credentials]@' },
+  { kind: 'url_credentials', re: /(\b[a-z][a-z0-9+.-]{1,15}:\/\/)(?!\[REDACTED:[A-Za-z_]+(?::[0-9a-f]+)?\]@)([^/\s:@"'`<>]+):([^/\s@"'`<>]+)@/gi, replace: '$1[REDACTED:url_credentials]@' },
 ]);
 
 /**
@@ -41,7 +62,7 @@ const REDACT_RULES = Object.freeze([
  * while server logs also scrub Cookie headers, query/JSON secret assignments,
  * short Bearer/Basic tokens, spaced URL passwords, and truncated PEM payloads.
  */
-const LOG_TRUNCATED_PEM_RE = /-{5}BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}[\s\S]*?(?:-{5}END (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}|$)/g;
+const LOG_TRUNCATED_PEM_RE = /-{5}BEGIN (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}[\s\S]*?(?:-{5}END (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}|$)/g;
 const LOG_ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
 const LOG_CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const LOG_REDACT_RULES = Object.freeze([
@@ -53,16 +74,36 @@ const LOG_REDACT_RULES = Object.freeze([
   { kind: 'stripe_key', re: /\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z]{8,}\b/g, replace: '[REDACTED:stripe_key]' },
 ]);
 
-/** Redact every recognized credential or secret shape in `text`. */
-function redactText(text) {
-  if (typeof text !== 'string') return text == null ? '' : redactText(String(text));
-  if (!text) return '';
+/** Redact every recognized credential or secret shape in `text`, returning `{ text, count }`. */
+function redactTextWithCount(text) {
+  if (typeof text !== 'string') return text == null ? { text: '', count: 0 } : redactTextWithCount(String(text));
+  if (!text) return { text: '', count: 0 };
   let out = text;
+  let count = 0;
   for (const rule of REDACT_RULES) {
     rule.re.lastIndex = 0;
-    out = out.replace(rule.re, rule.replace);
+    if (typeof rule.guard === 'function') {
+      out = out.replace(rule.re, (full, pfx, tok) => {
+        if (!rule.guard(pfx, tok)) return full;
+        count += 1;
+        return `${pfx}[REDACTED:${rule.kind}]`;
+      });
+    } else {
+      const matches = out.match(rule.re);
+      if (matches && matches.length > 0) {
+        count += matches.length;
+        rule.re.lastIndex = 0;
+        out = out.replace(rule.re, rule.replace);
+      }
+    }
+    rule.re.lastIndex = 0;
   }
-  return out;
+  return { text: out, count };
+}
+
+/** Redact every recognized credential or secret shape in `text`. */
+function redactText(text) {
+  return redactTextWithCount(text).text;
 }
 
 /** Return true if `text` contains any recognized secret or credential shape. */
@@ -70,9 +111,17 @@ function containsSecretShape(text) {
   if (typeof text !== 'string' || !text) return false;
   for (const rule of REDACT_RULES) {
     rule.re.lastIndex = 0;
-    const matched = rule.re.test(text);
-    rule.re.lastIndex = 0;
-    if (matched) return true;
+    if (typeof rule.guard === 'function') {
+      let m;
+      while ((m = rule.re.exec(text)) !== null) {
+        if (rule.guard(m[1], m[2])) { rule.re.lastIndex = 0; return true; }
+      }
+      rule.re.lastIndex = 0;
+    } else {
+      const matched = rule.re.test(text);
+      rule.re.lastIndex = 0;
+      if (matched) return true;
+    }
   }
   return false;
 }
@@ -126,4 +175,4 @@ function redactForLog(text, maxLen = 500) {
   return out.slice(0, limit);
 }
 
-module.exports = { REDACT_RULES, LOG_REDACT_RULES, redactText, redactObject, containsSecretShape, redactForLog };
+module.exports = { REDACT_RULES, LOG_REDACT_RULES, isAuthTokenShape, redactText, redactTextWithCount, redactObject, containsSecretShape, redactForLog };

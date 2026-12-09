@@ -11,10 +11,10 @@
  * - Atomic `O_RDONLY | O_NOFOLLOW` + `fstatSync` baseline file loading (zero TOCTOU).
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
-const { canonicalJson } = require('./report-provenance');
-const { dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex } = require('./dsse-envelope');
+const { verifyDsseEnvelope } = require('./evidence-chain-verifier');
+const { signQuorumPayload } = require('./quorum-cosign-engine');
 const { repoRelative, toPosix } = require('./repo-path');
 const { isValidIsoDate } = require('./onboarding-mode');
 
@@ -25,26 +25,10 @@ const MIN_REASON_LENGTH = 8;
 const MAX_BASELINE_BYTES = 16 * 1024 * 1024;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const NON_SUPPRESSIBLE_PREFIXES = Object.freeze(['secrets:', 'secret-', 'private-key']);
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data, 'utf8').digest('hex');
 const extractRuleId = (f) => (f && typeof f === 'object' ? String(f.ruleId ?? f.rule ?? f.id ?? f.name ?? '').trim() : '');
 const normalizeSnippet = (s) => String(s ?? '').trim().replace(/\s+/g, ' ');
-const toPublicKeyObject = (k) => (k && typeof k === 'object' && k.type === 'public' ? k : crypto.createPublicKey(k));
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function resolveNowMs(now) {
   if (now === undefined || now === null) return Date.now();
@@ -158,23 +142,19 @@ function validateManifestShape(manifest) {
 }
 
 /** Wrap and sign a baseline manifest as an Ed25519 DSSE v1 envelope. */
-function signBaselineManifest(manifest, privateKeyPem) {
+function signBaselineManifest(manifest, privateKeyPem, keyId) {
   const shapeErr = validateManifestShape(manifest);
   if (shapeErr) throw new Error(shapeErr);
   if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') {
-    throw new Error(`Unsupported baseline signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  }
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(manifest), 'utf8');
-  const sig = crypto.sign(null, dssePae(BASELINE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-
+  const signKeyPem = typeof privateKeyPem === 'object' && privateKeyPem.type === 'private' && typeof privateKeyPem.export === 'function'
+    ? privateKeyPem.export({ type: 'pkcs8', format: 'pem' })
+    : privateKeyPem;
+  const signed = signQuorumPayload({ payloadObj: manifest, signKeyPem, payloadType: BASELINE_PAYLOAD_TYPE });
+  const sigEntry = signed.signatures[0];
   return {
-    payloadType: BASELINE_PAYLOAD_TYPE,
-    payload: payloadBuf.toString('base64'),
-    signatures: [{ keyid, sig }],
+    payloadType: signed.payloadType,
+    payload: signed.payload,
+    signatures: [{ keyid: (typeof keyId === 'string' && keyId) ? keyId : sigEntry.keyid, sig: sigEntry.sig }],
   };
 }
 
@@ -185,48 +165,25 @@ function verifyBaselineSignature(envelope, publicKeyPem) {
   if (envelope.payloadType !== BASELINE_PAYLOAD_TYPE) {
     return { ok: false, status: 'invalid', manifest: null, reason: `Unsupported DSSE payloadType "${envelope.payloadType}"` };
   }
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return { ok: false, status: 'invalid', manifest: null, reason: 'DSSE payload is missing or not canonical base64' };
-  if (envelope.signatures.length === 0) return { ok: false, status: 'invalid', manifest: null, reason: 'DSSE envelope contains no signatures' };
-
-  let pubKey;
-  let expectedKeyId;
+  let pem;
   try {
-    pubKey = toPublicKeyObject(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') {
-      return { ok: false, status: 'invalid', manifest: null, reason: `Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"` };
-    }
-    expectedKeyId = keyIdForPublicKey(pubKey);
+    if (typeof publicKeyPem === 'string') pem = publicKeyPem;
+    else if (Buffer.isBuffer(publicKeyPem)) pem = publicKeyPem.toString('utf8');
+    else if (publicKeyPem instanceof Uint8Array) pem = Buffer.from(publicKeyPem).toString('utf8');
+    else if (typeof publicKeyPem === 'object' && publicKeyPem.type === 'public' && typeof publicKeyPem.export === 'function') pem = publicKeyPem.export({ type: 'spki', format: 'pem' });
+    else return { ok: false, status: 'invalid', manifest: null, reason: 'Invalid public key input' };
   } catch (err) {
     return { ok: false, status: 'invalid', manifest: null, reason: `Invalid public key: ${err.message}` };
   }
-
-  const matching = envelope.signatures.filter((e) => e && typeof e === 'object' && safeHexEqual(e.keyid, expectedKeyId));
-  if (matching.length === 0) {
-    return { ok: false, status: 'invalid', manifest: null, reason: `No signature matches trusted public key "${expectedKeyId}"` };
+  const res = verifyDsseEnvelope(envelope, [{ publicKeyPem: pem }]);
+  if (!res.ok) {
+    const reason = (res.issues && res.issues[0] && res.issues[0].message) || res.reason || 'Ed25519 cryptographic signature verification failed';
+    return { ok: false, status: 'invalid', manifest: null, reason };
   }
-
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let verified = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try {
-      if (crypto.verify(null, pae, pubKey, sigBuf)) { verified = true; break; }
-    } catch (err) {
-      return { ok: false, status: 'invalid', manifest: null, reason: `Ed25519 verification error: ${err.message}` };
-    }
-  }
-  if (!verified) return { ok: false, status: 'invalid', manifest: null, reason: 'Ed25519 cryptographic signature verification failed' };
-
-  let manifest;
-  try { manifest = JSON.parse(payloadBuf.toString('utf8')); } catch (err) {
-    return { ok: false, status: 'invalid', manifest: null, reason: `Decoded baseline payload is not valid JSON: ${err.message}` };
-  }
-  const shapeErr = validateManifestShape(manifest);
+  const shapeErr = validateManifestShape(res.payload);
   if (shapeErr) return { ok: false, status: 'invalid', manifest: null, reason: shapeErr };
-
-  return { ok: true, status: 'verified', keyId: expectedKeyId, manifest, reason: `DSSE v1 Ed25519 baseline signature verified (keyid=${expectedKeyId})` };
+  const keyId = res.verifiedSigners[0].keyId;
+  return { ok: true, status: 'verified', keyId, manifest: res.payload, reason: `DSSE v1 Ed25519 baseline signature verified (keyid=${keyId})` };
 }
 
 function buildResult(totalFindings, s) {

@@ -18,7 +18,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { GateTestConfig, DEFAULT_CONFIG } = require('../src/core/config.js');
+const { GateTestConfig, DEFAULT_CONFIG, KNOWN_ROOT_KEYS } = require('../src/core/config.js');
 const { TestResult } = require('../src/core/runner.js');
 
 let tmpRoot;
@@ -106,6 +106,32 @@ describe('decorative config is reported', () => {
     test('CONTROL: `gating` still maps to `gate`', () => {
       const check = load({ gating: {} }, 'hint-gating').getUnknownKeysCheck();
       assert.strictEqual(check.hints.gating, 'gate');
+    });
+  });
+
+  describe('5. scanning.* (removed dead continuous-monitoring block)', () => {
+    test('is not in DEFAULT_CONFIG or KNOWN_ROOT_KEYS: no scheduler reads it', () => {
+      assert.strictEqual(DEFAULT_CONFIG.scanning, undefined);
+      assert.ok(!('scanning' in DEFAULT_CONFIG));
+      assert.ok(!KNOWN_ROOT_KEYS.has('scanning'));
+    });
+    test('a config that sets scanning.enabled is flagged in unknownKeys with a clear note', () => {
+      const cfg = load({ scanning: { enabled: true } }, 'scan-dead');
+      assert.deepStrictEqual(cfg.unknownKeys, ['scanning']);
+      const check = cfg.getUnknownKeysCheck();
+      assert.ok(check);
+      assert.strictEqual(check.hints.scanning, null);
+      assert.ok(Array.isArray(check.notes) && check.notes.length === 1);
+      assert.strictEqual(check.notes[0].key, 'scanning');
+      assert.match(check.notes[0].note, /webhooks|scheduled CI/i);
+      assert.match(check.message, /scanning \(no equivalent in this version\)/);
+      assert.match(check.message, /no effect; continuous scanning is driven by git-host webhooks or scheduled CI workflows/);
+      assert.doesNotMatch(check.message, /did you mean/);
+    });
+    test('CONTROL: valid gate config stays quiet with zero unknownKeys', () => {
+      const cfg = load({ gate: { blockOnFailure: true } }, 'scan-ok');
+      assert.deepStrictEqual(cfg.unknownKeys, []);
+      assert.strictEqual(cfg.getUnknownKeysCheck(), null);
     });
   });
 });

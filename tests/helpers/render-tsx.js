@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
+const { transpileFileCached } = require('./ts-transpile-cache');
 
 const WEB = path.join(__dirname, '..', '..', 'website');
 const wreq = Module.createRequire(path.join(WEB, 'package.json'));
@@ -17,11 +18,9 @@ const React = wreq('react');
 const { renderToStaticMarkup } = wreq('react-dom/server');
 
 function compile(file) {
-  const out = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, resolveJsonModule: true },
-    fileName: file,
+  return transpileFileCached(ts, file, {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, resolveJsonModule: true,
   });
-  return out.outputText;
 }
 
 const cache = new Map();

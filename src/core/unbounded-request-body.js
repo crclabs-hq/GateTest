@@ -3,13 +3,17 @@
  * AST security analyzer for unbounded request body reads on route handlers.
  * Advisory standing until proven on real third-party code (Doctrine 16).
  */
+const { loadAcorn } = require('./js-parser-loader');
+const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { walkAst, walkAstSome } = require('./ast-walk');
+
 const RULE_ID = 'security:unbounded-request-body';
 const NEXT_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE', 'ALL']);
 const ROUTE_METHODS = new Set(['post', 'put', 'patch', 'delete', 'all']);
 const ROUTE_REG_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all', 'head', 'options', 'use']);
 const ROUTE_RECEIVERS = new Set(['app', 'router', 'hono', 'fastify', 'server', 'api', 'route', 'routes']);
 const BODY_READ_METHODS = new Set(['json', 'text', 'arrayBuffer', 'blob', 'formData', 'bytes']);
-const BOUNDED_HELPERS = new Set(['readBodyWithLimit', 'readBoundedBody', 'readJsonWithLimit', 'parseJsonBodyWithLimit', 'readLimitedText', 'readLimitedBody', 'readLimitedJson', 'readRequestBodyWithLimit', 'assertBodyLimit', 'enforceBodyLimit']);
+const BOUNDED_HELPERS = new Set(['readBodyWithLimit', 'readBoundedBody', 'readJsonWithLimit', 'parseJsonBodyWithLimit', 'readLimitedText', 'readLimitedBody', 'readLimitedJson', 'readRequestBodyWithLimit', 'readJsonBody', 'readJsonObject', 'assertBodyLimit', 'enforceBodyLimit']);
 const BODY_LIMIT_GUARDS = new Set(['assertBodyLimit', 'enforceBodyLimit']);
 const DEFAULT_REQ_PARAMS = new Set(['req', 'request', 'ctx', 'c']);
 const DEFAULT_RES_PARAMS = new Set(['res', 'response']);
@@ -19,18 +23,8 @@ const BODY_PARSER_METHODS = new Set(['json', 'text', 'raw', 'urlencoded']);
 const CMP_OPS = new Set(['>', '>=', '<', '<=']);
 const STREAM_ABORTS = new Set(['destroy', 'pause', 'end', 'cancel', 'abort', 'reject']);
 const CAP_NAME_RE = /(?:max|limit|cap|quota|threshold|budget)/i;
-const SKIP_KEYS = new Set(['loc', 'range', 'start', 'end', 'parent']);
 const ACORN_OPTS = { ecmaVersion: 'latest', locations: true, ranges: true, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true };
 const SUGGESTION = 'Enforce a finite byte cap (e.g. 64 KB) returning HTTP 413 both with Content-Length and for chunked requests without Content-Length.';
-
-let _acorn;
-let _stripTs;
-
-function loadParsers() {
-  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch (err) { _acorn = err ? null : null; } }
-  if (_stripTs === undefined) { try { const m = require('module'); _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null; } catch (err) { _stripTs = err ? null : null; } }
-  return { acorn: _acorn, stripTs: _stripTs };
-}
 
 function tryAcorn(acorn, code) {
   try { return { ok: true, ast: acorn.parse(code, { ...ACORN_OPTS, sourceType: 'module' }) }; } catch (modErr) {
@@ -42,19 +36,19 @@ function tryAcorn(acorn, code) {
 
 function parseSourceAst(source, opts) {
   if (typeof source !== 'string') return { ok: false, reason: 'source_not_string' };
-  const { acorn, stripTs } = loadParsers();
+  const acorn = loadAcorn();
   if (!acorn) return { ok: false, reason: 'parser_unavailable' };
   const direct = tryAcorn(acorn, source);
-  if (direct.ok || !stripTs) return direct;
-  try {
-    const tsParsed = tryAcorn(acorn, stripTs(source, { mode: 'strip' }));
-    return tsParsed.ok ? tsParsed : { ok: false, reason: tsParsed.reason };
-  } catch (stripErr) {
-    return { ok: false, reason: (opts && opts.filePath ? `parse_error:${opts.filePath}` : (stripErr && stripErr.message)) || direct.reason };
+  if (direct.ok) return { ...direct, sourceMap: null };
+  const stripped = stripTypeScriptWithSourceMap(source);
+  if (!stripped.ok) {
+    if (stripped.reason === 'parser_unavailable') return direct;
+    return { ok: false, reason: (opts && opts.filePath ? `parse_error:${opts.filePath}` : stripped.reason) || direct.reason };
   }
+  const tsParsed = tryAcorn(acorn, stripped.code);
+  return tsParsed.ok ? { ...tsParsed, sourceMap: stripped.sourceMap } : { ok: false, reason: tsParsed.reason };
 }
 
-const lineOf = (n) => (n && n.loc && n.loc.start && n.loc.start.line) || 1;
 const isFn = (n) => Boolean(n && (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression'));
 const resolveFn = (n, map) => (isFn(n) ? n : (n && n.type === 'Identifier' ? map.get(n.name) || null : null));
 const idName = (n) => (n && n.type === 'Identifier' ? n.name : null);
@@ -88,23 +82,28 @@ function collectBlockFns(stmts, parentMap) {
 
 const nextBlockScope = (node, scopeFns) => (!scopeFns ? null : (node.type === 'Program' || node.type === 'BlockStatement' ? collectBlockFns(node.body, scopeFns) : (node.type === 'SwitchCase' ? collectBlockFns(node.consequent, scopeFns) : scopeFns)));
 
-function walkAst(node, visit, scopeFns = null, inAuth = false) {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) { for (const item of node) walkAst(item, visit, scopeFns, inAuth); return; }
-  if (typeof node.type !== 'string') return;
-  const nextScope = nextBlockScope(node, scopeFns);
-  const res = visit(node, nextScope, inAuth);
-  if (res === false) return;
-  const nextAuth = res === 'auth' ? true : inAuth;
-  for (const key of Object.keys(node)) {
-    if (!SKIP_KEYS.has(key) && node[key] && typeof node[key] === 'object') walkAst(node[key], visit, nextScope, nextAuth);
-  }
+function walkScoped(root, visit, scopeFns = null, inAuth = false) {
+  const scopeStack = [scopeFns];
+  const authStack = [inAuth];
+  walkAst(root, (node) => {
+    const curScope = scopeStack[scopeStack.length - 1];
+    const curAuth = authStack[authStack.length - 1];
+    const nextScope = nextBlockScope(node, curScope);
+    const res = visit(node, nextScope, curAuth);
+    if (res === false) return false;
+    scopeStack.push(nextScope);
+    authStack.push(res === 'auth' ? true : curAuth);
+    return undefined;
+  }, {
+    leave: () => {
+      scopeStack.pop();
+      authStack.pop();
+    },
+  });
 }
 
 function astMatches(root, predicate) {
-  let hit = false;
-  walkAst(root, (n) => { if (hit) return false; if (predicate(n)) { hit = true; return false; } });
-  return hit;
+  return walkAstSome(root, (n) => Boolean(predicate(n)));
 }
 
 function patternHasName(pat, name) {
@@ -169,7 +168,7 @@ function collectHandlers(ast, topFns) {
       if (fn && (DEFAULT_REQ_PARAMS.has(paramNameAt(fn, 0)) || DEFAULT_RES_PARAMS.has(paramNameAt(fn, 1)))) add(fn, 'DEFAULT', false, false, topFns);
     }
   }
-  walkAst(ast, (n, curScope) => {
+  walkScoped(ast, (n, curScope) => {
     if (n.type !== 'CallExpression') return;
     const tail = calleeTailName(n.callee);
     if (n.callee.type === 'MemberExpression' && ROUTE_METHODS.has(tail) && isRouteReceiver(n.callee.object)) {
@@ -292,21 +291,24 @@ const markSubtreeStreams = (root, visitedData) => walkAst(root, (n) => {
   const ev = n.type === 'CallExpression' && n.arguments && n.arguments[0];
   const prop = ev && memberProp(n.callee);
   if ((prop === 'on' || prop === 'addListener') && ev.type === 'Literal' && ev.value === 'data') visitedData.add(n);
-});
+}, { pruneOnFalse: false });
 
-const makeFinding = (node, method, call, opts, isAuth) => ({
-  ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line: lineOf(node), method, call,
-  filePath: (opts && opts.filePath) || null, isAuthenticatedRoute: isAuth,
-  message: `Unbounded request body read via ${call} in ${method} handler without a size cap`, suggestion: SUGGESTION,
-});
+const makeFinding = (node, method, call, opts, isAuth, sourceMap) => {
+  const loc = resolveOriginalLocation(sourceMap, node && node.loc ? node.loc.start : null);
+  return {
+    ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line: loc.line, column: loc.column, method, call,
+    filePath: (opts && opts.filePath) || null, isAuthenticatedRoute: isAuth,
+    message: `Unbounded request body read via ${call} in ${method} handler without a size cap`, suggestion: SUGGESTION,
+  };
+};
 
-function scanHandler(handler, opts, findings, visitedData) {
+function scanHandler(handler, opts, findings, visitedData, sourceMap) {
   const { fn, method, reqParam, hasLimitMiddleware, hasAuthMiddleware, scopeFns } = handler;
   if (!fn.body) return;
   const isAuth = hasAuthMiddleware || bodyHasAuthGuard(fn.body);
   if (opts.publicOnly === true && isAuth) { markSubtreeStreams(fn.body, visitedData); return; }
   if (!reqParam) return;
-  walkAst(fn.body, (n, curScope) => {
+  walkScoped(fn.body, (n, curScope) => {
     if (n !== fn && isFn(n) && fnShadowsName(n, reqParam)) { markSubtreeStreams(n, visitedData); return false; }
     const match = matchBodyReadCall(n, reqParam);
     if (!match) return;
@@ -314,7 +316,7 @@ function scanHandler(handler, opts, findings, visitedData) {
       visitedData.add(n);
       if (hasLimitMiddleware || dataCallbackHasByteCap(resolveCallback(match.cb, curScope))) return;
     } else if (hasLimitMiddleware || hasBodyGuardBefore(fn.body, n, reqParam)) return;
-    findings.push(makeFinding(n, method, match.call, opts, isAuth));
+    findings.push(makeFinding(n, method, match.call, opts, isAuth, sourceMap));
   }, scopeFns);
 }
 
@@ -326,8 +328,8 @@ function analyzeUnboundedRequestBody(source, options) {
   const findings = [];
   const visitedData = new Set();
   const topFns = collectBlockFns(parsed.ast.body, new Map());
-  for (const handler of collectHandlers(parsed.ast, topFns)) scanHandler(handler, opts, findings, visitedData);
-  walkAst(parsed.ast, (n, curScope, inAuth) => {
+  for (const handler of collectHandlers(parsed.ast, topFns)) scanHandler(handler, opts, findings, visitedData, parsed.sourceMap);
+  walkScoped(parsed.ast, (n, curScope, inAuth) => {
     const isAuthFn = isFn(n) && n.body && bodyHasAuthGuard(n.body);
     if (isAuthFn && opts.publicOnly === true) return false;
     if (!visitedData.has(n)) {
@@ -335,7 +337,7 @@ function analyzeUnboundedRequestBody(source, options) {
         const match = matchBodyReadCall(n, reqName);
         if (match && match.kind === 'stream') {
           visitedData.add(n);
-          if (!dataCallbackHasByteCap(resolveCallback(match.cb, curScope))) findings.push(makeFinding(n, 'STREAM', match.call, opts, inAuth || Boolean(isAuthFn)));
+          if (!dataCallbackHasByteCap(resolveCallback(match.cb, curScope))) findings.push(makeFinding(n, 'STREAM', match.call, opts, inAuth || Boolean(isAuthFn), parsed.sourceMap));
           break;
         }
       }

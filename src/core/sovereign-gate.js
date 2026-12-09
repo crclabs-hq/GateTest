@@ -10,7 +10,6 @@
  * emits CycloneDX 1.6 AIBOM, SARIF 2.1.0, and Ed25519 DSSE merge attestations.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -29,6 +28,7 @@ const { buildMergeAttestation, signMergeAttestation } = require('./merge-attesta
 const { buildSovereignSarif } = require('./sovereign-sarif');
 const { detectPolyglotLanguage, analyzePolyglotSource } = require('./sovereign-polyglot-dispatch');
 const { buildTerraformDirectoryContexts } = require('./terraform-iac-prover');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
 
 const JS_TS_EXTS = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx']);
 const BASH_EXTS = new Set(['.sh', '.bash']);
@@ -39,20 +39,11 @@ const DEFAULT_MAX_BYTES = 1024 * 1024;
 let cachedCalibration = null;
 const getCachedCalibration = () => (cachedCalibration || (cachedCalibration = calibrateSovereignProvers()));
 
-function writeFileAtomic(filePath, content, mode = 0o644) {
-  const abs = path.resolve(filePath);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode });
-    fs.chmodSync(tmp, mode);
-    fs.renameSync(tmp, abs);
-  } catch (err) {
-    try { fs.rmSync(tmp, { force: true }); } catch (cleanupErr) { err.cleanupError = cleanupErr.message; }
-    throw err;
-  }
-  return abs;
-}
+const writeFileAtomic = (filePath, content, mode = 0o644) => canonicalWriteFileAtomic(
+  filePath,
+  content,
+  typeof mode === 'object' && mode !== null ? { mode: 0o644, ensureDir: true, ...mode } : { mode, ensureDir: true },
+);
 
 const writeJsonAtomic = (filePath, data) => writeFileAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`, 0o644);
 

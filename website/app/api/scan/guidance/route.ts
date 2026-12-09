@@ -10,14 +10,15 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _guidanceLimiter = dbLimiter({ namespace: "scan-guidance", preset: "scanFix", failMode: "closed" });
-import { httpsJsonRequest } from "../../../lib/github-app";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
 import { accountFromToken } from "@/app/lib/verified-account";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
+import { classifyAnthropicError, formatAnthropicError } from "@/app/lib/anthropic-error";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { verifyMcpFixEntitlement } = require("@/app/lib/mcp-fix-entitlement") as {
@@ -37,7 +38,10 @@ const { findByApiKey } = require("@/app/lib/mcp-subscription-store") as {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+const { callModel, untrusted } = require("../../../../../src/core/ai-gateway") as {
+  callModel: (opts: Record<string, unknown>) => Promise<{ ok: boolean; status: string; code?: string; httpStatus?: number; reason?: string; data?: Record<string, unknown>; text?: string }>;
+  untrusted: (label: string, value: unknown) => unknown;
+};
 
 // Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — guidance runs on OUR
 // Anthropic key with no per-request payment. One daily ceiling shared by
@@ -56,6 +60,8 @@ const { cleanGuidanceIssues, MAX_AI_ISSUES } = require("@/app/lib/guidance-input
 };
 
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
+// 1 MiB wire cap: accommodates raw failed-module issue lists before cleanGuidanceIssues truncation.
+const MAX_BODY_BYTES = 1024 * 1024;
 
 interface IssueInput {
   module: string;
@@ -69,6 +75,7 @@ interface Guidance {
   why: string;
   steps: string[];
   commands?: string[];
+  providerError?: { kind: string; status: number; message: string };
 }
 
 // Known patterns — instant guidance without calling Claude.
@@ -207,46 +214,85 @@ const { buildGuidancePrompt, screenGeneratedArtifact } = require("@/app/lib/fix-
   screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean };
 };
 
-async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<Guidance> {
-  if (!ANTHROPIC_API_KEY) {
+interface GuidanceResult {
+  guidance: Guidance;
+  aiGenerated: boolean;
+}
+
+async function generateGuidanceForIssue(
+  issue: IssueInput,
+  onUsage?: (u: { inputTokens: number; outputTokens: number }) => void,
+  isAdmin = false
+): Promise<GuidanceResult> {
+  const apiKey = (process.env.ANTHROPIC_API_KEY || ANTHROPIC_API_KEY).trim();
+  if (!apiKey) {
     return {
-      module: issue.module,
-      detail: issue.detail,
-      title: "Manual review required",
-      why: "AI guidance not configured on this server.",
-      steps: ["Review the issue detail and fix manually."],
+      aiGenerated: false,
+      guidance: {
+        module: issue.module,
+        detail: issue.detail,
+        title: "Manual review required",
+        why: "AI guidance not configured on this server.",
+        steps: ["Review the issue detail and fix manually."],
+      },
     };
   }
 
   const prompt = buildGuidancePrompt(issue);
 
-  const body = JSON.stringify({
-    model: CHEAP_MODEL,
-    max_tokens: 1024,
-    messages: [{ role: "user", content: prompt }],
-  });
-
   try {
-    const res = await httpsJsonRequest({
-      hostname: anthropicEndpoint().hostname,
-      port: anthropicEndpoint().port,
-      path: anthropicApiPath("/v1/messages"),
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "anthropic-version": anthropicVersion(),
-        "x-api-key": ANTHROPIC_API_KEY,
-        "Content-Length": String(Buffer.byteLength(body)),
-      },
-    }, body);
+    const gw = await callModel({
+      model: CHEAP_MODEL,
+      maxTokens: 1024,
+      messages: [{ role: "user", content: untrusted("guidance_issue", prompt) }],
+      apiKey,
+      keySource: "server",
+      meter: { check: () => checkServerSpend({}) },
+    });
 
-    if (res.status !== 200) throw new Error(`API ${res.status}`);
+    if (!gw.ok) {
+      if (gw.code !== "PROVIDER_ERROR") throw new Error(gw.reason || gw.code || "AI gateway error");
+      const status = gw.httpStatus ?? 0;
+      const classified = classifyAnthropicError(status, gw.reason || "");
+      const formatted = formatAnthropicError(classified);
+      console.error("[scan/guidance] upstream AI error", classified.kind, classified.status, formatted);
+      if (!isAdmin) {
+        return {
+          aiGenerated: false,
+          guidance: {
+            module: issue.module,
+            detail: issue.detail,
+            title: "AI guidance unavailable",
+            why: "Automated remediation guidance is temporarily unavailable right now. The finding above is still valid and can be resolved using the rule details.",
+            steps: [
+              "Review the finding location and severity above.",
+              "Retry guidance in a few moments if needed.",
+            ],
+          },
+        };
+      }
+      return {
+        aiGenerated: false,
+        guidance: {
+          module: issue.module,
+          detail: issue.detail,
+          title: "AI guidance unavailable",
+          why: formatted,
+          steps: [
+            ...(classified.action ? [classified.action] : []),
+            "Investigate the issue manually in the meantime.",
+          ],
+          providerError: { kind: classified.kind, status: classified.status, message: formatted },
+        },
+      };
+    }
 
-    const usage = res.data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+    const resData = (gw.data || {}) as Record<string, unknown>;
+    if (resData.error) throw new Error("Provider returned error payload");
+    const usage = resData.usage as { input_tokens?: number; output_tokens?: number } | undefined;
     if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
 
-    const content = res.data.content as Array<{ type: string; text: string }>;
-    const text = content?.[0]?.text || "";
+    const text = gw.text || "";
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error("No JSON in response");
     const parsed = JSON.parse(jsonMatch[0]);
@@ -255,20 +301,26 @@ async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens:
     if (!screenGeneratedArtifact(issue.detail, jsonMatch[0]).ok) throw new Error("guidance withheld");
 
     return {
-      module: issue.module,
-      detail: issue.detail,
-      title: parsed.title || "Review this issue",
-      why: parsed.why || issue.detail,
-      steps: Array.isArray(parsed.steps) ? parsed.steps : [],
-      commands: Array.isArray(parsed.commands) ? parsed.commands : undefined,
+      aiGenerated: true,
+      guidance: {
+        module: issue.module,
+        detail: issue.detail,
+        title: parsed.title || "Review this issue",
+        why: parsed.why || issue.detail,
+        steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+        commands: Array.isArray(parsed.commands) ? parsed.commands : undefined,
+      },
     };
   } catch {
     return {
-      module: issue.module,
-      detail: issue.detail,
-      title: "Review this issue",
-      why: issue.detail,
-      steps: ["Investigate the issue manually.", "Check the module documentation for context."],
+      aiGenerated: false,
+      guidance: {
+        module: issue.module,
+        detail: issue.detail,
+        title: "Review this issue",
+        why: issue.detail,
+        steps: ["Investigate the issue manually.", "Check the module documentation for context."],
+      },
     };
   }
 }
@@ -277,10 +329,13 @@ async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens:
 // customer session, or an active hosted MCP subscription bearer key before
 // invoking model spend on the platform key.
 export async function POST(req: NextRequest) {
+  let isAdmin = false;
   let authorized = false;
   try {
-    authorized = await isAdminRequestSameOriginAsync(req);
+    isAdmin = await isAdminRequestSameOriginAsync(req);
+    authorized = isAdmin;
   } catch {
+    isAdmin = false;
     authorized = false;
   }
   if (!authorized) {
@@ -307,10 +362,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Authentication required", code: "scan_auth_invalid" }, { status: 401 });
   }
 
-  let body: { issues?: unknown };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request", code: "invalid_request" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    const tooLarge = read.status === 413;
+    return NextResponse.json(
+      { error: tooLarge ? "Request body too large" : "Invalid request", code: tooLarge ? "payload_too_large" : "invalid_request" },
+      { status: read.status },
+    );
   }
+  const body = read.body as { issues?: unknown };
 
   const issues = cleanGuidanceIssues(body && typeof body === "object" ? body.issues : undefined);
   if (issues.length === 0) return NextResponse.json({ guidance: [] });
@@ -339,10 +399,12 @@ export async function POST(req: NextRequest) {
     if (!matched) unmatched.push(issue);
   }
 
+  const matchedPatterns = guidance.length;
+
   // Second pass: Claude for the rest (parallel, capped). Gated by the daily
   // server-key spend ceiling (Usage Doctrine Meter 3) — only when there's
   // actually an AI call to make; the pattern-matched issues above are free.
-  let claudeResults: PromiseSettledResult<Guidance>[] = [];
+  let claudeResults: PromiseSettledResult<GuidanceResult>[] = [];
   if (unmatched.length > 0) {
     const spendCheck = await checkServerSpend({});
     if (!spendCheck.allowed) {
@@ -359,6 +421,8 @@ export async function POST(req: NextRequest) {
       totalOutputTokens += u.outputTokens;
     };
 
+    const askClaudeGuidance = (issue: IssueInput, cb?: (u: { inputTokens: number; outputTokens: number }) => void) =>
+      generateGuidanceForIssue(issue, cb, isAdmin);
     claudeResults = await Promise.allSettled(
       unmatched.slice(0, MAX_AI_ISSUES).map((issue) => askClaudeGuidance(issue, onUsage)) // cap to control cost
     );
@@ -373,14 +437,18 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  let aiGenerated = 0;
   for (const r of claudeResults) {
-    if (r.status === "fulfilled") guidance.push(r.value);
+    if (r.status === "fulfilled") {
+      guidance.push(r.value.guidance);
+      if (r.value.aiGenerated) aiGenerated += 1;
+    }
   }
 
   return NextResponse.json({
     total: issues.length,
-    matchedPatterns: guidance.length - claudeResults.length,
-    aiGenerated: claudeResults.filter((r) => r.status === "fulfilled").length,
+    matchedPatterns,
+    aiGenerated,
     guidance,
   });
 }

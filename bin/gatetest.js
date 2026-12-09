@@ -104,6 +104,7 @@ const HELP = `
                                      subcommand). Useful for unambiguous
                                      scripts.
     gatetest verify-report <file>    Check a report's signature + findings digest
+    gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
     gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
                                      summary comment, check run, AI auto-repair, inline
@@ -276,10 +277,18 @@ const HELP = `
     --no-enforce-standing
                        Opt out of CLI rule-standing enforcement (prints a loud
                        notice; also gate.enforceStanding: false or GATETEST_ENFORCE_STANDING=0).
+    --ai-referee       Opt into demote-only BYOK AI referee (requires
+                       GATETEST_BYOK_API_KEY; fails closed as not_refereed).
+    --no-ai-referee    Opt out of AI referee (overrides env/config; wins if paired).
     --sovereign        Sovereign appliance mode: activates strict rule-standing
                        enforcement (zero unproven rules may block), air-gapped
                        offline mode (--offline), and telemetry suppression in
                        a single flag.
+    --submit           Sign and POST full-suite report to ADR-027 estate intake
+                       (requires GATETEST_ESTATE_INTAKE_TOKEN & GATETEST_REPORT_SIGNING_KEY; exit 4 on failure)
+    --submit-url <url> Override estate intake endpoint URL (or GATETEST_ESTATE_INTAKE_URL)
+    --submit-repo <slug>
+                       Override owner/repo slug for --submit (or GATETEST_ESTATE_REPO)
     --baseline         Snapshot every CURRENT finding into
                        .gatetest/baseline.json ("clean as you code").
                        Commit the file; later runs only fail on NEW
@@ -607,7 +616,7 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
@@ -651,9 +660,8 @@ async function main() {
     const code = await runSweep(rawArgs.slice(1));
     process.exit(code);
   }
-  // Subcommands that are one module's `main(args)`: report-fp = a prefilled
-  // false-positive issue URL, baseline = the onboarding wizard, audit = the front door over every auditor and pack.
-  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door' };
+  // Subcommands that are one module's `main(args)` (including audit front door and verify-release).
+  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli' };
   if (first === 'usage') { // the customer usage meter (GET /api/v1/usage); no key: one line, exit 2
     process.exit((await require('./gatetest-usage').main(rawArgs.slice(1))) || 0);
   }
@@ -723,7 +731,7 @@ async function main() {
   // AI-backed paths need api.anthropic.com, so they are refused out loud
   // rather than run against a network that is not there.
   const { isOffline, enableOffline } = require('../src/core/offline');
-  if (args.offline) enableOffline();
+  if (args.offline || isOffline()) enableOffline();
   // --include-ignored (issue #767): opt back into scanning paths matched by
   // the repo's .gitignore and the built-in build-output name set. Same
   // process-wide-switch shape as --offline above (src/core/gitignore.js
@@ -795,6 +803,8 @@ async function main() {
     const result = await runDoctor({
       projectRoot,
       probeAnthropic: !args.doctorQuick && !isOffline(),
+      offline: Boolean(args.offline || args.sovereign || isOffline()),
+      ...(args.noAiReferee === true ? { aiReferee: false } : (args.aiReferee === true ? { aiReferee: true } : {})),
     });
     console.log(renderDoctor(result));
     process.exit(result.summary.bad > 0 ? 1 : 0);
@@ -971,36 +981,21 @@ async function main() {
     silent: jsonMode,
     sarif: args.sarif || false,
     gitlab: args.gitlab || false,
-    // --all restores the full per-module finding dump. Default output is a
-    // ranked shortlist: 813 streamed warnings reads as noise and the
-    // developer stops running the tool.
-    showAll: args.all || false,
-    // Issue #770 — every module's elapsed plus a running total, printed
-    // once after the run. Default output (no flag) is unchanged.
-    timings: args.timings || false,
+    showAll: args.all || false, // --all restores full per-module finding dump instead of ranked shortlist.
+    timings: args.timings || false, // Issue #770: print every module's elapsed + running total.
     junit: args.junit || false,
     compliance: args.compliance || false,
     cra: args.cra || false,
     eaa: args.eaa || false,
     githubAnnotations: args.githubAnnotations || false,
-    // Report-only mode — gate reports findings but never fails the
-    // workflow on them. Strict mode (default OFF) reverses this and
-    // blocks on confident errors. See `runner.js` for the mechanism.
-    reportOnly: args.reportOnly === true && args.strict !== true,
-    // --strict also makes an EMPTY scan (no source files under the root) a
-    // failed gate — see runner.js `nothingChecked`.
-    strict: args.strict === true,
-    // Move 15 (onboarding mode) — already validated above; the
-    // `.gatetest.json` `reportOnlyUntil` fallback is read inside
-    // GateTestRunner's constructor when this is absent.
+    reportOnly: args.reportOnly === true && args.strict !== true, // Report-only unless --strict overrides.
+    strict: args.strict === true, // --strict also fails an empty scan (runner.js nothingChecked).
     ...(typeof args.reportOnlyUntil === 'string' ? { reportOnlyUntil: args.reportOnlyUntil } : {}),
-    // The Fifty, move 14 — CLI flag wins; config key / env var are read
-    // inside GateTestRunner's constructor when this is absent.
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
     // ADR-021 Stage 2 (KI 242): plain CLI enforces standing by default; first-party internal wrapper keeps raw CI/corpus checks.
     cli: !require('../src/core/licensed-modules').isFirstPartyGranted(),
     ...(args.enforceStanding === true ? { enforceStanding: true } : (args.noEnforceStanding === true ? { enforceStanding: false } : {})),
-    // Sovereign appliance posture — strict standing (zero unproven blocking).
+    ...(args.noAiReferee === true ? { aiReferee: false } : (args.aiReferee === true ? { aiReferee: true } : {})),
     ...(args.sovereign === true ? { sovereign: true } : {}),
     ...(args.baseline ? { captureBaseline: true } : {}),
     ...(incrementalSince ? { incrementalSince } : {}),
@@ -1321,6 +1316,10 @@ async function main() {
   // snapshot. Capturing is setup, not a gate run — exit green so a team
   // can baseline a red repo, which is the entire point.
   if (args.baseline) {
+    if (args.submit === true) {
+      console.error('SUBMIT: NOT SENT — --submit cannot be combined with --baseline');
+      return finish(summary, require('../src/core/estate-daily-intake').SUBMIT_FAILURE_EXIT_CODE);
+    }
     const b = summary.baseline || {};
     if (b.error) {
       console.error(`\n  \x1b[31m[GateTest] Baseline capture failed: ${b.error}\x1b[0m\n`);
@@ -1335,18 +1334,12 @@ async function main() {
     return finish(summary, scanExitCode(summary, { baseline: true }));
   }
 
-  // Feed this run's measured duration back into the ETA history so the
-  // NEXT scan's line has one more real sample. A --module run is not a
-  // sample of a suite, and a --budget run that was cut short is not one of
-  // a full run. Best-effort — recordRun never throws.
+  // Feed duration into ETA history (skip --module / --budget-limited runs; never throws).
   if (!args.module && !summary.budgetLimited) {
     require('../src/core/scan-history').recordRun(projectRoot, { ...etaMode, durationMs: summary.duration });
   }
 
-  // Flywheel: record this scan's anonymized finding signal (module names +
-  // counts only, no code/paths) and kick a best-effort central flush. Both
-  // are no-ops under GATETEST_NO_TELEMETRY / .gatetest.json telemetry:false,
-  // and neither can throw or block the exit. First-run gets a one-line notice.
+  // Best-effort anonymized scan telemetry (no-op under GATETEST_NO_TELEMETRY / telemetry:false).
   try {
     const scanTelemetry = require('../src/core/scan-telemetry');
     const uploader = require('../src/core/telemetry-uploader');
@@ -1361,17 +1354,10 @@ async function main() {
     }
   } catch { /* telemetry is best-effort — never affects the gate */ } // error-ok
 
-  // --auto-pr: when the gate fails AND the customer wants automated fixes,
-  // invoke the AI fix engine for every finding with a file path and open a
-  // pull request. Closes the long-standing "gate finds errors but doesn't
-  // fix them" UX gap.
-  // Same trigger as before the budget states existed (BLOCKED or
-  // REPORT_ONLY): a PARTIAL / NOT_CHECKED run blocked nothing, exactly like
-  // the PASSED it used to be mislabelled as, so it opens no fix PR.
+  // --auto-pr: open fix PR on BLOCKED or REPORT_ONLY (not PARTIAL / NOT_CHECKED).
   if (args.autoPr && (summary.gateStatus === 'BLOCKED' || summary.gateStatus === 'REPORT_ONLY')) {
     const autoPrResult = await runAutoPr(summary, projectRoot, args);
-    // The summary's gate verdict still drives the exit code so the original
-    // PR remains blocked until reviewed — but the fix-PR is now waiting.
+    // Gate verdict still drives exit code while fix-PR waits for review.
     if (autoPrResult.prUrl) {
       console.log(`\n  \x1b[36m[GateTest auto-PR] Fix PR opened: ${autoPrResult.prUrl}\x1b[0m\n`);
     } else if (autoPrResult.error) {
@@ -1379,17 +1365,12 @@ async function main() {
     }
   }
 
-  // Plain-English recap + the single next command — the approachability layer
-  // for entry-level users. Suppressed for machine-readable output modes and
-  // when the developer opted into automation (--auto-pr / --sarif / --junit).
+  // Plain-English recap (suppressed in machine-readable or automated output modes).
   if (!jsonMode && !args.sarif && !args.gitlab && !args.junit && !args.githubAnnotations && !args.reportOnly) {
     printPlainSummary(summary, projectRoot);
   }
 
-  // Complaint C22 first-time hint — after the summary, never in --format
-  // json (stdout is the one JSON document), never under --no-artifacts
-  // (nothing was written), never when --report-dir moved reports outside
-  // the default `.gatetest/` (the hint is specifically about that path).
+  // Complaint C22 first-time hint (suppressed in --format json, --no-artifacts, or --report-dir).
   if (!jsonMode && process.env[ENV_NO_ARTIFACTS] !== '1' && !process.env[ENV_REPORT_DIR]) {
     maybeNoticeGitignore(projectRoot);
   }
@@ -1410,7 +1391,12 @@ async function main() {
       `(exit ${USAGE_EXIT_CODE}).`
     );
   }
-  return finish(summary, exitCode);
+  let finalExitCode = exitCode;
+  if (args.submit === true) {
+    const sub = await require('../src/core/estate-submit-client').submitCliScanReport(summary, { projectRoot, args, exitCode, jsonMode });
+    finalExitCode = sub.exitCode;
+  }
+  return finish(summary, finalExitCode);
 }
 
 /**

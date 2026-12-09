@@ -8,15 +8,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const { canonicalJson, sha256Hex, safeHexEqual, keyIdForPublicKey, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { writeConsoleSnapshot } = require('./sovereign-console-snapshot');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
 
 const DATAROOM_PREDICATE_TYPE = 'https://gatetest.io/attestations/sovereign-dataroom/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_LINE_RE = /^([0-9a-f]{64}) {2}([^\0\r\n]+)$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const EXPECTED_ARTIFACTS = Object.freeze([
@@ -30,62 +28,52 @@ const ALLOWED_EXT_RE = /\.(?:json|jsonl|sarif)$/i;
 const META_FILES = new Set(['SHA256SUMS', 'dataroom-manifest.json', 'dataroom-manifest.dsse.json']);
 const RESERVED_OUTPUTS = new Set(['audit-console.html', 'DATA-ROOM-INDEX.md', ...META_FILES]);
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const escMd = (v) => String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
-const isContainedPath = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
 const isSafeFlatName = (n) => typeof n === 'string' && n.length > 0 && !n.includes('\0')
   && !n.includes('/') && !n.includes('\\') && n !== '.' && n !== '..' && path.basename(n) === n;
 
-function safeEqualText(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8');
-  return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function resolveDirNoFollow(dirPath, label, { create = false } = {}) {
+function resolveDirNoFollow(dirPath, label) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) return { ok: false, reason: `${label} must be a valid directory path` };
   const resolved = path.resolve(dirPath.trim());
-  let lstat = null;
-  try { lstat = fs.lstatSync(resolved); } catch (err) {
-    if (!err || err.code !== 'ENOENT') return { ok: false, reason: `${label} unavailable: ${err.code || err.message}` };
+  let st;
+  try { st = fs.lstatSync(resolved); } catch (err) {
+    return { ok: false, reason: err && err.code === 'ENOENT' ? `${label} does not exist: ${resolved}` : `${label} unavailable: ${(err && (err.code || err.message)) || 'unknown'}` };
   }
-  if (lstat) {
-    if (lstat.isSymbolicLink()) return { ok: false, reason: `Refusing symlink ${label}: ${resolved}` };
-    if (!lstat.isDirectory()) return { ok: false, reason: `${label} is not a directory: ${resolved}` };
-  } else if (create) {
-    fs.mkdirSync(resolved, { recursive: true });
-    if (fs.lstatSync(resolved).isSymbolicLink()) return { ok: false, reason: `Refusing symlink ${label}: ${resolved}` };
-  } else {
-    return { ok: false, reason: `${label} does not exist: ${resolved}` };
-  }
+  if (st.isSymbolicLink()) return { ok: false, reason: `Refusing symlink ${label}: ${resolved}` };
+  if (!st.isDirectory()) return { ok: false, reason: `${label} is not a directory: ${resolved}` };
   return { ok: true, realPath: fs.realpathSync(resolved), resolved };
 }
 
-function readRegularFileNoFollow(filePath, realRoot, maxBytes = MAX_ARTIFACT_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
-    const realFile = fs.realpathSync(filePath);
-    if (realRoot && !isContainedPath(realRoot, realFile)) return { ok: false, code: 'ESCAPE', reason: 'resolved path escapes root directory' };
-    return { ok: true, buf: fs.readFileSync(fd), bytes: st.size, realPath: realFile };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
-    if (err && err.code === 'ENOENT') return { ok: false, code: 'ENOENT', reason: 'file not present' };
-    return { ok: false, code: (err && err.code) || 'READ_ERR', reason: err ? (err.code || err.message) : 'read error' };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
+function checkOutDirOutsideEvidence(outDir, evRealPath) {
+  if (typeof outDir !== 'string' || !outDir.trim() || outDir.includes('\0')) return { ok: false, reason: 'outDir must be a valid directory path' };
+  const resolved = path.resolve(outDir.trim());
+  const tail = [];
+  for (let anc = resolved; ;) {
+    try {
+      const st = fs.lstatSync(anc);
+      const isDarwinSys = tail.length > 0 && process.platform === 'darwin' && /^\/(?:tmp|var|etc)$/.test(anc) && fs.realpathSync(anc) === `/private${anc}`;
+      if (st.isSymbolicLink() && !isDarwinSys) return { ok: false, reason: `Refusing symlink outDir: ${resolved}` };
+      if (!isDarwinSys && !st.isDirectory()) return { ok: false, reason: `outDir is not a directory: ${resolved}` };
+      const intended = tail.length ? path.resolve(fs.realpathSync(anc), ...tail) : fs.realpathSync(anc);
+      return isWithinRealRoot(evRealPath, intended) ? { ok: false, reason: 'outDir must be distinct from and outside evidenceDir' } : { ok: true, resolved };
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT' || path.dirname(anc) === anc) return { ok: false, reason: `outDir unavailable: ${(err && (err.code || err.message)) || resolved}` };
+      tail.unshift(path.basename(anc)); anc = path.dirname(anc);
+    }
   }
+}
+
+function readArtifactNoFollow(filePath, realRoot, maxBytes = MAX_ARTIFACT_BYTES) {
+  const res = readFileNoFollow(filePath, maxBytes, realRoot);
+  if (res.ok) return { ok: true, buf: res.buffer, bytes: res.bytes };
+  if (res.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
+  if (res.code === 'ENOENT') return { ok: false, code: 'ENOENT', reason: 'file not present' };
+  if (res.reason === 'file-too-large') return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
+  if (res.reason === 'path-escape-refused') return { ok: false, code: 'ESCAPE', reason: 'resolved path escapes root directory' };
+  if (res.reason === 'not-regular-file') return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
+  return { ok: false, code: res.code, reason: res.reason };
 }
 
 function readKeyPemNoFollow(pemOpt, pathOpt, label) {
@@ -93,33 +81,16 @@ function readKeyPemNoFollow(pemOpt, pathOpt, label) {
   if (typeof pathOpt !== 'string' || !pathOpt.trim()) return { ok: true, pem: null };
   if (pathOpt.includes('\0')) return { ok: false, reason: `Invalid ${label} path` };
   const resolved = path.resolve(pathOpt.trim());
-  const res = readRegularFileNoFollow(resolved, null, 256 * 1024);
+  const res = readArtifactNoFollow(resolved, null, 256 * 1024);
   return res.ok ? { ok: true, pem: res.buf.toString('utf8') } : { ok: false, reason: `Unable to read ${label} "${resolved}": ${res.reason}` };
 }
 
-function atomicWriteNoFollow(realOutDir, fileName, content) {
-  if (!isSafeFlatName(fileName)) throw new Error(`Refusing unsafe output filename "${fileName}"`);
-  const target = path.join(realOutDir, fileName);
-  if (!isContainedPath(realOutDir, target)) throw new Error(`Output target escapes outDir: ${fileName}`);
-  try {
-    const st = fs.lstatSync(target);
-    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Refusing symlink or non-regular output target: ${fileName}`);
-  } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+const writeDataRoomFile = (outDir, fileName, content, opts = {}) => {
+  if (!isSafeFlatName(fileName)) throw Object.assign(new Error(`Refusing unsafe output filename "${fileName}"`), { code: 'EINVAL' });
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  const tmpPath = path.join(realOutDir, `.gt-dr-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-    for (let w = 0; w < buf.length;) w += fs.writeSync(fd, buf, w, buf.length - w);
-    fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, target);
-  } catch (err) {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-    fs.rmSync(tmpPath, { force: true });
-    throw err;
-  }
+  const target = writeFileAtomic(path.join(outDir, fileName), buf, { mode: 0o644, label: fileName, ...opts });
   return { path: target, bytes: buf.length, sha256: sha256Hex(buf) };
-}
+};
 
 function renderDataRoomIndex({ title, client, generatedAt, verdict, entries, missingArtifacts, notChecked, signed, keyId }) {
   return [
@@ -141,49 +112,26 @@ function renderDataRoomIndex({ title, client, generatedAt, verdict, entries, mis
   ].join('\n');
 }
 
-function signManifestDsse(manifest, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: 'dataroom-manifest.json', digest: { sha256: sha256Hex(canonicalJson(manifest)) } }],
+function signManifestDsse(manifest, privateKeyPem, keyId) {
+  const envelope = signDsseStatement(manifest, privateKeyPem, {
     predicateType: DATAROOM_PREDICATE_TYPE,
-    predicate: { schemaVersion: manifest.schemaVersion, verdict: manifest.verdict, sha256sumsDigest: manifest.sha256sumsDigest, manifest },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { keyId: keyid, envelope: { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] } };
+    keyId,
+    buildSubjects: () => [{ name: 'dataroom-manifest.json', digest: { sha256: sha256Hex(canonicalJson(manifest)) } }],
+    buildPredicate: () => ({ schemaVersion: manifest.schemaVersion, verdict: manifest.verdict, sha256sumsDigest: manifest.sha256sumsDigest, manifest }),
+  });
+  return { keyId: envelope.signatures[0].keyid, envelope };
 }
 
 function verifyManifestDsse(envelope, manifest, actualSumsDigest, publicKeyPem) {
   const fail = (reason, status = 'INVALID') => ({ verified: false, present: true, status, keyId: null, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope is not a JSON object');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('DSSE envelope missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId));
-  if (!matching.length) return fail(`DSSE keyid mismatch for trusted public key "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((s) => { const b = decodeStrictBase64(s.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) {
-    return fail('DSSE Ed25519 cryptographic signature verification failed');
-  }
-  let stmt;
-  try { stmt = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Decoded DSSE payload invalid JSON: ${err.message}`); }
-  if (!stmt || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== DATAROOM_PREDICATE_TYPE) return fail('DSSE statement _type or predicateType mismatch');
-  const sub = Array.isArray(stmt.subject) ? stmt.subject[0] : null;
-  if (!sub || sub.name !== 'dataroom-manifest.json' || !sub.digest || !safeEqualText(sub.digest.sha256, sha256Hex(canonicalJson(manifest)))) {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: DATAROOM_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'NOT CHECKED' : 'INVALID');
+  const sub = res.statement.subject[0];
+  if (!sub || sub.name !== 'dataroom-manifest.json' || !sub.digest || !safeHexEqual(sub.digest.sha256, sha256Hex(canonicalJson(manifest)))) {
     return fail('Signed DSSE subject digest does not match dataroom-manifest.json');
   }
-  if (!stmt.predicate || !safeEqualText(stmt.predicate.sha256sumsDigest, actualSumsDigest)) return fail('Signed DSSE sha256sumsDigest does not match SHA256SUMS');
-  return { verified: true, present: true, status: 'VERIFIED', keyId: expectedKeyId, reason: `Ed25519 DSSE v1 verified (keyid=${expectedKeyId})` };
+  if (!safeHexEqual(res.predicate.sha256sumsDigest, actualSumsDigest)) return fail('Signed DSSE sha256sumsDigest does not match SHA256SUMS');
+  return { verified: true, present: true, status: 'VERIFIED', keyId: res.keyId, reason: `Ed25519 DSSE v1 verified (keyid=${res.keyId})` };
 }
 
 /** Package verified evidence, static zero-JS HTML console, index, SHA256SUMS, and optional DSSE envelope. */
@@ -209,54 +157,58 @@ function packageDataRoom(evidenceDir, outDir, opts = {}) {
     if (!isSafeFlatName(ent.name) || RESERVED_OUTPUTS.has(ent.name)) continue;
     if (ent.isSymbolicLink()) { notChecked.push({ file: ent.name, reason: 'symlink refused via O_NOFOLLOW' }); continue; }
     if (!ent.isFile() || (!EXPECTED_SET.has(ent.name) && !ALLOWED_EXT_RE.test(ent.name))) continue;
-    const readRes = readRegularFileNoFollow(path.join(evDir.realPath, ent.name), evDir.realPath);
+    const readRes = readArtifactNoFollow(path.join(evDir.realPath, ent.name), evDir.realPath);
     if (!readRes.ok) { notChecked.push({ file: ent.name, reason: readRes.reason }); continue; }
     candidateFiles.push({ name: ent.name, buf: readRes.buf });
   }
   if (!candidateFiles.length) return failNotChecked(notChecked.length ? 'All evidence files were refused or unreadable' : 'Evidence directory contains no verifiable evidence artifacts');
 
-  const outRes = resolveDirNoFollow(outDir, 'outDir', { create: true });
-  if (!outRes.ok) return failNotChecked(outRes.reason);
-  if (outRes.realPath === evDir.realPath || isContainedPath(evDir.realPath, outRes.realPath)) return failNotChecked('outDir must be distinct from and outside evidenceDir');
+  const outCheck = checkOutDirOutsideEvidence(outDir, evDir.realPath);
+  if (!outCheck.ok) return failNotChecked(outCheck.reason);
 
   const generatedAt = typeof options.generatedAt === 'string' && options.generatedAt.trim() ? options.generatedAt.trim() : new Date().toISOString();
   const title = typeof options.title === 'string' && options.title.trim() ? options.title.trim() : 'GateTest Sovereign Technical Due Diligence Data Room';
   const client = typeof options.client === 'string' && options.client.trim() ? options.client.trim() : 'Unspecified Client';
   const copiedMap = new Map();
+  let realOutDir = null;
   for (const item of candidateFiles) {
-    const w = atomicWriteNoFollow(outRes.realPath, item.name, item.buf);
+    let w;
+    try { w = writeDataRoomFile(realOutDir || outCheck.resolved, item.name, item.buf, realOutDir ? { realRoot: realOutDir } : { ensureDir: true }); }
+    catch (err) { if (!realOutDir && err && ((err.code === 'ELOOP' && /parent directory/i.test(err.message)) || err.code === 'ENOTDIR')) return failNotChecked(err.message); throw err; }
+    if (!realOutDir) realOutDir = fs.realpathSync(outCheck.resolved);
     copiedMap.set(item.name, { file: item.name, bytes: w.bytes, sha256: w.sha256 });
   }
-  const consolePath = path.join(outRes.realPath, 'audit-console.html');
+  const writeOut = (name, body) => writeDataRoomFile(realOutDir, name, body, { realRoot: realOutDir });
+  const consolePath = path.join(realOutDir, 'audit-console.html');
   const snap = writeConsoleSnapshot({ evidenceDir: evDir.realPath, publicKeyPem: pubKeyRes.pem || undefined, generatedAt, outFile: consolePath });
   copiedMap.set('audit-console.html', { file: 'audit-console.html', bytes: snap.bytes, sha256: snap.sha256 });
 
   const verdict = (snap.verdict !== 'BLOCKED' && notChecked.length > 0) ? 'NOT CHECKED' : snap.verdict;
   const missingArtifacts = EXPECTED_ARTIFACTS.filter((name) => !copiedMap.has(name) && !notChecked.some((n) => n.file === name));
-  const signerKeyId = privKeyRes.pem ? keyIdForPublicKey(crypto.createPublicKey(crypto.createPrivateKey(privKeyRes.pem))) : null;
-  const indexWritten = atomicWriteNoFollow(outRes.realPath, 'DATA-ROOM-INDEX.md', renderDataRoomIndex({
+  const signerKeyId = privKeyRes.pem ? (typeof options.keyId === 'string' && options.keyId ? options.keyId : keyIdForPublicKey(privKeyRes.pem)) : null;
+  const indexWritten = writeOut('DATA-ROOM-INDEX.md', renderDataRoomIndex({
     title, client, generatedAt, verdict, entries: [...copiedMap.values()].sort((a, b) => cmpStr(a.file, b.file)),
     missingArtifacts, notChecked, signed: Boolean(privKeyRes.pem), keyId: signerKeyId,
   }));
   copiedMap.set('DATA-ROOM-INDEX.md', { file: 'DATA-ROOM-INDEX.md', bytes: indexWritten.bytes, sha256: indexWritten.sha256 });
 
   const includedFiles = [...copiedMap.values()].sort((a, b) => cmpStr(a.file, b.file));
-  const sumsWritten = atomicWriteNoFollow(outRes.realPath, 'SHA256SUMS', `${includedFiles.map((f) => `${f.sha256}  ${f.file}`).join('\n')}\n`);
+  const sumsWritten = writeOut('SHA256SUMS', `${includedFiles.map((f) => `${f.sha256}  ${f.file}`).join('\n')}\n`);
   const totalBytes = includedFiles.reduce((sum, f) => sum + f.bytes, 0);
   const manifest = {
     schemaVersion: 1, title, client, generatedAt, verdict, fileCount: includedFiles.length,
     totalBytes, sha256sumsDigest: sumsWritten.sha256, includedFiles, missingArtifacts, notChecked,
   };
-  const manifestWritten = atomicWriteNoFollow(outRes.realPath, 'dataroom-manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
+  const manifestWritten = writeOut('dataroom-manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
   let dssePath = null; let keyId = null;
   if (privKeyRes.pem) {
-    const signed = signManifestDsse(manifest, privKeyRes.pem);
+    const signed = signManifestDsse(manifest, privKeyRes.pem, options.keyId);
     keyId = signed.keyId;
-    dssePath = atomicWriteNoFollow(outRes.realPath, 'dataroom-manifest.dsse.json', `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
+    dssePath = writeOut('dataroom-manifest.dsse.json', `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
   }
   return {
     ok: verdict === 'PASSED' || verdict === 'ADVISORY', verdict, exitCode: exitCodeForVerdict(verdict),
-    outDir: outRes.realPath, generatedAt, consolePath, indexPath: indexWritten.path, sha256sumsPath: sumsWritten.path,
+    outDir: realOutDir, generatedAt, consolePath, indexPath: indexWritten.path, sha256sumsPath: sumsWritten.path,
     manifestPath: manifestWritten.path, dssePath, sha256sumsDigest: sumsWritten.sha256, fileCount: includedFiles.length,
     totalBytes, includedFiles, missingArtifacts, notChecked, signed: Boolean(dssePath), keyId, manifest,
   };
@@ -277,14 +229,14 @@ function verifyDataRoom(bundleDir, opts = {}) {
   const pubRes = readKeyPemNoFollow(options.publicKeyPem, options.publicKeyPath, 'publicKey');
   if (!pubRes.ok) return makeRes('NOT CHECKED', pubRes.reason, noSig('NOT CHECKED', pubRes.reason));
 
-  const sumsRes = readRegularFileNoFollow(path.join(dirRes.realPath, 'SHA256SUMS'), dirRes.realPath);
+  const sumsRes = readArtifactNoFollow(path.join(dirRes.realPath, 'SHA256SUMS'), dirRes.realPath);
   if (!sumsRes.ok) {
     const blocked = sumsRes.code !== 'ENOENT'; (blocked ? tamperedFiles : missingFiles).push('SHA256SUMS');
     return makeRes(blocked ? 'BLOCKED' : 'NOT CHECKED', `SHA256SUMS ${sumsRes.reason}`, noSig('NOT CHECKED', 'SHA256SUMS unavailable'));
   }
   const actualSumsDigest = sha256Hex(sumsRes.buf);
 
-  const manifestRes = readRegularFileNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.json'), dirRes.realPath);
+  const manifestRes = readArtifactNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.json'), dirRes.realPath);
   if (!manifestRes.ok) {
     const blocked = manifestRes.code !== 'ENOENT'; (blocked ? tamperedFiles : missingFiles).push('dataroom-manifest.json');
     return makeRes(blocked ? 'BLOCKED' : 'NOT CHECKED', `dataroom-manifest.json ${manifestRes.reason}`, noSig('NOT CHECKED', 'manifest unavailable'));
@@ -307,17 +259,17 @@ function verifyDataRoom(bundleDir, opts = {}) {
     listed.set(m[2], m[1]);
   }
   for (const [fileName, expectedHex] of listed.entries()) {
-    const res = readRegularFileNoFollow(path.join(dirRes.realPath, fileName), dirRes.realPath);
+    const res = readArtifactNoFollow(path.join(dirRes.realPath, fileName), dirRes.realPath);
     if (!res.ok) (res.code === 'ENOENT' ? missingFiles : tamperedFiles).push(fileName);
-    else if (safeEqualText(sha256Hex(res.buf), expectedHex)) verifiedFiles.push(fileName);
+    else if (safeHexEqual(sha256Hex(res.buf), expectedHex)) verifiedFiles.push(fileName);
     else tamperedFiles.push(fileName);
   }
   for (const ent of fs.readdirSync(dirRes.realPath, { withFileTypes: true }).sort((a, b) => cmpStr(a.name, b.name))) {
     if (!listed.has(ent.name) && !META_FILES.has(ent.name)) extraFiles.push(ent.name);
   }
-  if (!manifest || !safeEqualText(manifest.sha256sumsDigest, actualSumsDigest)) tamperedFiles.push('dataroom-manifest.json');
+  if (!manifest || !safeHexEqual(manifest.sha256sumsDigest, actualSumsDigest)) tamperedFiles.push('dataroom-manifest.json');
 
-  const dsseRes = readRegularFileNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.dsse.json'), dirRes.realPath);
+  const dsseRes = readArtifactNoFollow(path.join(dirRes.realPath, 'dataroom-manifest.dsse.json'), dirRes.realPath);
   const requireSig = options.requireSignature === true;
   let signature = noSig('UNSIGNED', 'No dataroom-manifest.dsse.json present');
   let sigBlocked = false;

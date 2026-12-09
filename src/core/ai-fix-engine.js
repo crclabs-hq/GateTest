@@ -41,6 +41,7 @@ const {
   wrapUntrusted, scanOutputForLeaks, withPreamble, isContainedTargetPath,
   validateTargetPath, screenFixOutput, buildGuardedWholeFilePrompt,
 } = require('./fix-guard');
+const { screenFixDiffWithEngine, runFixDiffGate } = require('./fix-diff-security-screen');
 
 // ─── per-process grounding cache ─────────────────────────────────────────────
 // Scanned once per process (the CLI runs one aiFix per check result, but the
@@ -186,6 +187,7 @@ async function aiFix(opts) {
   // Allow tests to inject a mock callAnthropic or gateway fetchImpl.
   const _callAnthropic = opts._callAnthropic
     || ((k, m, s, u) => callAnthropic(k, m, s, u, { fetchImpl: opts._fetchImpl }));
+  const diffScreener = opts._screenFixDiff || opts.screenFixDiff || screenFixDiffWithEngine;
 
   if (!apiKey) {
     return { fixed: false, description: fixSuggestion || issueMessage, filesChanged: [] };
@@ -276,6 +278,14 @@ async function aiFix(opts) {
     const screen = screenFixOutput({ originalContent, proposedContent: fixedContent, rawOutput: rawResponse, filePath, projectRoot: opts.projectRoot, apiKey });
     if (!screen.ok) return { fixed: false, description: screen.reason, filesChanged: [], blocked: true };
 
+    const diffScreen = await runFixDiffGate({
+      filePath, projectRoot, originalContent, proposedContent: fixedContent,
+      screenFixDiff: diffScreener,
+    });
+    if (!diffScreen.ok) {
+      return { fixed: false, description: diffScreen.reason, filesChanged: [], blocked: true, ...(diffScreen.notChecked ? { notChecked: true } : {}) };
+    }
+
     const backupPath = filePath + '.gatetest-backup';
     try {
       fs.writeFileSync(backupPath, originalContent, 'utf-8');
@@ -320,6 +330,14 @@ async function aiFix(opts) {
   const guardResult = mutationGuard.evaluateMutation({ original: originalContent, fixed: proposedContent, issueCount: 1 });
   if (!guardResult.ok) {
     return { fixed: false, description: `Whole-file fix rejected by mutation guard: ${mutationGuard.summariseMutation(guardResult)}`, filesChanged: [] };
+  }
+
+  const diffScreen = await runFixDiffGate({
+    filePath, projectRoot, originalContent, proposedContent,
+    screenFixDiff: diffScreener,
+  });
+  if (!diffScreen.ok) {
+    return { fixed: false, description: diffScreen.reason, filesChanged: [], blocked: true, ...(diffScreen.notChecked ? { notChecked: true } : {}) };
   }
 
   const backupPath = filePath + '.gatetest-backup';

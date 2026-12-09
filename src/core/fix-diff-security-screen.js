@@ -14,20 +14,22 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const acorn = require('acorn');
-const { TestResult } = require('./runner');
 const { ruleIdentity } = require('./rule-identity');
-const CrossFileTaintModule = require('../modules/cross-file-taint');
-const AuthBypassModule = require('../modules/auth-bypass');
-const SsrfModule = require('../modules/ssrf');
-const SecurityModule = require('../modules/security');
+const { walkAst, walkAstSome } = require('./ast-walk');
 
 const SCREEN_MODULE_IDS = Object.freeze(['injection', 'authBypass', 'ssrf', 'security']);
-const ENGINE_MODULES = Object.freeze([
-  Object.freeze({ id: 'injection', Module: CrossFileTaintModule }),
-  Object.freeze({ id: 'authBypass', Module: AuthBypassModule }),
-  Object.freeze({ id: 'ssrf', Module: SsrfModule }),
-  Object.freeze({ id: 'security', Module: SecurityModule }),
-]);
+let _engineModules = null;
+function getEngineModules() {
+  if (!_engineModules) {
+    _engineModules = Object.freeze([
+      Object.freeze({ id: 'injection', Module: require('../modules/cross-file-taint') }),
+      Object.freeze({ id: 'authBypass', Module: require('../modules/auth-bypass') }),
+      Object.freeze({ id: 'ssrf', Module: require('../modules/ssrf') }),
+      Object.freeze({ id: 'security', Module: require('../modules/security') }),
+    ]);
+  }
+  return _engineModules;
+}
 
 const JS_PARSE_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const MAX_CONTENT_CHARS = 2_000_000;
@@ -43,6 +45,29 @@ const ACORN_BASE = Object.freeze({
   ecmaVersion: 'latest', locations: true, allowHashBang: true,
   allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true,
 });
+
+const isForeignAbsPath = (p) => process.platform !== 'win32' && (/^[A-Za-z]:[\\/]/.test(p) || /^\\\\/.test(p));
+const isOutsideRel = (p) => !p || p === '..' || /^\.\.[\\/]/.test(p) || path.isAbsolute(p);
+
+function toScreenRelativePath(filePath, projectRoot) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return '';
+  const trimmed = filePath.trim();
+  const foreignTarget = isForeignAbsPath(trimmed);
+  let rel = '';
+  if (!foreignTarget && projectRoot && typeof projectRoot === 'string' && projectRoot.trim() && !isForeignAbsPath(projectRoot.trim())) {
+    const absTarget = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(projectRoot, trimmed);
+    const absRoot = path.resolve(projectRoot);
+    let candidate = path.relative(absRoot, absTarget);
+    if (isOutsideRel(candidate)) {
+      try { candidate = path.relative(fs.realpathSync(absRoot), fs.realpathSync(absTarget)); } catch { /* error-ok: path may not exist yet */ }
+    }
+    if (!isOutsideRel(candidate)) rel = candidate;
+  } else if (!foreignTarget && !path.isAbsolute(trimmed)) {
+    rel = trimmed;
+  }
+  const chosen = rel || path.basename(trimmed.replace(/\\/g, '/'));
+  return chosen.replace(/\\/g, '/').split('/').filter((p) => p && p !== '.' && p !== '..').join('/');
+}
 
 function safeRelativePath(filePath) {
   if (typeof filePath !== 'string' || !filePath.trim()) return null;
@@ -60,24 +85,6 @@ function parseJsAst(source, ext) {
   }
 }
 
-function walkAst(root, visitor) {
-  if (!root || typeof root !== 'object') return false;
-  const stack = [root];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== 'object') continue;
-    if (visitor(cur) === true) return true;
-    for (const key of Object.keys(cur)) {
-      if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
-      const val = cur[key];
-      if (Array.isArray(val)) {
-        for (let i = 0; i < val.length; i += 1) stack.push(val[i]);
-      } else if (val && typeof val === 'object' && val.type) stack.push(val);
-    }
-  }
-  return false;
-}
-
 function memberPropName(node) {
   if (!node || node.type !== 'MemberExpression' || !node.property) return null;
   if (!node.computed && node.property.type === 'Identifier') return node.property.name;
@@ -93,7 +100,7 @@ function isRequestMember(node) {
   return Boolean(obj && memberPropName(obj) === 'request' && obj.object && obj.object.type === 'Identifier' && obj.object.name === 'ctx');
 }
 
-const containsRequestInput = (node) => walkAst(node, isRequestMember);
+const containsRequestInput = (node) => walkAstSome(node, isRequestMember);
 const isStaticStringLiteral = (node) => Boolean(node && node.type === 'Literal' && typeof node.value === 'string');
 const makeFinding = (mod, rule, line, message) => ({ module: mod, rule, severity: 'error', line, message });
 
@@ -140,21 +147,47 @@ function collectAstFindings(ast) {
       const hit = classifyCallSink(cur);
       if (hit) findings.push(hit);
     }
-    return false;
-  });
+  }, { pruneOnFalse: false });
   return findings;
 }
 
+// Lightweight TestResult-compatible collector so fix-diff screening never pulls
+// in src/core/runner.js (and its subprocess helpers) into hosted scanner graphs.
+function createScreenResult(moduleName, projectRoot) {
+  return {
+    module: moduleName,
+    status: 'pending',
+    error: null,
+    checks: [],
+    fixes: [],
+    _projectRoot: projectRoot || null,
+    start() { this.status = 'running'; },
+    pass() { this.status = 'passed'; },
+    fail(err) { this.status = 'failed'; this.error = err; },
+    skip(reason) { this.status = 'skipped'; this.error = reason; },
+    addCheck(name, passed, details = {}) {
+      const d = details && typeof details === 'object' ? details : {};
+      let severity = d.severity || (passed ? 'info' : 'error');
+      if (!passed && d.rollup === true) severity = 'info';
+      this.checks.push({ name, passed, timestamp: Date.now(), ...d, severity });
+    },
+    addFix(check, description, filesChanged = []) {
+      this.fixes.push({ check, description, filesChanged, timestamp: Date.now() });
+    },
+  };
+}
+
 async function runEngineOnContent(relPath, content, timeoutMs) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-fixdiff-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `gt-fixdiff-${process.pid}-`));
   try {
     const full = path.join(root, relPath);
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, content, 'utf8');
+    const engineModules = getEngineModules();
     const findings = [];
-    const perModuleMs = Math.max(1000, Math.floor(timeoutMs / (ENGINE_MODULES.length * 2)));
-    for (const { id, Module } of ENGINE_MODULES) {
-      const result = new TestResult(id, { projectRoot: root });
+    const perModuleMs = Math.max(1000, Math.floor(timeoutMs / (engineModules.length * 2)));
+    for (const { id, Module } of engineModules) {
+      const result = createScreenResult(id, root);
       await new Module().run(result, { projectRoot: root, _moduleTimeoutMs: perModuleMs });
       if (result.status === 'failed' && result.error) throw new Error(`${id} module failed: ${result.error}`);
       for (const c of result.checks) {
@@ -218,8 +251,8 @@ function parseAstPair(ext, originalContent, proposedContent) {
 
 async function screenFixDiffWithEngine(options) {
   if (!options || typeof options !== 'object') return notChecked('missing screen options');
-  const { filePath, originalContent = '', proposedContent, timeoutMs = DEFAULT_TIMEOUT_MS, _engineRunner } = options;
-  const relPath = safeRelativePath(filePath);
+  const { filePath, projectRoot, originalContent = '', proposedContent, timeoutMs = DEFAULT_TIMEOUT_MS, _engineRunner } = options;
+  const relPath = safeRelativePath(projectRoot ? toScreenRelativePath(filePath, projectRoot) : filePath);
   if (!relPath) return notChecked('missing or invalid filePath');
   if (typeof originalContent !== 'string' || typeof proposedContent !== 'string') {
     return notChecked('originalContent and proposedContent must be strings');
@@ -251,4 +284,85 @@ async function screenFixDiffWithEngine(options) {
   return { allowed: true, withheld: false, status: 'PASSED', modulesRun, newFindings: [] };
 }
 
-module.exports = { SCREEN_MODULE_IDS, screenFixDiffWithEngine, diffFindings };
+function formatFindingIds(findings) {
+  if (!Array.isArray(findings) || findings.length === 0) return 'security regression';
+  const ids = [...new Set(findings.map((f) => {
+    const mod = f && f.module ? String(f.module) : 'security';
+    const rule = f && f.rule ? String(f.rule) : '';
+    return rule ? `${mod}:${rule}` : mod;
+  }))];
+  return ids.slice(0, 6).join(', ');
+}
+
+function interpretFixDiffVerdict(verdict) {
+  if (
+    verdict && verdict.status === 'PASSED' && verdict.allowed === true
+    && verdict.withheld !== true
+    && (!Array.isArray(verdict.newFindings) || verdict.newFindings.length === 0)
+  ) {
+    return { ok: true, blocked: false, notChecked: false, reason: null, verdict };
+  }
+  if (verdict && verdict.status === 'BLOCKED') {
+    const summary = formatFindingIds(verdict.newFindings);
+    return {
+      ok: false, blocked: true, notChecked: false, verdict,
+      reason: `output blocked by security screen: newly introduced finding(s) (${summary})`,
+    };
+  }
+  const detail = verdict && typeof verdict.reason === 'string' && verdict.reason.trim()
+    ? verdict.reason.trim() : 'security screen returned an unverifiable result';
+  return {
+    ok: false, blocked: true, notChecked: true, verdict: verdict || null,
+    reason: `output withheld by security screen (NOT CHECKED): ${detail}`,
+  };
+}
+
+async function runFixDiffGate({ filePath, projectRoot, originalContent, proposedContent, timeoutMs, screenFixDiff }) {
+  const screenFn = typeof screenFixDiff === 'function' ? screenFixDiff : screenFixDiffWithEngine;
+  const relPath = toScreenRelativePath(filePath, projectRoot);
+  try {
+    const verdict = await screenFn({
+      filePath: relPath, originalContent, proposedContent,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    });
+    return interpretFixDiffVerdict(verdict);
+  } catch (err) {
+    const detail = err && err.message ? err.message : String(err);
+    return {
+      ok: false, blocked: true, notChecked: true, verdict: null,
+      reason: `output withheld by security screen (NOT CHECKED): ${detail}`,
+    };
+  }
+}
+
+async function screenHypothesesDiff({ hypotheses, originalContent, filePath, projectRoot, timeoutMs, screenFixDiff }) {
+  const passed = [];
+  const cache = new Map();
+  let firstBlocked = null;
+  let allNotChecked = true;
+  for (const h of hypotheses) {
+    let res = cache.get(h.code);
+    if (!res) {
+      res = await runFixDiffGate({
+        filePath, projectRoot, originalContent, proposedContent: h.code, timeoutMs, screenFixDiff,
+      });
+      cache.set(h.code, res);
+    }
+    if (res.ok) passed.push(h);
+    else {
+      if (!firstBlocked) firstBlocked = res;
+      if (!res.notChecked) allNotChecked = false;
+    }
+  }
+  if (passed.length > 0) return { ok: true, hypotheses: passed, reason: null, notChecked: false };
+  return {
+    ok: false, hypotheses: [],
+    reason: firstBlocked ? firstBlocked.reason : 'output blocked by security screen',
+    notChecked: Boolean(firstBlocked && allNotChecked),
+  };
+}
+
+module.exports = {
+  SCREEN_MODULE_IDS, screenFixDiffWithEngine, diffFindings,
+  toScreenRelativePath, interpretFixDiffVerdict, runFixDiffGate, screenHypothesesDiff,
+};

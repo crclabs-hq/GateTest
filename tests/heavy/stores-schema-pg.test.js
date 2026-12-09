@@ -72,6 +72,7 @@ const COVERED_ELSEWHERE = {
   'website/app/lib/admin-session-store.ts': 'tests/heavy/admin-session-store-pg.test.js',
   'lib/rate-limit.js': 'tests/heavy/limiter-namespaces-real-postgres.test.js (a repo-root lib, not under website/app/lib)',
   'website/app/api/web/scan/runtime-callback/route.ts': 'a route, not a store: it shaped scan_queue (scan-queue-store.js entry below); tests/scan-queue-routes-schema.test.js',
+  'website/app/api/db/init/route.ts': 'a route, not a store: delegates schema init to runMigrations (ADR-003 stage 4, PR #11539); proven below and in tests/bundle-w2-estate-dbinit-forensic.test.js',
 };
 
 /** Each converted store (keyed by its path under website/app/lib): a core write, then a read that must see it. */
@@ -349,5 +350,26 @@ suite('converted stores on a real PostgreSQL', () => {
     }
     const tables = await createSql(pg.urlFor('stores_empty'), {}, ENV).query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", []);
     assert.deepEqual(tables, [], 'nothing was created');
+  });
+
+  it('(c) POST /api/db/init delegates to runMigrations on a real PostgreSQL with zero inline DDL and idempotent re-run', async () => {
+    assert.equal((await pg.runScript('CREATE DATABASE db_init_ok;')).code, 0);
+    const dbInitSql = createSql(pg.urlFor('db_init_ok'), {}, ENV);
+    gate.useAdapterForTests(fromUrl(pg.urlFor('db_init_ok'), ENV));
+    const routeMod = require('../control-harness').loadControl('app/api/db/init/route.ts', {
+      'lib/admin-guard.ts': { requireAdminRouteAsync: async () => null },
+      'lib/db.ts': { getDb: () => dbInitSql },
+    });
+    const r1 = await routeMod.POST({ headers: new Headers() });
+    assert.equal(r1.status, 200);
+    const b1 = r1.body;
+    assert.equal(b1.ok, true);
+    assert.equal(b1.status, 'applied');
+    assert.ok(Array.isArray(b1.applied) && b1.applied.length > 0);
+    const r2 = await routeMod.POST({ headers: new Headers() });
+    assert.equal(r2.status, 200);
+    const b2 = r2.body;
+    assert.equal(b2.ok, true);
+    assert.equal(b2.status, 'current');
   });
 });

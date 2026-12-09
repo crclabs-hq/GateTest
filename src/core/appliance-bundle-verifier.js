@@ -8,15 +8,13 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const APPLIANCE_PREDICATE_TYPE = 'https://gatetest.io/attestations/airgap-appliance-release/v1';
 const INTAKE_RECEIPT_PREDICATE_TYPE = 'https://gatetest.io/attestations/airgap-appliance-intake/v1';
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 const SUM_LINE_RE = /^([0-9a-f]{64}) {2}(.+)$/;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const PACK_JSON_RE = /^packs\/([^/]+)\/pack\.json$/;
 const RULES = Object.freeze({
   'appliance-manifest-missing-or-corrupt': { cwe: 'CWE-345', text: 'Appliance manifest is missing, symlinked, unreadable, or structurally invalid.' },
@@ -28,24 +26,11 @@ const RULES = Object.freeze({
 });
 
 const cmpCp = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-const sha256Hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const toPosix = (root, full) => path.relative(root, full).split(path.sep).join('/');
 const addFinding = (out, ruleId, severity, file, message) => out.push({ ruleId, severity, cwe: RULES[ruleId].cwe, file, message });
 const isContained = (rootReal, targetReal) => targetReal === rootReal || targetReal.startsWith(rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`);
 const isSafeRelPosix = (rel, ctrl) => typeof rel === 'string' && Boolean(rel) && !rel.startsWith('/') && !rel.includes('\\') && !rel.includes('\0') && !(ctrl && ctrl.has(rel)) && !rel.split('/').some((s) => !s || s === '.' || s === '..');
 const emptySig = (present, status, keyId = null, predicateType = null) => ({ present, verified: false, bindingVerified: false, status, keyId, predicateType });
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8');
-  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function atomicWriteFile(outPath, content) {
   const resolved = path.resolve(outPath); const dir = path.dirname(resolved);
@@ -87,21 +72,11 @@ function parseDsseCore(envelope, publicKeyPem) {
   if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, reason: 'Invalid DSSE payload or missing signatures' };
   const sigs = envelope.signatures.filter((s) => s && typeof s === 'object' && typeof s.keyid === 'string' && s.keyid.length > 0 && decodeStrictBase64(s.sig)?.length === 64);
   if (sigs.length !== envelope.signatures.length) return { ok: false, reason: 'DSSE envelope contains malformed signature entry' };
-  let verified = false; let keyId = sigs[0].keyid;
   if (publicKeyPem) {
-    let pubKey;
-    try {
-      pubKey = crypto.createPublicKey(publicKeyPem);
-      if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"` };
-      keyId = keyIdForPublicKey(pubKey);
-    } catch (err) { return { ok: false, reason: `Invalid Ed25519 public key: ${err.message}` }; }
-    const matching = sigs.filter((s) => safeHexEqual(s.keyid, keyId));
-    if (!matching.length) return { ok: false, reason: `No DSSE signature matches trusted keyid "${keyId}"` };
-    const pae = dssePae(envelope.payloadType, payloadBuf);
-    if (!matching.some((s) => crypto.verify(null, pae, pubKey, decodeStrictBase64(s.sig)))) return { ok: false, reason: 'Ed25519 DSSE signature verification failed' };
-    verified = true;
+    const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: APPLIANCE_PREDICATE_TYPE });
+    return res.ok ? { ok: true, verified: true, keyId: res.keyId, statement: res.statement } : { ok: false, reason: res.reason };
   }
-  try { return { ok: true, verified, keyId, statement: JSON.parse(payloadBuf.toString('utf8')) }; } catch (err) { return { ok: false, reason: `Invalid DSSE payload JSON: ${err.message}` }; }
+  try { return { ok: true, verified: false, keyId: sigs[0].keyid, statement: JSON.parse(payloadBuf.toString('utf8')) }; } catch (err) { return { ok: false, reason: `Invalid DSSE payload JSON: ${err.message}` }; }
 }
 
 function verifyBundleDsse(bundleRoot, dsseName, manifestName, manifest, manifestSha256, sumsDigest, opts, findings, notChecked) {
@@ -138,31 +113,36 @@ function verifyBundleDsse(bundleRoot, dsseName, manifestName, manifest, manifest
 }
 
 function signIntakeReceiptEnvelope(report, privateKeyPem, keyId) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 signing key, got "${privKey.asymmetricKeyType}"`);
-  const derivedKeyId = keyId || keyIdForPublicKey(crypto.createPublicKey(privKey));
   const digest = report.intakeDigestSha256 || sha256Hex(Buffer.from(canonicalJson(report), 'utf8'));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: report.manifestName || 'release-manifest.json', digest: { sha256: report.manifestSha256 || digest } }, { name: 'appliance-intake-receipt', digest: { sha256: digest } }],
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: INTAKE_RECEIPT_PREDICATE_TYPE,
-    predicate: { verifiedAt: report.verifiedAt, verdict: report.verdict, exitCode: report.exitCode, version: report.version, fileCount: report.fileCount, verifiedFileCount: report.verifiedFileCount, totalBytes: report.totalBytes, manifestSha256: report.manifestSha256, sha256sumsDigest: report.sha256sumsDigest, intakeDigestSha256: digest, signature: report.signature, findings: report.findings, notChecked: report.notChecked },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: derivedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+    keyId,
+    subjects: [
+      { name: report.manifestName || 'release-manifest.json', digest: { sha256: report.manifestSha256 || digest } },
+      { name: 'appliance-intake-receipt', digest: { sha256: digest } },
+    ],
+    buildPredicate: (r) => ({
+      verifiedAt: r.verifiedAt, verdict: r.verdict, exitCode: r.exitCode, version: r.version,
+      fileCount: r.fileCount, verifiedFileCount: r.verifiedFileCount, totalBytes: r.totalBytes,
+      manifestSha256: r.manifestSha256, sha256sumsDigest: r.sha256sumsDigest, intakeDigestSha256: digest,
+      signature: r.signature, findings: r.findings, notChecked: r.notChecked,
+    }),
+  });
 }
 
-function verifyIntakeReceiptEnvelope(envelope, publicKeyPem) {
-  if (!publicKeyPem) return { ok: false, verified: false, reason: 'Ed25519 public key PEM is required' };
-  const core = parseDsseCore(envelope, publicKeyPem);
-  if (!core.ok) return { ok: false, verified: false, reason: core.reason };
-  const st = core.statement; const pred = st && st.predicate;
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== INTAKE_RECEIPT_PREDICATE_TYPE || !pred || !VALID_VERDICTS.has(pred.verdict)) return { ok: false, verified: false, reason: 'Invalid intake-receipt statement, predicateType, or verdict' };
-  const rSub = Array.isArray(st.subject) ? st.subject.find((s) => s && s.name === 'appliance-intake-receipt') : null;
-  if (!rSub || !safeHexEqual(rSub.digest && rSub.digest.sha256, pred.intakeDigestSha256)) return { ok: false, verified: false, reason: 'Intake-receipt subject digest mismatch' };
+function verifyIntakeReceiptEnvelope(envelope, publicKeyPem, opts = {}) {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: INTAKE_RECEIPT_PREDICATE_TYPE, requireKeyIdMatch: opts.requireKeyIdMatch });
+  if (!res.ok) return { ok: false, verified: false, status: res.status, reason: res.reason };
+  if (envelope.signatures.some((s) => !s || typeof s !== 'object' || typeof s.keyid !== 'string' || !s.keyid.length || decodeStrictBase64(s.sig)?.length !== 64)) {
+    return { ok: false, verified: false, status: 'tampered', reason: 'DSSE envelope contains malformed signature entry' };
+  }
+  const st = res.statement; const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return { ok: false, verified: false, status: 'tampered', reason: 'Invalid intake-receipt statement, predicateType, or verdict' };
+  const rSub = st.subject.find((s) => s && s.name === 'appliance-intake-receipt');
+  if (!rSub || !safeHexEqual(rSub.digest && rSub.digest.sha256, pred.intakeDigestSha256)) return { ok: false, verified: false, status: 'tampered', reason: 'Intake-receipt subject digest mismatch' };
   const blocked = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
-  if (pred.verdict === 'PASSED' && (blocked || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0) || !(pred.verifiedFileCount > 0))) return { ok: false, verified: false, reason: 'Honesty violation in PASSED intake receipt' };
-  return { ok: true, verified: true, keyId: core.keyId, verdict: pred.verdict, predicateType: st.predicateType, intakeDigestSha256: pred.intakeDigestSha256, statement: st, reason: `Verified Ed25519 DSSE appliance intake receipt (keyid=${core.keyId.slice(0, 12)}, verdict=${pred.verdict})` };
+  if (pred.verdict === 'PASSED' && (blocked || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0) || !(pred.verifiedFileCount > 0))) return { ok: false, verified: false, status: 'tampered', reason: 'Honesty violation in PASSED intake receipt' };
+  return { ok: true, verified: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, predicateType: st.predicateType, intakeDigestSha256: pred.intakeDigestSha256, statement: st, reason: `Verified Ed25519 DSSE appliance intake receipt (keyid=${res.keyId.slice(0, 12)}, verdict=${pred.verdict})` };
 }
 
 function finalizeReport(base, opts) {

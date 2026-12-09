@@ -241,6 +241,7 @@ class TlsSecurityModule extends BaseModule {
     let issues = 0;
     for (const { abs, kind } of configs) issues += this._scanConfig(repoRelative(projectRoot, abs), abs, kind, result);
 
+    const parseIndex = config && (config.parseIndex || config._parseIndex);
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
       let text;
@@ -253,7 +254,7 @@ class TlsSecurityModule extends BaseModule {
 
       const ext = path.extname(abs).toLowerCase();
       if (JS_EXTS.has(ext)) {
-        issues += this._scanJs(rel, text, result);
+        issues += this._scanJs(rel, text, result, parseIndex);
       } else if (PY_EXTS.has(ext)) {
         issues += this._scanPy(rel, text, result);
       }
@@ -308,13 +309,13 @@ class TlsSecurityModule extends BaseModule {
     return issues;
   }
 
-  _scanJs(rel, text, result) {
+  _scanJs(rel, text, result, parseIndex) {
     const isTest = this._isTestPath(rel) || /(?:^|\/)(?:jest\.setup|vitest\.setup|wdio\.conf)\./i.test(rel);
     const errSev = isTest ? 'warning' : 'error';
     const lines = text.split(/\r?\n/);
 
     // Primary path: AST constant-propagation prover; falls back to masked-line scan if unparseable.
-    const astRes = analyzeJsTlsBypasses(text, rel);
+    const astRes = analyzeJsTlsBypasses(text, rel, parseIndex ? { parseIndex } : undefined);
     if (astRes.ok) {
       let issues = 0;
       for (const hit of astRes.findings) {

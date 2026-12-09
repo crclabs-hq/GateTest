@@ -123,21 +123,32 @@ describe('claimRowId: one row per scan and account', () => {
 /** A tagged-template `sql` that records each query and answers from `reply`. */
 function fakeSql(reply) {
   const calls = [];
+  const scopeCalls = [];
   const sql = (strings, ...values) => {
     const text = strings.join('$?');
+    if (text.includes('set_config')) {
+      scopeCalls.push({ text, values });
+      return Promise.resolve([]);
+    }
     calls.push({ text, values });
     return reply(text, values);
   };
-  return { sql, calls };
+  sql.transaction = async (queriesOrFn) => {
+    const queries = typeof queriesOrFn === 'function' ? queriesOrFn(sql) : queriesOrFn;
+    return Promise.all(queries);
+  };
+  return { sql, calls, scopeCalls };
 }
 
 describe('createClaimStore: three answers, never a thrown error', () => {
   const c = claim.claimFromResult(RESULT);
 
   it('save writes one free, completed row for the account, idempotently', async () => {
-    const { sql, calls } = fakeSql(async () => []);
+    const { sql, calls, scopeCalls } = fakeSql(async () => []);
     const out = await claim.createClaimStore(sql).save(c, 'Octo@Example.com');
     assert.equal(out.ok, true);
+    assert.equal(scopeCalls.length, 1);
+    assert.deepEqual(scopeCalls[0].values, ['octo@example.com', 'strict']);
     assert.equal(calls.length, 1);
     const { text, values } = calls[0];
     assert.match(text, /^INSERT INTO scans \(id, session_id, customer_email, repo_url, tier, status,/);

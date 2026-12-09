@@ -15,6 +15,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import https from "https";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
@@ -119,6 +120,7 @@ const PRIORITY_FILES = new Set([
 const prioritizeManifest = (p: string): boolean => PRIORITY_FILES.has(p.split("/").pop() ?? "");
 // Leave 30s headroom for Stripe metadata writes and response serialisation.
 const SCAN_TIME_BUDGET_MS = 260_000;
+const MAX_BODY_BYTES = 32 * 1024; // short scalar metadata fields only
 
 type PaidSessionLookup = {
   // Customer identity for the usage ledger (hashed before storage).
@@ -340,20 +342,17 @@ export async function POST(req: NextRequest) {
 }
 
 async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextResponse.json>> {
-  let input: {
-    sessionId?: string;
-    repoUrl?: string;
-    tier?: string;
-    source?: string;
-    sha?: string;
-    ref?: string;
-    eventId?: string;
-  };
-  try {
-    input = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const parsedBody = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!parsedBody.ok) {
+    return NextResponse.json(
+      { error: parsedBody.status === 413 ? "Request body too large" : "Invalid request" },
+      { status: parsedBody.status }
+    );
   }
+  const input = parsedBody.body as {
+    sessionId?: string; repoUrl?: string; tier?: string;
+    source?: string; sha?: string; ref?: string; eventId?: string;
+  };
 
   const { sessionId, repoUrl, source, sha, ref } = input;
   // Tier from URL/body is UNTRUSTED — a customer can edit the URL to claim

@@ -3,49 +3,17 @@
 /**
  * AST parser helper for `src/core/ast-prompt-safety.js`.
  * Uses shared `ParseIndex` (Acorn for JS, TypeScript compiler API adapted via
- * `ts-estree-adapter` for TS/JSX/TSX, with Node built-in `stripTypeScriptTypes`
- * fallback when optional `typescript` peer is absent).
+ * `ts-estree-adapter` for TS/JSX/TSX, with canonical `ts-strip-sourcemap`
+ * strip/transform + SourceMap remapping fallback when optional `typescript` peer is absent).
  */
 
 const path = require('path');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { tsToEstree } = require('./ts-estree-adapter');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
-
-let _acorn;
-function loadAcorn() {
-  if (_acorn !== undefined) return _acorn;
-  try {
-    _acorn = require('acorn');
-  } catch (err) {
-    _acorn = err ? null : null;
-  }
-  return _acorn;
-}
-
-let _ts;
-function loadTypeScript() {
-  if (_ts !== undefined) return _ts;
-  try {
-    _ts = require('typescript');
-  } catch (err) {
-    _ts = err ? null : null;
-  }
-  return _ts;
-}
-
-let _stripTs;
-function loadStripTypeScriptTypes() {
-  if (_stripTs !== undefined) return _stripTs;
-  try {
-    const mod = require('module');
-    _stripTs = typeof mod.stripTypeScriptTypes === 'function' ? mod.stripTypeScriptTypes : null;
-  } catch (err) {
-    _stripTs = err ? null : null;
-  }
-  return _stripTs;
-}
 
 function tryAcornParse(acorn, source, opts) {
   try {
@@ -78,19 +46,18 @@ function parseToEstree(filePath, content, parseIndex) {
   const acorn = loadAcorn();
   if (!acorn) return null;
   let source = content;
-  if (TS_STRIPPABLE_EXTS.has(ext)) {
-    const strip = loadStripTypeScriptTypes();
-    if (!strip) return null;
-    try {
-      source = strip(content, { mode: 'strip' });
-    } catch (stripErr) {
-      return stripErr ? null : null;
-    }
+  let sourceMap = null;
+  const isTsStrippable = TS_STRIPPABLE_EXTS.has(ext);
+  if (isTsStrippable) {
+    const stripped = stripTypeScriptWithSourceMap(content);
+    if (!stripped.ok) return null;
+    source = stripped.code;
+    sourceMap = stripped.sourceMap;
   } else if (ext === '.tsx' || ext === '.jsx') {
     return null;
   }
 
-  return tryAcornParse(acorn, source, {
+  const ast = tryAcornParse(acorn, source, {
     ecmaVersion: 'latest',
     locations: true,
     ranges: true,
@@ -99,6 +66,10 @@ function parseToEstree(filePath, content, parseIndex) {
     allowAwaitOutsideFunction: true,
     allowImportExportEverywhere: true,
   });
+  if (!ast) return null;
+  return isTsStrippable
+    ? remapAstLocations(ast, sourceMap, content, { strippedCode: source, remapRanges: true })
+    : ast;
 }
 
 module.exports = { parseToEstree };

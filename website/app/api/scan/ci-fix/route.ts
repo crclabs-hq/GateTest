@@ -35,6 +35,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
+import { readJsonBody } from "../../../lib/json-body";
 
 // The remote workflow spends GateTest's own key on a runner, so the dispatch is
 // the one place this route can meter it: under the same daily ceiling as every
@@ -83,6 +84,8 @@ const CI_FIX_OUTPUT_TOKENS_PER_ATTEMPT = 4_096;
 const CI_FIX_MAX_ESTIMATED_CENTS = 250;
 const CI_FIX_DISPATCH_TIMEOUT_MS = 20_000;
 const CI_FIX_ALLOWED_PROVIDERS = ["anthropic"] as const;
+// 32 KiB wire cap: accommodates GitHub workflow_run dispatch metadata with headroom.
+const MAX_BODY_BYTES = 32 * 1024;
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -149,12 +152,14 @@ export async function POST(req: NextRequest) {
     return unauthorised("invalid token");
   }
 
-  let body: Record<string, unknown>;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: read.status === 413 ? "Request body too large" : "invalid JSON body" },
+      { status: read.status },
+    );
   }
+  const body = read.body;
 
   const repository   = typeof body.repository   === "string" ? body.repository   : null;
   const runId        = typeof body.runId         === "number" ? body.runId        : null;

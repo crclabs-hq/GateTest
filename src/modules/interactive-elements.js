@@ -36,14 +36,17 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { splitDiagnostics, diagnosticText } = require('../core/diagnostic');
 const { checkUrl, fetchPage } = require('./live-crawler-http-helpers');
 const { NODE_EGRESS_GUARD, guardBrowserContext } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { botUserAgent } = require('../core/site-url');
 const { accessBlock, pageTitle } = require('./live-access');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
+
+const clampPageTimeout = (ms) => (typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.min(ms, DEFAULT_PAGE_CALL_TIMEOUT_MS) : DEFAULT_PAGE_CALL_TIMEOUT_MS);
+const rethrowTimeout = (fallback) => (err) => { if (err && err.code === 'PAGE_CALL_TIMEOUT') throw err; return fallback; };
 
 const DESTRUCTIVE_PATTERNS = [
   /\bdelete\b/i,
@@ -118,24 +121,6 @@ function isDestructive(text) {
   return DESTRUCTIVE_PATTERNS.some((re) => re.test(t));
 }
 
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
-}
-
 class InteractiveElementsModule extends BaseModule {
   constructor() {
     super('interactiveElements', 'Interactive Element Crawler — Links & Buttons');
@@ -150,14 +135,8 @@ class InteractiveElementsModule extends BaseModule {
     }
 
     const moduleCfg = config.getModuleConfig('interactiveElements') || {};
-    const baseUrl =
-      process.env.GATETEST_INTERACTIVE_URL ||
-      moduleCfg.url ||
-      config.get('explorer.url') ||
-      config.get('liveCrawler.url') ||
-      config.get('webUrl') ||
-      config.get('wpUrl') ||
-      config.get('targetUrl');
+    const baseUrl = process.env.GATETEST_INTERACTIVE_URL || moduleCfg.url || config.get('explorer.url')
+      || config.get('liveCrawler.url') || config.get('webUrl') || config.get('wpUrl') || config.get('targetUrl');
 
     if (!baseUrl) {
       this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_INTERACTIVE_URL or modules.interactiveElements.url in .gatetest/config.json');
@@ -197,6 +176,7 @@ class InteractiveElementsModule extends BaseModule {
     const maxPages = moduleCfg.maxPages || DEFAULT_MAX_PAGES;
     const maxElementsPerPage = moduleCfg.maxElementsPerPage || DEFAULT_MAX_ELEMENTS_PER_PAGE;
     const timeout = moduleCfg.timeout || DEFAULT_TIMEOUT_MS;
+    const pageTimeout = moduleCfg.pageCallTimeout !== undefined ? moduleCfg.pageCallTimeout : clampPageTimeout(timeout);
     const httpTimeout = moduleCfg.httpTimeout || DEFAULT_HTTP_TIMEOUT_MS;
     const scrollSteps = typeof moduleCfg.scrollSteps === 'number' ? moduleCfg.scrollSteps : DEFAULT_SCROLL_STEPS;
 
@@ -221,10 +201,7 @@ class InteractiveElementsModule extends BaseModule {
       pageErrors: [],
     };
 
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 900 },
-      userAgent: botUserAgent('InteractiveElements'),
-    });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, userAgent: botUserAgent('InteractiveElements') });
     if (this._guard) await guardBrowserContext(context);
     const page = await context.newPage();
 
@@ -262,11 +239,16 @@ class InteractiveElementsModule extends BaseModule {
           stats.unreachablePages.push({ url, status: response ? response.status() : 0, ...(blocked ? { blocked } : {}) });
           continue;
         }
+        await this._boundedScroll(page, scrollSteps, pageTimeout);
+        let discovered;
+        try {
+          discovered = await this._discover(page, baseUrl, pageTimeout);
+        } catch (err) {
+          stats.pageErrors.push({ url, error: diagnosticText(err) });
+          continue;
+        }
         stats.pagesVisited++;
-
-        await this._boundedScroll(page, scrollSteps);
-
-        const { links, buttons } = await this._discover(page, baseUrl);
+        const { links, buttons } = discovered;
 
         for (const link of links) {
           if (link.internal && !visited.has(link.absoluteUrl) && !queue.includes(link.absoluteUrl)) {
@@ -275,7 +257,7 @@ class InteractiveElementsModule extends BaseModule {
         }
 
         await this._checkLinks(links.slice(0, maxElementsPerPage), checkedLinkUrls, httpTimeout, stats);
-        await this._checkButtons(page, buttons.slice(0, maxElementsPerPage), url, timeout, stats);
+        await this._checkButtons(page, buttons.slice(0, maxElementsPerPage), url, timeout, stats, pageTimeout);
       }
     } finally {
       await context.close().catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
@@ -284,17 +266,22 @@ class InteractiveElementsModule extends BaseModule {
     return stats;
   }
 
-  async _boundedScroll(page, steps) {
+  async _boundedScroll(page, steps, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
     for (let i = 0; i < steps; i++) {
-      await page.evaluate(() => window.scrollBy(0, window.innerHeight)).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
+      try {
+        await withPageTimeout(() => page.evaluate(() => window.scrollBy(0, window.innerHeight)), timeoutMs, 'interactiveElements.scrollBy');
+      } catch (err) {
+        if (err instanceof RangeError) throw err;
+        if (err && err.code === 'PAGE_CALL_TIMEOUT') return;
+      } // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
       await page.waitForTimeout(150);
     }
-    await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
+    await withPageTimeout(() => page.evaluate(() => window.scrollTo(0, 0)), timeoutMs, 'interactiveElements.scrollTo').catch((err) => { if (err instanceof RangeError) throw err; }); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
     await page.waitForTimeout(150);
   }
 
-  async _discover(page, baseUrl) {
-    return page.evaluate((base) => {
+  async _discover(page, baseUrl, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
+    return withPageTimeout(() => page.evaluate((base) => {
       function isVisible(el) {
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
@@ -340,7 +327,7 @@ class InteractiveElementsModule extends BaseModule {
         });
 
       return { links, buttons };
-    }, baseUrl);
+    }, baseUrl), timeoutMs, 'interactiveElements.discover');
   }
 
   async _checkLinks(links, checkedLinkUrls, httpTimeout, stats) {
@@ -380,7 +367,7 @@ class InteractiveElementsModule extends BaseModule {
     return getRes.status;
   }
 
-  async _checkButtons(page, buttons, pageUrl, timeout, stats) {
+  async _checkButtons(page, buttons, pageUrl, timeout, stats, pageTimeout = clampPageTimeout(timeout)) {
     for (const btn of buttons) {
       stats.buttonsChecked++;
 
@@ -390,7 +377,7 @@ class InteractiveElementsModule extends BaseModule {
       }
 
       try {
-        const outcome = await this._testButton(page, btn);
+        const outcome = await this._testButton(page, btn, pageTimeout);
         if (outcome.errored) {
           stats.buttonErrors.push({ description: btn.description, url: pageUrl, message: outcome.errorMessage });
         } else if (outcome.hoverOnly) {
@@ -402,7 +389,7 @@ class InteractiveElementsModule extends BaseModule {
         stats.buttonErrors.push({ description: btn.description, url: pageUrl, error: diagnosticText(err) });
       }
 
-      await this._dismissModals(page);
+      await this._dismissModals(page, pageTimeout);
       if (page.url() !== pageUrl) {
         try {
           await page.goto(pageUrl, { timeout, waitUntil: 'networkidle' });
@@ -413,18 +400,16 @@ class InteractiveElementsModule extends BaseModule {
     }
   }
 
-  async _testButton(page, btn) {
+  async _testButton(page, btn, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
     const locator = btn.selector.startsWith('#')
       ? page.locator(btn.selector).first()
-      : page
-          .locator('button, [role="button"], input[type="button"], input[type="submit"]')
-          .nth(btn.nthFallback - 1);
+      : page.locator('button, [role="button"], input[type="button"], input[type="submit"]').nth(btn.nthFallback - 1);
 
     const beforeUrl = page.url();
-    const beforeHtmlLen = await page.evaluate(() => document.body.innerHTML.length).catch(() => 0);
-    const beforeModalCount = await this._countModals(page);
-    const beforeSelfState = await this._readSelfState(locator);
-    const beforeRootState = await this._readRootState(page);
+    const beforeHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), timeoutMs, 'interactiveElements.beforeHtmlLen').catch(rethrowTimeout(0));
+    const beforeModalCount = await this._countModals(page, timeoutMs);
+    const beforeSelfState = await this._readSelfState(locator, timeoutMs);
+    const beforeRootState = await this._readRootState(page, timeoutMs);
 
     let networkRequestFired = false;
     const onRequest = () => { networkRequestFired = true; };
@@ -448,10 +433,10 @@ class InteractiveElementsModule extends BaseModule {
     }
 
     const afterUrl = page.url();
-    const afterHtmlLen = await page.evaluate(() => document.body.innerHTML.length).catch(() => 0);
-    const afterModalCount = await this._countModals(page);
-    const afterSelfState = await this._readSelfState(locator);
-    const afterRootState = await this._readRootState(page);
+    const afterHtmlLen = await withPageTimeout(() => page.evaluate(() => document.body.innerHTML.length), timeoutMs, 'interactiveElements.afterHtmlLen').catch(rethrowTimeout(0));
+    const afterModalCount = await this._countModals(page, timeoutMs);
+    const afterSelfState = await this._readSelfState(locator, timeoutMs);
+    const afterRootState = await this._readRootState(page, timeoutMs);
 
     const urlChanged = beforeUrl !== afterUrl;
     const domChanged = Math.abs(afterHtmlLen - beforeHtmlLen) > 30;
@@ -472,7 +457,7 @@ class InteractiveElementsModule extends BaseModule {
     // default. Reported as its own finding (hoverOnly), never folded into
     // dead-button — those two things need different fixes (dead = wire up
     // a handler; hover-only = add a keyboard/tap-equivalent trigger).
-    const hoverChanged = await this._checkHoverReveal(page, locator, beforeSelfState, beforeRootState).catch(() => false);
+    const hoverChanged = await this._checkHoverReveal(page, locator, beforeSelfState, beforeRootState, timeoutMs).catch(() => false);
     if (hoverChanged) {
       return { errored: false, dead: false, hoverOnly: true };
     }
@@ -488,11 +473,11 @@ class InteractiveElementsModule extends BaseModule {
    * _readSelfState/_readRootState instead of a separate detection path
    * keeps the two checks consistent.
    */
-  async _checkHoverReveal(page, locator, beforeSelfState, beforeRootState) {
+  async _checkHoverReveal(page, locator, beforeSelfState, beforeRootState, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
     await locator.hover({ timeout: 3000 }).catch(() => { throw new Error('hover failed'); });
     await page.waitForTimeout(300);
-    const afterHoverSelfState = await this._readSelfState(locator);
-    const afterHoverRootState = await this._readRootState(page);
+    const afterHoverSelfState = await this._readSelfState(locator, timeoutMs);
+    const afterHoverRootState = await this._readRootState(page, timeoutMs);
     // Move the mouse away so the hover state doesn't leak into the next
     // element's "before" reading.
     await page.mouse.move(0, 0).catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
@@ -508,17 +493,12 @@ class InteractiveElementsModule extends BaseModule {
    * pressed/data-state attributes before and after the click catches that
    * common pattern without needing to guess every framework's CSS naming.
    */
-  async _readSelfState(locator) {
+  async _readSelfState(locator, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
     try {
-      return await locator.evaluate((el) => [
-        el.className,
-        el.getAttribute('aria-expanded'),
-        el.getAttribute('aria-pressed'),
-        el.getAttribute('data-state'),
-      ].join('|'));
-    } catch {
-      return '__gone__';
-    }
+      return await withPageTimeout(() => locator.evaluate((el) => [
+        el.className, el.getAttribute('aria-expanded'), el.getAttribute('aria-pressed'), el.getAttribute('data-state'),
+      ].join('|')), timeoutMs, 'interactiveElements.readSelfState');
+    } catch { return '__gone__'; }
   }
 
   /**
@@ -530,33 +510,24 @@ class InteractiveElementsModule extends BaseModule {
    * ("Toggle colour theme" on the platform homepage, then Vapron) during
    * this module's proof run.
    */
-  async _readRootState(page) {
-    return page
-      .evaluate(() => {
-        const root = document.documentElement;
-        return [root.className, root.getAttribute('data-theme'), document.body.className].join('|');
-      })
-      .catch(() => '__gone__');
+  async _readRootState(page, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
+    return withPageTimeout(() => page.evaluate(() => {
+      const root = document.documentElement;
+      return [root.className, root.getAttribute('data-theme'), document.body.className].join('|');
+    }), timeoutMs, 'interactiveElements.readRootState').catch(() => '__gone__');
   }
 
-  async _countModals(page) {
-    return page
-      .evaluate((selectors) => selectors.reduce((count, sel) => count + document.querySelectorAll(sel).length, 0), MODAL_SELECTORS)
-      .catch(() => 0);
+  async _countModals(page, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
+    return withPageTimeout(() => page.evaluate((selectors) => selectors.reduce((count, sel) => count + document.querySelectorAll(sel).length, 0), MODAL_SELECTORS), timeoutMs, 'interactiveElements.countModals').catch(() => 0);
   }
 
-  async _dismissModals(page) {
-    const openCount = await this._countModals(page);
+  async _dismissModals(page, timeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
+    const openCount = await this._countModals(page, timeoutMs);
     if (openCount === 0) return;
     await page.keyboard.press('Escape').catch(() => {}); // error-ok: best-effort DOM probe; element may be detached mid-test, finding still recorded
     await page.waitForTimeout(200);
-    if ((await this._countModals(page)) === 0) return;
-    const closeSelectors = [
-      '[aria-label="Close" i]',
-      '.close',
-      '[data-dismiss="modal"]',
-      'button:has-text("Close")',
-    ];
+    if ((await this._countModals(page, timeoutMs)) === 0) return;
+    const closeSelectors = ['[aria-label="Close" i]', '.close', '[data-dismiss="modal"]', 'button:has-text("Close")'];
     for (const sel of closeSelectors) {
       try {
         const el = page.locator(sel).first();

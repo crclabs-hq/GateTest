@@ -14,10 +14,11 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex: sha256Buf, safeHexEqual } = require('./dsse-envelope');
 const { renderReport } = require('./report-renderer');
 const { validateSarif210 } = require('./sarif-validator');
 const { IN_TOTO_STATEMENT_TYPE, PREDICATE_TYPE, createMergeAttestation, verifyMergeAttestation } = require('./merge-attestation');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const BUNDLE_SCHEMA_VERSION = '1.0.0';
 const MANIFEST_FILE = 'MANIFEST.json';
@@ -29,20 +30,13 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const SAFE_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-const sha256Buf = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const comparePaths = (a, b) => (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0));
 const verifyResult = (ok, verdict, filesVerified, signatureVerified, sarifValid, errors) => (
   { ok, verdict, filesVerified, signatureVerified, sarifValid, errors }
 );
 
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
 function resolveContainedFile(realRoot, filename) {
+  if (typeof realRoot !== 'string' || !realRoot.trim() || realRoot.includes('\0')) return null;
   if (typeof filename !== 'string' || !SAFE_FILENAME_RE.test(filename) || filename.includes('..') || path.basename(filename) !== filename) {
     return null;
   }
@@ -114,25 +108,16 @@ function writeBundleFileSafe(realOutDir, filename, content) {
 function readRegularFileAtomic(realRoot, filename, maxBytes = MAX_BUNDLE_FILE_BYTES) {
   const target = resolveContainedFile(realRoot, filename);
   if (!target) return { ok: false, code: 'EUNSAFE', reason: `unsafe or escaping filename "${filename}"` };
-  let fd;
-  try {
-    fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
-  } catch (err) {
-    const code = (err && err.code) || 'ERR_OPEN';
-    return { ok: false, code, reason: code === 'ELOOP' ? `symlink rejected (O_NOFOLLOW): ${filename}` : `open failed (${code}): ${filename}` };
+  const res = readRegularFileNoFollow(target, maxBytes, realRoot);
+  if (!res.ok) {
+    if (res.reason === 'symlink-refused') return { ok: false, code: 'ELOOP', reason: `symlink rejected (O_NOFOLLOW): ${filename}` };
+    if (res.reason === 'path-escape-refused') return { ok: false, code: 'EUNSAFE', reason: `unsafe or escaping filename "${filename}"` };
+    if (res.reason === 'not-regular-file') return { ok: false, code: 'ENOTFILE', reason: `entry is not a regular file: ${filename}` };
+    if (res.reason === 'file-too-large') return { ok: false, code: 'EFBIG', reason: `file exceeds ${maxBytes} byte cap: ${filename}` };
+    const code = res.code || 'ERR_READ';
+    return { ok: false, code, reason: `open failed (${code}): ${filename}` };
   }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, code: 'ENOTFILE', reason: `entry is not a regular file: ${filename}` };
-    if (stat.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `file exceeds ${maxBytes} byte cap: ${filename}` };
-    const buf = fs.readFileSync(fd);
-    return { ok: true, buf, bytes: buf.length, sha256: sha256Buf(buf) };
-  } catch (err) {
-    const code = (err && err.code) || 'ERR_READ';
-    return { ok: false, code, reason: `read failed (${code}): ${filename}` };
-  } finally {
-    closeFdQuiet(fd);
-  }
+  return { ok: true, buf: res.buffer, bytes: res.bytes, sha256: sha256Buf(res.buffer) };
 }
 
 function normalizeFourStateVerdict(raw) {
@@ -311,7 +296,8 @@ function validateManifestSchema(manifest, tamperErrors) {
 
 function verifyBundleAttestation(realBundleDir, manifest, liveManifestSha256, publicKeyPem, opts, tamperErrors, notCheckedErrors) {
   const requireSignature = opts.requireSignature !== false;
-  const attRead = readRegularFileAtomic(realBundleDir, ATTESTATION_FILE);
+  const maxFileBytes = Number.isInteger(opts.maxFileBytes) && opts.maxFileBytes > 0 ? opts.maxFileBytes : MAX_BUNDLE_FILE_BYTES;
+  const attRead = readRegularFileAtomic(realBundleDir, ATTESTATION_FILE, maxFileBytes);
   if (!attRead.ok) {
     if (attRead.code === 'ENOENT') {
       if (requireSignature) tamperErrors.push('Missing required attestation.dsse.json');
@@ -377,7 +363,8 @@ function verifyAuditEvidenceBundle(bundleDir, publicKeyPem = null, opts = {}) {
 
   const tamperErrors = [];
   const notCheckedErrors = [];
-  const manifestRead = readRegularFileAtomic(realBundleDir, MANIFEST_FILE);
+  const maxFileBytes = Number.isInteger(opts.maxFileBytes) && opts.maxFileBytes > 0 ? opts.maxFileBytes : MAX_BUNDLE_FILE_BYTES;
+  const manifestRead = readRegularFileAtomic(realBundleDir, MANIFEST_FILE, maxFileBytes);
   if (!manifestRead.ok) return verifyResult(false, 'TAMPERED', 0, false, false, [`Unable to read ${MANIFEST_FILE}: ${manifestRead.reason}`]);
 
   let manifest;
@@ -395,7 +382,7 @@ function verifyAuditEvidenceBundle(bundleDir, publicKeyPem = null, opts = {}) {
   let filesVerified = 0;
   let sarifBuf = null;
   for (const [relPath, entry] of manifestMap.entries()) {
-    const readRes = readRegularFileAtomic(realBundleDir, relPath);
+    const readRes = readRegularFileAtomic(realBundleDir, relPath, maxFileBytes);
     if (!readRes.ok) { tamperErrors.push(`Manifested file check failed for ${relPath}: ${readRes.reason}`); continue; }
     let fileOk = true;
     if (readRes.bytes !== entry.bytes) { tamperErrors.push(`Byte size mismatch for ${relPath}: expected ${entry.bytes}, got ${readRes.bytes}`); fileOk = false; }

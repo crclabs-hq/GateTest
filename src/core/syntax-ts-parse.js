@@ -1,19 +1,9 @@
 'use strict';
 // GT-F.263 / KI 200: detect unterminated string literals in .ts/.tsx/.jsx without tsc/node_modules.
 const path = require('path');
+const { loadTs } = require('./js-parser-loader');
 const { repoRelative } = require('./repo-path');
 const { safeReadTextFile } = require('./module-file-guard');
-
-let cachedTs;
-function loadTs() {
-  if (cachedTs !== undefined) return cachedTs;
-  try {
-    return (cachedTs = require('typescript'));
-  } catch (err) {
-    if (err && err.code !== 'MODULE_NOT_FOUND') return (cachedTs = null);
-    return (cachedTs = null);
-  }
-}
 
 const STRING_DIAGS = new Set([1002, 1160]);
 const REGEX_PRE_CH = /[=(,;:!&|?{}[\n+\-*<>%^~]/;

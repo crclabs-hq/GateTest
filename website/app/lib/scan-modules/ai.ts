@@ -4,8 +4,8 @@
  * Honest skip when ANTHROPIC_API_KEY is absent. Never fake-passes.
  */
 
-import https from "https";
 import type { ModuleRunner, ModuleContext, ModuleOutput, RepoFile } from "./types";
+import { classifyAnthropicError, formatAnthropicError } from "../anthropic-error";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { priceFor } = require("../budget-tracker");
@@ -13,8 +13,16 @@ const { priceFor } = require("../budget-tracker");
 const { FALLBACK_MODEL, callWithRefusalFallback, CHEAP_MODEL } = require("../engine-models") as {
   FALLBACK_MODEL: string; callWithRefusalFallback: (opts: Record<string, unknown>) => Promise<FallbackAttempt>; CHEAP_MODEL: string;
 };
+type GatewayResponse = {
+  ok: boolean; status: string; code?: string; httpStatus?: number; reason?: string;
+  data?: Record<string, unknown>; text?: string;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("../anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+const { callModel, untrusted, scrubError } = require("../../../../src/core/ai-gateway") as {
+  callModel: (opts: Record<string, unknown>) => Promise<GatewayResponse>;
+  untrusted: (label: string, value: unknown) => unknown;
+  scrubError: (raw: unknown, apiKey?: string) => string;
+};
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildAiReviewPrompt, screenGeneratedArtifact } = require("../fix-path-screening") as {
@@ -86,62 +94,42 @@ function selectFiles(fc: RepoFile[]): RepoFile[] {
   return picked;
 }
 
-interface ApiResult {
-  status: number;
-  body: string;
-}
+type ApiResult = { status: number; body: string; data: Record<string, unknown> | null; skipReason?: string };
+type ParsedApiResult = ApiResult;
+type CallOpts = { meter: { check: () => Promise<{ allowed: boolean; reason?: string }> } | null; fetchImpl?: unknown; timeoutMs?: number };
 
-interface ParsedApiResult extends ApiResult {
-  data: Record<string, unknown> | null;
-}
+const REVIEW_SYSTEM =
+  "You are an expert code reviewer for production software. Find REAL bugs: logic errors, race conditions, missing null checks, incorrect async handling, security holes, data corruption risks, unbounded operations. Ignore style.";
 
-function callClaude(apiKey: string, prompt: string, model: string = MODEL): Promise<ApiResult> {
-  return new Promise((resolve, reject) => {
-    const payload = JSON.stringify({
-      model,
-      max_tokens: MAX_TOKENS,
-      system:
-        "You are an expert code reviewer for production software. Find REAL bugs: logic errors, race conditions, missing null checks, incorrect async handling, security holes, data corruption risks, unbounded operations. Ignore style.",
-      messages: [{ role: "user", content: prompt }],
-    });
-    const req = https.request(
-      {
-        host: anthropicEndpoint().hostname,
-
-        port: anthropicEndpoint().port,
-
-        path: anthropicApiPath("/v1/messages"),
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "anthropic-version": anthropicVersion(),
-          "x-api-key": apiKey,
-          "Content-Length": Buffer.byteLength(payload),
-        },
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () =>
-          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }),
-        );
-      },
-    );
-    req.setTimeout(TIMEOUT_MS, () => {
-      req.destroy(new Error("timeout"));
-    });
-    req.on("error", reject);
-    req.write(payload);
-    req.end();
+async function callClaude(apiKey: string, prompt: string, model: string, opts: CallOpts): Promise<ApiResult> {
+  const gw = await callModel({
+    model, maxTokens: MAX_TOKENS, system: REVIEW_SYSTEM,
+    messages: [{ role: "user", content: untrusted("ai_review_prompt", prompt) }],
+    apiKey, keySource: "server", meter: opts.meter,
+    fetchImpl: typeof opts.fetchImpl === "function" ? opts.fetchImpl : undefined,
+    timeoutMs: typeof opts.timeoutMs === "number" ? opts.timeoutMs : TIMEOUT_MS,
   });
+  if (!gw.ok) {
+    if (gw.code === "PROVIDER_ERROR") return { status: gw.httpStatus ?? 0, body: gw.reason || "", data: null };
+    if (gw.code === "INVALID_RESPONSE") return { status: 200, body: "", data: null };
+    if (gw.code === "NETWORK_ERROR" || gw.code === "TIMEOUT") throw new Error(scrubError(gw.reason || gw.code, apiKey));
+    return { status: 0, body: gw.reason || "", data: null, skipReason: `AI review not checked (${gw.code}): ${scrubError(gw.reason || gw.code, apiKey)}` };
+  }
+  if (gw.data && gw.data.error) {
+    const rawErr = gw.data.error;
+    const msg = typeof rawErr === "string" ? rawErr : String((rawErr as { message?: unknown; type?: unknown }).message || (rawErr as { type?: unknown }).type || "unknown");
+    return { status: 0, body: scrubError(msg, apiKey), data: null, skipReason: `AI review not checked: ${scrubError(msg, apiKey)}` };
+  }
+  const data = gw.data && typeof gw.data === "object" ? gw.data : null;
+  return { status: 200, body: data ? JSON.stringify(data) : "", data };
 }
 
-async function callWithRetry(apiKey: string, prompt: string, model: string = MODEL): Promise<ApiResult> {
+async function callWithRetry(apiKey: string, prompt: string, model: string, opts: CallOpts): Promise<ApiResult> {
   const delays = [1000, 2000];
   let last: ApiResult | null = null;
   for (let attempt = 0; attempt <= 2; attempt++) {
-    last = await callClaude(apiKey, prompt, model);
-    if (last.status === 200) return last;
+    last = await callClaude(apiKey, prompt, model, opts);
+    if (last.status === 200 || last.skipReason) return last;
     const retryable = last.status === 429 || (last.status >= 500 && last.status < 600);
     if (!retryable || attempt === 2) return last;
     await new Promise((r) => setTimeout(r, delays[attempt]));
@@ -165,7 +153,7 @@ function extractJsonArray(text: string): Finding[] | null {
 
 export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<ModuleOutput> => {
   const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
+  if (!apiKey || !apiKey.trim()) {
     return {
       checks: 0,
       issues: 0,
@@ -203,6 +191,10 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
     }
   };
 
+  const ctxExt = ctx as unknown as { tier?: unknown; _fetchImpl?: unknown; _timeoutMs?: unknown; _meter?: { check: () => Promise<{ allowed: boolean; reason?: string }> } | null };
+  const gatewayMeter = ctxExt._meter !== undefined
+    ? ctxExt._meter
+    : { check: async () => (paid || (reservation && reservation.allowed) ? { allowed: true } : { allowed: false, reason: "server-key spend reservation required" }) };
   let attempt: FallbackAttempt;
   const runWithFallback = typeof executeWithFallbackRetry === "function"
     ? executeWithFallbackRetry
@@ -212,21 +204,19 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
       primaryModel: MODEL,
       fallbackModel: FALLBACK_MODEL,
       route: "scan-modules/ai",
-      tier: typeof (ctx as unknown as Record<string, unknown>).tier === "string"
-        ? String((ctx as unknown as Record<string, unknown>).tier) : "full",
+      tier: typeof ctxExt.tier === "string" ? ctxExt.tier : "full",
       prompt,
       maxOutputTokens: MAX_TOKENS,
       atomicReserve: typeof reserveServerSpend === "function",
-      invoke: async (chosenModel: string) => {
-        const raw = await callWithRetry(apiKey, prompt, chosenModel);
-        let parsed: Record<string, unknown> | null = null;
-        try { parsed = JSON.parse(raw.body) as Record<string, unknown>; } catch { parsed = null; /* error-ok — handled below */ }
-        return { ...raw, data: parsed };
-      },
+      invoke: async (chosenModel: string) => callWithRetry(apiKey, prompt, chosenModel, {
+        meter: gatewayMeter,
+        fetchImpl: ctxExt._fetchImpl,
+        timeoutMs: typeof ctxExt._timeoutMs === "number" ? ctxExt._timeoutMs : undefined,
+      }),
     });
   } catch (err) {
     await releasePrimary("network-error");
-    console.error("[scan-modules/ai] network error:", err instanceof Error ? err.message : String(err));
+    console.error("[scan-modules/ai] network error:", scrubError(err instanceof Error ? err.message : String(err), apiKey));
     return { checks: 1, issues: 1, details: ["AI review network error"] };
   }
 
@@ -234,6 +224,10 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
   if (!result) {
     await releasePrimary("empty-response");
     return { checks: 1, issues: 1, details: ["AI review response parse failed"] };
+  }
+  if (result.skipReason) {
+    await releasePrimary("gateway-not-checked");
+    return { checks: 0, issues: 0, details: [], skipped: result.skipReason };
   }
   if (attempt.fallbackBlocked) {
     await releasePrimary("fallback-blocked");
@@ -245,8 +239,14 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
   }
 
   if (result.status !== 200) {
-    await releasePrimary(`http-${result.status}`);
-    return { checks: 1, issues: 1, details: [`AI review failed: status ${result.status}`] };
+    const classified = classifyAnthropicError(result.status, result.body);
+    await releasePrimary(`http-${result.status}:${classified.kind}`);
+    return {
+      checks: 0,
+      issues: 0,
+      details: [],
+      skipped: `AI review not checked (${classified.kind}, HTTP ${result.status}): ${formatAnthropicError(classified)}`,
+    };
   }
 
   let textOut: string;

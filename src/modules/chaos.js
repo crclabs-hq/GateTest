@@ -18,6 +18,7 @@ const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
+const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 const { accessBlock, pageTitle } = require('./live-access');
 
 class ChaosModule extends BaseModule {
@@ -69,17 +70,22 @@ class ChaosModule extends BaseModule {
         return;
       }
 
+      const rawTimeout = chaosConfig.timeoutMs ?? chaosConfig.timeout;
+      const evalOpts = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? { timeoutMs: Math.min(rawTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS) }
+        : {};
+
       // Test 1: Slow network (3G simulation)
-      await this._testSlowNetwork(browser, baseUrl, result);
+      await this._testSlowNetwork(browser, baseUrl, result, evalOpts);
 
       // Test 2: Random API failures
-      await this._testApiFailures(browser, baseUrl, result);
+      await this._testApiFailures(browser, baseUrl, result, evalOpts);
 
       // Test 3: Offline mode
-      await this._testOfflineMode(browser, baseUrl, result);
+      await this._testOfflineMode(browser, baseUrl, result, evalOpts);
 
       // Test 4: Missing CSS/JS resources
-      await this._testMissingResources(browser, baseUrl, result);
+      await this._testMissingResources(browser, baseUrl, result, evalOpts);
 
       // Test 5: Server timeout simulation
       await this._testTimeouts(browser, baseUrl, result);
@@ -94,9 +100,16 @@ class ChaosModule extends BaseModule {
     const context = await browser.newContext();
     try {
       const page = await context.newPage();
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       let response;
       try {
-        response = await page.goto(baseUrl, { timeout: 30000, waitUntil: 'domcontentloaded' });
+        response = await stableGoto(page, baseUrl, {
+          timeout: 30000,
+          budgetMs: 30000,
+          retries: 2,
+          backoffMs: 250,
+          waitUntil: 'domcontentloaded',
+        });
       } catch {
         return null; // down / timed out: the chaos tests report it as before
       }
@@ -112,11 +125,15 @@ class ChaosModule extends BaseModule {
     }
   }
 
-  async _testSlowNetwork(browser, baseUrl, result) {
+  async _testSlowNetwork(browser, baseUrl, result, opts = {}) {
+    const evalTimeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     const context = await browser.newContext();
     const page = await context.newPage();
 
     try {
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       // Simulate slow 3G
       const client = await page.context().newCDPSession(page);
       await client.send('Network.emulateNetworkConditions', {
@@ -127,11 +144,21 @@ class ChaosModule extends BaseModule {
       });
 
       const start = Date.now();
-      const response = await page.goto(baseUrl, {
+      // Single attempt so slow-3G timing and crashes are never masked by retries.
+      const response = await stableGoto(page, baseUrl, {
         timeout: 30000,
+        retries: 1,
         waitUntil: 'domcontentloaded',
       });
       const loadTime = Date.now() - start;
+
+      // Check for blank page on slow network before recording pass/fail so a
+      // hung evaluate() never emits contradictory pass + fail checks.
+      const bodyText = await withPageTimeout(
+        () => page.evaluate(() => document.body?.textContent?.trim().length || 0),
+        evalTimeoutMs,
+        'chaos.slow-network.body-text',
+      );
 
       // Check if page loaded at all
       if (!response || response.status() >= 500) {
@@ -150,8 +177,6 @@ class ChaosModule extends BaseModule {
         });
       }
 
-      // Check for blank page on slow network
-      const bodyText = await page.evaluate(() => document.body?.textContent?.trim().length || 0);
       if (bodyText < 10) {
         result.addCheck('chaos:slow-network-blank', false, {
           message: 'Site renders blank on slow network',
@@ -168,7 +193,10 @@ class ChaosModule extends BaseModule {
     }
   }
 
-  async _testApiFailures(browser, baseUrl, result) {
+  async _testApiFailures(browser, baseUrl, result, opts = {}) {
+    const evalTimeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     const context = await browser.newContext();
     const page = await context.newPage();
 
@@ -176,6 +204,9 @@ class ChaosModule extends BaseModule {
     let hasErrorScreen = false;
 
     try {
+      // Install third-party stubs before the API-failure route so Playwright's LIFO
+      // route ordering lets **/api/** fault injection run first untouched.
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       // Intercept API calls and fail 50% of them
       await page.route('**/api/**', (route) => {
         if (Math.random() > 0.5) {
@@ -186,15 +217,26 @@ class ChaosModule extends BaseModule {
         }
       });
 
-      await page.goto(baseUrl, { timeout: 15000, waitUntil: 'networkidle' });
+      await stableGoto(page, baseUrl, {
+        timeout: 15000,
+        budgetMs: 15000,
+        retries: 2,
+        backoffMs: 250,
+        waitUntil: 'networkidle',
+        onRetry: () => { failedRequests.length = 0; },
+      });
       await page.waitForTimeout(2000);
 
       // Check if the page shows an error boundary or crashes
-      hasErrorScreen = await page.evaluate(() => {
-        const body = document.body?.textContent?.toLowerCase() || '';
-        return body.includes('unhandled') || body.includes('cannot read') ||
-               body.includes('undefined') || body.includes('application error');
-      });
+      hasErrorScreen = await withPageTimeout(
+        () => page.evaluate(() => {
+          const body = document.body?.textContent?.toLowerCase() || '';
+          return body.includes('unhandled') || body.includes('cannot read') ||
+                 body.includes('undefined') || body.includes('application error');
+        }),
+        evalTimeoutMs,
+        'chaos.api-failures.error-screen',
+      );
 
       if (hasErrorScreen && failedRequests.length > 0) {
         result.addCheck('chaos:api-failures', false, {
@@ -217,13 +259,23 @@ class ChaosModule extends BaseModule {
     }
   }
 
-  async _testOfflineMode(browser, baseUrl, result) {
+  async _testOfflineMode(browser, baseUrl, result, opts = {}) {
+    const evalTimeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     const context = await browser.newContext();
     const page = await context.newPage();
 
     try {
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       // Load page first (let service worker install)
-      await page.goto(baseUrl, { timeout: 15000, waitUntil: 'networkidle' });
+      await stableGoto(page, baseUrl, {
+        timeout: 15000,
+        budgetMs: 15000,
+        retries: 2,
+        backoffMs: 250,
+        waitUntil: 'networkidle',
+      });
 
       // Go offline
       await context.setOffline(true);
@@ -232,9 +284,11 @@ class ChaosModule extends BaseModule {
       try {
         await page.reload({ timeout: 5000 });
 
-        const hasContent = await page.evaluate(() => {
-          return (document.body?.textContent?.trim().length || 0) > 20;
-        });
+        const hasContent = await withPageTimeout(
+          () => page.evaluate(() => (document.body?.textContent?.trim().length || 0) > 20),
+          evalTimeoutMs,
+          'chaos.offline.has-content',
+        );
 
         if (hasContent) {
           result.addCheck('chaos:offline', true, {
@@ -255,25 +309,39 @@ class ChaosModule extends BaseModule {
     }
   }
 
-  async _testMissingResources(browser, baseUrl, result) {
+  async _testMissingResources(browser, baseUrl, result, opts = {}) {
+    const evalTimeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     const context = await browser.newContext();
     const page = await context.newPage();
     const blockedResources = [];
 
     try {
+      // Install third-party stubs before the CSS blocker so **/*.css runs first (LIFO).
+      await installThirdPartyStubs(page, { targetUrl: baseUrl });
       // Block CSS and JS files
       await page.route('**/*.css', (route) => {
         blockedResources.push(route.request().url());
         route.abort('blockedbyclient');
       });
 
-      await page.goto(baseUrl, { timeout: 15000, waitUntil: 'domcontentloaded' });
+      await stableGoto(page, baseUrl, {
+        timeout: 15000,
+        budgetMs: 15000,
+        retries: 2,
+        backoffMs: 250,
+        waitUntil: 'domcontentloaded',
+        onRetry: () => { blockedResources.length = 0; },
+      });
       await page.waitForTimeout(1000);
 
       // Check if page is still usable without CSS
-      const hasContent = await page.evaluate(() => {
-        return (document.body?.textContent?.trim().length || 0) > 50;
-      });
+      const hasContent = await withPageTimeout(
+        () => page.evaluate(() => (document.body?.textContent?.trim().length || 0) > 50),
+        evalTimeoutMs,
+        'chaos.missing-resources.has-content',
+      );
 
       if (hasContent) {
         result.addCheck('chaos:no-css', true, {
@@ -285,6 +353,11 @@ class ChaosModule extends BaseModule {
           suggestion: 'Ensure core content is in HTML, not generated purely by CSS/JS',
         });
       }
+    } catch (err) {
+      result.addCheck('chaos:no-css', false, {
+        ...failureDetails('Site fails when CSS resources are blocked.', err),
+        suggestion: 'Ensure core content is in HTML, not generated purely by CSS/JS',
+      });
     } finally {
       await context.close();
     }
@@ -303,7 +376,12 @@ class ChaosModule extends BaseModule {
 
       const start = Date.now();
       try {
-        await page.goto(baseUrl, { timeout: 20000, waitUntil: 'domcontentloaded' });
+        // Single attempt so intentional slow-server timeouts are never masked.
+        await stableGoto(page, baseUrl, {
+          timeout: 20000,
+          retries: 1,
+          waitUntil: 'domcontentloaded',
+        });
         const loadTime = Date.now() - start;
 
         result.addCheck('chaos:server-timeout', true, {

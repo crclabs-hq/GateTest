@@ -16,9 +16,9 @@
 
 const { describe, it, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
-const https = require('node:https');
 const Module = require('node:module');
-const { EventEmitter } = require('node:events');
+// Pre-load guarded-fetch before mocking globalThis.fetch so NATIVE_FETCH captures real fetch.
+require('../src/core/guarded-fetch');
 
 const guard = require('../website/app/lib/server-spend-guard');
 const { usdFor } = require('../src/core/budget-tracker');
@@ -29,7 +29,7 @@ const { loadRoute } = require('./helpers/route-harness');
 const schemaLedger = require('./helpers/schema-ledger');
 
 const T0 = new Date('2026-12-07T03:00:00Z');
-const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY'];
+const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'];
 
 function makeGate() {
   let release;
@@ -299,6 +299,7 @@ describe('[GT-F.123] Real production callers serialize concurrently under daily 
     process.env.GATETEST_DAILY_API_BUDGET_USD = (perCallEst * 3.5).toFixed(6);
     process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
     neonState.sql = makeLedgerSql();
 
     let modelCalls = 0;
@@ -419,25 +420,16 @@ describe('[GT-F.123] Real production callers serialize concurrently under daily 
     process.env.GATETEST_DAILY_API_BUDGET_USD = (perCallEst * 3.5).toFixed(6);
     process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
     neonState.sql = makeLedgerSql();
 
     let modelCalls = 0;
     const gate = makeGate();
-    mock.method(https, 'request', (_opts, cb) => {
+    mock.method(globalThis, 'fetch', async () => {
       modelCalls += 1;
       if (modelCalls > 3) gate.release();
-      const req = new EventEmitter();
-      req.setTimeout = () => {}; req.write = () => {};
-      req.end = () => {
-        gate.promise.then(() => {
-          const res = new EventEmitter();
-          res.statusCode = 200;
-          cb(res);
-          res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 500, output_tokens: 100 }, content: [{ type: 'text', text: '[]' }] })));
-          res.emit('end');
-        });
-      };
-      return req;
+      await gate.promise;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ usage: { input_tokens: 500, output_tokens: 100 }, content: [{ type: 'text', text: '[]' }] }) };
     });
     const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
     const pending = [0, 1, 2, 3].map(() => aiReview(ctx));
