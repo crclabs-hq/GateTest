@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 const NO_STORE = { "cache-control": "no-store" };
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: NO_STORE });
 
-async function owner(): Promise<{ email: string } | { refusal: NextResponse }> {
+async function requireSessionEmail(): Promise<{ email: string } | { refusal: NextResponse }> {
   const a = await sessionAccount();
   if (a.state === "verified") return { email: a.email };
   if (a.state === "unverified") return { refusal: emailNotVerified() };
@@ -24,7 +24,7 @@ async function owner(): Promise<{ email: string } | { refusal: NextResponse }> {
 }
 
 export async function GET(req: NextRequest) {
-  const who = await owner();
+  const who = await requireSessionEmail();
   if ("refusal" in who) return who.refusal;
   const range = store.periodRange(req.nextUrl.searchParams.get("period"));
   if (!range) return json({ error: "period must be YYYY-MM" }, 400);
@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
 
 async function mutate(req: NextRequest, run: (email: string, body: Record<string, unknown>) => Promise<NextResponse>) {
   if (!csrfOk(req)) return json({ error: "cross_origin" }, 403);
-  const who = await owner();
+  const who = await requireSessionEmail();
   if ("refusal" in who) return who.refusal;
   const read = await readJsonBody(req, { maxBytes: 64 * 1024 });
   if (!read.ok) return json({ error: "invalid JSON body" }, read.status);
