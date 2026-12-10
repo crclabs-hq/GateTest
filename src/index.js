@@ -215,6 +215,7 @@ class GateTest {
 
   /** Instant re-check (GT-C.33): opt-in via options.verdictCache or GATETEST_VERDICT_CACHE=1; never on hosted runs. */
   _verdictCacheKey(moduleNames, runOpts) {
+    // off-by-default: 2026-12-10 a cached verdict skips the scan and its reports, so serving one is an explicit per-run choice (--verdict-cache / GATETEST_VERDICT_CACHE=1)
     const on = this.options.verdictCache === true || process.env.GATETEST_VERDICT_CACHE === '1';
     if (!on || isHosted(this.options) || !runOpts.suite) return null;
     const vc = require('./core/verdict-cache');
@@ -222,6 +223,7 @@ class GateTest {
     const o = runOpts.cacheOpts || {};
     return vc.buildKey({
       projectRoot: this.projectRoot, engineVersion: require('../package.json').version, suite: runOpts.suite,
+      // off-by-default: 2026-12-10 owner escape hatch (admin-override.js); only keyed here so an admin run never shares a cached verdict
       config: { config: this.config.config, modules: moduleNames, admin: process.env.GATETEST_ADMIN === '1', opts: { changedFiles: o.changedFiles, diffBase: o.diffBase, maxModules: o.maxModules, skip: o.skipModules } },
       ledgerPath: DEFAULT_LEDGER_PATH,
     });

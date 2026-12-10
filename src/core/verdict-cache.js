@@ -18,7 +18,9 @@ const cas = require('./content-addressed-cache');
 
 const TENANT = 'local';
 const MAX_FILES = 60000;
-const SKIP_DIRS = new Set(['.git', 'node_modules']);
+const { isExcludedDirAt, SECRET_SCAN_INCLUDES } = require('./walk-excludes');
+// Walk-excluded dirs hold nothing a module reads, except the agent dirs the secret modules read: those stay in the hash.
+const skipDir = (rel, name) => isExcludedDirAt(path.dirname(rel) === '.' ? [] : path.dirname(rel).split(path.sep), name) && !SECRET_SCAN_INCLUDES.dirs.includes(name) && name !== '.gatetest';
 const CACHE_SUBDIR = path.join('.gatetest', 'cache', 'verdicts');
 // Everything GateTest itself writes under .gatetest (reports, cache, memory, .eslintcache) is output, not input; only custom modules are read back.
 const OWN_DIR = '.gatetest';
@@ -38,9 +40,9 @@ function hashTree(root) {
     for (const d of dirents) {
       const childRel = rel ? path.join(rel, d.name) : d.name;
       if (d.isDirectory()) {
-        if (!SKIP_DIRS.has(d.name) && !isOwnOutput(childRel)) stack.push(childRel);
+        if (!skipDir(childRel, d.name) && !isOwnOutput(childRel)) stack.push(childRel);
       } else if (d.isFile() || d.isSymbolicLink()) {
-        if (SKIP_DIRS.has(d.name) || isOwnOutput(childRel)) continue;
+        if (isOwnOutput(childRel)) continue;
         let content;
         // A symlink is hashed by its target string, never followed.
         try { content = d.isSymbolicLink() ? Buffer.from(fs.readlinkSync(path.join(root, childRel))) : fs.readFileSync(path.join(root, childRel)); } catch { return null; }
