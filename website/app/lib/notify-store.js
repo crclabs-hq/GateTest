@@ -110,7 +110,29 @@ async function removeSignup(sql, opts) {
   return { ok: true, removed: Boolean(rows && rows[0]) };
 }
 
+/**
+ * Digest delivery ledger (GT-C.27). One row per (destination, window): claiming a window is
+ * the INSERT, so two workers (or a retried tick) can never send the same digest twice and no
+ * state lives in a process. Table `digest_deliveries(destination_id TEXT, window_start
+ * TIMESTAMPTZ, event_count INT, created_at TIMESTAMPTZ DEFAULT NOW(), PRIMARY KEY
+ * (destination_id, window_start))` is owned by website/migrations/schema (ADR-003).
+ * Returns { claimed } — false means a digest for that window already went out.
+ */
+async function claimDigestWindow(sql, opts) {
+  const { destinationId, windowStart, eventCount } = opts || {};
+  if (!sql || typeof sql !== 'function') throw new Error('sql is required');
+  if (!destinationId || typeof destinationId !== 'string') throw new Error('destinationId is required');
+  const when = new Date(windowStart);
+  if (Number.isNaN(when.getTime())) throw new Error('invalid windowStart');
+  const rows = await sql`INSERT INTO digest_deliveries (destination_id, window_start, event_count)
+    VALUES (${destinationId}, ${when.toISOString()}, ${Number(eventCount) || 0})
+    ON CONFLICT (destination_id, window_start) DO NOTHING
+    RETURNING destination_id`;
+  return { claimed: Boolean(rows && rows[0]) };
+}
+
 module.exports = {
+  claimDigestWindow,
   VALID_TOPICS,
   isValidEmail,
   normalizeEmail,
