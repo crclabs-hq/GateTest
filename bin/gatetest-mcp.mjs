@@ -142,6 +142,7 @@ const {
   handleSovereignTrustVerify,
   handleSovereignCalibrate,
 } = require('../src/core/mcp-sovereign-tools.js');
+const { AUDIT_TOOLS, handleListAuditKinds, handleRunAudit } = require('../src/mcp/audit-tools.js'); // GT-S.27
 
 // Every value a user may pass as `model` — exact ids plus their aliases. Built
 // from the engine-models allow-list so the schema enum can never drift.
@@ -969,6 +970,7 @@ const TOOLS = [
       },
     },
   },
+  ...AUDIT_TOOLS,
   {
     name: 'report_defect',
     description: DEFECT_INTAKE_TOOL_SPEC.description,
@@ -2711,12 +2713,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'stream_logs':            _result = await handleStreamLogs(args); break;
       case 'query_db':               _result = await handleQueryDb(args); break;
       case 'http_request':           _result = await handleHttpRequest(args); break;
-      case 'sovereign_aibom':
-      case 'sovereign_php_audit':
-      case 'sovereign_ide_audit':
-      case 'sovereign_ci_template':
-      case 'sovereign_trust_verify':
-      case 'sovereign_calibrate':    _result = dispatchSovereignTool(name, args); break;
+      case 'sovereign_aibom': case 'sovereign_php_audit': case 'sovereign_ide_audit':
+      case 'sovereign_ci_template': case 'sovereign_trust_verify': case 'sovereign_calibrate':    _result = dispatchSovereignTool(name, args); break;
+      case 'list_audit_kinds':       _result = handleListAuditKinds(); break;
+      case 'run_audit':              _result = await handleRunAudit(args); break;
       case 'report_defect':          _result = await handleReportDefect(args); break;
       default:
         _result = { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true };
@@ -2841,5 +2841,5 @@ export {
   handleResolveStackTrace, handleBlameRegression, handleReportDefect,
   handleSovereignAibom, handleSovereignPhpAudit, handleSovereignIdeAudit,
   handleSovereignCiTemplate, handleSovereignTrustVerify, handleSovereignCalibrate,
-  normalizeRelPath, pathsTailMatch, collectFlaggedChecks, formatScanResult, callClaude,
+  handleListAuditKinds, handleRunAudit, normalizeRelPath, pathsTailMatch, collectFlaggedChecks, formatScanResult, callClaude,
 };
