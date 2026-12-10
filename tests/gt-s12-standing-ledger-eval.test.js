@@ -73,7 +73,11 @@ describe('Control 2: proven rule above 0.95 bar stays blocking', () => {
     assert.equal(ev.stats().ledgerReads, 1);
     const proven = ev.resolveRuleDecision('ci-security:tag-pin', 'error');
     const mid = ev.resolveRuleDecision('dockerfile:apt-split', 'error');
-    const below = ev.resolveRuleDecision('a11y:input-label', 'error');
+    const realBelow = ev.resolveRuleDecision('a11y:input-label', 'error');
+    // GT-S.14: the committed bound moves as corpus verdicts land (0.2236 at 2 judged, 0.7008 at 9 judged, 0 FP).
+    // The 0.2236 row is evaluated from a fixture below; the committed value is pinned against the real ledger.
+    const twoJudged = { schemaVersion: 1, rules: [{ ruleId: 'a11y:input-label', module: 'accessibility', n: 2, tp: 2, fp: 0, lowerBound: 0.2236, controlPair: true, standing: 'unproven' }] };
+    const below = createStandingEvaluator({ standingLedger: twoJudged }).resolveRuleDecision('a11y:input-label', 'error');
     const protectedInj = ev.resolveRuleDecision('ci-security:shell-injection', 'error');
     assert.equal(proven.blocking, true);
     assert.equal(proven.state, 'blocking');
@@ -82,13 +86,13 @@ describe('Control 2: proven rule above 0.95 bar stays blocking', () => {
     assert.equal(mid.severity, 'warning');
     assert.equal(below.blocking, false);
     assert.equal(below.state, 'not_checked');
-    // GT-S.14: the bound moves as corpus verdicts are added (0.2236 at 2 judged, 0.7008 at 9 judged, 0 FP),
-    // so pin the exact committed value and cross-check it against the ledger row.
-    const ledgerRow = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'rule-standing.json'), 'utf8')).rules
+    assert.match(below.reason, /0\.2236\s*<\s*0\.80/);
+    const ledgerRow = JSON.parse(fs.readFileSync(path.join(ROOT, 'lib', 'rule-standing.json'), 'utf8')).rules
       .find((r) => r.ruleId === 'a11y:input-label');
-    assert.ok(ledgerRow.lowerBound < 0.80, 'control needs a rule that is still below the 0.80 bar');
     assert.equal(ledgerRow.lowerBound, 0.7008);
-    assert.match(below.reason, /0\.7008\s*<\s*0\.80/);
+    assert.equal(realBelow.state, 'not_checked');
+    assert.equal(realBelow.blocking, false);
+    assert.match(realBelow.reason, /0\.7008\s*<\s*0\.80/);
     assert.equal(protectedInj.state, 'advisory');
     assert.equal(protectedInj.severity, 'warning');
     assert.equal(protectedInj.protectedFamily, 'injection');
