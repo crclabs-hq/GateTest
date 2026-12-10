@@ -6,7 +6,6 @@ Completed build plans, shipped specs, version changelogs, and resolved Known Iss
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
 
 ## 2026-11-26 — v1.64.1 prepared (@gatetest/cli 1.64.1, @gatetest/mcp-server 1.3.1)
-
 Craig approved the v1.64.1 release on 2026-11-26. Not on npm until the tag `v1.64.1` is pushed after merge (`.gluecron/workflows/publish.yml`).
 
 **Why now:** supersedes the unpublished `v1.64.0` tag (which predated the proprietary license cleanup) so npm publishes `@gatetest/cli` 1.64.1 and `@gatetest/mcp-server` 1.3.1 with the proprietary `LICENSE` and cleaned package metadata (#10479), plus aligned hosted Free/Quick Scan checks (#10480).
@@ -16,7 +15,6 @@ Craig approved the v1.64.1 release on 2026-11-26. Not on npm until the tag `v1.6
 **Packages:** `@gatetest/cli` 1.64.1 and `@gatetest/mcp-server` 1.3.1 (still requiring `@gatetest/cli` `^1.62.0`, never the version being released).
 
 ## 2026-11-21 — Box 161 deploy path: second retirement step (the chained leftovers)
-
 **Removed:** `scripts/deploy/switch-proxy.sh`, `scripts/deploy/systemd/gatetest-web@.service`, the blue/green branch of `blue-green-restart.sh` (the file keeps its name and is now `systemctl restart gatetest-web`, used by `secrets-apply.sh`), the template copy in `install-pull-deploy.sh`, the template install and the `rm` of it in `install-secrets.sh` / `bootstrap.sh`, and `pull-deploy.sh`'s blue/green mode (it always deploys in place now). `install-secrets.sh` reads the vault owner from `infra/systemd/gatetest-web.service`.
 
 **Re-derived, not dropped:** the medic's secrets-apply bound (`website/app/lib/medic/cases.js`) is the pull-deploy lock wait (1800 s) plus the web unit's `TimeoutStopSec` (30 s), 1830 s, both read from the repo by `tests/helpers/deploy-apply-waits.js`; the inventory still fails on any new curl, sleep, flock or blocking command in `secrets-apply.sh` or the restart script. The bind-host truth in `scripts/ops/doc-truth.js` reads `infra/systemd/gatetest-web.service` (`-H 127.0.0.1`); `CLAUDE.md` now states `binds 127.0.0.1:3000`. The `10.0.1.1:3000` defaults in `tick.sh`, `queue-drain.js` and `deploy-drain.js` are `127.0.0.1:3000`; the drop-ins stay. The test file `tests/blue-green-restart.test.js` became `tests/restart-in-place.test.js`.
@@ -24,7 +22,6 @@ Craig approved the v1.64.1 release on 2026-11-26. Not on npm until the tag `v1.6
 **Left as dated records:** `docs/deploy/JARVIS-WEB-DEPLOY.md` and `docs/deploy/DOMAIN-FAILOVER-IO.md` (2026-07 box-161 deploy and outage runbooks), the entries above, and the plan, handoff and audit documents (one exception: `docs/plans/build-plan.json` GT-3.1 named the deleted template as a path, which `tests/build-plan.test.js` requires to exist, so that one citation now names `infra/systemd/gatetest-web.service`).
 
 ## 2026-11-21 — Box 161 deploy path: first retirement step
-
 Box 161 was destroyed (Craig 2026-11-02); `gatetest-1` serves. Measured read-only on `gatetest-1` 2026-11-21: 18 `gatetest*` units loaded (web, tick, watches, estate-sweep, queue-drain, pull-deploy and its on-failure unit, secrets-apply, db-backup, db-verify, nftables), no `gatetest-web@` template and no `gatetest-empire-smoke`; `gatetest-pull-deploy` runs with `PULL_DEPLOY_INPLACE=1`.
 
 **Removed:** `scripts/deploy/empire-smoke.sh` and the `gatetest-empire-smoke` service and timer (never installed on `gatetest-1`; the probe `integrations/smoke/empire-smoke.js` and its test stay, run by the estate-probe workflow).
@@ -34,11 +31,9 @@ Box 161 was destroyed (Craig 2026-11-02); `gatetest-1` serves. Measured read-onl
 **Since removed:** `switch-proxy.sh`, `gatetest-web@.service`, the blue/green branch of `blue-green-restart.sh` and `install-pull-deploy.sh`'s template copy were removed in the second retirement step (the entry above), together with the `10.0.1.1` script defaults, which now read loopback.
 
 ## 2026-11-21 — Private repositories are private (KI 194, GT-F.252)
-
 Craig, 2026-11-21: "private repos are private that means scores also everything on a private repo needs to be private". Measured: every completed hosted scan was saved to `scan_history` with no visibility and read back without auth by `/api/score`, the `/score/:owner/:repo` page and both badge routes, with no rate limit on `/api/score`. Fix (branch `fix/private-repos-private`): migration 0008 adds `scan_history.visibility` (default `private`; every existing row is private); the worker records the signed webhook's `repository.private` and nothing from a client; the one public read (`getLatestScanForRepo`) filters on `visibility = 'public'` in SQL and on the newest row, so a repository that went private stops being served; a private, unknown or unscanned repository gets the same response, byte for byte; both badges require the repository's latest scan to be public before they read `scans`; `/api/score` takes the site's per-IP limiter (the server-side `/score` page skips it with the cron secret). The adversarial review of the first push added: `/api/stats/public` counts public repositories only, the badges match the exact repository (not a URL suffix), push events carry `repository.private`, the page reads the store instead of calling its own URL with a secret, the badge is exempt from the JSON limit, public responses cache 60 s, and a database without the column leaks nothing and loses no scan (`require-schema.js` no longer lets a refused newer version refuse an older one). Evidence: `tests/private-repos-private.test.js`. Open edges: KI 194.
 
 ## 2026-11-17 — v1.64.0 prepared (@gatetest/cli 1.64.0, @gatetest/mcp-server 1.3.1)
-
 Craig approved a release on 2026-11-17. Not on npm until the tag `v1.64.0` is pushed after merge (`.gluecron/workflows/publish.yml`).
 
 **Why now:** the MCP formatters no longer report a PASSED for a licensed module that was requested and did not run: on `scan_local` (explicit modules, compact and full) it reads NOT CHECKED with its reason (#8905, finishing #19550).
@@ -48,11 +43,9 @@ Craig approved a release on 2026-11-17. Not on npm until the tag `v1.64.0` is pu
 **Packages:** `@gatetest/mcp-server` 1.3.1 carries plain-wording metadata, the support link, the launcher reporting its own version and `@modelcontextprotocol/sdk` ^1.32.2; it still requires `@gatetest/cli` `^1.62.0`, never the version being released.
 
 ## 2026-11-17 — Next.js 16.4.1 to 16.4.5: GHSA-mfr8-8qww-v76h resolved
-
 **Resolved:** GHSA-mfr8-8qww-v76h (moderate, CWE-362): information disclosure across root params when a `use cache` function is called through `unstable_cache()`; affects `next` `>=16.3.0 <=16.4.4`. Lowest fix on 16.x is 16.4.5 (`npm audit` offered 16.4.6). `website/package.json` and `package-lock.json` pin `next` exactly at 16.4.5; `eslint-config-next` is unchanged (16.2.10). `npm audit` no longer lists `next`; the Next security nudge is gone from both `next build` and `next build --webpack`.
 
 ## 2026-09-14 — Launch-readiness merge (PR #499, main `e101d517`) and the docs truth pass
-
 **What merged (one integration merge, six verified fix branches plus two follow-ups, all landed 2026-09-15 UTC):** #492 WordPress plugin launch blockers (findings render, no key needed, honest $19 offer, zip + CI); #494 the Docker image builds again, stale self-scan badge, dead `.ai` address, guessed-URL 404s, www, module-count labels; #495 the seven Marketplace publish-surface blockers (tarball, a `cli` bin so bare `npx @gatetest/cli` resolves, the `v1` tag, action counts, the `permissions:` block, stale strings, version 1.61.1); #496 bad input stops passing green and the secrets rule stops blocking clean repos (django, got, self); #497 seven false positives closed against django, got and gin, each with the third-party line as its fixture; #498 `npm test` green and deterministic on main (Windows globbing, Node 24 leak reporting, three flaky files, one dead fixture — KI #109 closed); #503 vendor-neutral public copy with `tests/public-copy-vendor-neutral.test.js` as the guard; #504 Vapron → Tallrig (platform-config defaults, `MAIL_PROVIDER=tallrig`, the callback reads the dispatch secret through platform-config, `docs/ops/tallrig-cutover.md`).
 
 **Measured after the merge (2026-09-15):** `node bin/gatetest.js --version` → 1.61.1; `npm view @gatetest/cli version` → 1.61.0 (1.61.1 unreleased, so the bare-npx form is not real on npm yet); `--list` → 121 modules (quick 42 / standard 46 / full 88 / nuclear 96 per `src/core/config.js`); `git rev-parse v1` → `e101d517`; `gatetest.io/api/platform-status` → 1.61.1 at `e101d517`, healthy; `/api/status` → `platform.name` Tallrig, `pointed_at` mixed (the box still dispatches through the `VAPRON_*` aliases); `github.com/marketplace/actions/gatetest-quality-gate` → 404 (not listed).
@@ -60,7 +53,6 @@ Craig approved a release on 2026-11-17. Not on npm until the tag `v1.64.0` is pu
 **Docs truth pass (the PR after #499):** README re-verified command by command — the Marketplace badge pointed at that 404 and now names the `v1` Action; `cd gatetest` after cloning `GateTest` fails on a case-sensitive filesystem → `cd GateTest`; the hosted-scan cap read "50 source files" while `route.ts` reads 60 for Quick and 4,000 for the engine tiers; the Vercel-era "serverless" wording is gone. The Bible's VERSION line says what npm serves; the "v1.61.2" heading no package ever carried is the dated 2026-09-05 entry; two `hello@` lines on the dead domain → `support@gatetest.io`; the MCP-tier paragraph agrees with the pricing table (local server free, `GATED_TOOLS` empty). `editors/vscode/` deleted with its only test (KI #68, extension-tree half — `vscode-extension/` is the one tree; shipping it is still Craig's call, the Fifty #49). Not closed by any of this: KI #105 (Code Scanning categories need an API delete), #107 (admin softening), #110 (cve-feed).
 
 ## 2026-09-10 — Legal & security pages rebuilt; production GitHub App wired; Marketplace identity corrected
-
 **Production unblocked (Craig, on the box):** the real private key for GitHub App **3766251** (`gatetest-hq`) replaced the pasted documentation example that had killed App auth since 2026-08-06 (`invalid_placeholders` cleared; `scripts/ops/fire-test-webhook.js` completed a job end to end). `RESEND_API_KEY` set (MCP-tier key delivery). `GLUECRON_EMITTER_SECRET` set on the box and `GATETEST_URL` / `GATETEST_API_KEY` set in Gluecron's Vapron platform secrets — `/api/events/push` went 503 → 401 (authenticating). Lesson recorded in `src/core/github-app-permissions.js`: the website's `getPrivateKey()` needs the raw PEM (single line, `\n`-escaped), never a file path — only the engine's `src/app-server.js` accepts a path.
 
 **Legal set (commit "feat(legal)"):** Terms (30 sections), Privacy (17), Data Processing Addendum (15, SCC Module 2 elections, generated Annex II), Sub-processors, Cookie Policy, rebuilt `/trust`, and RFC 9116 `public/.well-known/security.txt`. Every document is data (`*-content.ts`, all < 300 lines) rendered by `website/app/components/legal/LegalDocument.tsx` (anchor ids, contents list, cross-document footer). Every fact comes from `website/app/legal/_facts.js`; vendor and cookie tables are mapped from `F.SUB_PROCESSORS` / `F.COOKIES`; the GitHub App permission table is generated from `github-app-permissions.js` via `website/app/lib/legal-access-table.ts`. `tests/legal-facts.test.js` fails the suite if a stated retention window, the hosted-unsafe module list, the telemetry opt-out, or the sub-processor list drifts from the code that enforces it, and greps every legal source for DRAFT / TBD / "to be confirmed". The amber "Draft notice" banners and 22 attorney-review JSX comments are gone. Honesty lines held: standard 30-day AI-provider retention (not ZDR); AI-fix paths send complete files; findings retained until deletion is requested; no self-serve delete/export; no sandbox ("we do not execute your code"); no SOC 2 / ISO / pentest claims; Sentry session replay disclosed. Still owed by Craig: registered legal entity + postal address (`LEGAL_ENTITY` / `POSTAL_ADDRESS`), attorney review, and a look at the public commitments introduced (30-day deletion, 5-business-day disclosure acknowledgement, 72-hour GDPR breach notice). Footer and checkout now link the documents; checkout previously linked no legal page.
@@ -76,7 +68,6 @@ Craig approved a release on 2026-11-17. Not on npm until the tag `v1.64.0` is pu
 **Known, not fixed tonight:** 27 engine-module test files fail on Windows only (backslash paths in expected finding ids, e.g. `a11y:html-lang:src\index.html`) — reproduced on a clean checkout of `c51f923b`; CI (Linux) is green. Live-site audit (`docs/` not updated; see session) also lists: home hero "68/85 modules" copy, 13-item navbar, per-page canonicals/titles on billing/checkout/status, CSP `unsafe-inline`/`unsafe-eval`, no dark theme.
 
 ## THE FIX-FIRST BUILD PLAN — MAKE THE PRODUCT MATCH THE PRICING (READ THIS EVERY SESSION)
-
 **Authorization:** Granted by Craig 2026-04-26 — *"I want an honest product that does what it says it's going to do and it fixes everything for that pricing tier... we make a plan, this is the project we're going to build, we don't stop until it's built and then we'll reassess."*
 
 This plan supersedes "pick the next Known Issue." Every session reads this section, picks up where the previous session stopped on this plan, and continues. Only stop for Boss Rule items. No "what should I do next" questions back to Craig — the plan IS the answer.
@@ -206,7 +197,6 @@ The thing that doesn't exist anywhere else today.
 | 193 | **`.gatetestignore` lines written with printed rule keys could do nothing, silently (reported 2026-11-21 by Merjax from its first uncapped full run, ccantynz/gatetest #25445; 9 documented exceptions had no effect). RESOLVED.** The multi-colon grammar already existed (ignore-rule-id.js); what still failed: a key holding `@` (a scoped package name) was cut as a file scope, a check printed as one word never matched `module:word`, and `head:rest` where the head is no module was read as a misspelt module and matched nothing. Fixed in `src/core/ignore-file.js`: an `@` at the start of a segment belongs to the key; a head that names no registered module is read as the rule id; and `usage()` returns `notApplied` (file, line, text, reason, effect none), carried in the report as `ignoreFile.notApplied` printed by the console and carried by SARIF as warning notifications. Tests: `tests/ignore-file-printed-keys.test.js` (round trip over every check name the modules can print). GT-F.238. |
 
 ## VISUAL & RUNTIME TESTING SPEC — TOOL 1 SHIPPED (READ THIS EVERY SESSION)
-
 **Authorization:** Craig 2026-07-01 — full 10-tool spec handed over
 (`GATETEST_VISUAL_SPEC.md`) with the directive to build Tool 1 first:
 *"This single tool would have caught the Vapron redesign before it went
@@ -518,7 +508,6 @@ pre-existing skips), 0 fail. Website builds clean throughout.
 ---
 
 ## VERSION CHANGELOGS (moved from the Bible)
-
 ### 2026-09-06 — the #418 port: a conflicted PR replaced by four measured pieces
 
 Craig, from a phone at sea: *"I cant have this many conflicts when only
@@ -1006,7 +995,6 @@ write the masker's tests in both directions: a regex literal carrying a quote
 every finding below it read as prose and was **dropped**. Precision work fails
 toward silence far more quietly than it fails toward noise, so every masking
 change needs a test that a real finding survives it.
-
 
 **Deep audit day (2026-08-18, commits b0b45c25 → 5df15098):** four parallel audits (competitor complaints ~60 sources; engine false positives on 8 real repos; website/sync; engineering/security) → same-day fixes. (1) Free funnel reads public repos through one anonymous archive download (`repo-snapshot.js`) — KI #101 product half closed in production without the box key. (2) Every hosted scan path runs the real engine on the whole repo via `scan-engine-dispatch.ts` + `loadRepoFiles`; worker default tier `deterministic`, pushed SHA scanned, coverage reported. (3) Blocking false positives −~90% on express/flask/gin/sinatra/petclinic/taxonomy/NodeGoat/fastapi with positive+negative controls per rule (seo fragments, authBypass grammar/handler/heuristics/severity-by-risk, visual, a11y, subprocess "couldn't run" = info, unitTests toolchains, undefinedRef multi-declarators, secrets comments/placeholders/dedupe, python/ruby exec/eval, claudeCompliance abstract methods, links schemes/templates, envVars guarded reads, deployScriptValidator, performance images, deployReadiness never blocks alone); fakeFixDetector diff scoped to the project path. (4) Security: SSRF guard + rate limits on url/nuclear/server scans, Slack fail-closed, cron header bypass removed, recipe writes tokenised, server-fix Forensic admin-only, chat limiter fixed, webhook status passthrough, ssrf-guard reserved ranges. (5) Website: playground upsell price/tier, subscription success page, single scan trigger + honest progress + re-run, MCP button pauses without email, generated MCP manifest (120→121), 15 stale counts, root canonical, OG images, compare-page facts, Nuclear→Forensic deliverables, measured self-scan green stat, phantom Continuous cards removed. Report: `docs/audits/2026-08-18-deep-audit.md`.
 
@@ -1610,7 +1598,6 @@ REMAINING TO DO (next sessions):
 ---
 
 ## v1.41 / v1.42 HISTORY
-
 GateTest v1.41.0 — 90 modules (24 core + 9 universal language checkers
 for Python, Go, Rust, Java, Ruby, PHP, C#, Kotlin, Swift + 7 **infra
 & supply-chain hardening scanners** — dependencies (npm/pip/Pipenv/
@@ -2014,11 +2001,8 @@ Headless browser path: in the serverless production environment Chromium typical
 
 **Playwright-as-internal-dep decision (Craig 2026-05-15):** Playwright is an open-source browser-automation library (Microsoft, free) used internally by `chaos.js` and `runtime-errors.js` to drive Chromium. It is NOT one of our paid revenue competitors (those are Cypress Cloud, BrowserStack, Sauce Labs — listed in the "we replace" table). Marketing copy in CLAUDE.md and README.md previously listed "Playwright/Cypress → replaces it" which was contradictory; updated to "Cypress / BrowserStack / Sauce Labs → replaces it" so the claim matches reality. README.md:81 and MARKETING.md:58 saying *"e2e module integrates with Playwright/Cypress/Puppeteer"* stays as-is — that describes the implementation honestly. **Future sessions:** do NOT rip Playwright out as a competitor concern; Craig has explicitly authorized the internal use after weighing options A (rip out for CDP), B (soften marketing — chosen), and C (drop headless entirely).
 
-
 ## THE-FIFTY as of 2026-10-27 (folded into docs/plans/build-plan.json, GT-P.3)
-
 > Moved from `docs/THE-FIFTY.md` on 2026-10-27, text unchanged apart from heading levels. Status and evidence below are as they stood on that date and are a record, not maintained. The live state of every move that was not done is its item in `docs/plans/build-plan.json`: 08 is GT-F.50, 15 GT-F.51, 22 GT-F.52, 29 GT-F.53, 35 GT-F.54, 37 GT-F.55, 40 GT-F.56, 41 GT-F.57, 43 GT-F.58, 44 GT-F.59, 45 GT-F.60, 47 GT-F.61, 48 GT-F.49, 49 GT-F.62, 50 GT-F.63, and the fleet crawl schedule of "Next, in order" is GT-F.64.
-
 
 Fifty moves to take GateTest from a scanner that could not fail a customer's
 build to the gate developers brag about, ordered by what decides adoption:
@@ -2134,7 +2118,6 @@ Move 51 (usage meter) is complete: dashboard panel, `gatetest usage`, ceiling al
 The fleet crawl schedule (docs/HANDOFF.md section 4, cross-platform peer testing) is now a repo workflow: `.github/workflows/fleet-crawl.yml`, daily, deterministic (no model call), probe + 60-page crawl of gatetest.io, gluecron.com and tallrig.com in sequence, three-state verdicts in a run artifact, two probe misses in a row open one issue via `scripts/ops/fleet-crawl-escalate.js`; the job always ends green. Not yet live-validated: the first scheduled run is the evidence.
 Nothing pre-authorised is left in the Fifty (20, 39 and 42 merged). KI #77 closed on both halves 2026-09-05 (the 22 split/join pairs, then the twenty-six private string guards — one stripper, #458); KI #96 shipped (#443 / #444); KI #108 (the action's swallowed exit codes, #461) closed the same day. Production has run main since 2026-09-25 (KI #79 RESOLVED; the Readiness Probe's deploy check reads it every run), and KI #93 (the domain) and KI #103 (the Gluecron emitter) are resolved too. What remains in the Known Issues is Craig's: the two Tallrig secrets (#80), the mail-key rotation (#82), the Marketplace listing (#29), the MCP registry (#35), and the network-call policy that gates both cve-feed (#32) and live link checking (#52). Move 08 waits on flywheel field data, not on a deploy.
 Waiting on Craig: 15, 29, 35, 37, 40, 41, 43, 44, 45, 47, 48, 49, 50. Move 22 is not on this list: it is deployed (its row has the commit evidence); what is left of it is reading the heartbeat and last-delivery rows against real traffic, which is a check, not a decision.
-
 
 ## ROADMAP as of 2026-10-27 (folded into docs/plans/build-plan.json, GT-P.3)
 
