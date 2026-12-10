@@ -21,6 +21,9 @@ export const dynamic = "force-dynamic";
 
 const guard = createFreeSuiteGuard("scan-request");
 
+// auth-public — the free-suite door: anonymous visitors have no account by design, so it admits only FREE_SUITE_KINDS (a paid
+// or keyed kind is refused with unknown-kind and keeps its own authenticated door), is rate limited per client key, caps the
+// body at 16 KiB, and only enqueues: the worker reads public repos, and the result comes back from the poll route.
 export async function POST(req: NextRequest) {
   const limit = await guard(req);
   if (!limit.allowed) return NextResponse.json({ ok: false, state: "refused", code: "rate_limited" }, { status: 429, headers: limit.headers });
