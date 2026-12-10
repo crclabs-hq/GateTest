@@ -279,45 +279,21 @@ function carriesInput(text) {
   return false;
 }
 
-/** Quote- and escape-aware comma split of an argument list. */
+/** Comma split of an argument list at top level (string masking is source-strip's one definition). */
 function splitArgsQuoted(src) {
-  const parts = [];
-  let depth = 0;
-  let quote = null;
-  let cur = '';
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (quote) {
-      cur += ch;
-      if (ch === '\\' && i + 1 < src.length) { cur += src[i + 1]; i += 1; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
-    if ('([{'.includes(ch)) depth += 1;
-    else if (')]}'.includes(ch)) depth -= 1;
-    if (ch === ',' && depth === 0) { parts.push(cur.trim()); cur = ''; } else cur += ch;
-  }
-  if (cur.trim()) parts.push(cur.trim());
-  return parts;
+  // lazy: source-strip loads literal-mask, which loads this file
+  const { splitTopLevel } = require('../source-strip');
+  return splitTopLevel(src, ',').map((p) => p.trim()).filter(Boolean);
 }
 
 /** Index of closing `)` for call opening at `open`, agreeing on raw and masked lines, or -1. */
 function parenClose(raw, masked, open) {
   let depth = 1;
-  let quote = null;
-  for (let i = open; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (quote) {
-      if (ch === '\\' && i + 1 < raw.length) { i += 1; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '(') depth += 1;
-    else if (ch === ')') {
+  for (let i = open; i < masked.length; i += 1) {
+    if (masked[i] === '(') depth += 1;
+    else if (masked[i] === ')') {
       depth -= 1;
-      if (depth === 0) return masked[i] === ')' ? i : -1;
+      if (depth === 0) return raw[i] === ')' ? i : -1;
     }
   }
   return -1;
