@@ -100,12 +100,32 @@ describe('account export', () => {
     assert.deepStrictEqual(X.findingsOfScan({ id: 'z', results: null }), []);
   });
 
-  it('route: signed-out and unverified are refused, secrets are never selected, pdf is 501', () => {
+  it('planExport: 401 signed out, 403 unverified, 400 bad format, 501 pdf, 200 verified', async () => {
+    const sql = fakeDb(tables());
+    const ok = { state: 'verified', email: MINE };
+    assert.strictEqual((await X.planExport({ state: 'signed_out' }, 'json', sql)).status, 401);
+    assert.strictEqual((await X.planExport({ state: 'unverified', login: 'x' }, 'json', sql)).status, 403);
+    assert.strictEqual((await X.planExport(ok, 'xml', sql)).status, 400);
+    const pdf = await X.planExport(ok, 'pdf', sql);
+    assert.strictEqual(pdf.status, 501);
+    assert.strictEqual(pdf.body.state, 'not_checked');
+    assert.strictEqual(sql.queries.length, 0, 'refused and pdf requests never touch the database');
+    const json = await X.planExport(ok, 'json', sql);
+    assert.strictEqual(json.status, 200);
+    assert.match(json.filename, /^gatetest-export-\d{4}-\d{2}-\d{2}\.json$/);
+    assert.deepStrictEqual(json.body.scans.map((s) => s.id).sort(), ['s1', 's2']);
+    const sarif = await X.planExport(ok, 'SARIF', sql);
+    assert.match(sarif.contentType, /sarif/);
+    assert.strictEqual(sarif.body.version, '2.1.0');
+  });
+
+  it('route and UI: identity is the session, no PDF button that can only fail, no secrets selected', () => {
     const src = fs.readFileSync(path.join(__dirname, '../website/app/api/account/export/route.ts'), 'utf8');
-    assert.match(src, /signed_out[\s\S]*401/);
-    assert.match(src, /emailNotVerified/);
-    assert.match(src, /501/);
+    assert.match(src, /sessionAccount\(\)/);
+    assert.match(src, /planExport/);
     assert.ok(!/searchParams\.get\(["']email/.test(src));
+    const ui = fs.readFileSync(path.join(__dirname, '../website/app/account/data/AccountDataActions.tsx'), 'utf8');
+    assert.ok(!/pdf/i.test(ui), 'no PDF control until a renderer exists (PDF stays NOT CHECKED at the API)');
     const lib = fs.readFileSync(path.join(__dirname, '../website/app/lib/account-export.js'), 'utf8');
     assert.ok(!/api_key|slack_webhook/.test(lib.replace(/\/\*[\s\S]*?\*\//g, '')));
   });

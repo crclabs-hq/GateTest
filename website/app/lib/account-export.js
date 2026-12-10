@@ -127,7 +127,29 @@ function renderPdf() {
   return { state: 'not_checked', reason: PDF_NOT_CHECKED_REASON };
 }
 
+/**
+ * The route's whole decision, pure of Next so tests drive it: who may export, which
+ * format, what status. `account` is the verified-session state ({state:'signed_out'|
+ * 'unverified'|'verified', email}). Returns {status, body, contentType?, filename?};
+ * body is an object (JSON-serialised by the caller). Database errors propagate.
+ */
+async function planExport(account, format, sql, now = new Date()) {
+  if (!account || account.state === 'signed_out') return { status: 401, body: { error: 'Sign in to export your data' } };
+  if (account.state !== 'verified') return { status: 403, body: { error: 'Verify your e-mail address to export your data' } };
+  const fmt = String(format || 'json').toLowerCase();
+  if (!FORMATS.includes(fmt)) return { status: 400, body: { error: 'format must be json, sarif or pdf' } };
+  if (fmt === 'pdf') return { status: 501, body: renderPdf() };
+  const data = await gatherAccountData(sql, account.email);
+  const sarif = fmt === 'sarif';
+  return {
+    status: 200,
+    body: sarif ? renderSarif(data, { now }) : renderJson(data, now),
+    contentType: sarif ? 'application/sarif+json; charset=utf-8' : 'application/json; charset=utf-8',
+    filename: `gatetest-export-${now.toISOString().slice(0, 10)}.${sarif ? 'sarif' : 'json'}`,
+  };
+}
+
 module.exports = {
   FORMATS, EXPORT_SCHEMA, PDF_NOT_CHECKED_REASON,
-  findingsOfScan, gatherAccountData, renderJson, renderSarif, renderPdf,
+  findingsOfScan, gatherAccountData, renderJson, renderSarif, renderPdf, planExport,
 };

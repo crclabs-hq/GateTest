@@ -18,14 +18,10 @@ async function failureText(res: Response, fallback: string): Promise<string> {
 export function AccountDataActions() {
   const [exp, setExp] = useState<Status>(IDLE);
 
-  async function download(format: "json" | "sarif" | "pdf") {
+  async function download(format: "json" | "sarif") {
     setExp({ phase: "working", text: `Preparing your ${format.toUpperCase()} export` });
     try {
       const res = await fetch(`/api/account/export?format=${format}`, { credentials: "same-origin" });
-      if (format === "pdf" && res.status === 501) {
-        setExp({ phase: "error", text: "Not checked: PDF export is not available yet. Download the JSON or SARIF export instead." });
-        return;
-      }
       if (!res.ok) { setExp({ phase: "error", text: await failureText(res, "The export could not be prepared. Try again in a moment.") }); return; }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -50,7 +46,6 @@ export function AccountDataActions() {
       <div className="cp-acts">
         <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("json")}>Download JSON</button>
         <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("sarif")}>Download SARIF</button>
-        <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("pdf")}>Download PDF</button>
       </div>
       {exp.phase !== "idle" && <PanelMessage role={exp.phase === "error" ? "alert" : "status"}>{exp.text}</PanelMessage>}
     </section>
