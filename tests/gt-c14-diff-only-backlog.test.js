@@ -75,3 +75,28 @@ test('formatBacklog / collectLegacyBacklog: pure shapes', () => {
   assert.match(formatBacklog(summary).join('\n'), /1 finding\(s\)[\s\S]*f\.js:2/);
   assert.match(formatBacklog({ baseline: {} }).join('\n'), /NOT CHECKED/);
 });
+
+// CI-env regression (PR #11860): a pull_request env must not turn a run that has no distinct diff into a silent pass.
+test('PR env: base equal to HEAD, or a subdirectory project, resolves no base (full blocking), control: a real branch diff does', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { spawnSync } = require('child_process');
+  const { resolvePrBase } = require('../src/core/pr-base');
+  const g = (d, ...a) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: d, encoding: 'utf8' });
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-c14-pr-')));
+  try {
+    g(dir, 'init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(dir, 'sub'));
+    fs.writeFileSync(path.join(dir, 'sub', 'a.js'), '1\n');
+    g(dir, 'add', '.'); g(dir, 'commit', '-qm', 'one');
+    g(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const env = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'main' };
+    assert.strictEqual(resolvePrBase({ projectRoot: dir, env }), null, 'HEAD == origin/main: nothing to diff');
+    fs.writeFileSync(path.join(dir, 'sub', 'b.js'), '2\n');
+    g(dir, 'add', '.'); g(dir, 'commit', '-qm', 'two');
+    const base = resolvePrBase({ projectRoot: dir, env });
+    assert.ok(base && /main/.test(base.ref), 'control: a real PR diff resolves the base');
+    assert.strictEqual(resolvePrBase({ projectRoot: path.join(dir, 'sub'), env }), null, 'subdirectory project: paths would not line up');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

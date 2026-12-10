@@ -31,7 +31,41 @@ function resolvePrBase({ projectRoot, env = process.env, force = false } = {}) {
   if (!diffOnlyBlockingEnabled({ env })) return null;
   if (!force && !isPullRequestRun(env)) return null;
   const base = resolveDiffBase({ projectRoot, env });
-  return base && base.ref ? { ref: base.ref, source: base.source } : null;
+  if (!base || !base.ref) return null;
+  if (!projectIsRepoRoot(projectRoot) || baseIsHead(projectRoot, base.ref)) return null;
+  return { ref: base.ref, source: base.source };
+}
+
+/**
+ * The diff names repo-relative paths; a finding names project-relative ones. They only agree when the scanned
+ * project is the repository root, so a run pointed at a subdirectory (`--project demos/x`) cannot be scoped by
+ * the PR diff: every finding would read as "not in the diff" and be carried as backlog. Such a run keeps full
+ * blocking; an explicit GATETEST_PR_BASE is still honoured above.
+ */
+function projectIsRepoRoot(projectRoot) {
+  const fs = require('fs');
+  const { gitSync } = require('./hosted-mode');
+  try {
+    const top = String(gitSync(['rev-parse', '--show-toplevel'], { hosted: false, cwd: projectRoot, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] })).trim();
+    return top !== '' && fs.realpathSync(top) === fs.realpathSync(projectRoot);
+  } catch { return false; }
+}
+
+/**
+ * A base that IS the checked-out commit judges nothing: the diff is empty, so every committed finding would be
+ * carried as legacy backlog and the gate would pass having checked no change (Doctrine #1). That is what a CI
+ * env (GITHUB_EVENT_NAME=pull_request, GITHUB_BASE_REF=main) does to a repo whose HEAD already sits on origin/main.
+ * No distinct base means no diff scope: full blocking, as outside a PR run.
+ */
+function baseIsHead(projectRoot, ref) {
+  const { gitSync } = require('./hosted-mode');
+  const rev = (r) => {
+    try {
+      return String(gitSync(['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { hosted: false, cwd: projectRoot, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] })).trim();
+    } catch { return ''; }
+  };
+  const b = rev(ref);
+  return b !== '' && b === rev('HEAD');
 }
 
 /** Export the resolved base into `env` (never overwriting an explicit one). Returns what was set, or null. */
