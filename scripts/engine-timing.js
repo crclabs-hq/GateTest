@@ -41,6 +41,8 @@ function main() {
     doc.status = 'NOT CHECKED';
     doc.reason = `target missing or not a git checkout: ${target}`;
   } else {
+    const ls = spawnSync('git', ['-C', target, 'ls-files'], { encoding: 'utf8', maxBuffer: 1 << 28 });
+    doc.targetTrackedFiles = ls.status === 0 ? ls.stdout.split('\n').filter(Boolean).length : null;
     const common = ['--suite', 'quick', '--project', target, '--no-artifacts'];
     const cold = timed(common, process.cwd());
     cold.verdict = verdict(cold, LIMITS.coldMs);

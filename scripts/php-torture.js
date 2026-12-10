@@ -14,7 +14,9 @@ const os = require('node:os');
 const path = require('node:path');
 
 const CLI = path.resolve(__dirname, '..', 'bin', 'gatetest.js');
-const MODULES = 'php,wpPhpVersionEol,wpMalwarePatterns';
+// Only modules that run on a checkout. wpPhpVersionEol and wpMalwarePatterns need a
+// live WordPress URL and report NOT CHECKED here, so they are not part of this run.
+const MODULES = 'php';
 const CRASH = /Unhandled|uncaught|TypeError|RangeError|Maximum call stack|heap out of memory|ERR_/i;
 
 function arg(name) {

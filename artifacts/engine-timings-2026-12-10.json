@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T09:20:04.044Z",
+  "generatedAt": "2026-12-10T09:34:56.019Z",
   "node": "v22.23.5",
   "limits": {
     "coldMs": 60000,
@@ -9,19 +9,20 @@
   "runs": {
     "cold": {
       "command": "node bin/gatetest.js --suite quick --project /private/tmp/claude-501/s/465282599799/scratchpad/s31/classic-editor --no-artifacts",
-      "ms": 1245,
+      "ms": 582,
       "exit": 0,
       "signal": null,
       "verdict": "PASSED"
     },
     "incremental": {
       "command": "node bin/gatetest.js --suite quick --project /private/tmp/claude-501/s/465282599799/scratchpad/s31/classic-editor --no-artifacts --diff",
-      "ms": 959,
+      "ms": 496,
       "exit": 0,
       "signal": null,
       "verdict": "PASSED"
     },
     "changedFile": "classic-editor.php"
   },
+  "targetTrackedFiles": 19,
   "status": "PASSED"
 }

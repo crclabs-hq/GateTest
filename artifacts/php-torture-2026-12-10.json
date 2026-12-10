@@ -1,12 +1,12 @@
 {
-  "generatedAt": "2026-12-10T09:19:30.080Z",
+  "generatedAt": "2026-12-10T09:34:57.159Z",
   "node": "v22.23.5",
-  "command": "node bin/gatetest.js --module php,wpPhpVersionEol,wpMalwarePatterns --project <target> --no-artifacts",
+  "command": "node bin/gatetest.js --module php --project <target> --no-artifacts",
   "runs": [
     {
       "name": "woocommerce",
       "project": "/private/tmp/claude-501/s/465282599799/scratchpad/s31/woocommerce/plugins/woocommerce",
-      "ms": 9203,
+      "ms": 3973,
       "exit": 0,
       "signal": null,
       "crashed": false,
@@ -15,7 +15,7 @@
     {
       "name": "classic-editor",
       "project": "/private/tmp/claude-501/s/465282599799/scratchpad/s31/classic-editor",
-      "ms": 546,
+      "ms": 225,
       "exit": 0,
       "signal": null,
       "crashed": false,
@@ -24,7 +24,7 @@
     {
       "name": "php84-1mb-fixture",
       "project": "<generated>",
-      "ms": 738,
+      "ms": 373,
       "exit": 0,
       "signal": null,
       "crashed": false,
