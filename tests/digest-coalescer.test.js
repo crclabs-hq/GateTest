@@ -81,3 +81,73 @@ test('claimDigestWindow: first claim wins, replay does not re-send', async () =>
   assert.strictEqual((await claimDigestWindow(sql, o)).claimed, false);
   await assert.rejects(() => claimDigestWindow(sql, { destinationId: '', windowStart: W.start }));
 });
+
+// ── Driver (GT-C.27): gather -> coalesce -> claim -> format -> post ──────────────────────────
+const fs = require('node:fs');
+const path = require('node:path');
+const { runDigestTick, windowFor, kindOf } = require('../website/app/lib/digest-driver');
+
+const NOW = new Date('2026-12-11T07:00:00Z'); // window = 2026-12-10 UTC
+function fakeSql() {
+  const claimed = new Set();
+  const sql = (strings, ...v) => {
+    if (/INSERT INTO digest_deliveries/.test(strings.join('?'))) {
+      const k = v[0] + '|' + v[1];
+      if (claimed.has(k)) return Promise.resolve([]);
+      claimed.add(k); return Promise.resolve([{ destination_id: v[0] }]);
+    }
+    return Promise.resolve([]);
+  };
+  return sql;
+}
+const dest = (id, url) => ({ id, repo: 'a/b', url, kind: kindOf(url) });
+const noisy = () => noisyDay().map((e) => ({ ...e }));
+
+test('driver: 200-event noisy day -> exactly one post per destination, replay sends nothing', async () => {
+  const posts = [];
+  const post = async (url, payload) => { posts.push({ url, payload }); return { ok: true }; };
+  const destinations = [dest('s', 'https://hooks.slack.com/x'), dest('t', 'https://x.webhook.office.com/y')];
+  const deps = { now: NOW, post, destinations, events: async () => noisy() };
+  const sql = fakeSql();
+  const r = await runDigestTick(sql, deps);
+  assert.strictEqual(r.sent, 2);
+  assert.strictEqual(posts.length, 2);
+  assert.ok(posts[0].payload.blocks && posts[1].payload.attachments);
+  const again = await runDigestTick(sql, deps);
+  assert.strictEqual(again.sent, 0);
+  assert.strictEqual(again.alreadySent, 2);
+  assert.strictEqual(posts.length, 2);
+  assert.strictEqual(r.sources.finding, false); // honest about what is not fed yet
+});
+
+test('driver: quiet day sends nothing and claims nothing (control)', async () => {
+  const posts = [];
+  const r = await runDigestTick(fakeSql(), { now: NOW, post: async (u, p) => { posts.push(p); return { ok: true }; },
+    destinations: [dest('s', 'https://hooks.slack.com/x')], events: async () => [{ type: 'scan_complete', ts }] });
+  assert.strictEqual(r.quiet, 1);
+  assert.strictEqual(r.sent, 0);
+  assert.strictEqual(posts.length, 0);
+});
+
+test('driver: SSRF refused at the driver level (10.77.0.5, 127.0.0.1), no URL leaked', async () => {
+  for (const url of ['https://10.77.0.5/hook', 'https://127.0.0.1/hook']) {
+    // kind comes from the host, so use a destination with an explicit kind to reach the guard
+    const d = { id: 'x', repo: 'a/b', url, kind: 'slack' };
+    const r = await runDigestTick(fakeSql(), { now: NOW, destinations: [d], events: async () => noisy() });
+    assert.strictEqual(r.sent, 0, url);
+    assert.strictEqual(r.failed, 1, url);
+    assert.ok(!JSON.stringify(r).includes('10.77') && !JSON.stringify(r).includes('127.0'));
+  }
+  assert.strictEqual(kindOf('https://10.77.0.5/hook'), null);
+  assert.strictEqual(kindOf('https://hooks.slack.com/x'), 'slack');
+});
+
+test('driver: window is the last whole UTC day; route exists and imports the driver', () => {
+  const w = windowFor(NOW);
+  assert.strictEqual(w.start.toISOString(), '2026-12-10T00:00:00.000Z');
+  assert.strictEqual(w.end.toISOString(), '2026-12-11T00:00:00.000Z');
+  const root = path.join(__dirname, '..');
+  const route = fs.readFileSync(path.join(root, 'website/app/api/digests/tick/route.ts'), 'utf8');
+  assert.match(route, /digest-driver/);
+  assert.match(route, /isAuthorisedTick/);
+});
