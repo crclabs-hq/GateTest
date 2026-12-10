@@ -139,7 +139,7 @@ class GateTest {
       ...skippedByFlag.map((m) => ({ module: m, reason: 'excluded with --skip-module', runsIn: 'a run without --skip-module' })),
       ...disabled.map((m) => ({ module: m, reason: `disabled in .gatetest.json (modules.${m}.enabled: false)`, runsIn: 'nowhere until re-enabled' })),
     ];
-    return this._run(modules, { deferred, suite: suiteName });
+    return this._run(modules, { deferred, suite: suiteName, cacheOpts: opts });
   }
 
   /**
@@ -213,7 +213,39 @@ class GateTest {
   /** The signal that interrupted this run, or null. */
   interruptedBy() { return this._interruptedBy || null; }
 
+  /** Instant re-check (GT-C.33): opt-in via options.verdictCache or GATETEST_VERDICT_CACHE=1; never on hosted runs. */
+  _verdictCacheKey(moduleNames, runOpts) {
+    // off-by-default: 2026-12-10 a cached verdict skips the scan and its reports, so serving one is an explicit per-run choice (--verdict-cache / GATETEST_VERDICT_CACHE=1)
+    const on = this.options.verdictCache === true || process.env.GATETEST_VERDICT_CACHE === '1';
+    if (!on || isHosted(this.options) || !runOpts.suite) return null;
+    const vc = require('./core/verdict-cache');
+    const { DEFAULT_LEDGER_PATH } = require('./core/rule-standing');
+    const o = runOpts.cacheOpts || {};
+    return vc.buildKey({
+      projectRoot: this.projectRoot, engineVersion: require('../package.json').version, suite: runOpts.suite,
+      // off-by-default: 2026-12-10 owner escape hatch (admin-override.js); only keyed here so an admin run never shares a cached verdict
+      config: { config: this.config.config, modules: moduleNames, admin: process.env.GATETEST_ADMIN === '1', opts: { changedFiles: o.changedFiles, diffBase: o.diffBase, maxModules: o.maxModules, skip: o.skipModules } },
+      ledgerPath: DEFAULT_LEDGER_PATH,
+    });
+  }
+
   async _run(moduleNames, runOpts = {}) {
+    const cacheKey = this._verdictCacheKey(moduleNames, runOpts);
+    const version = require('../package.json').version;
+    if (cacheKey) {
+      const hit = require('./core/verdict-cache').lookup(this.projectRoot, cacheKey, version);
+      if (hit) {
+        if (!this.options.silent) process.stderr.write(`GateTest: cached result for an unchanged tree (originally scanned ${hit.cached.originalScanAt}); change a file or unset GATETEST_VERDICT_CACHE to re-scan.\n`);
+        if (hit.gateStatus === 'BLOCKED' && this.config.get('gate.blockOnFailure')) process.exitCode = 1;
+        return hit;
+      }
+    }
+    const summary = await this._runUncached(moduleNames, runOpts);
+    if (cacheKey && !this._interruptedBy) require('./core/verdict-cache').store(this.projectRoot, cacheKey, version, summary);
+    return summary;
+  }
+
+  async _runUncached(moduleNames, runOpts = {}) {
     const runner = new GateTestRunner(this.config, {
       ...this.options,
       deferredModules: [...(runOpts.deferred || []), ...this._hostedCustomDeferrals()],
