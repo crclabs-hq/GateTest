@@ -10,6 +10,7 @@ const { maskHcl, matchDelim, lineIndex, evalHclExpr, skipString } = require('./a
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { readRegularFileNoFollow } = require('./safe-fs');
+const { buildSarifReport } = require('./sarif-builder');
 const PKG_VERSION = require('../../package.json').version;
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/firewall-perimeter/v1';
@@ -279,11 +280,12 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const rules = Object.entries(RULES).sort((a, b) => a[0].localeCompare(b[0])).map(([ruleKey, m]) => ({ id: ruleKey, shortDescription: { text: m.remediation }, defaultConfiguration: { level: m.severity === 'BLOCKING' ? 'error' : 'warning' }, properties: { cwe: m.cwe } }));
-  const results = (report.findings || []).map((f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: String(f.file || '').replace(/\\/g, '/') }, region: { startLine: Math.max(1, Number(f.line) || 1) } } }] }));
-  return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest Firewall Perimeter Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules } }, results, properties: { status: report.status, summary: report.summary } }] };
-}
+const formatSarif = (report) => buildSarifReport({
+  name: 'GateTest Firewall Perimeter Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'locale',
+  rules: Object.entries(RULES).map(([ruleKey, m]) => ({ id: ruleKey, shortDescription: { text: m.remediation }, defaultConfiguration: { level: m.severity === 'BLOCKING' ? 'error' : 'warning' }, properties: { cwe: m.cwe } })),
+  runProperties: { status: report.status, summary: report.summary },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: f.message, uri: String(f.file || '').replace(/\\/g, '/'), line: Math.max(1, Number(f.line) || 1) }),
+});
 
 const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
   predicateType: PREDICATE_TYPE,

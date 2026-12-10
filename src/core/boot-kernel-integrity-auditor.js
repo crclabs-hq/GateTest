@@ -11,6 +11,7 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { writeFileAtomicNoFollow: canonicalWriteFileAtomicNoFollow } = require('./atomic-write');
 const { readRegularFileNoFollow } = require('./safe-fs');
+const { buildSarifReport } = require('./sarif-builder');
 
 const BOOT_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/boot-kernel-integrity-audit/v1';
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -194,20 +195,11 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const ruleIds = [...new Set(report.findings.map((f) => f.rule))].sort();
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0',
-    runs: [{
-      tool: { driver: { name: 'gatetest-boot-audit', rules: ruleIds.map((id) => ({ id })) } },
-      results: report.findings.map((f) => ({
-        ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: { text: f.message },
-        locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }],
-      })),
-      properties: { status: report.status, summary: report.summary, digestSha256: report.digestSha256, ...(report.dsse ? { dsse: report.dsse } : {}) },
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  name: 'gatetest-boot-audit', informationUri: null, items: report.findings, sortRules: 'codepoint',
+  runProperties: { status: report.status, summary: report.summary, digestSha256: report.digestSha256, ...(report.dsse ? { dsse: report.dsse } : {}) },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: f.message, uri: f.file, line: f.line, rule: { id: f.rule } }),
+});
 
 const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
   predicateType: BOOT_AUDIT_PREDICATE_TYPE,
