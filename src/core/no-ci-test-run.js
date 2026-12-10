@@ -16,7 +16,7 @@ const MAX_COMMAND_LENGTH = 256;
 
 // Exact root-level CI files and root-level CI directories (matched as path segments).
 const CI_ROOT_FILES = new Set(['.gitlab-ci.yml', '.gitlab-ci.yaml', 'jenkinsfile', 'azure-pipelines.yml', 'bitbucket-pipelines.yml']);
-const CI_ROOT_DIRS = [['.github', 'workflows'], ['.gluecron', 'workflows'], ['.merjax', 'workflows'], ['.circleci'], ['.buildkite']];
+const CI_ROOT_DIRS = [['.github', 'workflows'], ['.gluecron', 'workflows'], ['.merjax', 'workflows'], ['.circleci'], ['.buildkite']]; // retired-ok: compatibility name (.gluecron/workflows still read by Merjax)
 const WORKFLOW_DIRS = new Set(['workflows']);
 
 function segmentsOf(p) {
