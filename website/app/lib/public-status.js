@@ -419,7 +419,7 @@ function mapPayments(payments) {
   // Paused on purpose (GATETEST_SALES_PAUSED, lib/sales-pause.js): test mode and
   // a closed checkout are the expected posture, not a degradation. Only a hard
   // "unset" (no payment configuration at all) is still a fault.
-  if (payments.salesPaused === true && mode !== 'unset') {
+  if (payments.salesPaused === true) {
     return { state: 'paused', detail: 'Paused: paid scans are not on sale. The free scan, App and CLI keep working.' };
   }
   if (mode === 'unset') return { state: 'down', detail: 'Checkout is unavailable — payments are not configured.' };
