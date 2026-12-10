@@ -7,7 +7,8 @@
  * checkout.session.completed. The account is an argument the ROUTE takes from the signed
  * customer session; it is never read from a request body. A missing or invalid account, or a
  * SKU that unlocks no pack, is refused here (fail closed) and never produces a session.
- * Price, name and billing interval come from the one catalog (product-catalog.ts, Doctrine #4).
+ * Only SKUs whose catalog sale mode is 'checkout' are sold here; 'contact' and 'waitlist' are refused with
+ * the mode named (webhook fulfilment still grants any pack SKU a paid session names). Price, name and billing interval come from the one catalog (product-catalog.ts, Doctrine #4).
  */
 const { PACK_PRODUCT, packsForSku } = require('./account-entitlements-fulfilment');
 const { normalizeAccountScope } = require('./account-entitlements-store');
@@ -25,6 +26,9 @@ function buildPackCheckoutParams({ skuId, account, baseUrl, catalog = loadCatalo
   const packs = packsForSku(id, catalog);
   const s = catalog.ALL_SKUS.find((x) => x.id === id);
   if (!s || !packs || !packs.length) return { ok: false, status: 400, error: 'Unknown pack or bundle.' };
+  if (s.sale !== 'checkout') {
+    return { ok: false, status: 400, error: `This pack is not sold through self-serve checkout (sale mode: ${s.sale}).` };
+  }
   const recurring = Boolean(s.interval);
   const p = new URLSearchParams({
     mode: recurring ? 'subscription' : 'payment',

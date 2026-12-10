@@ -24,7 +24,9 @@ const NextResponse = { json: (body, init = {}) => ({ body, status: init.status ?
 const BASE = 'https://gatetest.example';
 
 describe('buildPackCheckoutParams (pure)', () => {
-  const build = (skuId, account) => buildPackCheckoutParams({ skuId, account, baseUrl: BASE });
+  const real = require('../website/app/lib/product-catalog.ts');
+  const open = { ...real, ALL_SKUS: real.ALL_SKUS.map((x) => (x.kind === 'ma-pack' || x.kind === 'ma-bundle' || x.kind === 'pack-suite' ? { ...x, sale: 'checkout' } : x)) };
+  const build = (skuId, account) => buildPackCheckoutParams({ skuId, account, baseUrl: BASE, catalog: open });
 
   it('a one-time bundle is mode=payment with product, sku and account on the session and the payment intent', () => {
     const r = build('ma-bundle', 'Acme');
@@ -57,6 +59,20 @@ describe('buildPackCheckoutParams (pure)', () => {
   });
 });
 
+describe('sale mode gate', () => {
+  it('contact and waitlist SKUs are refused with the mode named; a checkout-mode SKU is accepted (control)', () => {
+    for (const [id, mode] of [['ma-bundle', 'contact'], ['tech-dd-license', 'contact'], ['agency-wp', 'waitlist']]) {
+      const r = buildPackCheckoutParams({ skuId: id, account: 'acme', baseUrl: BASE });
+      assert.equal(r.ok, false, id);
+      assert.equal(r.status, 400);
+      assert.ok(r.error.includes(`sale mode: ${mode}`), r.error);
+    }
+    const real = require('../website/app/lib/product-catalog.ts');
+    const open = { ...real, ALL_SKUS: real.ALL_SKUS.map((x) => (x.id === 'ma-bundle' ? { ...x, sale: 'checkout' } : x)) };
+    assert.equal(buildPackCheckoutParams({ skuId: 'ma-bundle', account: 'acme', baseUrl: BASE, catalog: open }).ok, true);
+  });
+});
+
 describe('POST /api/checkout with a pack sku (real route)', () => {
   let saved;
   const stripeBodies = [];
@@ -78,8 +94,9 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
   after(() => { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; });
   beforeEach(() => { stripeBodies.length = 0; });
 
-  const post = (body, cookie) => {
+  const post = (body, cookie, builder) => {
     const { POST } = loadTsRoute('app/api/checkout/route.ts', {
+      ...(builder ? { '@/app/lib/pack-checkout': { buildPackCheckoutParams: builder } } : {}),
       'next/server': { NextResponse },
       https: fakeHttps,
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
@@ -96,8 +113,18 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
     return POST(req);
   };
 
-  it('a signed-in customer buys ma-bundle: metadata carries the SESSION account, the body account is ignored', async () => {
-    const res = await post({ sku: 'ma-bundle', account: 'attacker' }, 'signed');
+  it('a contact-mode SKU is a visible 400 naming the mode, and Stripe is never called', async () => {
+    const res = await post({ sku: 'ma-bundle' }, 'signed');
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /sale mode: contact/);
+    assert.equal(stripeBodies.length, 0);
+  });
+
+  it('a signed-in customer buys a checkout-mode pack: metadata carries the SESSION account, the body account is ignored', async () => {
+    const real = require('../website/app/lib/product-catalog.ts');
+    const pc = require('../website/app/lib/pack-checkout');
+    const open = { ...real, ALL_SKUS: real.ALL_SKUS.map((x) => (x.id === 'ma-bundle' ? { ...x, sale: 'checkout' } : x)) };
+    const res = await post({ sku: 'ma-bundle', account: 'attacker' }, 'signed', (a) => pc.buildPackCheckoutParams({ ...a, catalog: open }));
     assert.equal(res.status, 200);
     assert.equal(stripeBodies.length, 1);
     const p = new URLSearchParams(stripeBodies[0]);
