@@ -1,10 +1,9 @@
 /**
  * The ONE product catalog (GT-C.3; Craig D-C1 2026-12-09, D-C4 2026-12-10): every SKU's price (whole US
- * cents, ex tax), interval, committer cap, inclusions, sale mode and stripeLookupKey. Zero-dependency so
- * plain CJS and tests can require() it. tests/product-catalog-sync.test.js fails when a shipped surface
- * states a price this file does not hold. Sale mode: "checkout" fulfils end to end today (never offered
- * while sales are paused, Boss Rule 1); "waitlist" is priced but has no entitlement path yet (GT-C.6),
- * so no buy button; "contact" is quoted under a contract.
+ * cents, ex tax), interval, committer cap, inclusions, sale mode and Stripe lookup key. Zero-dependency.
+ * tests/product-catalog-sync.test.js fails when a surface states a price this file does not hold.
+ * Sale: "checkout" fulfils today (never offered while sales are paused, Boss Rule 1); "waitlist" has no
+ * entitlement path yet (GT-C.6); "contact" is quoted under a contract.
  */
 
 import noSlopProduct from "./no-slop-gate-product.js";
@@ -14,19 +13,12 @@ export type SkuSale = "checkout" | "waitlist" | "contact";
 export type SuiteId = "agency-wp" | "appsec-cloud" | "sovereign-compliance";
 
 export interface Sku {
-  id: string;
-  name: string;
-  kind: SkuKind;
+  id: string; name: string; kind: SkuKind;
   /** Whole US cents, ex tax. */
   priceCents: number;
   interval: "month" | "year" | null;
-  from?: boolean;
-  committerCap?: number;
-  includesPlan?: string;
-  includes: string[];
-  sale: SkuSale;
-  checkoutTier?: string;
-  suite?: SuiteId;
+  from?: boolean; committerCap?: number; includesPlan?: string; includes: string[]; sale: SkuSale;
+  checkoutTier?: string; suite?: SuiteId;
   /** Stripe price lookup_key; existing gatetest_* keys reused for the same product (GT-C.4 syncs them). */
   stripeLookupKey?: string;
 }
@@ -51,8 +43,7 @@ export const ORG_PLANS: Sku[] = [
 ];
 
 export const APPLIANCE: Sku = {
-  id: "sovereign-appliance", name: "Sovereign Appliance", kind: "appliance", priceCents: 10000000, interval: "year", from: true, sale: "contact",
-  includes: ["GateTest running entirely on your own infrastructure", "Zero egress", "Signed merge attestations", "Quoted per deployment"],
+  id: "sovereign-appliance", name: "Sovereign Appliance", kind: "appliance", priceCents: 10000000, interval: "year", from: true, sale: "contact", includes: ["GateTest running entirely on your own infrastructure", "Zero egress", "Signed merge attestations", "Quoted per deployment"],
 };
 
 /** One-time audits. `checkoutTier` is the key in checkout-tiers.ts TIERS, which reads its amount from here. */
@@ -81,18 +72,11 @@ export const PACK_SUITES: Sku[] = [
 
 /** pack id (website/app/data/pack-catalog.json) -> suite, or "ma" for the episodic M&A packs. */
 export const PACK_SUITE_OF: Record<string, SuiteId | "ma"> = {
-  "wordpress-agency": "agency-wp",
-  "wordpress-plugin-cert": "agency-wp",
-  "ai-app-rescue": "agency-wp",
-  "polyglot-appsec": "appsec-cloud",
-  "cloud-iac-supply-chain": "appsec-cloud",
-  "enterprise-supply-chain-posture": "appsec-cloud",
-  "sovereign-ai-risk-dossier": "sovereign-compliance",
-  "sovereign-oci-agent-zero-trust": "sovereign-compliance",
-  "sovereign-release-attestation": "sovereign-compliance",
-  "compliance-posture": "sovereign-compliance",
-  "tech-dd-license": "ma",
-  "mergers-dataroom": "ma",
+  "wordpress-agency": "agency-wp", "wordpress-plugin-cert": "agency-wp", "ai-app-rescue": "agency-wp",
+  "polyglot-appsec": "appsec-cloud", "cloud-iac-supply-chain": "appsec-cloud", "enterprise-supply-chain-posture": "appsec-cloud",
+  "sovereign-ai-risk-dossier": "sovereign-compliance", "sovereign-oci-agent-zero-trust": "sovereign-compliance",
+  "sovereign-release-attestation": "sovereign-compliance", "compliance-posture": "sovereign-compliance",
+  "tech-dd-license": "ma", "mergers-dataroom": "ma",
 };
 
 /** Episodic M&A packs, sold per engagement (a quote, not a subscription). */
@@ -113,9 +97,8 @@ export function sku(id: string): Sku {
 /** Whole-cent amount as "$1,234" or "$49.50", by integer arithmetic only (moneyFloat gate). */
 export function usd(cents: number): string {
   const whole = String(Math.trunc(cents)).padStart(3, "0");
-  const dollars = whole.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   const rest = whole.slice(-2);
-  return `$${dollars}${rest === "00" ? "" : `.${rest}`}`;
+  return `$${whole.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${rest === "00" ? "" : `.${rest}`}`;
 }
 
 /** A SKU's price line: "$149/mo", "from $2,000/mo", "from $100,000/yr", "$599". */
@@ -125,17 +108,10 @@ export function priceLine(s: Sku): string {
 }
 
 /** Display price of the SKU with this id. */
-export function price(id: string): string {
-  return priceLine(sku(id));
-}
+export const price = (id: string): string => priceLine(sku(id));
 
 /** The suite a pack belongs to, as its SKU. Undefined for the M&A packs. */
-export function suiteOfPack(packId: string): Sku | undefined {
-  const s = PACK_SUITE_OF[packId];
-  return s && s !== "ma" ? PACK_SUITES.find((x) => x.suite === s) : undefined;
-}
+export const suiteOfPack = (packId: string): Sku | undefined => PACK_SUITES.find((x) => x.suite === PACK_SUITE_OF[packId]);
 
 /** The M&A SKU for a pack id, when it is one. */
-export function maPack(packId: string): Sku | undefined {
-  return MA_PACKS.find((x) => x.id === packId);
-}
+export const maPack = (packId: string): Sku | undefined => MA_PACKS.find((x) => x.id === packId);

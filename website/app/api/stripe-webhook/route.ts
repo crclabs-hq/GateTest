@@ -543,13 +543,9 @@ async function processEvent(event: StripeEvent) {
             ? (session.customer_details as Record<string, unknown>).email as string
             : "");
 
-  // Tier price mapping (cents to USD)
-  // Derived from the one tier table (lib/checkout-tiers.ts, which reads lib/product-catalog.ts);
-  // only the one-time tiers are logged here.
+  // Whole USD for the one-time tiers, from the one tier table (lib/checkout-tiers.ts); recurring tiers log 0.
   const tierPrices: Record<string, number> = Object.fromEntries(
-    Object.entries(TIERS)
-      .filter(([, t]) => !t.recurring)
-      .map(([key, t]) => [key, Math.trunc(t.priceInCents / 100)]),
+    Object.entries(TIERS).filter(([, t]) => !t.recurring).map(([key, t]) => [key, Math.trunc(t.priceInCents / 100)]),
   );
   const tierPriceUsd = tierPrices[tier] || 0;
 

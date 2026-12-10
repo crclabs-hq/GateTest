@@ -1,15 +1,10 @@
 "use client";
 
-// Pricing tiers mirror the checkout backend exactly — website/app/api/checkout/route.ts TIERS.
-// Source of truth for prices: that TIERS map. Keep these in sync (Bible Forbidden #17).
-//   Every figure below is read from lib/product-catalog.ts (GT-C.3); nothing is typed here.
-//   The No-Slop Gate's price is NO_SLOP_GATE_USD_PER_MONTH (lib/no-slop-gate-product.js), never typed here.
+// Every price is read from lib/product-catalog.ts (GT-C.3) and the No-Slop Gate's from
+// lib/no-slop-gate-product.js; nothing is typed here (Bible Forbidden #17).
 import { useSalesStatus } from "./useSalesStatus";
 import { useState } from "react";
-// Wire the count to the catalogue rather than typing it — these cards said
-// "88 modules" for the Full tier while the engine shipped 121, understating
-// what the customer gets. module-count-sync.test.js only guards three-digit
-// claims, so a two-digit stale number slipped through it (2026-08-04).
+// Module counts come from the catalogue, never typed (module-count-sync.test.js).
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { price as priceOf } from "@/app/lib/product-catalog.ts";

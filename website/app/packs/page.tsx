@@ -11,23 +11,13 @@ import { suiteOfPack, maPack, sku, priceLine, usd } from "@/app/lib/product-cata
 function offerFor(packId: string): ChooserPack["offer"] {
   const suite = suiteOfPack(packId);
   if (suite) {
-    return {
-      price: priceLine(suite),
-      line: `Part of the ${suite.name} suite: one monthly price covers every pack in it. Not on sale yet.`,
-      cta: "Join the list",
-      subject: `${suite.name} suite waitlist`,
-    };
+    const line = `Part of the ${suite.name} suite: one monthly price covers every pack in it. Not on sale yet.`;
+    return { price: priceLine(suite), line, cta: "Join the list", subject: `${suite.name} suite waitlist` };
   }
   const ma = maPack(packId);
-  if (ma) {
-    return {
-      price: usd(ma.priceCents),
-      line: `Per engagement, quoted. Both M&A packs together are ${usd(sku("ma-bundle").priceCents)}.`,
-      cta: "Talk to us",
-      subject: ma.name,
-    };
-  }
-  return undefined;
+  if (!ma) return undefined;
+  const line = `Per engagement, quoted. Both M&A packs together are ${usd(sku("ma-bundle").priceCents)}.`;
+  return { price: usd(ma.priceCents), line, cta: "Talk to us", subject: ma.name };
 }
 
 export const metadata: Metadata = withDefaultOgImage({
