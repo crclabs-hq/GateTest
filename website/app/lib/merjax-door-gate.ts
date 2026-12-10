@@ -1,9 +1,5 @@
-/**
- * What the request door's worker read adds to runScan (ADR-010, GT-F.116).
- *   - gateDoorMerjax: only a repository the host itself calls public is scanned, at its head. Anything else is not
- *     checked (private or empty) or retried (the host is busy), never a pass.
- *   - freeSuiteReadOptions: a free-suite row reads the same files, under the same cap, as /playground.
- */
+/** The request door's worker read (ADR-010, GT-F.116): gateDoorMerjax scans only a repo the host calls public, at its head
+ *  (private/empty: not checked; host busy: retried; never a pass); freeSuiteReadOptions reads /playground's files and cap. */
 
 import { gatePublicMerjaxRepo } from "./gluecron-client"; // retired-ok: compatibility identifier
 // eslint-disable-next-line @typescript-eslint/no-require-imports

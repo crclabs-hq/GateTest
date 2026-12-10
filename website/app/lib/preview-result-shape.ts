@@ -1,8 +1,4 @@
-/**
- * Shapes a finished free-suite scan row (scan_queue.result_json, written by the worker) into the
- * body POST /api/scan/preview used to answer in-request. One shaper, so the polled answer and the
- * old synchronous answer carry the same fields (ADR-010 stage 3, GT-F.116). Pure: no engine, no I/O.
- */
+/** Shapes a finished free-suite row (scan_queue.result_json) into the preview body (ADR-010, GT-F.116). Pure. */
 
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
@@ -19,7 +15,6 @@ const gateVerdict = require("@/app/lib/gate-verdict") as {
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
 };
 
-// The one "scanners are busy" sentence (scan-error.js), shared with the playground stream.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanError = require("@/app/lib/scan-error") as { scanErrorView: (code: string) => { sentence: string } };
 
@@ -30,24 +25,19 @@ interface ModuleRow { name: string; status?: string; issues?: number; skipped?: 
 interface ScanRow { modules?: ModuleRow[]; engine?: string; engineUsed?: string; duration?: number }
 
 export function freeNextStep(total: number, cutSentence?: string | null): { message: string; command: string; url: string } {
-  const base = total > PREVIEW_TOP_FINDINGS
-    ? `Showing the top ${PREVIEW_TOP_FINDINGS} of ${total}. Run the CLI locally to see every finding, or scan again on /playground.`
-    : "Run the CLI locally for the full report, or scan again on /playground.";
+  const base = total > PREVIEW_TOP_FINDINGS ? `Showing the top ${PREVIEW_TOP_FINDINGS} of ${total}. Run the CLI locally to see every finding, or scan again on /playground.` : "Run the CLI locally for the full report, or scan again on /playground.";
   return { message: cutSentence ? `${cutSentence} ${base}` : base, command: LOCAL_CLI, url: "/playground" };
 }
 
 /** A run that scanned nothing is `not_checked` (503 body), never `ok: true` with zero findings. */
 export function shapePreviewResult(result: ScanRow, repo: string): { status: number; body: Record<string, unknown> } {
   const emptyReason = freeSuite.emptyRunReasonOf(result);
-  if (emptyReason) {
-    return { status: 503, body: { ok: false, code: "not_checked", reason: emptyReason, checked: "not_checked", message: `${scanError.scanErrorView("busy").sentence} Or run it locally: ${LOCAL_CLI}` } };
-  }
+  if (emptyReason) return { status: 503, body: { ok: false, code: "not_checked", reason: emptyReason, checked: "not_checked", message: `${scanError.scanErrorView("busy").sentence} Or run it locally: ${LOCAL_CLI}` } };
   const modules = Array.isArray(result.modules) ? result.modules : [];
   // runScan records the engine as `engine`; the dispatcher's own name for it is `engineUsed`.
   const engineUsed = result.engine === "cli" || result.engineUsed === "cli" ? "cli" : "runTier";
   const findings = freeSuiteResultFindings({ ...result, engineUsed } as Parameters<typeof freeSuiteResultFindings>[0]);
-  const counts = freeSuite.tallyBands(findings);
-  const partial = gateVerdict.partialSummaryOf(result);
+  const counts = freeSuite.tallyBands(findings), partial = gateVerdict.partialSummaryOf(result);
   return {
     status: 200,
     body: {

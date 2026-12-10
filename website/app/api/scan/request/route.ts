@@ -23,9 +23,7 @@ const guard = createFreeSuiteGuard("scan-request");
 
 export async function POST(req: NextRequest) {
   const limit = await guard(req);
-  if (!limit.allowed) {
-    return NextResponse.json({ ok: false, state: "refused", code: "rate_limited" }, { status: 429, headers: limit.headers });
-  }
+  if (!limit.allowed) return NextResponse.json({ ok: false, state: "refused", code: "rate_limited" }, { status: 429, headers: limit.headers });
   const read = await readJsonBody(req, { maxBytes: 16 * 1024 });
   if (!read.ok) return NextResponse.json({ ok: false, state: "refused", code: "invalid_request" }, { status: read.status });
   const body = (read.body && typeof read.body === "object" ? read.body : {}) as { kind?: unknown };

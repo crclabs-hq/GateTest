@@ -1,8 +1,4 @@
-/**
- * GET /api/scan/request/:id — poll one enqueued request scan (ADR-010 stage 3, GT-F.116).
- * Reads the queue row only; this route holds no engine import. A preview row is shaped into the
- * body the free preview has always returned.
- */
+/** GET /api/scan/request/:id: poll one enqueued request scan (ADR-010 stage 3, GT-F.116); reads the queue row only, no engine. */
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
@@ -13,7 +9,6 @@ import { clientKey } from "@lib/client-ip";
 const { handleScanRequestGet } = require("@/app/lib/scan-request-handlers") as {
   handleScanRequestGet: (a: { eventId: string; requesterKey: string; sql: unknown }) => Promise<{ status: number; body: Record<string, unknown>; headers: Record<string, string> }>;
 };
-
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { merjaxGateRefusal } = require("@/app/lib/read-coverage") as {
   merjaxGateRefusal: (gate: { state: string }, owner: string, repo: string) => { status: number; code: string; error: string; hint: string } | null;

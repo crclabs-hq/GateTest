@@ -16,7 +16,8 @@ import https from "https";
 import { getDb } from "./db";
 import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch, gluecronApi, readCappedText, RESPONSE_TOO_LARGE } from "./gluecron-client"; // retired-ok: compatibility identifier
 import { type RepoFile, TIERS } from "./scan-modules";
-import { gateDoorMerjax, freeSuiteReadOptions } from "./merjax-door-gate";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const doorGate = () => require("./merjax-door-gate") as typeof import("./merjax-door-gate"), freeSuiteReadOptions = () => doorGate().freeSuiteReadOptions(); // loaded on first use: paid jobs never need it
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
@@ -499,10 +500,9 @@ export async function runScan(
   }
   const { owner, repo, host } = parsedRepo;
   if (opts.gatePublicMerjax === true && host === "gluecron") {  // retired-ok: compatibility identifier
-    const gate = await gateDoorMerjax(owner, repo);
+    const gate = await doorGate().gateDoorMerjax(owner, repo);
     if ("refusal" in gate) return { ...emptyResult(startTime, gate.refusal.error), ...gate.refusal };
-    ref = gate.ref;
-    opts = { ...opts, publicMerjax: true };
+    [ref, opts] = [gate.ref, { ...opts, publicMerjax: true }];
   }
 
   // The host is a fact of the job (the URL carries it): a Merjax-hosted job never touches GitHub and the reverse.
