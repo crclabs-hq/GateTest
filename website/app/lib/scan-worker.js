@@ -893,10 +893,10 @@ async function claimAndRunNextJob({
       }
     }
   }
-  const rowMeta = parseJobMetadata(job) || {};
+  const rowMeta = parseJobMetadata(job) || {}; let diffBreakerNote = null;
   if (continuousSubscription && scanTier === 'full' && paidRun) {
     const diffOut = await applyDiffSizeBreaker({ job, rowMeta, maxDiffFiles, mergeGateReason: MERGE_GATE_REASON, queueStore, sql, claimOf, isStale, staleTickResult, reclaimed, deliverCallback: (scanResult) => deliverDeadLetterCallback({ job, scanResult, fallbackError: scanResult.detail, sendCallback, callWithRetry, recordDelivery, queueStore, sql, logLabel: 'diff-size hold callback', callbackArgs: { repository, sha: job.sha, ref: job.ref, pullRequestNumber: job.pull_request_number, host: job.host || DEFAULT_HOST, repoVisibility: jobRepoVisibility(job), ...eventIdArgOf(job), ...installationIdArgOf(job), scanResult } }) });
-    if (diffOut && diffOut.downgradeToDeterministic) { scanTier = tier; paidRun = false; } else if (diffOut) return diffOut;
+    if (diffOut && diffOut.downgradeToDeterministic) { scanTier = tier; paidRun = false; } else if (diffOut && diffOut.notCheckedNote) diffBreakerNote = diffOut.notCheckedNote; else if (diffOut) return diffOut;
   }
 
   // ADR-011: the No-Slop Gate entitlement comes from what this run is: a
@@ -956,7 +956,7 @@ async function claimAndRunNextJob({
   }
 
   // Not checked, with the reason: a read that failed after no installation could be used names why.
-  if (scanResult && scanResult.error && jobCredentialNote) scanResult.error = `${scanResult.error} (GitHub App: ${jobCredentialNote})`;
+  if (scanResult && scanResult.error && jobCredentialNote) scanResult.error = `${scanResult.error} (GitHub App: ${jobCredentialNote})`; if (scanResult && diffBreakerNote) scanResult.diffSizeBreaker = diffBreakerNote;
 
   const scanFailed =
     !scanResult || scanResult.status !== 'complete' || Boolean(scanResult.error);
