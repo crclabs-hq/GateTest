@@ -281,10 +281,89 @@ function load(projectRoot) {
   };
 }
 
-function loadActive(projectRoot) {
+/**
+ * GT-C.14: diff-only blocking. When GATETEST_PR_BASE names the PR base ref, a finding the diff did not
+ * introduce is carried into the legacy backlog (reported, never blocking, never dropped); the one
+ * definition of "introduced by the diff" is pr-diff-scope.js. An unresolvable base returns a matcher
+ * that carries nothing and says NOT CHECKED (full blocking). GATETEST_BLOCK_ON_ALL=1 opts out.
+ */
+/**
+ * The PR base this run is judged against, or '' when diff-only blocking is not requested. Opt-in: only an
+ * explicit GATETEST_PR_BASE turns it on. A PR / merge-queue environment alone (GITHUB_BASE_REF, pull_request)
+ * never changes the gate, so a default full run behaves exactly as before.
+ */
+function resolvePrBaseRef(env) {
+  return String((env && env.GATETEST_PR_BASE) || '').trim();
+}
+
+/** Uncommitted and untracked files are part of the change under scan (no line restriction). */
+function includeWorkingTree(scope, projectRoot) {
+  const { gitSync } = require('./hosted-mode');
+  const run = (args) => {
+    try {
+      return gitSync(args, { hosted: false, cwd: projectRoot, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return '';
+    }
+  };
+  const extra = [run(['diff', '--name-only', 'HEAD']), run(['ls-files', '--others', '--exclude-standard'])]
+    .flatMap((out) => out.split('\n')).map((f) => f.trim()).filter(Boolean);
+  for (const f of extra) if (!scope.files.includes(f)) scope.files.push(f);
+}
+
+function loadDiffOnly(projectRoot, env = process.env, { hosted = false } = {}) {
+  // Hosted scans carry their own PR scope (pr-diff-scope.js); the CLI gate is the only diff-only caller.
+  if (hosted === true) return null;
+  const baseRef = resolvePrBaseRef(env);
+  if (!baseRef) return null;
+  const prScope = require('./pr-diff-scope');
+  if (!prScope.diffOnlyBlockingEnabled({ env })) return null;
+  const scope = prScope.resolvePrDiffFromGit({ repoDir: projectRoot, baseRef, headRef: String(env.GATETEST_PR_HEAD || 'HEAD') });
+  if (scope.status === 'scoped') includeWorkingTree(scope, projectRoot);
+  const scoped = scope.status === 'scoped';
+  const legacySeen = new Set();
+  return {
+    diffOnly: true,
+    scopeStatus: scoped ? 'scoped' : 'not_checked',
+    note: scoped ? null : `NOT CHECKED: diff scoping (${scope.reason || 'diff base could not be resolved'}); falling back to full blocking.`,
+    has: (moduleName, check, checkFilePath) => {
+      if (!scoped || !check || typeof check !== 'object') return false;
+      const finding = { file: checkFilePath || check.file || check.filePath, line: check.line };
+      if (!finding.file) return false;
+      const { blocking } = prScope.partitionDiffOnlyFindings([finding], scope, { env });
+      if (blocking.length > 0) return false;
+      // Idempotent per finding: has() may be asked about one finding more than once.
+      legacySeen.add(`${moduleName}\u0000${finding.file}\u0000${finding.line}\u0000${check.name || ''}`);
+      return true;
+    },
+    legacyBacklogCount: () => legacySeen.size,
+    carriedCount: () => legacySeen.size,
+    carriedSummary: () => ({ total: legacySeen.size, byModule: {}, baselinePath: null }),
+    isEmpty: false,
+    count: 0,
+    identity: 'diff-only',
+    capturedAt: null,
+    path: null,
+  };
+}
+
+function combineMatchers(fileMatcher, diffMatcher) {
+  if (!diffMatcher) return fileMatcher;
+  if (!fileMatcher) return diffMatcher;
+  return {
+    ...fileMatcher,
+    diffOnly: true,
+    scopeStatus: diffMatcher.scopeStatus,
+    note: diffMatcher.note,
+    legacyBacklogCount: diffMatcher.legacyBacklogCount,
+    has: (...args) => fileMatcher.has(...args) || diffMatcher.has(...args),
+  };
+}
+
+function loadActive(projectRoot, env = process.env, opts = {}) {
   try {
     const matcher = load(projectRoot);
-    return matcher.isEmpty ? null : matcher;
+    return combineMatchers(matcher.isEmpty ? null : matcher, loadDiffOnly(projectRoot, env, opts));
   } catch {
     return null;
   }
@@ -353,6 +432,7 @@ function summarizeRun(results, projectRoot, matcher, captureBaseline, totalBasel
     const carried = carriedFromResults(results, matcher.path || baselinePath(projectRoot));
     return {
       baselineInfo: {
+        ...(matcher.diffOnly ? { diffOnly: true, scopeStatus: matcher.scopeStatus, legacyBacklog: matcher.legacyBacklogCount(), ...(matcher.note ? { note: matcher.note } : {}) } : {}),
         active: true,
         fingerprints: matcher.count,
         suppressed: totalBaselined,
@@ -374,6 +454,7 @@ module.exports = {
   capture,
   load,
   loadActive,
+  loadDiffOnly,
   applyToCheck,
   applyBaselineToResults,
   summarizeRun,
