@@ -194,7 +194,7 @@ function checkHistory(mod, projectRoot, result, config, treeSecrets, deps) {
       line: first.line,
       message: `${g.length} credential(s) (${[...new Set(g.map((h) => h.type))].slice(0, 4).join(', ')}) were committed and held by ${sha} (${first.path}:${first.line}), removed in ${first.removedIn.slice(0, 8)}, but they are still readable in git history. Deleting a key did not remove it: rotate the credential`,
       evidence: g.slice(0, 5).map((h) => `${h.type} at line ${h.line} of ${h.path} in commit ${sha}: ${h.shape}`).join('; '),
-      details: g.map((h) => ({ type: h.type, line: h.line, preview: h.preview })),
+      details: g.map((h) => ({ type: h.type, line: h.line, preview: h.preview, rotation: require('../modules/secret-rotation').rotationStepsFor(h.type) })),
       suggestion: 'Rotate the credential now. Rewriting history only helps after it is rotated, because clones and caches keep the old value.',
     });
   }
@@ -280,4 +280,42 @@ function historyHits(mod, projectRoot, files, result) {
   return hits;
 }
 
-module.exports = { checkHistory, historyHits, readRemovedLines, parseRemovedLines, DEFAULT_MAX_COMMITS, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS };
+/**
+ * Blast radius of one leaked value (GT-C.22): every commit in history whose
+ * diff added or removed the exact value (`git log -S`), as sha, date, path.
+ * The value is never returned or logged: only a short sha256 fingerprint.
+ * No usable history (no .git, shallow clone, git missing) is `not_checked`.
+ *
+ * @param {string} projectRoot
+ * @param {string} value
+ * @param {{ type?: string, timeoutMs?: number }} [opts]
+ */
+function secretBlastRadius(projectRoot, value, opts = {}) {
+  const { rotationStepsFor } = require('../modules/secret-rotation');
+  const fingerprint = typeof value === 'string' && value ? require('crypto').createHash('sha256').update(value).digest('hex').slice(0, 12) : null;
+  const rotation = rotationStepsFor(opts.type);
+  const base = { fingerprint, rotation, commits: [] };
+  const nc = (reason) => ({ ...base, state: 'not_checked', reason });
+  if (!fingerprint) return nc('no secret value was supplied');
+  if (!fs.existsSync(path.join(projectRoot, '.git'))) return nc('no .git directory here, so there is no history to read');
+  let out;
+  try {
+    if (git(['rev-parse', '--is-shallow-repository'], projectRoot).trim() === 'true') {
+      return nc('this is a shallow clone: the history it would read was cut off (git fetch --unshallow)');
+    }
+    out = git(['-c', 'core.quotepath=false', 'log', '--all', '--no-textconv', '--no-ext-diff', '--no-color', '--no-renames',
+      '--name-only', `--format=${COMMIT_MARK}%H %cI`, '-S', value], projectRoot,
+    { timeout: opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS, maxBuffer: DEFAULT_MAX_BYTES });
+  } catch {
+    return nc('git is missing, or this repository has no readable history'); // error-ok: reported as not checked
+  }
+  const commits = [];
+  let cur = null;
+  for (const raw of out.split('\n')) {
+    if (raw.startsWith(COMMIT_MARK)) { const [sha, date] = raw.slice(1).trim().split(' '); cur = { sha, date }; continue; }
+    if (cur && raw.trim()) commits.push({ sha: cur.sha, date: cur.date, path: raw.trim() });
+  }
+  return { ...base, state: 'ok', reason: `${commits.length} commit/path occurrence(s) of fingerprint ${fingerprint}`, commits };
+}
+
+module.exports = { secretBlastRadius, checkHistory, historyHits, readRemovedLines, parseRemovedLines, DEFAULT_MAX_COMMITS, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS };
