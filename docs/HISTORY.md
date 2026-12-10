@@ -5,12 +5,6 @@ Completed build plans, shipped specs, version changelogs, and resolved Known Iss
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
 
-## 2026-12-10 — Known Issue 122 resolved (GT-F.118, PR 11832)
-
-Resolved by PR 11832: the No-Slop Gate price fact landed in `support-facts.json`. Row as it stood in `docs/ROADMAP.md` before it moved:
-
-| 122 | **`support-facts.json` carries no price fact for the No-Slop Gate ($49/mo, ADR-011).** `scripts/generate-support-facts.js` derives prices from `checkout-tiers.ts`, and adding the SKU there broke four support-retrieval tests: `support-default-deny` expects `price.` ids, and `retrieval-routing` and `retrieval-heldout` dropped to 65 and 77 against a floor of 66. The support assistant's labelled question sets and money classification need relabelling before the SKU can be added; until then the assistant does not know the price. **Fix plan:** relabel the question sets and the money classification for the new SKU, add it to `checkout-tiers.ts`, regenerate `support-facts.json`, and run the four support tests plus `tests/support-*.test.js`. |
-
 ## 2026-11-26 — v1.64.1 prepared (@gatetest/cli 1.64.1, @gatetest/mcp-server 1.3.1)
 Craig approved the v1.64.1 release on 2026-11-26. Not on npm until the tag `v1.64.1` is pushed after merge (`.gluecron/workflows/publish.yml`).
 
@@ -2500,7 +2494,7 @@ Retired row, verbatim:
 |---|-------|----------|--------|
 | 39 | **BYOK × $29/mo MCP gate** — does a BYOK user (own Anthropic key funds the AI calls) still need the `gtmcp_` subscription for premium tools? Shipped default: yes, gate stays (removing it is a pricing change → Boss Rule). Asked 2026-07-10, unanswered. | MEDIUM | Craig decision. |
 
-
+**2026-12-10 — Known Issue 122 resolved (GT-F.118, PR 11832):** the No-Slop Gate price fact landed in `support-facts.json`. Row as it stood in `docs/ROADMAP.md` before it moved: | 122 | **`support-facts.json` carries no price fact for the No-Slop Gate ($49/mo, ADR-011).** `scripts/generate-support-facts.js` derives prices from `checkout-tiers.ts`, and adding the SKU there broke four support-retrieval tests: `support-default-deny` expects `price.` ids, and `retrieval-routing` and `retrieval-heldout` dropped to 65 and 77 against a floor of 66. The support assistant's labelled question sets and money classification need relabelling before the SKU can be added; until then the assistant does not know the price. **Fix plan:** relabel the question sets and the money classification for the new SKU, add it to `checkout-tiers.ts`, regenerate `support-facts.json`, and run the four support tests plus `tests/support-*.test.js`. |
 ---
 
 ## Moved from CLAUDE.md on 2026-10-27
