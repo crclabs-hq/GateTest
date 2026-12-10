@@ -121,34 +121,40 @@ describe('loadRepoFiles anonymousPublic: the archive is read with no credential,
   });
 });
 
+const { loadTsTree } = require('./helpers/load-ts-tree');
 const guard = { createFreeSuiteGuard: () => async () => ({ allowed: true }), freeSuiteLimitWords: () => '', FREE_SUITE_RATE_LIMIT_MS: 0 };
+
 const dispatch = {
-  hostedModulesForTier: () => [],
-  runEngineForTier: async () => ({ engineUsed: 'cli', modules: [{ name: 'syntax', status: 'passed', issues: 0 }], findings: [] }),
+  CLI_ENGINE_TIERS: new Set(['quick']),
+  runEngineForTier: async () => ({ engineUsed: 'cli', modules: [{ name: 'syntax', status: 'passed', issues: 0 }], findings: [], totalIssues: 0 }),
 };
 
-function previewPost(route, archive) {
+// The free preview is enqueue-and-poll (GT-F.116): the worker's runScan reads the repo, so the Merjax gate lives in
+// scan-executor.ts (`gatePublicMerjax`) and the answers below are what the queue row ends up holding.
+function previewRun(route, archive) {
   const { client: c, log } = loadRecordingClient({ glcAnswer: (p) => route(p).status, glcBody: (p) => route(p).body });
-  global.__GT_S__.fetchGluecronArchiveSnapshot = archive || (async () => ({ paths: ['src/a.js'], contents: new Map([['src/a.js', 'const a = 1;\n']]), truncated: false, warning: null, source: 'gluecron-archive' }));  // retired-ok: compatibility identifier
-  const { POST } = loadRoute('website/app/api/scan/preview/route.ts', {
-    '@/app/lib/gluecron-client': fastClient(c),  // retired-ok: compatibility identifier
-    '@/app/lib/scan-engine-dispatch': dispatch,
-    '@/app/lib/free-suite-limit': guard,
+  const archiveAnswer = archive || (async () => ({ paths: ['src/a.js'], contents: new Map([['src/a.js', 'const a = 1;\n']]), truncated: false, warning: null, source: 'gluecron-archive' }));  // retired-ok: compatibility identifier
+  const seen = { archive: 0 };
+  global.__GT_S__.fetchGluecronArchiveSnapshot = async (...a) => { seen.archive++; return archiveAnswer(...a); };  // retired-ok: compatibility identifier
+  const { runScan } = loadTsTree('app/lib/scan-executor.ts', {
+    './db': { getDb: () => { throw new Error('no database'); } },
+    './gluecron-client': fastClient(c),  // retired-ok: compatibility identifier
+    './scan-engine-dispatch': dispatch,
   });
   return async (repoUrl) => {
-    const res = await POST({ json: async () => ({ repoUrl }) });
-    return { status: res.status, body: await res.json(), headers: res.headers, log };
+    const result = await runScan(repoUrl, 'quick', { freeSuite: true, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true });
+    return { result, log, seen };
   };
 }
 
-describe('POST /api/scan/preview: Merjax URLs', () => {
+describe('the free preview worker read (runScan, gatePublicMerjax): Merjax URLs', () => {
   it('a public repository scans, read anonymously, GitHub never asked', async () => {
-    const out = await previewPost(healthy())('https://merjax.com/o/r');
-    assert.equal(out.status, 200);
-    assert.equal(out.body.ok, true);
-    assert.equal(out.body.checked, 'full');
-    assert.ok(out.log.gluecronAuth.every((a) => a.auth === null));  // retired-ok: compatibility identifier
-    assert.deepEqual(out.log.github, []);
+    const { result, log, seen } = await previewRun(healthy())('https://merjax.com/o/r');
+    assert.equal(seen.archive, 1, 'POSITIVE CONTROL: the public repo really was read');
+    assert.equal(result.status, 'complete');
+    assert.equal(result.error, undefined);
+    assert.ok(log.gluecronAuth.length > 0 && log.gluecronAuth.every((a) => a.auth === null));  // retired-ok: compatibility identifier
+    assert.deepEqual(log.github, []);
   });
 
   for (const [name, answer] of [
@@ -157,39 +163,55 @@ describe('POST /api/scan/preview: Merjax URLs', () => {
     ['isPrivate missing', () => ({ status: 200, body: {} })],
     ['5xx', () => ({ status: 502, body: {} })],
   ]) {
-    it(`${name}: the sign-in notice, nothing scanned`, async () => {
-      const out = await previewPost(answer)('https://merjax.com/o/r');
-      assert.equal(out.status, 403);
-      assert.equal(out.body.ok, false);
-      assert.match(out.body.error, /needs sign-in to read/);
+    it(`${name}: not checked as private, nothing read`, async () => {
+      const { result, seen } = await previewRun(answer)('https://merjax.com/o/r');
+      assert.equal(result.notChecked, true);
+      assert.equal(result.notCheckedReason, 'git-host:merjax-private');
+      assert.deepEqual(result.modules, []);
+      assert.equal(seen.archive, 0, 'a repository the host does not call public is never read');
     });
   }
 
-  it('429 on the host: the busy state with Retry-After, never a pass', async () => {
-    const out = await previewPost(() => ({ status: 429, body: {} }))('https://merjax.com/o/r');
-    assert.equal(out.status, 429);
-    assert.equal(out.body.ok, false);
-    assert.equal(out.body.error, 'Merjax is busy, try again in a minute');
-    assert.equal(out.headers.get('Retry-After'), '60');
+  it('429 on the host: a retryable failure (busy), never a pass and never not_checked-forever', async () => {
+    const { result } = await previewRun(() => ({ status: 429, body: {} }))('https://merjax.com/o/r');
+    assert.equal(result.status, 'failed');
+    assert.notEqual(result.notChecked, true, 'busy is retried by the worker, not recorded as a terminal answer');
+    assert.match(result.error, /busy/);
   });
 
   it('the archive answering 429 after the check: busy too', async () => {
-    const out = await previewPost(healthy(), async () => { throw Object.assign(new Error('429'), { httpStatus: 429 }); })('https://merjax.com/o/r');
-    assert.equal(out.status, 429);
-    assert.equal(out.body.error, 'Merjax is busy, try again in a minute');
+    const { result } = await previewRun(healthy(), async () => { throw Object.assign(new Error('429'), { httpStatus: 429 }); })('https://merjax.com/o/r');
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /Merjax is busy, try again in a minute/);
   });
 
-  it('a public repository with no commits: its own state, not a pass and not the sign-in notice', async () => {
-    const out = await previewPost((p) => (p.includes('/commits') ? { status: 200, body: [] } : { status: 200, body: meta() }))('https://merjax.com/o/r');
-    assert.equal(out.status, 422);
-    assert.match(out.body.error, /no commits yet/);
-    assert.equal(out.body.checked, undefined);
+  it('a public repository with no commits: its own state, not a pass', async () => {
+    const { result } = await previewRun((p) => (p.includes('/commits') ? { status: 200, body: [] } : { status: 200, body: meta() }))('https://merjax.com/o/r');
+    assert.equal(result.notChecked, true);
+    assert.equal(result.notCheckedReason, 'git-host:merjax-empty');
   });
 
-  it('CONTROL: a public GitHub repository is unchanged (Merjax never asked)', async () => {
-    const out = await previewPost(healthy())('https://github.com/o/r');
-    assert.equal(out.body.ok, true);
-    assert.deepEqual(out.log.gluecron, []);  // retired-ok: compatibility identifier
+  it('CONTROL: without gatePublicMerjax a GitHub URL never asks Merjax', async () => {
+    const { client: c, log } = loadRecordingClient({ glcAnswer: (p) => healthy()(p).status, glcBody: (p) => healthy()(p).body });
+    global.__GT_S__.fetchPublicRepoSnapshot = async () => ({ paths: ['src/a.js'], contents: new Map([['src/a.js', 'const a = 1;\n']]), truncated: false, warning: null, source: 'tarball' });
+    const { runScan } = loadTsTree('app/lib/scan-executor.ts', { './db': { getDb: () => { throw new Error('no database'); } }, './gluecron-client': fastClient(c), './scan-engine-dispatch': dispatch });
+    const result = await runScan('https://github.com/o/r', 'quick', { freeSuite: true, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true });
+    assert.equal(result.status, 'complete');
+    assert.deepEqual(log.gluecron, []);  // retired-ok: compatibility identifier
+  });
+});
+
+describe('GET /api/scan/request/:id: a not_checked Merjax row keeps the free scan notice', () => {
+  const { merjaxGateRefusal } = require('../website/app/lib/read-coverage');
+  it('private reads as the sign-in notice, empty as its own state; both match the gate copy', () => {
+    assert.equal(merjaxGateRefusal({ state: 'private' }, 'o', 'r').code, 'private_repo_sign_in');
+    assert.match(merjaxGateRefusal({ state: 'empty' }, 'o', 'r').error, /no commits yet/);
+    assert.equal(merjaxGateRefusal({ state: 'public' }, 'o', 'r'), null);
+  });
+  it('the poll route maps git-host:merjax-private to that notice', () => {
+    const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website/app/api/scan/request/[id]/route.ts'), 'utf8');
+    assert.match(src, /git-host:merjax-\(private\|empty\)/);
+    assert.match(src, /merjaxGateRefusal\(\{ state: gate\[1\] \}, slug\[1\], slug\[2\]\)/);
   });
 });
 

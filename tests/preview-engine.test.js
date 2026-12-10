@@ -37,9 +37,11 @@ describe('POST /api/scan/preview dispatches through the one engine chooser', () 
   const route = read('website/app/api/scan/preview/route.ts');
   const dispatch = read('website/app/lib/scan-engine-dispatch.ts');
 
-  it('the route calls runEngineForTier with the free suite\'s tier ("quick") and never runTier directly', () => {
-    assert.match(route, /import \{ runEngineForTier, hostedModulesForTier \} from "@\/app\/lib\/scan-engine-dispatch"/);
-    assert.match(route, /runEngineForTier\(\{\s*tier: freeSuite\.FREE_SUITE_TIER/);
+  it('the route enqueues the free suite\'s tier ("quick") through the door; the worker\'s runScan dispatches it, never runTier directly', () => {
+    assert.match(route, /import \{ hostedModulesForTier \} from "@\/app\/lib\/scan-engine-dispatch"/);
+    assert.match(route, /tier: freeSuite\.FREE_SUITE_TIER/);
+    assert.doesNotMatch(route, /runEngineForTier/);
+    assert.match(read('website/app/lib/scan-executor.ts'), /runEngineForTier\(\{/);
     assert.equal(require('../website/app/lib/free-suite').FREE_SUITE_TIER, 'quick', 'the free suite runs under the dispatcher\'s "quick" tier');
     assert.doesNotMatch(route, /\brunTier\(/, 'the preview must not carry its own engine choice');
   });
@@ -50,7 +52,7 @@ describe('POST /api/scan/preview dispatches through the one engine chooser', () 
   });
 
   it('engine findings are shaped by the one free-suite entry point, and a held error is not shown as a blocker', () => {
-    assert.match(route, /freeSuiteResultFindings\(scanResult\)/);
+    assert.match(read('website/app/lib/preview-result-shape.ts'), /freeSuiteResultFindings\(\{ \.\.\.result, engineUsed \}/);
     const { freeSuiteFindings } = require('../website/app/lib/free-suite');
     const shaped = freeSuiteFindings([
       { module: 'secrets', rule: 'secrets', severity: 'error', blocking: true, message: 'key', file: 'a.js', line: 1, duplicateOf: null },
@@ -62,17 +64,20 @@ describe('POST /api/scan/preview dispatches through the one engine chooser', () 
   });
 
   it('content-judged dotfiles reach the workspace so .npmrc / .env are judged by what they hold', () => {
-    assert.match(route, /filter: freeSuite\.isFreeSuiteSource/);
+    // The worker's read for a free-suite row carries the same file filter (scan-executor `freeSuite`).
+    assert.match(read('website/app/lib/scan-executor.ts'), /\.\.\.\(opts\.freeSuite \? \{ filter: isFreeSuiteSource \} : \{\}\)/);
+    assert.match(read('website/app/lib/scan-worker.js'), /FREE_SUITE_KINDS\.includes\(metadata\.requestKind\) \? \{ freeSuite: true \}/);
     const { isFreeSuiteSource } = require('../website/app/lib/free-suite');
     for (const f of ['.npmrc', '.gitignore', '.env', 'sub/.env.example']) assert.ok(isFreeSuiteSource(f), `${f} must be read`);
   });
 
   it('the response says which engine ran and what ran — a fallback pass never wears the engine verdict', () => {
-    assert.match(route, /engine: scanResult\.engineUsed,/);
+    const shape = read('website/app/lib/preview-result-shape.ts');
+    assert.match(shape, /engine: engineUsed,/);
     // A module that ran with nothing to check is still listed as run; only a
     // host-skipped module (which carries a `skipped` reason) is "not run".
-    assert.match(route, /modulesRun: scanResult\.modules\.filter\(\(m\) => !m\.skipped\)/);
-    assert.match(route, /blocking,/);
+    assert.match(shape, /modulesRun: modules\.filter\(\(m\) => !m\.skipped\)/);
+    assert.match(shape, /blocking: counts\.blocking,/);
   });
 
   it('GET derives the module list from the dispatcher (tier table ∩ engine suite − hosted-unsafe), never a typed list', () => {

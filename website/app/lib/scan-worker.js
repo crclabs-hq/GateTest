@@ -122,8 +122,8 @@ const MAX_DIFF_FILES = DEFAULT_MAX_DIFF_FILES;
  * host it can't fetch fails and retries/dead-letters exactly like a bad
  * repo URL submitted through any other host.
  */
-const { isGitRepoUrl } = require('./git-repo-url');
-const { requestTierOf } = require('./scan-enqueue-poll');
+const { isGitRepoUrl, isMerjaxRepoUrl } = require('./git-repo-url');
+const { requestTierOf, REQUEST_SCAN_KINDS, FREE_SUITE_KINDS } = require('./scan-enqueue-poll');
 
 /** scan_queue.metadata comes back parsed (JSONB) from a real driver, but a
  *  test double or an older row may hand back a JSON string — accept both. */
@@ -362,7 +362,10 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: 'api', error: errMsg };
   }
 
-  if (!isGitRepoUrl(targetUrl)) {
+  // A request-door row may name a public Merjax repo: read anonymously behind the public gate (scan-executor gatePublicMerjax).
+  const freeOpts = FREE_SUITE_KINDS.includes(metadata.requestKind) ? { freeSuite: true } : {};
+  const doorMerjax = REQUEST_SCAN_KINDS.includes(metadata.requestKind) && isMerjaxRepoUrl(targetUrl);
+  if (!isGitRepoUrl(targetUrl) && !doorMerjax) {
     // Bare website URL — no repository to clone. Ask the SAME gate
     // /api/web/scan uses rather than duplicating its prerequisite list here.
     let missing;
@@ -399,7 +402,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
     const { withoutServerCredential } = require('./host-credential');
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, runTier, scopedOpts) : runScan(targetUrl, runTier))) });
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (doorMerjax ? runScan(targetUrl, runTier, { ...freeOpts, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }) : withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length + Object.keys(freeOpts).length > 0 ? runScan(targetUrl, runTier, { ...scopedOpts, ...freeOpts }) : runScan(targetUrl, runTier)))) });
   } catch (err) {
     scanResult = {
       status: 'failed',

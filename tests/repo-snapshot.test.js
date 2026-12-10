@@ -254,7 +254,8 @@ describe('repo-snapshot — wiring contract (KI #100/#101 must not regress)', ()
   });
 
   it('the free preview, playground stream and paid run no longer refuse a public repo when no token exists', () => {
-    for (const rel of ['api/scan/preview/route.ts', 'api/playground/scan/stream/route.ts', 'api/scan/run/route.ts']) {
+    // The preview no longer reads a repo in-request (GT-F.116): its worker path is scan-executor.ts.
+    for (const rel of ['lib/scan-executor.ts', 'api/playground/scan/stream/route.ts', 'api/scan/run/route.ts']) {
       const src = read(rel);
       assert.doesNotMatch(src, /if \(!token\) \{[\s\S]{0,300}(status: 403|Cannot access)/,
         `${rel} still dead-ends on a missing token`);

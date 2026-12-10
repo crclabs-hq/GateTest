@@ -19,7 +19,7 @@
  */
 
 const crypto = require('node:crypto');
-const { isGitRepoUrl } = require('./git-repo-url');
+const { isDoorRepoUrl } = require('./git-repo-url');
 
 /** The request-scan kinds that may use enqueue-and-poll. One home. */
 const REQUEST_SCAN_KINDS = Object.freeze(['playground', 'preview', 'scan-run', 'api-v1']);
@@ -73,7 +73,7 @@ async function inflightFor(tag, sql) {
 /**
  * @param {{kind:string, repoUrl:string, sha?:string, tier?:string, requesterKey:string,
  *   sql:Function, store?:object, randomBytes?:Function}} args
- *   `repoUrl` must be a URL the api-host worker fetches (git-repo-url.js): it is stored as
+ *   `repoUrl` must be a URL the api-host worker fetches (git-repo-url.js isDoorRepoUrl): it is stored as
  *   metadata.url, the field runApiHostJob reads. `requesterKey` is required: an absent key
  *   would put every anonymous caller under one shared tag.
  */
@@ -81,7 +81,7 @@ async function enqueueRequestScan(args) {
   const { kind, repoUrl, sha, tier = 'quick', requesterKey, sql, store = defaultStore(), randomBytes } = args || {};
   if (kind === 'stripe-webhook' || kind === 'stripe') return refusal('stripe-webhook-path-not-moved');
   if (!REQUEST_SCAN_KINDS.includes(kind)) return refusal('unknown-kind');
-  if (typeof repoUrl !== 'string' || repoUrl.length > REPOSITORY_MAX || !isGitRepoUrl(repoUrl.trim())) return refusal('invalid-repository');
+  if (typeof repoUrl !== 'string' || repoUrl.length > REPOSITORY_MAX || !isDoorRepoUrl(repoUrl.trim())) return refusal('invalid-repository');
   if (!TIERS.includes(tier)) return refusal('invalid-tier');
   const tag = requesterTag(requesterKey);
   if (!tag) return refusal('requester-required');

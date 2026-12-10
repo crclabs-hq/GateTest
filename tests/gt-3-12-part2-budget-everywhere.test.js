@@ -97,7 +97,7 @@ describe('GT-3.12 part 2 — the flag is gone: the budget is always on, and boun
     assert.equal(STUCK_RUNNING_MINUTES, 10);
     // The api-host job and the repo-host job call the same runScan with no flag.
     const worker = read('website/app/lib/scan-worker.js');
-    assert.match(worker, /runScan\(targetUrl, tier\)/);
+    assert.match(worker, /runScan\(targetUrl, runTier\)/);
     assert.match(worker, /const readOptions = \{ ref: job\.sha \|\| undefined, branchRef: job\.ref \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules, diffScope, \.\.\.\(rebase \? \{ rebase \} : \{\}\) \};/);
     assert.match(worker, /runScan\(repoUrl, scanTier, readOptions\)/);
   });
@@ -163,14 +163,15 @@ describe('GT-3.12 part 2 — /api/scan/preview', () => {
   });
 
   it('the route returns checked + partial and leads the next step with the engine sentence only on a cut run', () => {
-    assert.match(route, /const partial = gateVerdict\.partialSummaryOf\(scanResult\);/);
-    assert.match(route, /checked: gateVerdict\.checkedOf\(scanResult\),\s+partial,/);
-    assert.match(route, /nextStep: freeNextStep\(findings\.length, partial && partial\.sentence\),/);
-    assert.match(route, /const message = cutSentence \? `\$\{cutSentence\} \$\{base\}` : base;/, 'a full run keeps the unchanged message');
+    const shape = read('website/app/lib/preview-result-shape.ts');
+    assert.match(shape, /const partial = gateVerdict\.partialSummaryOf\(result\);/);
+    assert.match(shape, /checked: gateVerdict\.checkedOf\(result\),\s+partial,/);
+    assert.match(shape, /nextStep: freeNextStep\(findings\.length, partial && partial\.sentence\),/);
+    assert.match(shape, /cutSentence \? `\$\{cutSentence\} \$\{base\}` : base/, 'a full run keeps the unchanged message');
     assert.match(route, /nextStep: freeNextStep\(0\),/, 'the GET description is unchanged');
     // it reads the one definition, never a second one
-    assert.match(route, /require\("@\/app\/lib\/gate-verdict"\)/);
-    assert.doesNotMatch(route, /Not checked:|Partial:/);
+    assert.match(shape, /require\("@\/app\/lib\/gate-verdict"\)/);
+    assert.doesNotMatch(shape, /Not checked:|Partial:/);
   });
 
   it('the preview page never prints [PASS] / "all clear" for a cut run, and prints the sentence; a full run keeps both', () => {
@@ -366,11 +367,18 @@ const freeRequest = (ip, body) => ({
   cookies: { get: () => undefined },
 });
 
-describe('GT-3.12 part 2 — the real /api/scan/preview handler, engine cut vs full', () => {
-  const post = (mode) => loadRoute('website/app/api/scan/preview/route.ts', {
-    '@/app/lib/gluecron-client': gitHostDouble(),
-    '@/app/lib/scan-engine-dispatch': dispatchDouble(mode),
-  }).POST;
+describe('GT-3.12 part 2 — the real preview shaper (GET /api/scan/request/:id), engine cut vs full', () => {
+  // The worker runs the engine (runScan) and stores its result; the poll route shapes that stored row with the real shaper.
+  const { shapePreviewResult } = loadRoute('website/app/lib/preview-result-shape.ts', {});
+  const post = (mode) => async () => {
+    const r = await dispatchDouble(mode).runEngineForTier({
+      tier: 'quick', owner: 'o', repo: 'r',
+      files: ['index.js', 'README.md'],
+      fileContents: [{ path: 'index.js', content: 'module.exports = 1;\n' }, { path: 'README.md', content: '# p\n' }],
+    });
+    const shaped = shapePreviewResult({ status: 'complete', ...r, duration: r.duration ?? 1 }, 'o/r');
+    return { status: shaped.status, headers: { get: () => (shaped.status === 503 ? '30' : null) }, json: async () => shaped.body };
+  };
 
   it('cut after one module: partial, the engine sentence in partial and in the next step, no findings that read as a pass', async () => {
     const res = await post('cut')(freeRequest('198.51.100.51', { repoUrl: 'https://github.com/o/r' }));
@@ -397,7 +405,7 @@ describe('GT-3.12 part 2 — the real /api/scan/preview handler, engine cut vs f
     const res = await post('empty')(freeRequest('198.51.100.53', { repoUrl: 'https://github.com/o/r' }));
     const body = await res.json();
     assert.equal(res.status, 503);
-    assert.equal(res.headers.get('Retry-After'), '30');
+    assert.match(read('website/app/api/scan/request/[id]/route.ts'), /"Retry-After": "30"/, 'the poll route sends the header with the 503');
     assert.equal(body.ok, false);
     assert.equal(body.code, 'not_checked');
     assert.equal(body.reason, 'busy');

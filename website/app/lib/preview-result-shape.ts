@@ -19,11 +19,15 @@ const gateVerdict = require("@/app/lib/gate-verdict") as {
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
 };
 
+// The one "scanners are busy" sentence (scan-error.js), shared with the playground stream.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const scanError = require("@/app/lib/scan-error") as { scanErrorView: (code: string) => { sentence: string } };
+
 export const PREVIEW_TOP_FINDINGS = 5;
 const LOCAL_CLI = "npx -p @gatetest/cli gatetest --suite quick";
 
 interface ModuleRow { name: string; status?: string; issues?: number; skipped?: unknown }
-interface ScanRow { modules?: ModuleRow[]; engineUsed?: string; duration?: number }
+interface ScanRow { modules?: ModuleRow[]; engine?: string; engineUsed?: string; duration?: number }
 
 export function freeNextStep(total: number, cutSentence?: string | null): { message: string; command: string; url: string } {
   const base = total > PREVIEW_TOP_FINDINGS
@@ -36,10 +40,12 @@ export function freeNextStep(total: number, cutSentence?: string | null): { mess
 export function shapePreviewResult(result: ScanRow, repo: string): { status: number; body: Record<string, unknown> } {
   const emptyReason = freeSuite.emptyRunReasonOf(result);
   if (emptyReason) {
-    return { status: 503, body: { ok: false, code: "not_checked", reason: emptyReason, checked: "not_checked", message: `The scanners are busy. Or run it locally: ${LOCAL_CLI}` } };
+    return { status: 503, body: { ok: false, code: "not_checked", reason: emptyReason, checked: "not_checked", message: `${scanError.scanErrorView("busy").sentence} Or run it locally: ${LOCAL_CLI}` } };
   }
   const modules = Array.isArray(result.modules) ? result.modules : [];
-  const findings = freeSuiteResultFindings(result as Parameters<typeof freeSuiteResultFindings>[0]);
+  // runScan records the engine as `engine`; the dispatcher's own name for it is `engineUsed`.
+  const engineUsed = result.engine === "cli" || result.engineUsed === "cli" ? "cli" : "runTier";
+  const findings = freeSuiteResultFindings({ ...result, engineUsed } as Parameters<typeof freeSuiteResultFindings>[0]);
   const counts = freeSuite.tallyBands(findings);
   const partial = gateVerdict.partialSummaryOf(result);
   return {
@@ -48,7 +54,7 @@ export function shapePreviewResult(result: ScanRow, repo: string): { status: num
       ok: true,
       repo,
       durationMs: typeof result.duration === "number" ? result.duration : null,
-      engine: result.engineUsed,
+      engine: engineUsed,
       modulesRun: modules.filter((m) => !m.skipped).map((m) => m.name),
       moduleSummary: modules.map((m) => ({ module: m.name, status: m.status, issues: m.issues || 0 })),
       suite: freeSuite.FREE_SUITE_LABEL,

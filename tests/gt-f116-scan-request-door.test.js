@@ -130,6 +130,35 @@ describe('GT-F.116 request door -> real worker -> poll', () => {
     assert.equal((await handleScanRequestGet({ eventId: post.body.id, requesterKey: undefined, sql, store })).status, 404);
   });
 
+  it('a public Merjax url is admitted and the worker reads it anonymously behind the public gate, at the free quick tier; a non-door api row naming Merjax is not run', async () => {
+    const { store, sql } = fakeStore();
+    for (const repoUrl of ['https://merjax.com/o/r', 'https://gluecron.com/o/r']) {
+      const post = await handleScanRequestPost({ kind: 'preview', body: { repoUrl, tier: 'quick' }, requesterKey: 'ip9', sql, store });
+      assert.equal(post.status, 202, repoUrl);
+      const seen = [];
+      const qs = await runTick(store.rows.get(post.body.id), async (url, tier, opts) => { seen.push([url, tier, opts]); return COMPLETE; });
+      assert.deepEqual(seen, [[repoUrl, 'quick', { freeSuite: true, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }]]);
+      assert.equal(qs.calls.markDone.length, 1);
+    }
+    // CONTROL: the same url on a row with no request kind keeps the old behaviour (not a git url to the worker: never run).
+    const plain = { id: 11, event_id: 'api:x', repository: 'merjax.com/o/r', sha: 'HEAD', host: 'api', attempts: 1, triggered_by: 'k', metadata: { url: 'https://merjax.com/o/r' }, status: 'queued' };
+    let ran = 0;
+    await runTick(plain, async () => { ran++; return COMPLETE; });
+    assert.equal(ran, 0);
+  });
+
+  it('a github door row asks the worker for the free suite read; a plain api row does not', async () => {
+    const { store, sql } = fakeStore();
+    const post = await handleScanRequestPost({ kind: 'preview', body: { repoUrl: 'https://github.com/o/r', tier: 'quick' }, requesterKey: 'ip8', sql, store });
+    const seen = [];
+    await runTick(store.rows.get(post.body.id), async (...a) => { seen.push(a); return COMPLETE; });
+    assert.deepEqual(seen[0].slice(1), ['quick', { freeSuite: true }]);
+    const plain = { id: 12, event_id: 'api:y', repository: 'github.com/o/r', sha: 'HEAD', host: 'api', attempts: 1, triggered_by: 'k', metadata: { url: 'https://github.com/o/r' }, status: 'queued' };
+    const plainSeen = [];
+    await runTick(plain, async (...a) => { plainSeen.push(a); return COMPLETE; });
+    assert.equal(plainSeen[0].length, 2, 'a plain api row calls runScan(url, tier) with no options');
+  });
+
   it('the door modules import no scan engine', () => {
     for (const f of ['scan-request-handlers.js', 'scan-enqueue-poll.js', 'git-repo-url.js']) {
       const src = fs.readFileSync(lib(f), 'utf8');

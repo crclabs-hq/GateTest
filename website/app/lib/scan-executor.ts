@@ -14,9 +14,11 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch, gluecronApi, readCappedText, RESPONSE_TOO_LARGE } from "./gluecron-client"; // retired-ok: compatibility identifier
+import { gatePublicMerjaxRepo, loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch, gluecronApi, readCappedText, RESPONSE_TOO_LARGE } from "./gluecron-client"; // retired-ok: compatibility identifier
 import { type RepoFile, TIERS } from "./scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { FREE_SUITE_MAX_FILES, isFreeSuiteSource } = require("./free-suite") as { FREE_SUITE_MAX_FILES: number; isFreeSuiteSource: (p: string) => boolean };
 const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange, renameSources } from "./changed-lines";
@@ -471,12 +473,12 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; gatePublicMerjax?: boolean; freeSuite?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
   // worker gets to the job — a status posted on SHA X must describe SHA X.
-  const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
+  let ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
   let baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
 
   // gitlab.com is checked BEFORE the github/gluecron regexes below: those
@@ -499,6 +501,17 @@ export async function runScan(
     return emptyResult(startTime, "Invalid repository URL (expected merjax.com/<owner>/<repo> or github.com/<owner>/<repo>)");
   }
   const { owner, repo, host } = parsedRepo;
+  // The request door's anonymous Merjax read (ADR-010): only a repository the host itself calls public is scanned, at its head.
+  if (opts.gatePublicMerjax === true && host === "gluecron") {  // retired-ok: compatibility identifier
+    const gate = await gatePublicMerjaxRepo(owner, repo);
+    if (gate.state !== "public") {
+      const refused = emptyResult(startTime, `Cannot read ${owner}/${repo} anonymously (${gate.state}); not checked`);
+      if (gate.state !== "busy") { refused.notChecked = true; refused.notCheckedReason = `git-host:merjax-${gate.state}`; }
+      return refused;
+    }
+    ref = gate.ref;
+    opts = { ...opts, publicMerjax: true };
+  }
 
   // The host is a fact of the job: the URL carries it (scan-worker builds it from
   // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
@@ -548,7 +561,8 @@ export async function runScan(
   let loaded;
   try {
     const load = () => loadRepoFiles(owner, repo, ref, token, {
-      maxFiles: engineTier ? (baseRef ? WIDE_MAX_FILES : ENGINE_MAX_FILES) : QUICK_MAX_FILES,
+      maxFiles: opts.freeSuite ? FREE_SUITE_MAX_FILES : engineTier ? (baseRef ? WIDE_MAX_FILES : ENGINE_MAX_FILES) : QUICK_MAX_FILES,
+      ...(opts.freeSuite ? { filter: isFreeSuiteSource } : {}),  // the free suite reads the same files as /playground (free-suite.js)
       prioritize: prioritizeManifest,
       deadlineMs: loadDeadlineMs,
       host,

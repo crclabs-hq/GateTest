@@ -851,12 +851,15 @@ describe('an empty free run is never an ok:true answer', () => {
     assert.strictEqual(free.emptyRunReasonOf(real), null);
   });
 
-  it('the preview answers 503 not_checked with Retry-After; the playground sends the busy error; the page sentence exists', () => {
-    const preview = fs.readFileSync(path.resolve(__dirname, '..', 'website/app/api/scan/preview/route.ts'), 'utf8');
-    assert.match(preview, /emptyRunReasonOf\(scanResult\)/);
-    assert.match(preview, /status: 503, headers: \{ "Retry-After": "30" \}/);
-    assert.match(preview, /code: "not_checked"/);
-    assert.match(preview, /interactive: true/);
+  it('the preview poll answers 503 not_checked with Retry-After; the playground sends the busy error; the page sentence exists', () => {
+    const shape = fs.readFileSync(path.resolve(__dirname, '..', 'website/app/lib/preview-result-shape.ts'), 'utf8');
+    const poll = fs.readFileSync(path.resolve(__dirname, '..', 'website/app/api/scan/request/[id]/route.ts'), 'utf8');
+    assert.match(shape, /emptyRunReasonOf\(result\)/);
+    assert.match(shape, /status: 503/);
+    assert.match(shape, /code: "not_checked"/);
+    assert.match(shape, /scanErrorView\("busy"\)\.sentence/);
+    assert.match(poll, /"Retry-After": "30"/);
+    // The worker's lane (queue, not the web process) runs the preview now, so only the stream keeps the interactive lane.
     const stream = fs.readFileSync(path.resolve(__dirname, '..', 'website/app/api/playground/scan/stream/route.ts'), 'utf8');
     assert.match(stream, /emptyRunReasonOf\(engine\)/);
     assert.match(stream, /scanErrorEvent\("busy"\)/);
