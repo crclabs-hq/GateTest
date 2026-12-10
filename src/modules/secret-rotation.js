@@ -130,6 +130,33 @@ function jwtIsDocExample(token, content, lineNo, nowMs = Date.now()) {
   return API_DOC_MARKER_RE.test(content) && JWT_EXAMPLE_KEY_RE.test(line);
 }
 
+/**
+ * Provider-specific rotation steps (GT-C.22), keyed by the detector type ids
+ * of src/modules/secrets.js. One table; `rotationStepsFor` is the only reader.
+ */
+const ROTATION_STEPS = {
+  aws: ['Create a new access key for the IAM user or role (IAM > Users > Security credentials).', 'Deploy the new key everywhere the old one is used.', 'Deactivate, then delete, the leaked access key.', 'Review CloudTrail for calls made with the leaked key ID.'],
+  github: ['Revoke the token at GitHub > Settings > Developer settings (or the fine-grained token page).', 'Issue a replacement with the narrowest scopes and update the consumers.', 'Review the audit log and the token\'s recent activity for unexpected access.'],
+  stripe: ['Roll the key in the Stripe Dashboard (Developers > API keys > Roll key), choosing an expiry for the old one.', 'For a webhook secret, roll it on the endpoint and update the verifier.', 'Review recent API requests and events for unexpected activity.'],
+  slack: ['Revoke the token (Slack app settings > OAuth & Permissions, or the legacy token page) and reinstall to get a new one.', 'Update the consumers, then check the workspace audit log.'],
+  generic: ['Revoke or rotate the credential at the service that issued it.', 'Deploy the replacement to every consumer.', 'Review the provider\'s access logs for use of the old value.', 'Rewriting git history only helps after rotation: clones and caches keep the old value.'],
+};
+
+function rotationProviderFor(type) {
+  const t = String(type || '').toLowerCase();
+  if (t.startsWith('aws')) return 'aws';
+  if (t.startsWith('github')) return 'github';
+  if (t.startsWith('stripe')) return 'stripe';
+  if (t.startsWith('slack')) return 'slack';
+  return 'generic';
+}
+
+/** @returns {{ provider: string, steps: string[] }} */
+function rotationStepsFor(type) {
+  const provider = rotationProviderFor(type);
+  return { provider, steps: ROTATION_STEPS[provider].slice() };
+}
+
 class SecretRotationModule extends BaseModule {
   constructor() {
     super(
@@ -407,3 +434,5 @@ class SecretRotationModule extends BaseModule {
 }
 
 module.exports = SecretRotationModule;
+module.exports.rotationStepsFor = rotationStepsFor;
+module.exports.rotationProviderFor = rotationProviderFor;
