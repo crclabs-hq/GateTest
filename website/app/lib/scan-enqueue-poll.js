@@ -19,6 +19,7 @@
  */
 
 const crypto = require('node:crypto');
+const { isGitRepoUrl } = require('./git-repo-url');
 
 /** The request-scan kinds that may use enqueue-and-poll. One home. */
 const REQUEST_SCAN_KINDS = Object.freeze(['playground', 'preview', 'scan-run', 'api-v1']);
@@ -26,6 +27,8 @@ const EVENT_PREFIX = 'req';
 const POLL_RETRY_SECONDS = 2;
 const REPOSITORY_MAX = 300;
 const TIERS = Object.freeze(['quick', 'full', 'scan_fix', 'forensic', 'free']);
+/** In-flight (queued, running or retrying) request scans one requester may hold at once. */
+const MAX_INFLIGHT_PER_REQUESTER = 2;
 
 function defaultStore() {
   // Lazy: the store pulls the schema checker; tests inject their own.
@@ -33,7 +36,7 @@ function defaultStore() {
 }
 
 function requesterTag(requesterKey) {
-  if (typeof requesterKey !== 'string' || !requesterKey) return 'anon';
+  if (typeof requesterKey !== 'string' || !requesterKey) return null;
   return crypto.createHash('sha256').update(requesterKey).digest('hex').slice(0, 16);
 }
 
@@ -51,26 +54,48 @@ function refusal(reason) {
   return { state: 'refused', enqueued: false, reason };
 }
 
+/** In-flight request rows held by one requester tag; null when the count cannot be read. */
+async function inflightFor(tag, sql) {
+  try {
+    const rows = await sql`SELECT count(*)::int AS n FROM scan_queue
+      WHERE host = 'api' AND triggered_by = ${`req:${tag}`} AND status IN ('queued', 'running', 'failed')`;
+    const n = Number(rows && rows[0] && rows[0].n);
+    return Number.isFinite(n) ? n : null;
+  } catch { // error-ok: an unreadable count is reported as not_checked by the caller, never admitted
+    return null;
+  }
+}
+
 /**
- * @param {{kind:string, repository:string, sha?:string, tier?:string, requesterKey?:string,
+ * @param {{kind:string, repoUrl:string, sha?:string, tier?:string, requesterKey:string,
  *   sql:Function, store?:object, randomBytes?:Function}} args
+ *   `repoUrl` must be a URL the api-host worker fetches (git-repo-url.js): it is stored as
+ *   metadata.url, the field runApiHostJob reads. `requesterKey` is required: an absent key
+ *   would put every anonymous caller under one shared tag.
  */
 async function enqueueRequestScan(args) {
-  const { kind, repository, sha, tier = 'quick', requesterKey, sql, store = defaultStore(), randomBytes } = args || {};
+  const { kind, repoUrl, sha, tier = 'quick', requesterKey, sql, store = defaultStore(), randomBytes } = args || {};
   if (kind === 'stripe-webhook' || kind === 'stripe') return refusal('stripe-webhook-path-not-moved');
   if (!REQUEST_SCAN_KINDS.includes(kind)) return refusal('unknown-kind');
-  if (typeof repository !== 'string' || !repository.trim() || repository.length > REPOSITORY_MAX) return refusal('invalid-repository');
+  if (typeof repoUrl !== 'string' || repoUrl.length > REPOSITORY_MAX || !isGitRepoUrl(repoUrl.trim())) return refusal('invalid-repository');
   if (!TIERS.includes(tier)) return refusal('invalid-tier');
+  const tag = requesterTag(requesterKey);
+  if (!tag) return refusal('requester-required');
   if (typeof sql !== 'function') return refusal('no-database');
 
+  const inflight = await inflightFor(tag, sql);
+  if (inflight === null) return { state: 'not_checked', enqueued: false, reason: 'queue-unreadable' };
+  if (inflight >= MAX_INFLIGHT_PER_REQUESTER) return { state: 'refused', enqueued: false, reason: 'too-many-in-flight', retryAfterSeconds: POLL_RETRY_SECONDS * 5 };
+
+  const url = repoUrl.trim();
   const eventId = newEventId(kind, randomBytes);
   const out = await store.enqueueScan({
     eventId,
-    repository: repository.trim(),
+    repository: url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, ''),
     sha: typeof sha === 'string' && sha ? sha : 'HEAD',
     host: 'api',
-    triggeredBy: `req:${requesterTag(requesterKey)}`,
-    metadata: { requestKind: kind, tier },
+    triggeredBy: `req:${tag}`,
+    metadata: { url, requestKind: kind, tier },
     sql,
   });
   if (out && out.notChecked) return { state: 'not_checked', enqueued: false, reason: 'quota' };
@@ -83,10 +108,11 @@ async function enqueueRequestScan(args) {
  * requester all read `not_found`: no existence oracle.
  */
 async function readRequestScan({ eventId, requesterKey, sql, store = defaultStore() } = {}) {
-  if (!isRequestEventId(eventId) || typeof sql !== 'function') return { state: 'not_found' };
+  const tag = requesterTag(requesterKey);
+  if (!tag || !isRequestEventId(eventId) || typeof sql !== 'function') return { state: 'not_found' };
   const row = await store.getScanByEventId(eventId, sql);
   if (!row || row.host !== 'api') return { state: 'not_found' };
-  if (row.triggered_by !== `req:${requesterTag(requesterKey)}`) return { state: 'not_found' };
+  if (row.triggered_by !== `req:${tag}`) return { state: 'not_found' };
 
   const state = store.publicStatusFor(row.status);
   if (state === 'queued' || state === 'running') return { state, eventId, retryAfterSeconds: POLL_RETRY_SECONDS };
@@ -98,4 +124,4 @@ async function readRequestScan({ eventId, requesterKey, sql, store = defaultStor
   return { state: 'failed', eventId, reason: 'scan-failed' };
 }
 
-module.exports = { REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, enqueueRequestScan, readRequestScan, isRequestEventId };
+module.exports = { REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };

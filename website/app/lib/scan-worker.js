@@ -122,11 +122,7 @@ const MAX_DIFF_FILES = DEFAULT_MAX_DIFF_FILES;
  * host it can't fetch fails and retries/dead-letters exactly like a bad
  * repo URL submitted through any other host.
  */
-const GIT_URL_RE = /^https?:\/\/(www\.)?(github\.com|gitlab\.com)\//i;
-
-function isGitRepoUrl(url) {
-  return typeof url === 'string' && GIT_URL_RE.test(url);
-}
+const { isGitRepoUrl } = require('./git-repo-url');
 
 /** scan_queue.metadata comes back parsed (JSONB) from a real driver, but a
  *  test double or an older row may hand back a JSON string — accept both. */
