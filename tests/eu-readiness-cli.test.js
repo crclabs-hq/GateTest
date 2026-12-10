@@ -1,6 +1,7 @@
 'use strict';
 
-const { describe, test, expect, beforeAll, afterAll } = require('bun:test');
+const { describe, test, before, after } = require('node:test');
+const assert = require('node:assert');
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -21,7 +22,7 @@ function runCli(args) {
   });
 }
 
-beforeAll(() => {
+before(() => {
   projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-eu-readiness-'));
   fs.writeFileSync(
     path.join(projectDir, 'package.json'),
@@ -29,27 +30,25 @@ beforeAll(() => {
   );
 });
 
-afterAll(() => {
+after(() => {
   fs.rmSync(projectDir, { recursive: true, force: true });
 });
 
 describe('gatetest eu-readiness', () => {
-  test('is listed in --help and labelled as not legal advice', () => {
+  test('is listed in --help and labelled as not legal advice', { timeout: TIMEOUT_MS }, () => {
     const result = runCli(['--help']);
+    assert.strictEqual(result.status, 0);
+    assert.ok(result.stdout.includes('gatetest eu-readiness [dir]'));
+    assert.ok(result.stdout.includes('EU CRA + AI Act readiness signals (not legal advice)'));
+  });
 
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain('gatetest eu-readiness [dir]');
-    expect(result.stdout).toContain('EU CRA + AI Act readiness signals (not legal advice)');
-  }, TIMEOUT_MS);
-
-  test('runs against a directory argument and reports on both regulations', () => {
+  test('runs against a directory argument and reports on both regulations', { timeout: TIMEOUT_MS }, () => {
     const result = runCli(['eu-readiness', projectDir]);
     const output = `${result.stdout}${result.stderr}`;
-
-    expect(result.error).toBeUndefined();
-    expect(result.signal).toBeNull();
-    expect(output).not.toContain('Cannot find module');
-    expect(output).toContain('CRA');
-    expect(output).toContain('AI Act');
-  }, TIMEOUT_MS);
+    assert.strictEqual(result.error, undefined);
+    assert.strictEqual(result.signal, null);
+    assert.ok(!output.includes('Cannot find module'));
+    assert.ok(output.includes('CRA'));
+    assert.ok(output.includes('AI Act'));
+  });
 });

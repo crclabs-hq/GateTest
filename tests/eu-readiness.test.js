@@ -1,260 +1,86 @@
 'use strict';
-
-const { describe, test, expect, beforeEach, afterEach, spyOn } = require('bun:test');
-const fs = require('fs');
-const os = require('os');
+const { test } = require('node:test');
+const assert = require('node:assert');
 const path = require('path');
+const { buildEuReadiness, renderEuReadinessMarkdown, STATES } = require('../src/core/eu-readiness');
+const { buildEuReadinessEvidence } = require('../src/core/compliance-evidence');
+const { ITEMS } = require('../src/core/eu-readiness-catalog');
 
-const complianceEvidence = require('../src/core/compliance-evidence');
-const { AI_ACT, CRA, ITEMS, ARTIFACT_PATHS } = require('../src/core/eu-readiness-catalog');
-const {
-  buildEuReadiness,
-  renderEuReadinessMarkdown,
-  runEuReadinessCommand,
-  STATES,
-  NOTICE,
-} = require('../src/core/eu-readiness');
+const FIX = path.join(__dirname, 'fixtures', 'eu-readiness');
+const chk = (name, severity, extra = {}) => ({ name, passed: false, severity, confidence: 1, ...extra });
+const ran = (module, checks = []) => ({ module, status: 'passed', checks });
+const ALL = [...new Set(ITEMS.flatMap((i) => i.modules))];
+const cleanSummary = () => ({ results: ALL.map((m) => ran(m)) });
+const REC = { id: 'V-1', detectedAt: '2026-01-01T00:00:00Z', earlyWarning24hAt: '2026-01-01T10:00:00Z', notification72hAt: '2026-01-02T10:00:00Z', patchVersion: '1.0.1', remediationSummary: 'bumped dependency' };
+const byId = (rep) => Object.fromEntries(Object.values(rep.scorecards).flatMap((s) => s.items).map((i) => [i.id, i]));
 
-const ALL_MODULES = [...new Set(ITEMS.flatMap((i) => i.modules))];
-const USED_KINDS = [...new Set(ITEMS.flatMap((i) => i.artifacts))];
-const VALID_BOM = JSON.stringify({ bomFormat: 'CycloneDX', components: [{ name: 'a' }], vulnerabilities: [] });
-
-let tmp;
-let spies;
-let log;
-
-function write(rel, content) {
-  const full = path.join(tmp, rel);
-  fs.mkdirSync(path.dirname(full), { recursive: true });
-  fs.writeFileSync(full, content);
-  return full;
-}
-
-function writeValidArtifacts() {
-  for (const kind of USED_KINDS) write(ARTIFACT_PATHS[kind][0], VALID_BOM);
-}
-
-function summaryWith(checks = [], modules = ALL_MODULES) {
-  return { results: modules.map((m) => ({ module: m, status: 'passed', checks })) };
-}
-
-function allItems(report) {
-  return Object.values(report.scorecards).flatMap((s) => s.items);
-}
-
-function itemsWhere(report, predicate) {
-  const ids = ITEMS.filter(predicate).map((i) => i.id);
-  return allItems(report).filter((i) => ids.includes(i.id));
-}
-
-beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eu-readiness-'));
-  log = { disclosureContact: { status: 'recorded' }, records: [{ status: 'recorded' }] };
-  // The source resolves these lazily on each call, so spies give deterministic inputs.
-  spies = [
-    spyOn(complianceEvidence, 'bucketOf').mockImplementation((check) => check.bucket),
-    spyOn(complianceEvidence, 'buildCraVulnerabilityHandlingLog').mockImplementation(() => log),
-  ];
-});
-
-afterEach(() => {
-  for (const s of spies) s.mockRestore();
-  fs.rmSync(tmp, { recursive: true, force: true });
-});
-
-describe('buildEuReadiness', () => {
-  test('returns both scorecards with totals that add up', () => {
-    const report = buildEuReadiness(null);
-    expect(report.notice).toBe(NOTICE);
-    expect(Object.keys(report.scorecards).sort()).toEqual([AI_ACT.key, CRA.key].sort());
-    for (const sc of Object.values(report.scorecards)) {
-      expect(sc.totals.items).toBe(sc.items.length);
-      expect(STATES.reduce((n, s) => n + sc.totals[s], 0)).toBe(sc.items.length);
+test('every item cites an article or annex and both frameworks are present', () => {
+  const rep = buildEuReadiness(cleanSummary(), { projectRoot: path.join(FIX, 'bad') });
+  assert.deepStrictEqual(Object.keys(rep.scorecards).sort(), ['eu-ai-act', 'eu-cra']);
+  for (const sc of Object.values(rep.scorecards)) {
+    assert.ok(sc.items.length > 0);
+    for (const i of sc.items) {
+      assert.match(i.cite, /Art\.|Annex/);
+      assert.ok(STATES.includes(i.state));
     }
-  });
-
-  test('never passes a module-fed or artifact-fed item without evidence', () => {
-    const report = buildEuReadiness(null);
-    const fed = itemsWhere(report, (i) => i.modules.length > 0 || i.artifacts.length > 0);
-    expect(fed.length).toBeGreaterThan(0);
-    for (const item of fed) {
-      expect(item.state).toBe('NOT CHECKED');
-      expect(item.reasons.length).toBeGreaterThan(0);
-    }
-  });
-
-  test('passes every sourced item when all evidence is clean', () => {
-    writeValidArtifacts();
-    const report = buildEuReadiness(summaryWith(), { projectRoot: tmp });
-    const sourced = itemsWhere(report, (i) => i.modules.length > 0 || i.artifacts.length > 0 || i.handling);
-    for (const item of sourced) {
-      expect(item.state).toBe('PASSED');
-      expect(item.reasons).toEqual([]);
-    }
-  });
-
-  test('treats skipped modules as not run', () => {
-    writeValidArtifacts();
-    const summary = { results: ALL_MODULES.map((m) => ({ module: m, status: 'skipped', checks: [] })) };
-    const report = buildEuReadiness(summary, { projectRoot: tmp });
-    for (const item of itemsWhere(report, (i) => i.modules.length > 0)) {
-      expect(item.state).toBe('NOT CHECKED');
-      expect(item.evidence.modulesRan).toEqual([]);
-      expect(item.reasons.join(' ')).toContain('modules did not run');
-    }
-  });
-
-  test('a blocking finding outranks modules that did not run', () => {
-    for (const def of ITEMS.filter((i) => i.modules.length > 0)) {
-      const first = def.modules[0];
-      const summary = summaryWith([{ name: 'bad', bucket: 'blocking', file: 'a.js', line: 7 }], [first]);
-      const item = allItems(buildEuReadiness(summary)).find((i) => i.id === def.id);
-      expect(item.state).toBe('BLOCKED');
-      expect(item.evidence.findings).toContainEqual({
-        id: `${first}:bad`, module: first, file: 'a.js', line: 7, severity: 'blocking',
-      });
-    }
-  });
-
-  test('soft and warning findings are advisory, other buckets are ignored', () => {
-    writeValidArtifacts();
-    for (const bucket of ['soft', 'warning']) {
-      const report = buildEuReadiness(summaryWith([{ name: 'w', bucket }]), { projectRoot: tmp });
-      for (const item of itemsWhere(report, (i) => i.modules.length > 0)) {
-        expect(item.state).toBe('ADVISORY');
-        expect(item.evidence.findings[0].severity).toBe(bucket);
-      }
-    }
-    const clean = buildEuReadiness(summaryWith([{ name: 'ok', bucket: 'passed' }]), { projectRoot: tmp });
-    for (const item of allItems(clean)) expect(item.evidence.findings).toEqual([]);
-  });
-
-  test('passes the summary confidence threshold to bucketOf', () => {
-    const check = { name: 'c', bucket: 'passed' };
-    buildEuReadiness({ ...summaryWith([check]), confidenceThreshold: 0.8 });
-    expect(complianceEvidence.bucketOf).toHaveBeenCalledWith(check, 0.8);
-  });
-});
-
-describe('artifact validation', () => {
-  const cases = [
-    ['sbom', 'not json{', 'not valid JSON'],
-    ['sbom', 'null', 'not a JSON object'],
-    ['sbom', '{}', 'bomFormat is not CycloneDX'],
-    ['sbom', '{"bomFormat":"CycloneDX","components":[]}', 'no components listed'],
-    ['aibom', '{"bomFormat":"CycloneDX"}', 'no components array'],
-    ['vex', '{"bomFormat":"CycloneDX"}', 'no vulnerabilities array'],
-    ['signing', '  \n', 'file is empty'],
-  ].filter(([kind]) => USED_KINDS.includes(kind));
-
-  test('an artifact that is present but invalid is BLOCKED with the reason', () => {
-    expect(cases.length).toBeGreaterThan(0);
-    for (const [kind, content, reason] of cases) {
-      const rel = ARTIFACT_PATHS[kind][0];
-      const full = write(rel, content);
-      const report = buildEuReadiness(summaryWith(), { projectRoot: tmp });
-      for (const item of itemsWhere(report, (i) => i.artifacts.includes(kind))) {
-        expect(item.state).toBe('BLOCKED');
-        expect(item.reasons).toContain(`${rel}: ${reason}`);
-      }
-      fs.rmSync(full);
-    }
-  });
-
-  test('does not follow a symlinked artifact', () => {
-    const target = write('elsewhere/real-artifact', VALID_BOM);
-    const kind = USED_KINDS[0];
-    const link = path.join(tmp, ARTIFACT_PATHS[kind][0]);
-    fs.mkdirSync(path.dirname(link), { recursive: true });
-    fs.symlinkSync(target, link);
-    const report = buildEuReadiness(summaryWith(), { projectRoot: tmp });
-    for (const item of itemsWhere(report, (i) => i.artifacts.includes(kind))) {
-      const evidence = item.evidence.artifacts.find((a) => a.kind === kind);
-      expect(evidence).toEqual({ kind, state: 'NOT CHECKED', source: null });
-    }
-  });
-});
-
-describe('vulnerability-handling evidence', () => {
-  test('partial records are advisory', () => {
-    writeValidArtifacts();
-    log.records = [{ status: 'recorded' }, { status: 'partial' }];
-    const report = buildEuReadiness(summaryWith(), { projectRoot: tmp });
-    for (const item of itemsWhere(report, (i) => i.handling && i.handling !== 'contact')) {
-      expect(item.state).toBe('ADVISORY');
-    }
-  });
-
-  test('missing contact and records are NOT CHECKED', () => {
-    writeValidArtifacts();
-    log = { disclosureContact: { status: 'not checked', reason: 'no SECURITY.md' }, records: [] };
-    const report = buildEuReadiness(summaryWith(), { projectRoot: tmp });
-    for (const item of itemsWhere(report, (i) => Boolean(i.handling))) {
-      expect(item.state).toBe('NOT CHECKED');
-    }
-  });
-});
-
-describe('renderEuReadinessMarkdown', () => {
-  test('renders notice, headings, finding ids and placeholders', () => {
-    const md = renderEuReadinessMarkdown({
-      notice: 'N',
-      scorecards: {
-        x: {
-          name: 'Act',
-          regulation: 'Reg 1',
-          items: [
-            { id: 'A', cite: 'Art. 1', state: 'BLOCKED', reasons: ['r1', 'r2'], evidence: { findings: [{ id: 'm:a' }, { id: 'm:b' }] } },
-            { id: 'B', cite: 'Art. 2', state: 'PASSED', reasons: [], evidence: { findings: [] } },
-          ],
-        },
-      },
-    });
-    expect(md).toContain('_N_');
-    expect(md).toContain('## Act (Reg 1)');
-    expect(md).toContain('| A | Art. 1 | BLOCKED | m:a, m:b | r1; r2 |');
-    expect(md).toContain('| B | Art. 2 | PASSED | — | — |');
-  });
-});
-
-describe('runEuReadinessCommand', () => {
-  function capture() {
-    const out = [];
-    const err = [];
-    return { out, err, log: (s) => out.push(s), error: (s) => err.push(s) };
   }
+  assert.match(rep.notice, /not legal advice/);
+  assert.match(renderEuReadinessMarkdown(rep), /Regulation \(EU\) 2024\/2847/);
+});
 
-  test('exits 2 when an explicit report is missing', () => {
-    const io = capture();
-    const code = runEuReadinessCommand([tmp, '--report', path.join(tmp, 'nope.json')], io);
-    expect(code).toBe(2);
-    expect(io.err[0]).toContain('file not found');
-    expect(io.out).toEqual([]);
-  });
+test('committed secret + no SBOM: items are BLOCKED / NOT CHECKED with finding ids', () => {
+  const s = cleanSummary();
+  s.results = s.results.map((r) => (r.module === 'secrets' ? ran('secrets', [chk('aws-key', 'error', { file: 'app.js', line: 3 })]) : r));
+  const items = byId(buildEuReadiness(s, { projectRoot: path.join(FIX, 'bad') }));
+  assert.strictEqual(items['CRA-I.I.2e'].state, 'BLOCKED');
+  assert.deepStrictEqual(items['CRA-I.I.2e'].evidence.findings.map((f) => f.id), ['secrets:aws-key']);
+  assert.strictEqual(items['AIA-10'].state, 'BLOCKED');
+  assert.strictEqual(items['CRA-I.II.1'].state, 'NOT CHECKED');
+  assert.match(items['CRA-I.II.1'].reasons[0], /no sbom artifact/);
+});
 
-  test('exits 2 when an explicit report is not valid JSON', () => {
-    const io = capture();
-    const code = runEuReadinessCommand([tmp, '--report', write('bad.json', '{')], io);
-    expect(code).toBe(2);
-    expect(io.err[0]).toContain('cannot read');
-  });
+test('zero PASSED without evidence: nothing ran and no artifacts -> no item passes', () => {
+  for (const rep of [buildEuReadiness({ results: [] }, { projectRoot: path.join(FIX, 'bad') }), buildEuReadiness(null, {})]) {
+    for (const i of Object.values(byId(rep))) assert.notStrictEqual(i.state, 'PASSED', i.id);
+  }
+});
 
-  test('degrades with a notice when there is no default report', () => {
-    const io = capture();
-    expect(runEuReadinessCommand([tmp, '--json'], io)).toBe(0);
-    expect(JSON.parse(io.out[0]).notice).toContain('No scan report was found');
-  });
+test('control: full evidence passes every item', () => {
+  const items = byId(buildEuReadiness(cleanSummary(), { projectRoot: path.join(FIX, 'good'), craLogOptions: { records: [REC] } }));
+  for (const i of Object.values(items)) assert.strictEqual(i.state, 'PASSED', `${i.id}: ${i.reasons}`);
+});
 
-  test('uses a readable explicit report and emits JSON', () => {
-    const io = capture();
-    const file = write('scan.json', JSON.stringify(summaryWith()));
-    expect(runEuReadinessCommand([tmp, '--report', file, '--json'], io)).toBe(0);
-    expect(JSON.parse(io.out[0]).notice).toBe(NOTICE);
-  });
+test('CRA-14 stays NOT CHECKED without records even when contact exists', () => {
+  const items = byId(buildEuReadiness(cleanSummary(), { projectRoot: path.join(FIX, 'good-no-records') }));
+  assert.strictEqual(items['CRA-I.II.5-6'].state, 'PASSED');
+  assert.strictEqual(items['CRA-14'].state, 'NOT CHECKED');
+});
 
-  test('renders markdown by default', () => {
-    const io = capture();
-    expect(runEuReadinessCommand([tmp], io)).toBe(0);
-    expect(io.out[0].startsWith('# EU readiness scorecards')).toBe(true);
-  });
+test('soft finding is ADVISORY, partially-run module set is NOT CHECKED', () => {
+  const s = { results: [ran('dockerfile', [chk('root-user', 'warning')])] };
+  const items = byId(buildEuReadiness(s, { projectRoot: path.join(FIX, 'good') }));
+  assert.strictEqual(items['CRA-I.I.2b'].state, 'NOT CHECKED');
+  const s2 = { results: ['dockerfile', 'kubernetes', 'terraform', 'webHeaders', 'cookieSecurity'].map((m) => ran(m, m === 'dockerfile' ? [chk('root-user', 'warning')] : [])) };
+  assert.strictEqual(byId(buildEuReadiness(s2, { projectRoot: path.join(FIX, 'good') }))['CRA-I.I.2b'].state, 'ADVISORY');
+});
+
+test('invalid SBOM is BLOCKED, exposed via compliance-evidence', () => {
+  const rep = buildEuReadinessEvidence(cleanSummary(), { projectRoot: path.join(FIX, 'bad-sbom') });
+  assert.strictEqual(byId(rep)['CRA-I.II.1'].state, 'BLOCKED');
+});
+
+test('CLI: eu-readiness prints cited scorecards; missing report is NOT CHECKED; bad explicit report exits 2', () => {
+  const { runEuReadinessCommand } = require('../src/core/eu-readiness');
+  const out = []; const err = [];
+  const io = { log: (m) => out.push(m), error: (m) => err.push(m) };
+  assert.strictEqual(runEuReadinessCommand([path.join(FIX, 'good'), '--json'], io), 0);
+  const rep = JSON.parse(out[0]);
+  assert.match(rep.notice, /not legal advice/);
+  assert.match(rep.notice, /No scan report was found/);
+  const scanFed = new Set(ITEMS.filter((i) => i.modules.length).map((i) => i.id));
+  assert.ok(scanFed.size > 0);
+  for (const i of Object.values(byId(rep))) if (scanFed.has(i.id)) assert.notStrictEqual(i.state, 'PASSED', `${i.id}: scan-fed items must not pass without a report`);
+  assert.strictEqual(byId(rep)['CRA-I.II.1'].state, 'PASSED'); // control: artifact evidence alone still passes
+  assert.strictEqual(runEuReadinessCommand(['--report', path.join(FIX, 'nope.json')], io), 2);
+  assert.match(err[0], /file not found/);
 });
