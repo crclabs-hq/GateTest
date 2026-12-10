@@ -233,7 +233,6 @@ module.exports = {
   DEFAULT_WEEKS,
   channelOf,
   subjectOf,
-  normalizeAdoptionEvent,
   weekStartOf,
   recordAdoptionEvent,
   recordLocalInstall,

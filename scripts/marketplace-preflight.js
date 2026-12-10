@@ -19,22 +19,16 @@
  *     The live app was granted contents/metadata/pull_requests/statuses only.
  *   - The module count in the listing is static, manually-pasted copy, and
  *     this repo has a documented history of that number going stale.
- *   - This script itself named the WRONG App as live from 2026-08-05 to
- *     2026-09-10, and told the operator to delete the one whose private key
- *     is on the production box. Following it would have deleted production.
- *     The identity is now imported by app_id, never re-typed here.
- *   - The live App's events, description and homepage were never read at
- *     all. The audit that found the inversion found all of them wrong —
- *     push + pull_request only, a description still selling "102 modules" /
- *     "Nuclear" / "Pay per scan", checks:write granted to code that never
- *     calls Checks — while this script printed OK.
+ *   - This script named the WRONG App as live (2026-08-05 to 2026-09-10) and
+ *     never read the live App's events, description or homepage. Both fixed.
  *
  * Usage:  node scripts/marketplace-preflight.js [--base https://gatetest.io]
  * Exit 0 = safe to submit. Exit 1 = at least one BLOCKER. Exit 2 = nothing
  * failed but a check could not run (NOT CHECKED): not a pass.
  *
- * `gh`-dependent checks degrade to SKIP (not failure) when gh is unavailable
- * or unauthenticated, so the script still runs in a bare environment.
+ * `gh`-dependent checks, and any URL the site did not answer, report NOT CHECKED
+ * (exit 2, never READY TO SUBMIT) when gh is unavailable or unauthenticated:
+ * silence is not a pass. `--urls` prints the App's Setup/Callback/Webhook URLs.
  */
 
 'use strict';
@@ -51,17 +45,9 @@ const BASE = (() => {
   return i > -1 && process.argv[i + 1] ? process.argv[i + 1].replace(/\/$/, '') : siteUrl();
 })();
 
-// The App's identity comes from the same file as its permissions — never
-// re-typed here. This script had it INVERTED from 2026-08-05 to 2026-09-10: it
-// named `gatetesthq` (app_id 3322634, `Gate-Test` org) as live and told the
-// operator to delete `gatetest-hq` (app_id 3766251, `crclabs-hq` org). The
-// production box says otherwise — GATETEST_APP_ID=3766251, that App's private
-// key is the one installed, and a real webhook completed end to end through it
-// on 2026-09-10. Following the old text would have deleted production.
-//
-// So: `gatetest-hq` / 3766251 / `crclabs-hq` is LIVE. `gatetesthq` / 3322634 /
-// `Gate-Test` is the STALE duplicate to retire (make private, uninstall, then
-// delete once nothing installs it). Never the other way round.
+// The App's identity comes from the same file as its permissions, never re-typed.
+// `gatetest-hq` / 3766251 / `crclabs-hq` is LIVE; `gatetesthq` / 3322634 is the STALE
+// duplicate to retire (it was inverted here until 2026-09-10).
 const {
   APP_PERMISSIONS, WEBHOOK_EVENTS, APP_SLUG, APP_ID, satisfies,
 } = require('../src/core/github-app-permissions.js');
@@ -76,12 +62,8 @@ const ORG_CANDIDATES = (() => {
   return ['crclabs-hq', 'ccantynz-alt', 'Gate-Test'];
 })();
 
-// Permissions the shipped code actually calls, declared once in
-// src/core/github-app-permissions.js (scope AND level) and asserted against the
-// real bridge call sites by tests/marketplace-sync.test.js. Never re-type the
-// list here, and never test only one level: until GT-F.92 this script built a
-// write-only list and compared `=== 'write'`, so a MISSING READ scope (Actions:
-// Read, the scope the fixer's run/job/log reads need since D-AR) was invisible.
+// Permissions: declared once in src/core/github-app-permissions.js (scope AND level);
+// compare every scope at its level, never a write-only list (GT-F.92).
 
 // The live module count, from the registry — the same source
 // tests/module-count-sync.test.js polices the website against. Never typed.
@@ -179,7 +161,11 @@ async function checkEnv() {
   try {
     r = await get(`${BASE}/api/status`);
   } catch (err) {
-    record('BLOCKER', '/api/status unreachable', String(err && err.message));
+    record('NOT CHECKED', '/api/status unreachable', `${String(err && err.message)} — the production environment was not checked`);
+    return;
+  }
+  if (UNREACHABLE_STATUSES.has(r.status)) {
+    record('NOT CHECKED', `/api/status could not be reached (HTTP ${r.status})`, 'the site did not answer, so the production environment was not checked');
     return;
   }
   if (r.status !== 200) {
@@ -236,9 +222,10 @@ async function checkInstallUrl() {
     try {
       const r = await get(`${BASE}${p}`);
       if (r.status === 200) record('OK', `${p} reachable`);
+      else if (UNREACHABLE_STATUSES.has(r.status)) record('NOT CHECKED', `${p} could not be reached (HTTP ${r.status})`, 'the site did not answer, so this URL was not checked');
       else record('BLOCKER', `${p} returned HTTP ${r.status}`, 'Marketplace installation URL must resolve.');
     } catch (err) {
-      record('BLOCKER', `${p} unreachable`, String(err && err.message));
+      record('NOT CHECKED', `${p} unreachable`, `${String(err && err.message)} — the site did not answer, so this URL was not checked`);
     }
   }
 }
@@ -271,7 +258,7 @@ function checkListingAccuracy() {
     const out = execFileSync(process.execPath, [path.join(ROOT, 'bin/gatetest.js'), '--list'], { encoding: 'utf8' });
     live = out.split('\n').filter((l) => /^ {2}[a-zA-Z]/.test(l)).length;
   } catch (err) {
-    record('SKIP', 'module count not verified', String(err && err.message));
+    record('NOT CHECKED', 'module count not verified', `${String(err && err.message)} — the listing's module count was not compared with the engine`);
   }
   if (live) {
     const counts = [...listing.matchAll(/(\d{2,3})[- ]module/g)].map((m) => Number(m[1]));
@@ -366,7 +353,7 @@ function checkAppPermissions() {
   const { app, foundOn, reachedAny, dupes } = findLiveInstallation();
 
   if (!reachedAny) {
-    record('SKIP', 'app permissions not checked', 'gh unavailable/unauthenticated — verify manually in the App settings');
+    record('NOT CHECKED', 'app permissions not checked', 'gh unavailable/unauthenticated — the App\'s grants were not compared with the code; verify in the App settings (docs/marketplace/CRAIG-PRE-SUBMIT-CHECKLIST.md)');
     return;
   }
   if (!app) {
@@ -400,15 +387,8 @@ function reportDuplicates(dupes) {
 }
 
 /**
- * App-level config — events, description, homepage — read through the public
- * `GET /apps/{slug}` endpoint, which needs no installation and no App JWT.
- *
- * Added 2026-09-10. The audit that found the identity inversion also found the
- * live App wrong on every one of these while this script printed OK, because
- * it never read any of them: events were push + pull_request only (no
- * workflow_run, no issue_comment — CI-fix and `@gatetest ignore` could never
- * fire), and the description still sold "102 modules", "Nuclear" and "Pay per
- * scan" — the copy the 2026-05-14 rejection cited.
+ * App-level config (events, description, homepage) via the public
+ * `GET /apps/{slug}` endpoint (no installation or JWT needed).
  */
 function checkAppConfig() {
   console.log('\nGitHub App config (events, description, homepage)');
@@ -416,7 +396,7 @@ function checkAppConfig() {
   try {
     meta = JSON.parse(gh(['api', `apps/${APP_SLUG}`]));
   } catch {
-    record('SKIP', 'app config not checked', 'gh unavailable/unauthenticated — verify events, description and homepage manually in the App settings');
+    record('NOT CHECKED', 'app config not checked', 'gh unavailable/unauthenticated — events, description and homepage were not read; verify them in the App settings');
     return;
   }
   if (meta.id !== APP_ID) {
@@ -427,6 +407,21 @@ function checkAppConfig() {
   checkAppEvents(meta);
   checkAppDescription(meta);
   checkAppHomepage(meta);
+}
+
+/**
+ * The URLs to paste into the App settings, all from the one domain resolver
+ * (never a literal). `--urls` prints them for the operator's click list.
+ */
+function appUrls(origin = siteUrl()) {
+  const o = String(origin).replace(/\/$/, '');
+  return {
+    'Homepage URL': o,
+    'Setup URL': `${o}/github/setup`,
+    'Callback URL': `${o}/api/github/callback`,
+    'Webhook URL': `${o}/api/webhook`,
+    'Marketplace webhook payload URL': `${o}/api/marketplace/webhook`,
+  };
 }
 
 /** Subscribed events must equal WEBHOOK_EVENTS — the set the code branches on. */
@@ -478,18 +473,9 @@ function checkAppHomepage(meta) {
 }
 
 /**
- * Queue drain.
- *
- * The ONLY driver is the pair of systemd timers on the production box
- * (`scripts/deploy/systemd/`), which read CRON_SECRET from the box's own
- * website/.env.local. The off-box cron-ticks workflow that used to be a second
- * driver was deleted on 2026-10-26 (decision D-F, docs/plans/build-plan.json
- * GT-0.6); looking up its runs would only ever say "never ran". Keeping the
- * drain on the box is also what Forbidden #3 wants: a critical user flow
- * should not hang off an external system.
- *
- * The timers cannot be observed from off-box, so the honest output is a WARN
- * naming the one command that answers it, never an OK.
+ * Queue drain. The only driver is the systemd timers on the production box
+ * (`scripts/deploy/systemd/`); they cannot be observed off-box, so the honest
+ * output is a WARN naming the one command that answers it, never an OK.
  */
 function checkCronArmed() {
   console.log('\nQueue drain (the listing claims scans run on every push)');
@@ -500,6 +486,10 @@ function checkCronArmed() {
 // ---------------------------------------------------------------------------
 
 async function main() {
+  if (process.argv.includes('--urls')) {
+    for (const [k, v] of Object.entries(appUrls())) console.log(`${k}: ${v}`);
+    process.exit(0);
+  }
   console.log(`GitHub Marketplace preflight — target ${BASE}`);
   await checkLegal();
   await checkEnv();
@@ -536,4 +526,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { appPermissionRecords, legalRoutes, checkLegalPages };
+module.exports = { appPermissionRecords, legalRoutes, checkLegalPages, appUrls };
