@@ -5,6 +5,7 @@ import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { MarketingPage, Block } from "../components/marketing/MarketingPage";
 import { ListVisual } from "../components/marketing/visuals";
+import { Calculator } from "../components/cost-calculator/Calculator";
 
 export const metadata: Metadata = contentMetadata({
   title: "GateTest vs SonarQube, Snyk, ESLint & more — comparisons",
@@ -80,6 +81,7 @@ export default function CompareIndexPage() {
             ))}
           </div>
         </Block>
+        <Calculator />
       </MarketingPage>
     </>
   );

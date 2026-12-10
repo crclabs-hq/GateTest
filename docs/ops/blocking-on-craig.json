@@ -2223,6 +2223,16 @@
       "done": true
     },
     {
+      "id": "marketplace-listing-fake-fix-lead",
+      "title": "Update the Marketplace listing to lead with the fake-fix detector",
+      "since": "2026-12-10",
+      "unblocks": "GT-F.53 moved the homepage (website/app/components/HeroFakeFix.tsx) and README to lead with the fake-fix detector. integrations/marketplace/listing.md is protected (integrations/ needs Craig's authorization), so it still describes the old positioning; the Sync Rule needs the listing to match.",
+      "step": "Authorize an edit of integrations/marketplace/listing.md to open with the fake-fix detector, using the README's captured sample and honest advisory-warning standing.",
+      "where": "integrations/marketplace/listing.md",
+      "priority": 2,
+      "done": false
+    },
+    {
       "id": "github-app-webhook-config",
       "title": "GitHub App webhooks read Not configured on /status",
       "since": "2026-12-10",
