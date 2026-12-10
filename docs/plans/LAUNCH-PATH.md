@@ -63,4 +63,4 @@ GT-C.1 legal suite merge (blocked); C.2 evidence ledger and statute watch wiring
 - #11722 and #11728 are legal drafts held for counsel.
 
 ## How trustworthy the statuses are
-Every unfinished item carries a dated 2026-12-10 note from a read-only code check against main 423f54369 (code reading only; tests were run only for the 16 items flipped to done). 45 done items cannot be re-proven from history alone: their PR and SHA traces predate the history re-root of 2026-07-20 and the Gluecron-era refs. Code spot-checks found the code present.
+Every unfinished item carries a dated 2026-12-10 note from a read-only code check against main 423f54369 (code reading only; tests were run only for the 16 items flipped to done). 45 done items cannot be re-proven from history alone: their PR and SHA traces predate the history re-root of 2026-07-20 and the pre-rename refs. Code spot-checks found the code present.
