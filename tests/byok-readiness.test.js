@@ -21,6 +21,7 @@ const BASE = {
   SESSION_SECRET: 'q8Zr2vLm4Tn6Yp1Wc3Xb5Kd7Hf9Js0Ga', // gluecron:allow-secret — fake fixture value retired-ok
   STRIPE_SECRET_KEY: 'sk_test_' + '51HxQ2kLmN3pR4sT5uV6wX7yZ8aB9cD0eF', // gluecron:allow-secret — fake fixture value retired-ok
   NEXT_PUBLIC_BASE_URL: 'https://gatetest.example',
+  GATETEST_SALES_PAUSED: '0', // sales open: the payment key is required, as the counts below assume
   CRON_SECRET: 'q8Zr2vLm4Tn6Yp1Wc3Xb5Kd7Hf9Js0Gb', // gluecron:allow-secret — fake fixture value retired-ok
 };
 const BYOK = { ...BASE, GATETEST_AI_MODE: 'byok' };
