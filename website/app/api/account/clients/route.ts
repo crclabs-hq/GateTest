@@ -35,12 +35,8 @@ export async function GET(req: NextRequest) {
     const client = clients.find((c: { id: string }) => c.id === reportId);
     if (!client) return json({ error: "client not found" }, 404);
     return new NextResponse(store.renderClientReport(client, range), {
-      headers: {
-        ...NO_STORE,
-        "content-type": "text/html; charset=utf-8",
-        "content-disposition": `attachment; filename="client-report-${client.id}-${range.period}.html"`,
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https:",
-      },
+      headers: { ...NO_STORE, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https:",
+        "content-disposition": `attachment; filename="client-report-${client.id}-${range.period}.html"` },
     });
   } catch (err) {
     return json(publicError(err, "database_unavailable", "account/clients"), 503);

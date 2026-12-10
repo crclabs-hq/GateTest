@@ -47,11 +47,11 @@ function periodRange(period, now = new Date()) {
 
 /** Owner e-mail as stored and compared: trimmed and lowercased, so `A@x.test` and `a@x.test` are one account. */
 const ownerKey = (email) => String(email || '').trim().toLowerCase();
-const need = () => assertSchema(20);
+/** Schema gate (0021 client_groups) then the normalised owner key. */
+const begin = async (raw) => { await assertSchema(21); return ownerKey(raw); };
 /** Clients with repos and the period's scan count each: one tenant transaction, three reads. */
 async function listClients(sql, rawOwner, range) {
-  const owner = ownerKey(rawOwner);
-  await need();
+  const owner = await begin(rawOwner);
   const [clients, repos, counts] = await withTenantTransaction(sql, owner, (tx) => [
     tx`SELECT id, name, logo_url, created_at FROM client_groups WHERE owner_email = ${owner} ORDER BY lower(name)`,
     tx`SELECT client_id, repo FROM client_group_repos WHERE owner_email = ${owner} ORDER BY repo`,
@@ -72,8 +72,7 @@ async function listClients(sql, rawOwner, range) {
 
 /** Create a client (null when the name is taken). Repos already in another client move here. */
 async function createClient(sql, rawOwner, input) {
-  const owner = ownerKey(rawOwner);
-  await need();
+  const owner = await begin(rawOwner);
   const [rows] = await withTenantTransaction(sql, owner, (tx) => [
     tx`INSERT INTO client_groups (owner_email, name, logo_url) VALUES (${owner}, ${input.name}, ${input.logoUrl || null})
        ON CONFLICT DO NOTHING RETURNING id`,
@@ -87,9 +86,7 @@ async function createClient(sql, rawOwner, input) {
 /** Replace a client's repos. False when the client is not this owner's. */
 async function setRepos(sql, rawOwner, id, repos) {
   const owner = ownerKey(rawOwner);
-  const [mine] = await withTenantTransaction(sql, owner, (tx) => [
-    tx`SELECT id FROM client_groups WHERE id = ${id} AND owner_email = ${owner}`,
-  ]);
+  const [mine] = await withTenantTransaction(sql, owner, (tx) => [tx`SELECT id FROM client_groups WHERE id = ${id} AND owner_email = ${owner}`]);
   if (!mine.length) return false;
   await withTenantTransaction(sql, owner, (tx) => [
     tx`DELETE FROM client_group_repos WHERE owner_email = ${owner} AND (client_id = ${id} OR repo = ANY(${repos}))`,
@@ -100,8 +97,7 @@ async function setRepos(sql, rawOwner, id, repos) {
 }
 
 async function updateClient(sql, rawOwner, id, input) {
-  const owner = ownerKey(rawOwner);
-  await need();
+  const owner = await begin(rawOwner);
   const [rows] = await withTenantTransaction(sql, owner, (tx) => [
     tx`UPDATE client_groups SET name = COALESCE(${input.name ?? null}, name),
          logo_url = CASE WHEN ${'logoUrl' in input}::boolean THEN ${input.logoUrl ?? null} ELSE logo_url END
@@ -111,18 +107,15 @@ async function updateClient(sql, rawOwner, id, input) {
   return input.repos ? setRepos(sql, owner, id, input.repos) : true;
 }
 async function deleteClient(sql, rawOwner, id) {
-  const owner = ownerKey(rawOwner);
-  await need();
-  const [rows] = await withTenantTransaction(sql, owner, (tx) => [
-    tx`DELETE FROM client_groups WHERE id = ${id} AND owner_email = ${owner} RETURNING id`,
-  ]);
+  const owner = await begin(rawOwner);
+  const [rows] = await withTenantTransaction(sql, owner, (tx) => [tx`DELETE FROM client_groups WHERE id = ${id} AND owner_email = ${owner} RETURNING id`]);
   return rows.length > 0;
 }
 
 /** The existing HTML report renderer over a per-client summary, with the client's logo and name injected. */
 function renderClientReport(client, range) {
-  const md = [`# ${client.name}: scan activity ${range.period}`, '', `**${client.scans}** scans across **${client.repos.length}** repositories.`, '',
-    '| Repository | Scans |', '| --- | --- |', ...client.repoScans.map((r) => `| ${r.repo} | ${r.scans} |`)].join('\n');
+  const md = [`# ${client.name}: scan activity ${range.period}`, '', `**${client.scans}** scans across **${client.repos.length}** repositories.`, '', '| Repository | Scans |', '| --- | --- |',
+    ...client.repoScans.map((r) => `| ${r.repo} | ${r.scans} |`)].join('\n');
   const logo = client.logoUrl ? `<img src="${esc(client.logoUrl)}" alt="${esc(client.name)} logo" style="max-height:64px" />` : '';
   const header = `<header style="display:flex;align-items:center;gap:1rem">${logo}<strong>${esc(client.name)}</strong></header>`;
   return renderHtmlReport(md, client.name).replace('<body>', `<body>\n${header}`);

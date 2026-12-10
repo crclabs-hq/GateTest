@@ -17,12 +17,9 @@ export default function ClientsPage() {
   const [load, setLoad] = useState<Load>("loading");
   const [clients, setClients] = useState<Client[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [logoUrl, setLogoUrl] = useState("");
-  const [repos, setRepos] = useState("");
+  const [name, setName] = useState(""), [logoUrl, setLogoUrl] = useState(""), [repos, setRepos] = useState("");
   const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState(false), [attempt, setAttempt] = useState(0);
   const refresh = () => setAttempt((n) => n + 1);
   useEffect(() => {
     fetch(`${API}?period=${encodeURIComponent(period)}`)
@@ -57,24 +54,13 @@ export default function ClientsPage() {
 
   if (load === "loading") return <PanelShell width="narrow"><SkeletonRows rows={3} label="Loading clients" /></PanelShell>;
   if (load === "signedOut") {
-    return (
-      <PanelShell width="center">
-        <StateCard kind="signedOut" as="h1" centered title="Sign in to GateTest"
-          actions={<Link href="/login?next=%2Faccount%2Fclients" className="btn-primary rp-btn">Sign in</Link>}>
-          <p>Sign in to manage your clients.</p>
-        </StateCard>
-      </PanelShell>
-    );
+    return <PanelShell width="center"><StateCard kind="signedOut" as="h1" centered title="Sign in to GateTest"
+      actions={<Link href="/login?next=%2Faccount%2Fclients" className="btn-primary rp-btn">Sign in</Link>}><p>Sign in to manage your clients.</p></StateCard></PanelShell>;
   }
   if (load === "failed") {
-    return (
-      <PanelShell width="center">
-        <StateCard kind="error" as="h1" centered title="Clients could not be read"
-          actions={<button type="button" className="btn-primary rp-btn" onClick={() => { setLoad("loading"); refresh(); }}>Try again</button>}>
-          <p>Nothing was changed. Your clients are not shown because they could not be read.</p>
-        </StateCard>
-      </PanelShell>
-    );
+    return <PanelShell width="center"><StateCard kind="error" as="h1" centered title="Clients could not be read"
+      actions={<button type="button" className="btn-primary rp-btn" onClick={() => { setLoad("loading"); refresh(); }}>Try again</button>}>
+      <p>Nothing was changed. Your clients are not shown because they could not be read.</p></StateCard></PanelShell>;
   }
 
   return (
@@ -86,9 +72,7 @@ export default function ClientsPage() {
         <label>Client name<input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></label>
         <label>Logo URL (https)<input value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} /></label>
         <label>Repositories (one URL per line)<textarea rows={4} value={repos} onChange={(e) => setRepos(e.target.value)} /></label>
-        <button type="button" className="btn-primary rp-btn" disabled={busy || !name.trim()} onClick={save}>
-          {editing ? "Save client" : "Add client"}
-        </button>
+        <button type="button" className="btn-primary rp-btn" disabled={busy || !name.trim()} onClick={save}>{editing ? "Save client" : "Add client"}</button>
         {editing && <button type="button" className="rp-btn" onClick={reset}>Cancel</button>}
       </div>
       {clients.length === 0 ? (
