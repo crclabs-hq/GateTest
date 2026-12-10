@@ -27,11 +27,8 @@
 const { inspectEnvValue } = require('./env-placeholder');
 const { aiModeByok, AI_BYOK_REASON } = require('./health-composite');
 const { salesPaused } = require('./sales-pause');
-
-// Why a payment-flow setting is optional while sales are paused (one string, one home).
 const SALES_PAUSED_REASON = 'payments off by design: sales are paused';
-// A REQUIRED entry is sales-gated when what it breaks is the payment flow
-// (its `why`, the one place that says so); it is required again once sales open.
+// A REQUIRED payment-flow entry (per its `why`) is optional while sales are paused (lib/sales-pause.js).
 const PAYMENT_FLOW_RE = /\bpayment\b/i;
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
@@ -452,8 +449,6 @@ function catalogueEntries(env = process.env) {
   return [
     ...REQUIRED.map((v) => {
       if (off && v.name === 'ANTHROPIC_API_KEY') return { name: v.name, tier: 'optional', why: AI_BYOK_REASON };
-      // No checkout can be created while sales are paused (lib/sales-pause.js,
-      // the one switch), so the payment setting is not required until they open.
       if (PAYMENT_FLOW_RE.test(v.why) && salesPaused(env)) return { name: v.name, tier: 'optional', why: SALES_PAUSED_REASON };
       return { name: v.name, tier: 'required', why: v.why };
     }),
