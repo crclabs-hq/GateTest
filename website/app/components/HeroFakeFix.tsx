@@ -5,7 +5,7 @@
  *
  *   gatetest --module fakeFixDetector --project <fixture> --json
  *
- * The fixture commit weakens one test (`test.skip`, a weakened assertion) and
+ * The fixture commit drops one assertion from a test and
  * swallows an error in an empty catch block instead of fixing `parsePrice`. Rule ids,
  * files, lines and messages live in HeroFakeFixSample.json and are checked
  * against a live run by tests/fake-fix-hero-sample.test.js. The rules are the pattern engine in
@@ -40,7 +40,7 @@ export function HeroFakeFix() {
             </code>
           </pre>
           <p className="hm-note">
-            Captured from a fixture commit that skips a failing test and wraps the parser in an empty catch. These are
+            Captured from a fixture commit that drops a failing assertion and wraps the parser in an empty catch. These are
             warnings: the rules are advisory until their measured precision proves them, so the gate reads PASSED and
             prints each one. Add <code>.gatetestignore</code> lines for any you judge wrong. Test-integrity rules
             (assertion-removed, test-skipped, test-focused, test-count-drop, exit-shortcut, snapshot-rewritten,

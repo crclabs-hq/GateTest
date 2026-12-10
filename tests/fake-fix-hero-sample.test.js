@@ -20,7 +20,7 @@ const PRICE_BASE = "function parsePrice(s) {\n  return Number(s.replace('$', '')
 const PRICE_FIX = "function parsePrice(s) {\n  try { return Number(s.replace('$', '')); }\n  catch (e) {}\n  return 0;\n}\nmodule.exports = { parsePrice };\n";
 const HEAD = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { parsePrice } = require('../src/price');\n";
 const TEST_BASE = `${HEAD}test('parses a price', () => {\n  assert.strictEqual(parsePrice('$12'), 12);\n  assert.strictEqual(parsePrice('$1.5'), 1.5);\n});\n`;
-const TEST_FIX = `${HEAD}test.skip('parses a price', () => {\n  assert.ok(parsePrice('$12'));\n});\n`;
+const TEST_FIX = `${HEAD}test('parses a price', () => {\n  assert.ok(parsePrice('$12'));\n});\n`;
 
 function git(dir, ...args) {
   const r = spawnSync('git', ['-c', 'user.email=a@b.c', '-c', 'user.name=x', ...args], { cwd: dir, encoding: 'utf8' });
