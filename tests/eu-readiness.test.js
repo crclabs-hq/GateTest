@@ -11,6 +11,7 @@ const chk = (name, severity, extra = {}) => ({ name, passed: false, severity, co
 const ran = (module, checks = []) => ({ module, status: 'passed', checks });
 const ALL = [...new Set(ITEMS.flatMap((i) => i.modules))];
 const cleanSummary = () => ({ results: ALL.map((m) => ran(m)) });
+const REC = { id: 'V-1', detectedAt: '2026-01-01T00:00:00Z', earlyWarning24hAt: '2026-01-01T10:00:00Z', notification72hAt: '2026-01-02T10:00:00Z', patchVersion: '1.0.1', remediationSummary: 'bumped dependency' };
 const byId = (rep) => Object.fromEntries(Object.values(rep.scorecards).flatMap((s) => s.items).map((i) => [i.id, i]));
 
 test('every item cites an article or annex and both frameworks are present', () => {
@@ -45,7 +46,7 @@ test('zero PASSED without evidence: nothing ran and no artifacts -> no item pass
 });
 
 test('control: full evidence passes every item', () => {
-  const items = byId(buildEuReadiness(cleanSummary(), { projectRoot: path.join(FIX, 'good') }));
+  const items = byId(buildEuReadiness(cleanSummary(), { projectRoot: path.join(FIX, 'good'), craLogOptions: { records: [REC] } }));
   for (const i of Object.values(items)) assert.strictEqual(i.state, 'PASSED', `${i.id}: ${i.reasons}`);
 });
 
