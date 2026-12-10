@@ -125,7 +125,8 @@ describe('account export', () => {
     assert.match(src, /planExport/);
     assert.ok(!/searchParams\.get\(["']email/.test(src));
     const ui = fs.readFileSync(path.join(__dirname, '../website/app/account/data/AccountDataActions.tsx'), 'utf8');
-    assert.ok(!/pdf/i.test(ui), 'no PDF control until a renderer exists (PDF stays NOT CHECKED at the API)');
+    assert.ok(!/<button[^>]*>[^<]*pdf/i.test(ui) && !/format=pdf|"pdf"/i.test(ui), 'no PDF control until a renderer exists');
+    assert.match(ui, /PDF export is not yet available/, 'the UI says PDF is unavailable instead of hiding it');
     const lib = fs.readFileSync(path.join(__dirname, '../website/app/lib/account-export.js'), 'utf8');
     assert.ok(!/api_key|slack_webhook/.test(lib.replace(/\/\*[\s\S]*?\*\//g, '')));
   });

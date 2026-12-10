@@ -3,7 +3,7 @@
 /**
  * One-click account data export (GT-C.12): every scan and finding the signed-in
  * account holds, as JSON (the full record), SARIF 2.1.0 (the findings, through the
- * canonical src/core/sarif-builder.js) and PDF.
+ * canonical src/core/sarif-builder.js). PDF is reported NOT CHECKED (below).
  *
  * Tenant scoping: every query runs inside withTenantTransaction (RLS tenant =
  * the verified e-mail) AND filters on LOWER(customer_email) = $email, so a second

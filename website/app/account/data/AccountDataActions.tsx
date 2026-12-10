@@ -43,6 +43,7 @@ export function AccountDataActions() {
     <section className="glass-card rp-card cp-card" aria-labelledby="acct-export">
       <h2 id="acct-export">Export your data</h2>
       <p className="d">Every scan and finding this account holds. JSON is the full record; SARIF opens in any code-scanning viewer.</p>
+      <p className="d">PDF export is not yet available. Download JSON or SARIF, or print a scan report to PDF from your browser.</p>
       <div className="cp-acts">
         <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("json")}>Download JSON</button>
         <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("sarif")}>Download SARIF</button>
