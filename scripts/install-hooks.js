@@ -16,13 +16,16 @@ function git(root, args) {
 
 function install(root = path.resolve(__dirname, '..')) {
   try {
-    if (!fs.existsSync(path.join(root, HOOKS_DIR, 'pre-push'))) return { status: 'skipped', reason: 'no hook files' };
+    const hook = path.join(root, HOOKS_DIR, 'pre-push');
+    // chmod is both the existence check and the use: no check-then-use window (ENOENT = no hook files).
+    try { fs.chmodSync(hook, 0o755); } catch (err) {
+      if (err && err.code === 'ENOENT') return { status: 'skipped', reason: 'no hook files' };
+    }
     const top = git(root, ['rev-parse', '--show-toplevel']);
     if (top.error || top.status !== 0) return { status: 'skipped', reason: 'not a git checkout' };
     if (fs.realpathSync(top.stdout.trim()) !== fs.realpathSync(root)) return { status: 'skipped', reason: 'not the repository root' };
     const set = git(root, ['config', 'core.hooksPath', HOOKS_DIR]);
     if (set.error || set.status !== 0) return { status: 'skipped', reason: 'git config failed' };
-    try { fs.chmodSync(path.join(root, HOOKS_DIR, 'pre-push'), 0o755); } catch { /* best effort */ }
     return { status: 'installed', hooksPath: HOOKS_DIR };
   } catch (err) {
     return { status: 'skipped', reason: err && err.message ? err.message : 'unexpected error' };
