@@ -279,7 +279,7 @@ function scopedScanOptions(metadata, out) {
  *   - a bare website URL: the headless-browser runtime pass is the advertised capability (web-runtime-gate.js, KI #111)
  *     and that gate is the honest answer: unconfigured, the row is marked not-checked with the reason, NEVER 'done' with
  *     zero findings. This one-job-per-tick worker cannot drive the gate's queued+polled dispatch to completion in one
- *     tick, so it stays not-checked. TODO(host-parity/KI #111): a dedicated async lane for bare-URL browser scans.
+ *     tick, so it stays not-checked; a dedicated async lane for bare-URL browser scans is tracked as KI #111.
  * No callback is sent for `api` rows; the caller polls GET /api/v1/scans/:id.
  */
 async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env = process.env, timers }) {
