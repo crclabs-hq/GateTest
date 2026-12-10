@@ -78,7 +78,7 @@ export default async function AccountIndexPage() {
       ) : catalog.groups.length === 0 ? (
         <StateCard kind="empty" title="No products listed yet" />
       ) : (
-        <AccountCatalog groups={catalog.groups} salesPaused={catalog.salesPaused} hasSubscription={catalog.hasSubscription} supportEmail={catalog.supportEmail} />
+        <AccountCatalog groups={catalog.groups} salesPaused={catalog.salesPaused} hasSubscription={catalog.hasSubscription} supportEmail={catalog.supportEmail} credits={catalog.credits} />
       )}
       <p className="cp-foot"><Link href="/dashboard">&larr; Back to your scans</Link></p>
     </PanelShell>

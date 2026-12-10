@@ -14,9 +14,13 @@ export interface CatalogGroup { id: string; title: string; items: CatalogItem[] 
  * re-derives every price from the catalog. With an active pack subscription a monthly pack is added
  * to it (prorated); everything else goes through one checkout session.
  */
-export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEmail }: {
-  groups: CatalogGroup[]; salesPaused: boolean; hasSubscription: boolean; supportEmail: string;
+export interface AuditCredit { sku: string; name: string; count: number }
+
+export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEmail, credits = [] }: {
+  groups: CatalogGroup[]; salesPaused: boolean; hasSubscription: boolean; supportEmail: string; credits?: AuditCredit[];
 }) {
+  const [targets, setTargets] = useState<Record<string, string>>({});
+  const [ran, setRan] = useState<string | null>(null);
   const [cart, setCart] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,6 +33,18 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "The request failed.");
     return data;
+  }
+
+  async function runAudit(sku: string) {
+    setBusy(true); setError(null); setRan(null);
+    try {
+      await post("/api/account/audits/redeem", { sku, target: targets[sku] || "" });
+      setRan(sku);
+      setTimeout(() => window.location.reload(), 1200);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The request failed.");
+      setBusy(false);
+    }
   }
 
   async function checkout() {
@@ -52,6 +68,23 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
   return (
     <div>
       {salesPaused && <PanelMessage>Purchases are paused right now. You can browse the catalog; nothing can be added to the cart.</PanelMessage>}
+      {credits.length > 0 && (
+        <section className="glass-card rp-card cp-card" aria-label="Audit credits">
+          <h2 className="cp-sub">Audit credits</h2>
+          <ul className="cp-links">
+            {credits.map((c) => (
+              <li key={c.sku} data-credit={c.sku}>
+                <div><b>{c.name}</b> <span className="cp-mono">{c.count} unspent</span></div>
+                <label>Repository URL
+                  <input type="url" value={targets[c.sku] || ""} onChange={(e) => setTargets({ ...targets, [c.sku]: e.target.value })} placeholder="https://github.com/owner/repo" />
+                </label>
+                <button type="button" className="rp-btn" disabled={busy || !(targets[c.sku] || "").trim()} onClick={() => runAudit(c.sku)}>Run this audit</button>
+              </li>
+            ))}
+          </ul>
+          {ran && <PanelMessage>Audit queued. One credit spent.</PanelMessage>}
+        </section>
+      )}
       {groups.map((g) => (
         <section key={g.id} className="glass-card rp-card cp-card" aria-label={g.title}>
           <h2 className="cp-sub">{g.title}</h2>

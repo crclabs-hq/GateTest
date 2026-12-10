@@ -220,6 +220,88 @@ describe('stripe webhook: multi-SKU cart session (real route, real PostgreSQL)',
     assert.equal(paid.body.product, 'pack');
     assert.deepEqual(await granted('cart-paid'), ['ai-app-rescue', 'tech-dd-license', 'wordpress-agency', 'wordpress-plugin-cert']);
   });
+
+  const credits = async (a) => (await pg.sql`SELECT sku FROM account_audit_credits WHERE account_scope = ${a} AND spent_at IS NULL ORDER BY sku`).map((r) => r.sku);
+  it('a paid cart gives one audit credit per audit SKU, once even when Stripe redelivers; unpaid gives none', async (t) => {
+    if (skip(t)) return;
+    await send({ id: 'cs_cr_unpaid', mode: 'subscription', subscription: 'sub_cr_u', payment_status: 'unpaid', metadata: { product: 'pack', skus: 'quick,full', account: 'credit-unpaid' } });
+    assert.deepEqual(await credits('credit-unpaid'), []);
+    const m = { product: 'pack', skus: 'quick,full', account: 'credit-paid' };
+    const first = await send({ id: 'cs_cr_paid', mode: 'payment', payment_status: 'paid', metadata: m });
+    assert.deepEqual(first.body.credited, ['quick', 'full']);
+    await send({ id: 'cs_cr_paid', mode: 'payment', payment_status: 'paid', metadata: m });
+    assert.deepEqual(await credits('credit-paid'), ['full', 'quick']);
+    assert.deepEqual(await granted('credit-paid'), [], 'an audit-only cart grants no pack');
+  });
+});
+
+describe('redeemAuditCredit (real PostgreSQL)', () => {
+  const { redeemAuditCredit } = require('../website/app/lib/account-audit-redeem');
+  const credits = require('../website/app/lib/account-audit-credits-store');
+  let pg;
+  const SCHEMA_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
+  const queued = [];
+  const enqueue = async (o) => { queued.push(o); return { duplicate: false, id: queued.length }; };
+  before(async () => {
+    pg = startLocalPg();
+    if (!pg.available) return;
+    const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+    assert.equal((await runMigrations(adapter, SCHEMA_DIR)).status, 'applied');
+    gate.useAdapterForTests(adapter);
+  });
+  after(() => { gate.useAdapterForTests(null); if (pg && pg.available) pg.stop(); });
+  beforeEach(() => { queued.length = 0; });
+  const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
+  const redeem = (account, extra = {}) => redeemAuditCredit({ sku: 'quick', target: 'https://github.com/acme/app', account, sql: pg.sql, enqueue, log: { error() {} }, ...extra });
+  const unspent = async (a) => (await credits.listCredits(pg.sql, a)).find((c) => c.sku === 'quick');
+
+  it('spends exactly one credit and queues one scan at the audit\'s tier; a second redeem with no credit left is refused', async (t) => {
+    if (skip(t)) return;
+    await credits.grantCredit(pg.sql, { accountScope: 'spender', sku: 'quick', stripeSessionId: 'cs_s1' });
+    await credits.grantCredit(pg.sql, { accountScope: 'spender', sku: 'quick', stripeSessionId: 'cs_s2' });
+    const r = await redeem('spender');
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].metadata.tier, 'quick');
+    assert.equal(queued[0].metadata.url, 'https://github.com/acme/app');
+    assert.equal((await unspent('spender')).count, 1);
+    assert.equal((await redeem('spender')).status, 200);
+    const none = await redeem('spender');
+    assert.equal(none.status, 409);
+    assert.equal(queued.length, 2, 'the refused redeem queued nothing');
+  });
+
+  it('another account\'s credit cannot be spent', async (t) => {
+    if (skip(t)) return;
+    await credits.grantCredit(pg.sql, { accountScope: 'victim', sku: 'quick', stripeSessionId: 'cs_v1' });
+    assert.equal((await redeem('thief')).status, 409);
+    assert.equal(queued.length, 0);
+    assert.equal((await unspent('victim')).count, 1);
+  });
+
+  it('five concurrent redeems against two credits spend exactly two', async (t) => {
+    if (skip(t)) return;
+    for (const id of ['cs_c1', 'cs_c2']) await credits.grantCredit(pg.sql, { accountScope: 'racer', sku: 'quick', stripeSessionId: id });
+    const results = await Promise.all([1, 2, 3, 4, 5].map(() => redeem('racer')));
+    assert.equal(results.filter((r) => r.status === 200).length, 2);
+    assert.equal(results.filter((r) => r.status === 409).length, 3);
+    assert.equal(queued.length, 2);
+    assert.equal(await unspent('racer'), undefined);
+  });
+
+  it('a failed enqueue gives the credit back; a bad target and a live-site audit spend nothing', async (t) => {
+    if (skip(t)) return;
+    await credits.grantCredit(pg.sql, { accountScope: 'refunder', sku: 'quick', stripeSessionId: 'cs_r1' });
+    await credits.grantCredit(pg.sql, { accountScope: 'refunder', sku: 'web_scan', stripeSessionId: 'cs_r2' });
+    const boom = await redeem('refunder', { enqueue: async () => { throw new Error('queue down'); } });
+    assert.equal(boom.status, 502);
+    assert.equal((await unspent('refunder')).count, 1);
+    assert.equal((await redeem('refunder', { target: 'not a url' })).status, 400);
+    assert.equal((await redeem('refunder', { sku: 'web_scan', target: 'https://example.com' })).status, 400);
+    assert.equal((await unspent('refunder')).count, 1);
+    assert.equal((await redeem('')).status, 401);
+    assert.equal((await redeem('refunder')).status, 200, 'control: the same credit spends once the queue works');
+  });
 });
 
 describe('account catalog view and markup', () => {
@@ -249,5 +331,10 @@ describe('account catalog view and markup', () => {
     const paused = render(React.createElement(AccountCatalog, { groups, salesPaused: true, hasSubscription: false, supportEmail: 'support@gatetest.example' }));
     assert.match(paused, /Purchases are paused/);
     assert.match(paused, /disabled=""[^>]*>Add to cart/);
+    const withCredit = render(React.createElement(AccountCatalog, { groups, salesPaused: false, hasSubscription: false, supportEmail: 'support@gatetest.example', credits: [{ sku: 'quick', name: 'Quick Scan', count: 2 }] }));
+    assert.match(withCredit, /Audit credits/);
+    assert.match(withCredit, /2 unspent/);
+    assert.match(withCredit, /Run this audit/);
+    assert.doesNotMatch(html, /Run this audit/);
   });
 });

@@ -6,6 +6,7 @@
  * list from the one catalog (product-catalog.ts, Doctrine #4). Returns { status, body }; never throws.
  */
 const store = require('./account-entitlements-store');
+const creditStore = require('./account-audit-credits-store');
 const { issuePackLicence } = require('../../../src/core/pack-licence');
 
 const PACK_PRODUCT = 'pack';
@@ -40,27 +41,39 @@ function packsForSession(meta, catalog) {
   return ids.length ? ids : null;
 }
 
+/** One-time audit SKUs in the session (each becomes one audit credit, GT-C.8). */
+function auditSkusOf(meta, catalog = loadCatalog()) {
+  if (typeof meta.skus !== 'string' || !meta.skus) return []; // only a cart (metadata.skus) sells audits
+  return [...new Set(skuIdsOf(meta))].filter((id) => (catalog.ALL_SKUS.find((x) => x.id === id) || {}).kind === 'audit');
+}
+
 /** @param {{ session: Record<string, any>, sql: Function, env?: Record<string,string|undefined>, catalog?: object, log?: Pick<Console,'error'> }} a */
 async function fulfilPackCheckout({ session, sql, env = process.env, catalog, log = console }) {
   const meta = session.metadata || {};
   const account = store.normalizeAccountScope(String(meta.account || ''));
   if (!account) return { status: 200, body: { received: true, note: 'missing_account' } };
   const packs = packsForSession(meta, catalog);
-  if (!packs || !packs.length) return { status: 200, body: { received: true, note: 'unknown_pack_sku' } };
+  const auditSkus = auditSkusOf(meta, catalog);
+  if ((!packs || !packs.length) && !auditSkus.length) return { status: 200, body: { received: true, note: 'unknown_pack_sku' } };
   const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
   const key = env[SIGNING_ENV];
   const granted = [];
+  const credited = [];
   try {
-    for (const packId of packs) {
+    for (const packId of packs || []) {
       const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId }, key) : null;
       await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: String(meta.sku || meta.skus || ''), stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, licence });
       granted.push(packId);
+    }
+    for (const sku of auditSkus) {
+      await creditStore.grantCredit(sql, { accountScope: account, sku, stripeSessionId: session.id });
+      credited.push(sku);
     }
   } catch (err) {
     log.error('[account-entitlements] grant failed', { error: err instanceof Error ? err.message : 'unknown' });
     return { status: 500, body: { error: 'entitlement_grant_failed' } };
   }
-  return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, licensed: Boolean(key) } };
+  return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, credited, licensed: Boolean(key) } };
 }
 
 async function revokePackSubscription({ subscriptionId, sql }) {
