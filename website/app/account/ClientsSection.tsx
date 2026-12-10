@@ -1,18 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { customerApiError } from "@/app/lib/api-error";
-import { PanelHead, PanelMessage, PanelShell, SkeletonRows, StateCard } from "@/app/components/panel/PanelParts";
+import { PanelHead, PanelMessage, SkeletonRows, StateCard } from "@/app/components/panel/PanelParts";
 
 interface Client { id: string; name: string; logoUrl: string | null; repos: string[]; scans: number }
-type Load = "loading" | "signedOut" | "failed" | "ready";
+type Load = "loading" | "failed" | "ready";
 
 const API = "/api/account/clients";
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 
-/** /account/clients: group repos into branded clients, see monthly scan counts, export a report. */
-export default function ClientsPage() {
+/** Section of /account: group repos into branded clients, see monthly scan counts, export a report. */
+export default function ClientsSection() {
   const [period, setPeriod] = useState(thisMonth());
   const [load, setLoad] = useState<Load>("loading");
   const [clients, setClients] = useState<Client[]>([]);
@@ -24,7 +23,6 @@ export default function ClientsPage() {
   useEffect(() => {
     fetch(`${API}?period=${encodeURIComponent(period)}`)
       .then(async (res) => {
-        if (res.status === 401) return setLoad("signedOut");
         const data = await res.json().catch(() => null); // error-ok: a non-JSON body is the "failed" state below
         if (!res.ok || !Array.isArray(data?.clients)) return setLoad("failed");
         setClients(data.clients);
@@ -52,19 +50,15 @@ export default function ClientsPage() {
 
   const save = () => void send(editing ? "PUT" : "POST", { id: editing, name, logoUrl, repos: repos.split(/\s+/).filter(Boolean) });
 
-  if (load === "loading") return <PanelShell width="narrow"><SkeletonRows rows={3} label="Loading clients" /></PanelShell>;
-  if (load === "signedOut") {
-    return <PanelShell width="center"><StateCard kind="signedOut" as="h1" centered title="Sign in to GateTest"
-      actions={<Link href="/login?next=%2Faccount%2Fclients" className="btn-primary rp-btn">Sign in</Link>}><p>Sign in to manage your clients.</p></StateCard></PanelShell>;
-  }
-  if (load === "failed") {
-    return <PanelShell width="center"><StateCard kind="error" as="h1" centered title="Clients could not be read"
+  if (load === "loading") return <SkeletonRows rows={3} label="Loading clients" />;
+  if (load !== "ready") {
+    return <StateCard kind="error" title="Clients could not be read"
       actions={<button type="button" className="btn-primary rp-btn" onClick={() => { setLoad("loading"); refresh(); }}>Try again</button>}>
-      <p>Nothing was changed. Your clients are not shown because they could not be read.</p></StateCard></PanelShell>;
+      <p>Nothing was changed. Your clients are not shown because they could not be read.</p></StateCard>;
   }
 
   return (
-    <PanelShell width="narrow">
+    <section>
       <PanelHead title="Clients" size="md" sub="Group repositories into branded clients and export a report for each."
         actions={<input type="month" aria-label="Period" value={period} onChange={(e) => e.target.value && setPeriod(e.target.value)} />} />
       {message && <PanelMessage tone="found" role="alert">{message}</PanelMessage>}
@@ -90,6 +84,6 @@ export default function ClientsPage() {
           </div>
         ))
       )}
-    </PanelShell>
+    </section>
   );
 }

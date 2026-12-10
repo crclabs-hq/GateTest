@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { sessionAccount } from "@/app/lib/verified-account";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { siteUrl } from "@/app/lib/site-url";
+import ClientsSection from "./ClientsSection";
 import { PanelHead, PanelShell } from "@/app/components/panel/PanelParts";
 
 /**
@@ -34,7 +35,6 @@ export default async function AccountIndexPage() {
   // An address the provider did not verify is not shown as this account's e-mail.
 
   const rows: Row[] = [
-    { href: "/account/clients", title: "Clients", body: "Group repositories by client and export a branded monthly scan report for each." },
     { href: "/account/notifications", title: "Notification settings", body: "Choose whether GateTest e-mails you about new releases." },
     ...(PASSWORD_AUTH_ENABLED
       ? [{ href: "/account/password", title: "Change password", body: "Set a new password for e-mail sign-in." }]
@@ -67,6 +67,7 @@ export default async function AccountIndexPage() {
           ))}
         </ul>
       </div>
+      <ClientsSection />
       <p className="cp-foot"><Link href="/dashboard">&larr; Back to your scans</Link></p>
     </PanelShell>
   );

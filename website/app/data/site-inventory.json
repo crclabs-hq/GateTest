@@ -1,5 +1,4 @@
 {"version":1,"entries":[
-{"id":"page:/account/clients","kind":"page","path":"/account/clients","source":"website/app/account/clients/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/account/clients","expect":[200,301,302,303,307,308,401,403]},
 {"id":"page:/account/notifications","kind":"page","path":"/account/notifications","source":"website/app/account/notifications/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/account/notifications","expect":[200,301,302,303,307,308,401,403]},
 {"id":"page:/account","kind":"page","path":"/account","source":"website/app/account/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/account","expect":[200,301,302,303,307,308,401,403]},
 {"id":"page:/account/password","kind":"page","path":"/account/password","source":"website/app/account/password/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/account/password","expect":[200,301,302,303,307,308,401,403]},
