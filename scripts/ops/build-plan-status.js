@@ -3,7 +3,7 @@
 
 /**
  * Instant git-derived build-plan status and receipt compactor (< 100ms).
- * Usage: node scripts/ops/build-plan-status.js [--json] [--drift] [--limit N] [--since ref] [--compact] [--cwd dir]
+ * Usage: node scripts/ops/build-plan-status.js [--json] [--drift] [--launch] [--limit N] [--since ref] [--compact] [--cwd dir]
  * Exit: 0 PASSED/clean, 1 BLOCKED or --drift found, 2 NOT CHECKED or --compact refused.
  */
 
@@ -13,6 +13,7 @@ const { execFileSync } = require('node:child_process');
 const { PLAN_PATH } = require('../../src/core/build-plan');
 const { RECEIPTS_DIR, loadPlanReceipts, parseGitPlanCommits, deriveLivePlanStatus } = require('../../src/core/build-plan-live');
 
+const LAUNCH_PATH = 'docs/plans/launch-path.json';
 const MAX_LIMIT = 10000;
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^:-]{1,128}$/;
 
@@ -31,13 +32,14 @@ function validateSince(since) {
 }
 
 function parseArgs(argv) {
-  const opts = { json: false, drift: false, compact: false, limit: 200, since: null, cwd: process.cwd() };
+  const opts = { json: false, drift: false, compact: false, launch: false, limit: 200, since: null, cwd: process.cwd() };
   const take = (a, i) => (a.includes('=') ? [a.slice(a.indexOf('=') + 1), i] : [argv[i + 1], i + 1]);
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--json') opts.json = true;
     else if (a === '--drift') opts.drift = true;
     else if (a === '--compact') opts.compact = true;
+    else if (a === '--launch') opts.launch = true;
     else if (a === '--limit' || a.startsWith('--limit=')) { const [raw, next] = take(a, i); i = next; opts.limit = validateLimit(raw); }
     else if (a === '--since' || a.startsWith('--since=')) { const [raw, next] = take(a, i); i = next; opts.since = validateSince(raw); }
     else if (a === '--cwd' || a.startsWith('--cwd=')) {
@@ -81,6 +83,26 @@ function compactReceipts(cwd, effectivePlan, receiptFiles) {
   const dir = path.join(cwd, RECEIPTS_DIR);
   for (const file of receiptFiles) fs.unlinkSync(path.join(dir, file));
   return receiptFiles;
+}
+
+/** Per-wave counts and each item's status for docs/plans/launch-path.json against the (receipt-applied) plan. */
+function launchView(cwd, plan) {
+  const lp = JSON.parse(fs.readFileSync(path.join(cwd, LAUNCH_PATH), 'utf8'));
+  const status = new Map(plan.items.map((i) => [i.id, i.status]));
+  return lp.waves.map((w) => {
+    const items = w.items.map((id) => ({ id, status: status.get(id) || 'missing' }));
+    const count = (st) => items.filter((i) => i.status === st).length;
+    return { id: w.id, title: w.title, decisions: w.decisions || [], done: count('done'), in_progress: count('in_progress'), open: count('open'), blocked: count('blocked'), missing: count('missing'), items };
+  });
+}
+
+function formatLaunch(waves) {
+  const lines = ['launch path (docs/plans/launch-path.json):'];
+  for (const w of waves) {
+    lines.push(`  ${w.id} ${w.title}: done ${w.done}, in_progress ${w.in_progress}, open ${w.open}, blocked ${w.blocked}${w.missing ? `, MISSING ${w.missing}` : ''}${w.decisions.length ? ` | decisions: ${w.decisions.join(', ')}` : ''}`);
+    lines.push(`      ${w.items.map((i) => `${i.id}=${i.status}`).join(' ')}`);
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 function formatText(out) {
@@ -133,10 +155,15 @@ function main(argv) {
     appliedReceiptIds: live.appliedReceiptIds, compactedFiles, summary: live.summary,
     driftChecked: live.driftChecked, drift: live.drift, inFlight: live.inFlight,
   };
-  process.stdout.write(opts.json ? `${JSON.stringify(out, null, 2)}\n` : formatText(out));
+  if (opts.launch) {
+    let waves;
+    try { waves = launchView(opts.cwd, live.effectivePlan); } catch (err) { return fail('NOT CHECKED', { reason: `${LAUNCH_PATH} unreadable: ${err.message}` }, `NOT CHECKED: ${LAUNCH_PATH} unreadable: ${err.message}`, opts.json); }
+    out.launch = waves;
+    process.stdout.write(opts.json ? `${JSON.stringify(out, null, 2)}\n` : `${formatText(out).split('\n')[0]}\n${formatLaunch(waves)}`);
+  } else process.stdout.write(opts.json ? `${JSON.stringify(out, null, 2)}\n` : formatText(out));
   if (live.status === 'NOT CHECKED') return 2;
   return (live.status === 'BLOCKED' || (opts.drift && live.drift.length > 0)) ? 1 : 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { parseArgs, readGitLog, formatBuildPlan, compactReceipts, formatText, main };
+module.exports = { parseArgs, readGitLog, formatBuildPlan, compactReceipts, formatText, launchView, formatLaunch, main };

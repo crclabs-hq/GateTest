@@ -172,6 +172,28 @@ function tierFacts(TIERS) {
   return out;
 }
 
+/**
+ * The No-Slop Gate (ADR-011) is a licensed module sold as an inline
+ * subscription, so it has no entry in checkout-tiers.ts. Its one price home
+ * is no-slop-gate-product.js; the fact is derived from it, read-only.
+ */
+function noSlopFacts(product) {
+  const usd = product.NO_SLOP_GATE_USD_PER_MONTH;
+  if (!Number.isInteger(usd) || usd <= 0) {
+    throw new Error('generate-support-facts: no-slop-gate-product.js has no positive integer NO_SLOP_GATE_USD_PER_MONTH');
+  }
+  return [fact({
+    id: 'price.no_slop',
+    topic: 'pricing',
+    subject: 'product:no-slop-gate',
+    names: ['No-Slop Gate', 'No Slop Gate', 'no-slop', 'noSlop'],
+    title: 'No-Slop Gate price',
+    text: `The No-Slop Gate costs $${usd} per month per organisation, a recurring subscription that covers every repository under the same owner.`,
+    source: 'website/app/lib/no-slop-gate-product.js#NO_SLOP_GATE_USD_PER_MONTH',
+    url: '/no-slop',
+  })];
+}
+
 function moduleFacts(stats) {
   const total = stats && stats.modules && stats.modules.total;
   const full = stats && stats.suites && stats.suites.full;
@@ -340,6 +362,7 @@ function stable(value) {
 function readSources() {
   return {
     TIERS: load(path.join(WEB_APP, 'lib', 'checkout-tiers.ts')).TIERS,
+    noSlop: load(path.join(WEB_APP, 'lib', 'no-slop-gate-product.js')),
     stats: JSON.parse(fs.readFileSync(STATS_PATH, 'utf8')),
     refunds: load(path.join(WEB_APP, 'legal', 'refunds', 'refunds-content.ts')).DOC,
     legalPages: readLegalPages(),
@@ -354,6 +377,7 @@ function readSources() {
 function buildFactSheet(sources = readSources()) {
   const facts = [
     ...tierFacts(sources.TIERS),
+    ...noSlopFacts(sources.noSlop),
     ...moduleFacts(sources.stats),
     ...refundFacts(sources.refunds),
     legalIndexFact(sources.legalPages),
@@ -367,7 +391,10 @@ function buildFactSheet(sources = readSources()) {
   // One definition per price: any dollar figure any source states must be
   // the price some tier is actually charged at. A policy page quoting an
   // old price fails the build here instead of reaching a customer.
-  const prices = new Set(Object.values(sources.TIERS).map((t) => `money:${t.priceInCents / 100}`));
+  const prices = new Set([
+    ...Object.values(sources.TIERS).map((t) => `money:${t.priceInCents / 100}`),
+    `money:${sources.noSlop.NO_SLOP_GATE_USD_PER_MONTH}`,
+  ]);
   for (const f of facts) {
     for (const token of f.claims) {
       if (token.startsWith('money:') && !prices.has(token)) {

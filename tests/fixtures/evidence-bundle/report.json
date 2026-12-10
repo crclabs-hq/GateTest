@@ -1,0 +1,9 @@
+{
+  "gateStatus": "PASSED",
+  "passed": true,
+  "blockingFailures": 0,
+  "results": [
+    { "module": "secrets", "checks": [{ "name": "no-secrets", "passed": true }] },
+    { "module": "security", "checks": [{ "name": "xss", "passed": false, "severity": "warning" }] }
+  ]
+}
