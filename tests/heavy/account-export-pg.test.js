@@ -16,7 +16,8 @@ const { runMigrations } = require('../../website/app/lib/migrate/runner');
 const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const gate = require('../../website/app/lib/migrate/require-schema');
 const { createSql, closePools } = require('../../website/app/lib/db-driver');
-const X = require('../../website/app/lib/account-export');
+const X = require('../../src/core/export-account')
+const { withTenantTransaction } = require('../../website/app/lib/tenant-rls');
 const C = require('../../website/app/api/account/cancel/cancel-core');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -79,15 +80,15 @@ pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1
       ('scan-a2', 'sess-a2', ${A}, 'https://github.com/acme/gamma', 'full', 'completed', 90, ${results('c.js')}::jsonb),
       ('scan-b1', 'sess-b1', ${B}, 'https://github.com/other/beta', 'full', 'completed', 84, ${results('SECRET-OTHER.js')}::jsonb)`;
     await migratorSql`INSERT INTO public.customers (id, email, github_login) VALUES ('cust-a', ${A}, 'acme-a'), ('cust-b', ${B}, 'other-b')`;
-    await migratorSql`INSERT INTO public.continuous_subscriptions (stripe_subscription_id, customer_email, repo_url, status, current_period_end) VALUES
-      ('sub_AAAA1111', ${A}, 'https://github.com/acme/alpha', 'active', now()), ('sub_BBBB2222', ${B}, 'https://github.com/other/beta', 'active', now())`;
+    await migratorSql`INSERT INTO public.continuous_subscriptions (stripe_subscription_id, stripe_customer_id, customer_email, repo_url, status, current_period_end) VALUES
+      ('sub_AAAA1111', 'cus_AAAA111111', ${A}, 'https://github.com/acme/alpha', 'active', now()), ('sub_BBBB2222', 'cus_BBBB222222', ${B}, 'https://github.com/other/beta', 'active', now())`;
     await migratorSql.end?.();
   });
 
   after(async () => { gate.useAdapterForTests(null); await closePools(); pg.stop(); });
 
   it('tenant A: export holds A findings (positive control) and nothing of B', async () => {
-    const plan = await X.planExport({ state: 'verified', email: ` ${A.toUpperCase()} ` }, 'json', appSql);
+    const plan = await X.planExport({ state: 'verified', email: ` ${A.toUpperCase()} ` }, 'json', appSql, { withTenantTransaction });
     assert.equal(plan.status, 200);
     assert.deepEqual(plan.body.scans.map((s) => s.id).sort(), ['scan-a1', 'scan-a2']);
     assert.equal(plan.body.counts.findings, 2);
@@ -97,9 +98,9 @@ pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1
   });
 
   it('tenant B (same pooled connection): none of A, and SARIF is B-only', async () => {
-    const json = await X.planExport({ state: 'verified', email: B }, 'json', appSql);
+    const json = await X.planExport({ state: 'verified', email: B }, 'json', appSql, { withTenantTransaction });
     assert.deepEqual(json.body.scans.map((s) => s.id), ['scan-b1']);
-    const sarif = await X.planExport({ state: 'verified', email: B }, 'sarif', appSql);
+    const sarif = await X.planExport({ state: 'verified', email: B }, 'sarif', appSql, { withTenantTransaction });
     assert.equal(sarif.status, 200);
     const blob = JSON.stringify(sarif.body);
     assert.ok(blob.includes('SECRET-OTHER.js'));
@@ -107,19 +108,21 @@ pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1
   });
 
   it('an unknown tenant exports nothing', async () => {
-    const plan = await X.planExport({ state: 'verified', email: 'nobody@nowhere.test' }, 'json', appSql);
+    const plan = await X.planExport({ state: 'verified', email: 'nobody@nowhere.test' }, 'json', appSql, { withTenantTransaction });
     assert.equal(plan.body.counts.scans, 0);
   });
 
-  it('cancel: A cancels only A subscription on the real DB; B and unknown tenants are untouched', async () => {
+  it('cancel: A reaches only A portal customer on the real DB; B and unknown tenants are untouched', async () => {
     const calls = [];
-    const stripe = async (method, p) => { calls.push(`${method} ${p}`); return { cancel_at_period_end: true, current_period_end: 1900000000 }; };
-    const a = await C.cancelAtPeriodEnd(appSql, ` ${A.toUpperCase()} `, stripe);
-    assert.equal(a.state, 'cancelling');
-    assert.deepEqual(calls, ['POST /v1/subscriptions/sub_AAAA1111']);
-    const b = await C.findCancellable(appSql, B);
-    assert.deepEqual(b.map((s) => s.id), ['sub_BBBB2222']);
-    const none = await C.cancelAtPeriodEnd(appSql, 'nobody@nowhere.test', stripe);
+    const stripe = async (method, p, body) => { calls.push(`${method} ${p} ${new URLSearchParams(body).get('customer')}`); return { url: 'https://billing.stripe.test/p/x' }; };
+    const a = await C.openCancelPortal(appSql, ` ${A.toUpperCase()} `, stripe, 'https://gatetest.test');
+    assert.equal(a.state, 'portal');
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /^POST \/v1\/billing_portal\/sessions cus_/);
+    const b = await C.findPortalCustomers(appSql, B);
+    assert.equal(b.length, 1);
+    assert.ok(!calls[0].endsWith(b[0].customerId), 'B customer never reached');
+    const none = await C.openCancelPortal(appSql, 'nobody@nowhere.test', stripe, 'https://gatetest.test');
     assert.equal(none.state, 'none');
     assert.equal(calls.length, 1, 'no Stripe call for an unknown tenant');
   });

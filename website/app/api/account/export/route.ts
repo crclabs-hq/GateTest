@@ -1,19 +1,19 @@
 /**
  * GET /api/account/export?format=json|sarif|pdf — one-click full data export for the
  * signed-in account: every scan and finding it holds, never another tenant's.
- * Identity is the VERIFIED session e-mail, never a query parameter. `pdf` answers
- * 501 with state "not_checked" and the reason (no renderer exists; never a fake file).
+ * Identity is the VERIFIED session e-mail, never a query parameter.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { emailNotVerified, sessionAccount } from "@/app/lib/verified-account";
 import { publicError } from "@/app/lib/api-error";
 
-const exporter = require("@/app/lib/account-export") as {
+const exporter = require("../../../../../src/core/export-account.js") as {
   planExport: (
-    account: unknown, format: string, sql: unknown,
+    account: unknown, format: string, sql: unknown, deps: { withTenantTransaction: unknown },
   ) => Promise<{ status: number; body: unknown; contentType?: string; filename?: string }>;
 };
+const { withTenantTransaction } = require("@/app/lib/tenant-rls");
 
 export const dynamic = "force-dynamic";
 const NO_STORE = { "cache-control": "no-store" };
@@ -24,9 +24,10 @@ export async function GET(req: NextRequest) {
   if (account.state === "unverified") return emailNotVerified();
   const format = (req.nextUrl.searchParams.get("format") || "json").toLowerCase();
   try {
-    const plan = await exporter.planExport(account, format, getDb());
+    const plan = await exporter.planExport(account, format, getDb(), { withTenantTransaction });
     if (plan.status !== 200) return NextResponse.json(plan.body, { status: plan.status, headers: NO_STORE });
-    return new NextResponse(JSON.stringify(plan.body, null, 2), {
+    const payload = Buffer.isBuffer(plan.body) ? new Uint8Array(plan.body) : JSON.stringify(plan.body, null, 2);
+    return new NextResponse(payload, {
       status: 200,
       headers: {
         ...NO_STORE,
