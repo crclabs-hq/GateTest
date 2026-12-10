@@ -152,3 +152,13 @@ describe('withComputeDispatch worker hook', () => {
     });
   });
 });
+
+describe('GT-3.2 worker wiring', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'website/app/api/scan/worker/tick/route.ts'), 'utf8');
+  it('the tick route hands the worker the dispatch-wrapped runScan (positive control)', () => {
+    assert.match(src, /runScan:\s*withComputeDispatch\(runScan\)/);
+  });
+  it('the bare runScan is no longer handed to runWorkerTick (control)', () => {
+    assert.doesNotMatch(src, /^\s*runScan,\s*$/m);
+  });
+});
