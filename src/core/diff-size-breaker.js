@@ -149,10 +149,13 @@ async function holdJobForDiffSize({ job, rowMeta, diffInfo, breaker, maxDiffFile
   };
 }
 
+/** Count unknown (e.g. a Signal Bus push carries no file list): the scan still runs, but the breaker says NOT CHECKED, never a silent pass. */
+const buildBreakerNotChecked = (decision) => ({ status: 'not_checked', reason: decision.reason, detail: decision.detail, maxDiffFiles: decision.maxDiffFiles });
+
 async function applyDiffSizeBreaker(args) {
   const info = extractJobDiffFileCount(args.job, args.rowMeta, { maxDiffFiles: args.maxDiffFiles });
   const decision = evaluateDiffSizeBreaker(info, { maxDiffFiles: args.maxDiffFiles });
-  if (!decision.held) return null;
+  if (!decision.held) return decision.status === 'UNKNOWN' ? { notCheckedNote: buildBreakerNotChecked(decision) } : null;
   if (args.mergeGateReason && String((args.rowMeta && args.rowMeta.reason) || '').toLowerCase() === args.mergeGateReason) return { downgradeToDeterministic: true };
   return holdJobForDiffSize({ ...args, diffInfo: info, breaker: decision });
 }
@@ -161,5 +164,5 @@ module.exports = {
   DEFAULT_MAX_DIFF_FILES, MAX_TRAVERSAL_ENTRIES, MAX_COMMITS_TRAVERSED, MAX_FILE_PATH_LEN,
   REASON_EXCEEDS_LIMIT, REASON_FILE_LIST_UNAVAILABLE, REASON_FILE_LIST_TRUNCATED,
   normalizeDiffFileCount, resolveMaxDiffFiles, normalizeFilePath, extractDiffFileCount, extractJobDiffFileCount,
-  evaluateDiffSizeBreaker, applyDiffFilesMetadata, buildNotCheckedResult, buildHeldScanResult, holdJobForDiffSize, applyDiffSizeBreaker,
+  evaluateDiffSizeBreaker, applyDiffFilesMetadata, buildNotCheckedResult, buildHeldScanResult, holdJobForDiffSize, applyDiffSizeBreaker, buildBreakerNotChecked,
 };
