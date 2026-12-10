@@ -12,34 +12,36 @@
  */
 const crypto = require('node:crypto');
 const store = require('./account-entitlements-store');
+const { API_ERROR_COPY } = require('./api-error');
 const { fulfilPackCheckout, packsForSku, PACK_PRODUCT } = require('./account-entitlements-fulfilment');
 
 function loadCatalog() { return require('./product-catalog.ts'); }
 const out = (status, body) => ({ status, body });
+const refuse = (status, code) => out(status, { error: API_ERROR_COPY[code], code });
 
 /**
  * @param {{ sku: unknown, account: unknown, subscriptionId?: unknown, sql: Function, stripeRequest: Function, catalog?: object, env?: object, log?: Pick<Console,'error'> }} a
  */
 async function addPackToSubscription({ sku, account, subscriptionId, sql, stripeRequest, catalog = loadCatalog(), env = process.env, log = console }) {
   const scope = store.normalizeAccountScope(typeof account === 'string' ? account : '');
-  if (!scope) return out(401, { error: 'Sign in to add a pack.' });
+  if (!scope) return refuse(401, 'sign_in_required');
   const s = catalog.ALL_SKUS.find((x) => x.id === sku);
   const packs = typeof sku === 'string' ? packsForSku(sku, catalog) : null;
-  if (!s || !packs || !packs.length) return out(400, { error: 'Unknown pack.' });
-  if (s.sale !== 'checkout') return out(400, { error: `This pack is not sold through self-serve checkout (sale mode: ${s.sale}).` });
-  if (!s.interval) return out(400, { error: 'Only monthly or yearly packs can be added to a subscription.' });
-  if (!s.stripeLookupKey) return out(502, { error: 'This pack is not available to add right now. Please contact support.' });
+  if (!s || !packs || !packs.length) return refuse(400, 'cart_item_invalid');
+  if (s.sale !== 'checkout') return refuse(400, 'cart_not_self_serve');
+  if (!s.interval) return refuse(400, 'cart_item_invalid');
+  if (!s.stripeLookupKey) return refuse(502, 'pack_unavailable');
   try {
     const owned = await store.listActiveSubscriptions(sql, scope);
-    if (!owned.length) return out(404, { error: 'No active pack subscription on this account: use checkout.' });
-    if (subscriptionId !== undefined && !owned.includes(subscriptionId)) return out(403, { error: 'That subscription does not belong to this account.' });
+    if (!owned.length) return refuse(404, 'addon_no_subscription');
+    if (subscriptionId !== undefined && !owned.includes(subscriptionId)) return refuse(403, 'addon_foreign_subscription');
     const active = await store.listActivePacks(sql, scope);
-    if (packs.every((p) => active.includes(p))) return out(409, { error: 'Your account already has this pack.' });
+    if (packs.every((p) => active.includes(p))) return refuse(409, 'pack_already_owned');
     const target = subscriptionId === undefined ? owned[0] : subscriptionId;
     const found = await stripeRequest('GET', `/v1/prices?${new URLSearchParams({ 'lookup_keys[0]': s.stripeLookupKey, active: 'true', limit: '1' })}`);
     const price = found && Array.isArray(found.data) ? found.data[0] : null;
     if (!price || price.unit_amount !== s.priceCents || !price.recurring || price.recurring.interval !== s.interval) {
-      return out(502, { error: 'This pack is not available to add right now. Please contact support.' });
+      return refuse(502, 'pack_unavailable');
     }
     // Re-read the subscription's items first: a retry after a failed grant (or a racing request that already
     // created the item) finds it here and grants on it, so the customer is never billed twice for one add-on.
@@ -52,12 +54,12 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
         'metadata[product]': PACK_PRODUCT, 'metadata[sku]': s.id, 'metadata[account]': scope,
       }).toString(), { idempotencyKey });
     }
-    if (!item || typeof item.id !== 'string') return out(502, { error: 'Adding the pack failed. Please try again or contact support.' });
+    if (!item || typeof item.id !== 'string') return refuse(502, 'addon_failed');
     const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
-    return done.status === 200 ? out(200, { added: s.id, subscriptionItem: item.id, granted: done.body.granted, prorated: true }) : done;
+    return done.status === 200 ? out(200, { added: s.id, subscriptionItem: item.id, granted: done.body.granted, prorated: true }) : refuse(done.status, 'addon_failed');
   } catch (err) {
     log.error('[pack-addon] failed', { error: err instanceof Error ? err.message : 'unknown' });
-    return out(502, { error: 'Adding the pack failed. Please try again or contact support.' });
+    return refuse(502, 'addon_failed');
   }
 }
 

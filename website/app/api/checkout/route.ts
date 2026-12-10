@@ -136,7 +136,7 @@ export async function POST(req: NextRequest) {
     const built = Array.isArray(input.skus)
       ? buildCartCheckoutParams({ skus: input.skus, account, baseUrl: BASE_URL })
       : buildPackCheckoutParams({ skuId: input.sku, account, baseUrl: BASE_URL });
-    if (!built.ok) return NextResponse.json({ error: built.error, code: "invalid_request" }, { status: built.status });
+    if (!built.ok) return NextResponse.json({ error: built.error, code: built.code || "invalid_request" }, { status: built.status });
     try {
       const packSession = await stripeRequest("POST", "/v1/checkout/sessions", built.params);
       if (packSession.error || !packSession.url) {

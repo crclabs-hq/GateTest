@@ -13,6 +13,7 @@
 const { PACK_PRODUCT, packsForSku } = require('./account-entitlements-fulfilment');
 const { normalizeAccountScope } = require('./account-entitlements-store');
 const { REPO_AUDIT_TIERS } = require('./audit-credit-tier');
+const { API_ERROR_COPY } = require('./api-error');
 
 function loadCatalog() { return require('./product-catalog.ts'); }
 
@@ -53,26 +54,26 @@ const MAX_CART_SKUS = 12;
 /** Kinds a cart may hold: packs, bundles and suites (fulfilled as entitlements) and one-time audits. */
 const CART_KINDS = new Set(['ma-pack', 'ma-bundle', 'pack-suite', 'audit']);
 
-function refuse(status, error) { return { ok: false, status, error }; }
+function refuse(status, code) { return { ok: false, status, code, error: API_ERROR_COPY[code] }; }
 
 /** Validate a cart's SKU ids against the catalog; the catalog is the only source of price and interval. */
 function resolveCart(skus, catalog) {
-  if (!Array.isArray(skus) || skus.length === 0) return refuse(400, 'The cart is empty: add at least one item.');
-  if (skus.length > MAX_CART_SKUS) return refuse(400, `The cart holds at most ${MAX_CART_SKUS} items.`);
+  if (!Array.isArray(skus) || skus.length === 0) return refuse(400, 'cart_empty');
+  if (skus.length > MAX_CART_SKUS) return refuse(400, 'cart_too_large');
   const items = [];
   const seen = new Set();
   for (const id of skus) {
-    if (typeof id !== 'string' || !id) return refuse(400, 'Every cart item must be a SKU id.');
-    if (seen.has(id)) return refuse(400, `Duplicate item in the cart: ${id}.`);
+    if (typeof id !== 'string' || !id) return refuse(400, 'cart_item_invalid');
+    if (seen.has(id)) return refuse(400, 'cart_duplicate');
     seen.add(id);
     const s = catalog.ALL_SKUS.find((x) => x.id === id);
-    if (!s || !CART_KINDS.has(s.kind)) return refuse(400, `Unknown or non-cart item: ${id}.`);
-    if (s.kind === 'audit' && !REPO_AUDIT_TIERS.includes(s.checkoutTier)) return refuse(400, `${s.name} is sold separately: buy it from its own page, not in the cart.`);
-    if (s.sale !== 'checkout') return refuse(400, `${s.name} is not sold through self-serve checkout (sale mode: ${s.sale}).`);
+    if (!s || !CART_KINDS.has(s.kind)) return refuse(400, 'cart_item_invalid');
+    if (s.kind === 'audit' && !REPO_AUDIT_TIERS.includes(s.checkoutTier)) return refuse(400, 'cart_sold_separately');
+    if (s.sale !== 'checkout') return refuse(400, 'cart_not_self_serve');
     items.push(s);
   }
   const intervals = new Set(items.filter((s) => s.interval).map((s) => s.interval));
-  if (intervals.size > 1) return refuse(400, 'Monthly and yearly items cannot share one subscription: check out one billing interval at a time.');
+  if (intervals.size > 1) return refuse(400, 'cart_mixed_intervals');
   return { ok: true, items, interval: intervals.size ? [...intervals][0] : null };
 }
 
@@ -84,7 +85,7 @@ function resolveCart(skus, catalog) {
  */
 function buildCartCheckoutParams({ skus, account, baseUrl, catalog = loadCatalog() }) {
   const scope = normalizeAccountScope(typeof account === 'string' ? account : '');
-  if (!scope) return refuse(401, 'Sign in to buy: the purchase is recorded against your account.');
+  if (!scope) return refuse(401, 'sign_in_required');
   const cart = resolveCart(skus, catalog);
   if (!cart.ok) return cart;
   const recurring = Boolean(cart.interval);

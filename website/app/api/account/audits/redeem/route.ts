@@ -14,18 +14,18 @@ const H = { "Cache-Control": "no-store" };
 
 export async function POST(req: NextRequest) {
   if (salesPaused()) return NextResponse.json(salesPausedBody(), { status: 503, headers: H });
-  if (!csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused." }, { status: 403, headers: H });
+  if (!csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused.", code: "invalid_request" }, { status: 403, headers: H });
   const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
   const { accountFromToken } = require("@/app/lib/verified-account");
   const { redeemAuditCredit } = require("@/app/lib/account-audit-redeem");
   const { enqueueScan, ensureScanQueueTable } = require("@/app/lib/scan-queue-store");
   const who = accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "");
-  if (who.state === "signed_out" || !who.login) return NextResponse.json({ error: "Sign in to run an audit." }, { status: 401, headers: H });
+  if (who.state === "signed_out" || !who.login) return NextResponse.json({ error: "Sign in to run an audit.", code: "sign_in_required" }, { status: 401, headers: H });
   let body: { sku?: unknown; target?: unknown };
-  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid request body" }, { status: 400, headers: H }); }
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400, headers: H }); }
   const sql = getDb();
   try { await ensureScanQueueTable(sql); } catch {
-    return NextResponse.json({ error: "The scan queue could not be checked. Your credit is kept: try again shortly." }, { status: 503, headers: H });
+    return NextResponse.json({ error: "The scan queue could not be checked. Your credit is kept: try again shortly.", code: "audit_queue_failed" }, { status: 503, headers: H });
   }
   const r = await redeemAuditCredit({ sku: body.sku, target: body.target, account: who.login, sql, enqueue: enqueueScan });
   return NextResponse.json(r.body, { status: r.status, headers: H });

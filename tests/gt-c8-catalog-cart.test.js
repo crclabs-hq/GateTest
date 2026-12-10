@@ -55,16 +55,16 @@ describe('buildCartCheckoutParams (pure)', () => {
   it('refusals: empty, non-array, duplicate, unknown, non-cart kind, non-checkout mode, mixed intervals, no account', () => {
     assert.equal(build([]).status, 400);
     assert.equal(build('agency-wp').status, 400);
-    assert.match(build(['quick', 'quick']).error, /Duplicate/);
+    assert.equal(build(['quick', 'quick']).code, 'cart_duplicate');
     assert.equal(build(['nope']).status, 400);
     assert.equal(build(['continuous']).status, 400, 'an add-on subscription is not a cart line');
     const closed = build(['ma-bundle'], 'acme', real);
     assert.equal(closed.status, 400);
-    assert.match(closed.error, /sale mode: contact/);
+    assert.equal(closed.code, 'cart_not_self_serve');
     const yearly = { ...open, ALL_SKUS: open.ALL_SKUS.map((x) => (x.id === 'appsec-cloud' ? { ...x, interval: 'year' } : x)) };
     const mixed = build(['agency-wp', 'appsec-cloud'], 'acme', yearly);
     assert.equal(mixed.status, 400);
-    assert.match(mixed.error, /cannot share one subscription/);
+    assert.equal(mixed.code, 'cart_mixed_intervals');
     assert.equal(build(['quick'], '').status, 401);
     assert.equal(build(['quick'], '../x').status, 401);
     assert.equal(build(['quick']).ok, true, 'control');
@@ -157,6 +157,7 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
     for (const id of r.body.granted) assert.ok(packs.includes(id), id);
     const again = await add('addon-co');
     assert.equal(again.status, 409, 'a second add is refused and Stripe is not called twice');
+    assert.equal(again.body.code, 'pack_already_owned');
     assert.equal(calls.filter((c) => c[0] === 'POST').length, 1);
   });
 
@@ -164,8 +165,8 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
     if (skip(t)) return;
     await store.grantEntitlement(pg.sql, { accountScope: 'owner-a', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_o1', stripeSubscriptionId: 'sub_owner_a' });
     await store.grantEntitlement(pg.sql, { accountScope: 'owner-b', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_o2', stripeSubscriptionId: 'sub_owner_b' });
-    assert.equal((await add('owner-b', { subscriptionId: 'sub_owner_a' })).status, 403);
-    assert.equal((await add('nobody')).status, 404);
+    assert.equal((await add('owner-b', { subscriptionId: 'sub_owner_a' })).body.code, 'addon_foreign_subscription');
+    assert.equal((await add('nobody')).body.code, 'addon_no_subscription');
     assert.equal((await add('')).status, 401);
     assert.equal((await add('owner-b', { sku: 'quick' })).status, 400);
     assert.equal(calls.length, 0);
@@ -325,6 +326,7 @@ describe('redeemAuditCredit (real PostgreSQL)', () => {
     assert.equal((await redeem('spender')).status, 200);
     const none = await redeem('spender');
     assert.equal(none.status, 409);
+    assert.equal(none.body.code, 'audit_no_credit');
     assert.equal(queued.length, 2, 'the refused redeem queued nothing');
   });
 
@@ -356,7 +358,7 @@ describe('redeemAuditCredit (real PostgreSQL)', () => {
     assert.equal((await redeem('refunder', { target: 'not a url' })).status, 400);
     const live = await redeem('refunder', { sku: 'web_scan', target: 'https://example.com' });
     assert.equal(live.status, 400);
-    assert.match(live.body.error, /sold separately/);
+    assert.equal(live.body.code, 'cart_sold_separately');
     assert.equal((await unspent('refunder')).count, 1);
     assert.equal((await redeem('')).status, 401);
     assert.equal((await redeem('refunder')).status, 200, 'control: the same credit spends once the queue works');
@@ -396,9 +398,29 @@ describe('live-site audits are not sold in a cart (no delivery path from a cart 
     for (const id of ['web_scan', 'wp_health']) {
       const r = build([id]);
       assert.equal(r.status, 400, id);
-      assert.match(r.error, /sold separately/);
+      assert.equal(r.code, 'cart_sold_separately');
     }
     assert.equal(build(['quick']).ok, true);
+  });
+});
+
+describe('refusal codes render their authored sentence, never server text', () => {
+  const { customerHostedFailure, API_ERROR_COPY } = require('../website/app/lib/api-error');
+  it('every C.8 refusal code is registered, and a known code renders its specific sentence', () => {
+    for (const code of ['sign_in_required', 'cart_empty', 'cart_duplicate', 'cart_sold_separately', 'cart_not_self_serve', 'cart_mixed_intervals', 'addon_no_subscription', 'addon_foreign_subscription', 'pack_already_owned', 'pack_unavailable', 'addon_failed', 'audit_target_invalid', 'audit_no_credit', 'audit_queue_busy', 'audit_queue_failed']) {
+      assert.ok(API_ERROR_COPY[code] && API_ERROR_COPY[code].length > 20, code);
+    }
+    assert.equal(customerHostedFailure(409, { code: 'audit_no_credit', error: 'server text' }), API_ERROR_COPY.audit_no_credit);
+    assert.doesNotMatch(customerHostedFailure(409, { code: 'audit_no_credit', error: 'server text' }), /server text/);
+  });
+  it('control: an unknown code gets the generic status sentence and never the server error text', () => {
+    const generic = customerHostedFailure(409, { code: 'made_up', error: 'SECRET server text' });
+    assert.match(generic, /HTTP 409/);
+    assert.doesNotMatch(generic, /SECRET/);
+  });
+  it('a refusal body carries its code and the registry sentence', () => {
+    const r = build(['quick', 'quick']);
+    assert.deepEqual([r.code, r.error], ['cart_duplicate', API_ERROR_COPY.cart_duplicate]);
   });
 });
 
