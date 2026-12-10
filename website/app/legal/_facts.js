@@ -208,7 +208,99 @@ const COOKIES = [
   { name: 'gatetest-telemetry-consent-v1', kind: 'localStorage', purpose: 'Stores your explicit opt-in or opt-out choice for optional masked Sentry session replay (off by default; all text masked and all media blocked if granted).', duration: `${TELEMETRY_CONSENT_DAYS} days`, essential: false },
 ];
 
+/**
+ * Incident times and the SLA service-credit arithmetic, beside the credit
+ * constants above. `startedAt` / `endedAt` are full UTC timestamps, or null
+ * (or absent) when the time was not recorded: a time is never guessed. The
+ * credit is counted from these two fields, so a MAJOR incident cannot be
+ * published as resolved without both. Pure. The incidents record is
+ * validated by lib/public-status.js, which calls validateIncidentTimes.
+ */
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+const INCIDENT_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/;
+
+/** A recorded incident time in ms; null when not recorded; undefined when present but malformed. */
+function incidentTime(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string' || !INCIDENT_TIMESTAMP.test(value)) return undefined;
+  const t = Date.parse(value);
+  return Number.isNaN(t) ? undefined : t;
+}
+
+/** How long an incident lasted, in ms; null unless both times are recorded. */
+function incidentDurationMs(inc) {
+  if (!isObject(inc)) return null;
+  const started = incidentTime(inc.startedAt);
+  const ended = incidentTime(inc.endedAt);
+  return typeof started === 'number' && typeof ended === 'number' && ended >= started ? ended - started : null;
+}
+
+/** "45 min", "3 h 20 min", "2 days 4 h". */
+function formatDuration(ms) {
+  const totalMin = Math.max(0, Math.round(ms / 60_000));
+  if (totalMin < 60) return `${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h < 48) return m ? `${h} h ${m} min` : `${h} h`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d} days ${h % 24} h` : `${d} days`;
+}
+
+/**
+ * Recorded major-outage time inside one UTC calendar month, in ms: the number
+ * the SLA's service credit is counted from. Only resolved or ongoing MAJOR
+ * incidents with a recorded start count; an ongoing one runs to `now`; time
+ * outside the month is clipped; overlapping incidents count once. Malformed
+ * entries count nothing.
+ */
+function majorOutageMs(data, year, month, now = Date.now()) {
+  const list = isObject(data) && Array.isArray(data.incidents) ? data.incidents : Array.isArray(data) ? data : [];
+  const from = Date.UTC(year, month - 1, 1);
+  const to = Math.min(Date.UTC(year, month, 1), now);
+  const spans = [];
+  for (const inc of list) {
+    if (!isObject(inc) || inc.impact !== 'major') continue;
+    const started = incidentTime(inc.startedAt);
+    if (typeof started !== 'number') continue;
+    const recordedEnd = incidentTime(inc.endedAt);
+    const ended = typeof recordedEnd === 'number' ? recordedEnd : inc.resolved === false ? now : null;
+    if (ended === null) continue;
+    const a = Math.max(started, from);
+    const b = Math.min(ended, to);
+    if (b > a) spans.push([a, b]);
+  }
+  // Overlapping incidents are one outage: merge the spans, then sum, so a
+  // minute covered by two records is counted once.
+  spans.sort((x, y) => x[0] - y[0]);
+  let total = 0;
+  let end = -Infinity;
+  for (const [a, b] of spans) {
+    if (b <= end) continue;
+    total += b - Math.max(a, end);
+    end = b;
+  }
+  return total;
+}
+
+/** Problems with one incident's startedAt / endedAt; empty means valid. */
+function validateIncidentTimes(inc, at) {
+  const problems = [];
+  const started = incidentTime(inc.startedAt);
+  const ended = incidentTime(inc.endedAt);
+  if (started === undefined) problems.push(`${at}.startedAt: must be a full UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) or null`);
+  if (ended === undefined) problems.push(`${at}.endedAt: must be a full UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) or null`);
+  if (typeof ended === 'number' && typeof started !== 'number') problems.push(`${at}.endedAt: an end needs a recorded start`);
+  if (typeof ended === 'number' && typeof started === 'number' && ended < started) problems.push(`${at}.endedAt: is before startedAt`);
+  if (typeof ended === 'number' && inc.resolved === false) problems.push(`${at}.endedAt: an ongoing incident has no end yet`);
+  if (inc.impact === 'major' && inc.resolved === true && (typeof started !== 'number' || typeof ended !== 'number')) {
+    problems.push(`${at}: a resolved major incident needs startedAt and endedAt (the SLA credit is counted from them)`);
+  }
+  return problems;
+}
+
 module.exports = {
+  validateIncidentTimes, incidentDurationMs, formatDuration, majorOutageMs,
   AT_REST_ENCRYPTION,
   SUPPORT_EMAIL, siteUrl, siteHost,
   LEGAL_ENTITY, POSTAL_ADDRESS, GOVERNING_LAW, VENUE, ARBITRATION_SEAT,
