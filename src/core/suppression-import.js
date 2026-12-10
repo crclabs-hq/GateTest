@@ -10,7 +10,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const yaml = require('js-yaml');
+const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { WALK_EXCLUDE_SET } = require('./walk-excludes');
 const { ACCEPTED_RISKS_RELPATH, loadAcceptedRisks, saveAcceptedRisks } = require('./accept-risk');
 
@@ -39,9 +39,25 @@ function toGlob(raw) {
   return { glob: dir || !/[*?]/.test(p.split('/').pop()) && !p.split('/').pop().includes('.') ? `${p}/**` : p };
 }
 
+/** The in-repo YAML AST (js-yaml is dev-only and not shipped) as plain objects, scalars kept as strings. */
+function toPlain(node) {
+  if (!node) return null;
+  if (node.type === 'map') {
+    const o = {};
+    for (const [k, v] of Object.entries(node.map)) o[k] = toPlain(v);
+    return o;
+  }
+  if (node.type === 'seq') return node.items.map(toPlain);
+  return node.value === '' || node.value === '~' || node.value === 'null' ? null : node.value;
+}
+
 function importSnyk(text, out) {
   let doc;
-  try { doc = yaml.load(text, { schema: yaml.CORE_SCHEMA }) || {}; } catch (e) {
+  try {
+    const docs = parseYamlDocuments(text);
+    doc = (docs.length ? toPlain(docs[0]) : null) || {};
+    if (typeof doc !== 'object' || Array.isArray(doc)) throw new Error('top level is not a mapping');
+  } catch (e) {
     out.notChecked.push({ source: '.snyk', entry: '(whole file)', reason: `unparseable YAML: ${String(e.message).split('\n')[0]}` });
     return;
   }
