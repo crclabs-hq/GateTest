@@ -44,6 +44,7 @@ const {
   extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance, MIN_PER_OWNER_CAP, MAX_PER_OWNER_CAP,
 } = require('../../../src/core/queue-owner-round-robin');
 const { applyDiffFilesMetadata, buildNotCheckedResult } = require('../../../src/core/diff-size-breaker');
+const { INSTALL_REASON, INSTALL_FIRST_VERDICT_KEY } = require('./scan-queue-install'); // GT-C.31: claimed first (bucket -2)
 const {
   QUEUE_PAUSED_CONTROL_KEY, DEFERRED_PAUSED, QUEUE_PAUSED_REASON,
   isQueuePausedByEnv, buildPausedOutcome, readScanQueuePauseState, setScanQueuePaused,
@@ -54,8 +55,7 @@ const {
   selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
 } = require('./scan-queue-fairness');
 
-const MAX_ATTEMPTS = 5;
-/** Per-tier stuck thresholds (minutes) from hosted-budget.js (D-AS), bound as JSONB in reclaimStuck/countRunning. */
+const MAX_ATTEMPTS = 5; /** Per-tier stuck thresholds (minutes) from hosted-budget.js (D-AS), bound as JSONB in reclaimStuck/countRunning. */
 const STUCK_TIER_MINUTES_JSON = jsonbSafeStringify(STUCK_TIER_MINUTES_MAP);
 
 /**
@@ -702,7 +702,7 @@ function runSlotClaim(sql, concurrency, ownerCap = ownerCapFor(concurrency)) {
     ), cand AS (
       SELECT scan_queue.id,
              scan_queue.next_run_at AS c_next,
-             CASE WHEN scan_queue.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason) THEN 0
+             CASE WHEN scan_queue.metadata->>'reason' = 'install' /* = INSTALL_REASON; literal keeps cfg binds unchanged */ THEN -2 WHEN scan_queue.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason) THEN 0
                   WHEN scan_queue.next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
                   THEN (CASE WHEN (SELECT turn FROM fair) THEN -1 ELSE 1 END)
                   ELSE 2 END AS bucket,
@@ -1059,7 +1059,7 @@ async function markDone(id, resultJson, sql, opts = {}) {
         UPDATE scan_queue
         SET status = 'done',
             result_json = ${json}::jsonb,
-            completed_at = NOW(),
+            completed_at = NOW(), metadata = CASE WHEN metadata->>'reason' = ${INSTALL_REASON}::text THEN COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(${INSTALL_FIRST_VERDICT_KEY}::text, to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) ELSE metadata END,
             last_error = NULL
         WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
           AND id = ${id}
@@ -1079,7 +1079,7 @@ async function markDone(id, resultJson, sql, opts = {}) {
       UPDATE scan_queue
       SET status = 'done',
           result_json = ${json}::jsonb,
-          completed_at = NOW(),
+          completed_at = NOW(), metadata = CASE WHEN metadata->>'reason' = ${INSTALL_REASON}::text THEN COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(${INSTALL_FIRST_VERDICT_KEY}::text, to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) ELSE metadata END,
           last_error = NULL
       WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
         AND id = ${id}
@@ -1851,7 +1851,7 @@ async function countRunning(sql) {
 }
 
 module.exports = {
-  MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, FAIRNESS_EVERY,
+  MERGE_GATE_REASON, REREQUEST_REASON, INSTALL_REASON, INSTALL_FIRST_VERDICT_KEY, PRIORITY_STARVE_MINUTES, FAIRNESS_EVERY,
   ownerCapFor, extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance,
   CLAIM_WINDOW, COVER_IGNORED_METADATA_KEYS, QUEUE_REASON_MAX_LEN, SUPERSEDES_MAX_LEN, JOIN_IGNORED_METADATA_KEYS,
   withQueueEvents, QUEUE_EVENT_KINDS, emitQueueEvent, ensureScanQueueTable, ensureScanSlots, scanConcurrency,

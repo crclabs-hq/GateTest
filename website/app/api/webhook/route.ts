@@ -35,6 +35,8 @@ import { getDb } from "@/app/lib/db";
 const githubEvents = require("@/app/lib/github-events");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const queueStore = require("@/app/lib/scan-queue-store");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const installScan = require("@/app/lib/scan-queue-install");
 
 export async function POST(req: NextRequest) {
   let rawBody: string;
@@ -61,7 +63,20 @@ export async function POST(req: NextRequest) {
 
   let result: { status: number; body: unknown };
   try {
-    result = await githubEvents.processGitHubEvent({
+    // GT-C.31: installation.created / installation_repositories.added enqueue the first quick scan at top priority.
+    // Any other event type returns null here and takes the ordinary path.
+    const installResult = await installScan.processInstallEvent({
+      rawBody,
+      eventType,
+      delivery,
+      signatureHeader,
+      env: process.env,
+      sql,
+      queueStore,
+      fetchImpl: typeof fetch === "function" ? fetch : undefined,
+      baseUrl,
+    });
+    result = installResult ?? await githubEvents.processGitHubEvent({
       rawBody,
       eventType,
       delivery,
