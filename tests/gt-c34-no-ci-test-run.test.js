@@ -16,7 +16,7 @@ describe('GT-C.34 detectNoCi', () => {
     assert.equal(m.detectNoCi(['package.json', '.github/workflows/ci.yml']).hasCi, true);
   });
   it('every CI system is recognised', () => {
-    for (const f of ['.gitlab-ci.yml', '.circleci/config.yml', 'Jenkinsfile', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', '.buildkite/pipeline.yml', '.gluecron/workflows/a.yml', '.merjax/workflows/a.yaml']) {
+    for (const f of ['.gitlab-ci.yml', '.circleci/config.yml', 'Jenkinsfile', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', '.buildkite/pipeline.yml', '.gluecron/workflows/a.yml', '.merjax/workflows/a.yaml']) { // retired-ok: compatibility directory name
       assert.equal(m.detectNoCi([f]).hasCi, true, f);
     }
   });
