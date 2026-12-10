@@ -13,7 +13,7 @@ const { parseJsAst } = require('./cfg-taint-domain');
 const { parseJsonText } = require('./json-text');
 const { tokenizePython, splitLogicalLines } = require('./ast-python-lexer');
 const { neutralizeJsx } = require('./jsx-neutralize');
-const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { buildOversightTransparencyLog, buildExtendedAibom } = require('./ai-inventory-aibom');
 
@@ -49,35 +49,6 @@ const PY_MODULE_ALIASES = Object.freeze({
   qdrant_client: 'qdrant-client', weaviate: 'weaviate-client', faiss: 'faiss-cpu',
   sentence_transformers: 'sentence-transformers', mlx_lm: 'mlx-lm',
 });
-
-function remapAstLocations(root, sourceMap, hasBom) {
-  if (!root || (!sourceMap && !hasBom)) return root;
-  const visitedNodes = new WeakSet();
-  const visitedLocs = new WeakSet();
-  const mapPos = (pos) => {
-    if (!pos || typeof pos !== 'object') return pos;
-    const mapped = sourceMap ? resolveOriginalLocation(sourceMap, pos) : { line: pos.line, column: pos.column };
-    return { line: mapped.line, column: hasBom && mapped.line === 1 ? mapped.column + 1 : mapped.column };
-  };
-  const visit = (node) => {
-    if (!node || typeof node !== 'object' || visitedNodes.has(node)) return;
-    visitedNodes.add(node);
-    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
-      visitedLocs.add(node.loc);
-      node.loc.start = mapPos(node.loc.start);
-      node.loc.end = mapPos(node.loc.end);
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (const item of val) if (item && typeof item === 'object' && typeof item.type === 'string') visit(item);
-      } else if (val && typeof val === 'object' && typeof val.type === 'string') visit(val);
-    }
-  };
-  visit(root);
-  return root;
-}
 
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const normalizeRelPath = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
@@ -128,28 +99,28 @@ function extractJsTsImports(code, relPath, notChecked) {
   const language = TS_EXTS.has(ext) ? 'typescript' : 'javascript';
   let parsed;
   let sourceMap = null;
-  let wasTsStripped = false;
+  let prepared = code;
+  let strippedCode = null;
   if (JS_EXTS.has(ext)) {
     parsed = parseJsAst(code, relPath);
   } else if (ext === '.jsx') {
     parsed = parseJsAst(neutralizeJsx(code), 'synthetic.mjs');
   } else if (TS_STRIP_EXTS.has(ext)) {
-    const prepared = ext === '.tsx' ? neutralizeJsx(code) : code;
+    prepared = ext === '.tsx' ? neutralizeJsx(code) : code;
     const stripped = stripTypeScriptWithSourceMap(prepared);
     if (!stripped.ok) {
       notChecked.push({ path: relPath, reason: `TS AST parse failed: ${stripped.reason}` });
       return [];
     }
     sourceMap = stripped.sourceMap;
-    wasTsStripped = true;
+    strippedCode = stripped.code;
     parsed = parseJsAst(stripped.code, 'synthetic.mjs');
   } else {
     parsed = parseJsAst(code, relPath);
   }
   const rawSpecs = [];
   if (parsed.status === 'ok' && parsed.dialect === 'estree' && parsed.ast) {
-    const hasBom = wasTsStripped && typeof code === 'string' && code.startsWith('\uFEFF');
-    if (sourceMap || hasBom) remapAstLocations(parsed.ast, sourceMap, hasBom);
+    if (strippedCode !== null) remapAstLocations(parsed.ast, sourceMap, prepared, { strippedCode, remapRanges: false });
     walkEstreeImports(parsed.ast, rawSpecs);
   } else {
     const label = TS_EXTS.has(ext) ? 'TS' : 'JS';

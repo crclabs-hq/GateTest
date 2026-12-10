@@ -141,17 +141,19 @@ function loadRouteInternals() {
   let code = transpileFileCached(ts, file, { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true });
   code += '\nmodule.exports.__fx = { askClaude, askClaudeForTest, askClaudeCreate, validateFix };';
   const mod = new Module(file, module);
-  mod.filename = file;
-  mod.paths = Module._nodeModulePaths(path.dirname(file));
+  mod.filename = file; mod.paths = Module._nodeModulePaths(path.dirname(file));
   mod._compile(code, file);
-  return mod.exports.__fx;
+  const { createTrackerForTier, runWithTracker } = require(path.join(ROOT, 'website/app/lib/budget-tracker.js'));
+  const raw = mod.exports.__fx;
+  const wrap = (fn) => (...args) => runWithTracker(createTrackerForTier('full'), () => fn(...args));
+  return { askClaude: wrap(raw.askClaude), askClaudeForTest: wrap(raw.askClaudeForTest), askClaudeCreate: wrap(raw.askClaudeCreate), validateFix: raw.validateFix };
 }
 
 beforeEach(() => {
-  sent = [];
-  reply = () => modelReply('const a = 1;\nconst b = 3;\n');
+  require('../src/core/guarded-fetch');
+  sent = []; reply = () => modelReply('const a = 1;\nconst b = 3;\n');
   process.env.ANTHROPIC_API_KEY = 'sk-ant-fake-never-sent-0123456789abcdef';
-  process.env.DATABASE_URL = 'postgres://stub.invalid/none';
+  process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34'; process.env.DATABASE_URL = 'postgres://stub.invalid/none';
   const realFetch = global.fetch;
   global.fetch = async (url, o = {}) => {
     sent.push({ url: String(url), headers: o.headers || {}, body: String(o.body || '') });
@@ -267,21 +269,21 @@ describe('source pins for the paths the stub cannot drive from outside the handl
 
 // ── guidance route and the AI review module ─────────────────────────────────
 describe('guidance route', () => {
-  function loadGuidance(modelText, outbound) {
+  function loadGuidance(modelText) {
+    reply = () => modelReply(modelText);
     const realLoad2 = Module._load;
+    const stubMap = [
+      [/server-spend-guard$/, { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({ recorded: true }) }],
+      [/db-rate-limit$/, { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) }],
+      [/admin-auth-origin$/, { isAdminRequestSameOriginAsync: async () => true }],
+      [/customer-session$/, { CUSTOMER_COOKIE_NAME: 'gatetest_customer' }],
+      [/verified-account$/, { accountFromToken: () => ({ state: 'signed_out' }) }],
+      [/password-auth-http$/, { csrfOk: () => true }], [/\/db$/, { getDb: () => null }],
+      [/mcp-fix-entitlement$/, { verifyMcpFixEntitlement: async () => ({ state: 'none' }) }],
+      [/mcp-subscription-store$/, { findByApiKey: async () => null }],
+    ];
     Module._load = function load(request, ...rest) {
-      if (/github-app$/.test(request)) {
-        return { httpsJsonRequest: async (_o, body) => { outbound.push(body); return { status: 200, data: { content: [{ type: 'text', text: modelText }], usage: { input_tokens: 1, output_tokens: 1 } } }; } };
-      }
-      if (/server-spend-guard$/.test(request)) return { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({ recorded: true }) };
-      if (/db-rate-limit$/.test(request)) return { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) };
-      if (/admin-auth-origin$/.test(request)) return { isAdminRequestSameOriginAsync: async () => true };
-      if (/customer-session$/.test(request)) return { CUSTOMER_COOKIE_NAME: 'gatetest_customer' };
-      if (/verified-account$/.test(request)) return { accountFromToken: () => ({ state: 'signed_out' }) };
-      if (/password-auth-http$/.test(request)) return { csrfOk: () => true };
-      if (/\/db$/.test(request)) return { getDb: () => null };
-      if (/mcp-fix-entitlement$/.test(request)) return { verifyMcpFixEntitlement: async () => ({ state: 'none' }) };
-      if (/mcp-subscription-store$/.test(request)) return { findByApiKey: async () => null };
+      for (const [re, val] of stubMap) if (re.test(request)) return val;
       return realLoad2.call(this, request, ...rest);
     };
     const file = path.join(ROOT, 'website/app/api/scan/guidance/route.ts');
@@ -289,27 +291,23 @@ describe('guidance route', () => {
     const code = transpileFileCached(ts, file, { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true });
     const mod = new Module(file, module);
     mod.filename = file; mod.paths = Module._nodeModulePaths(path.dirname(file));
-    process.env.ANTHROPIC_API_KEY = 'sk-ant-fake-never-sent-0123456789abcdef';
-    mod._compile(code, file);
-    Module._load = realLoad2;
+    mod._compile(code, file); Module._load = realLoad2;
     return mod.exports.POST;
   }
   const call = (POST) => POST({ json: async () => ({ issues: [{ module: 'custom', detail: `odd finding: ${INJECTION}` }] }), headers: new Headers(), url: 'http://localhost/api/scan/guidance' });
 
   it('the finding text reaches the model only inside the wrapper; clean guidance is returned unchanged', async () => {
-    const outbound = [];
     const good = JSON.stringify({ title: 'Fix it', why: 'because', steps: ['a', 'b'], commands: ['npm test'] });
-    const res = await call(loadGuidance(good, outbound));
+    const res = await call(loadGuidance(good));
     const body = await res.json();
-    assertGuarded(JSON.parse(outbound[0]).messages[0].content, 'guidance');
+    assertGuarded(JSON.parse(sent[0].body).messages[0].content, 'guidance');
     assert.deepEqual(body.guidance[0].steps, ['a', 'b']);
     assert.equal(body.guidance[0].title, 'Fix it');
   });
 
   it('guidance that carries a credential shape is withheld and replaced by the generic fallback', async () => {
-    const outbound = [];
     const leaky = JSON.stringify({ title: 'Fix it', why: 'x', steps: [`set key to ${AWS}`], commands: [] });
-    const res = await call(loadGuidance(leaky, outbound));
+    const res = await call(loadGuidance(leaky));
     const body = await res.json();
     assert.equal(body.guidance[0].title, 'Review this issue');
     assert.doesNotMatch(JSON.stringify(body), new RegExp(AWS));
@@ -318,18 +316,14 @@ describe('guidance route', () => {
 
 describe('AI review module', () => {
   function run(modelText, outbound) {
-    const realRequest = https.request;
+    require('../src/core/guarded-fetch');
+    const realFetch = globalThis.fetch;
     const realLoad3 = Module._load;
-    https.request = (opts, cb) => {
-      const req = new EventEmitter();
-      let payload = '';
-      req.write = (c) => { payload += c; }; req.setTimeout = () => req; req.destroy = () => {};
-      req.end = () => {
-        outbound.push(payload);
-        const res = new EventEmitter(); res.statusCode = 200;
-        setImmediate(() => { cb(res); res.emit('data', Buffer.from(JSON.stringify({ content: [{ type: 'text', text: modelText }], usage: { input_tokens: 5, output_tokens: 5 } }))); res.emit('end'); });
-      };
-      return req;
+    const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    globalThis.fetch = async (_url, init) => {
+      outbound.push(init.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ content: [{ type: 'text', text: modelText }], usage: { input_tokens: 5, output_tokens: 5 } }) };
     };
     Module._load = function load(request, ...rest) {
       if (/server-spend-guard$/.test(request)) return { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({}), describeNotChecked: () => ({ message: '' }), isPaidRun: () => true };
@@ -339,7 +333,7 @@ describe('AI review module', () => {
     const file = path.join(ROOT, 'website/app/lib/scan-modules/ai.ts');
     delete require.cache[file];
     const mod = require(file);
-    const restore = () => { https.request = realRequest; Module._load = realLoad3; delete require.cache[file]; };
+    const restore = () => { globalThis.fetch = realFetch; Module._load = realLoad3; delete require.cache[file]; if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = savedBaseUrl; };
     return mod.aiReview({ fileContents: [{ path: 'src/lib/a.js', content: FILE }] }).finally(restore);
   }
 

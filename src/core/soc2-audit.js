@@ -15,30 +15,21 @@
  * offline-verifiable Ed25519 DSSE v1 in-toto attestations.
  */
 
-const crypto = require('node:crypto');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { TSC_SERIES, TSC_SERIES_TITLES, TSC_CRITERIA } = require('./soc2-tsc-catalog');
 const {
-  sha256Hex, cmpStr, toPosix, safeEqualText,
+  cmpStr, toPosix, safeEqualText,
   readRegularFileNoFollow, atomicWriteNoFollow,
   collectRepoEvidence, evaluatePolicyManifest, collectHostEvidence, ingestScanJson,
 } = require('./soc2-evidence');
+const { buildSarifReport } = require('./sarif-builder');
 const PKG_VERSION = require('../../package.json').version;
 
 const SOC2_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/soc2-tsc-audit/v1';
 const DISCLAIMER = 'Automated technical and manifest evidence for SOC 2 Type II audit readiness only. This report is NOT a CPA SOC 2 Type II opinion, attestation, or legal compliance certification.';
-const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['EVIDENCED', 'PARTIAL', 'EXCEPTION', 'NOT CHECKED']);
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function parseNow(rawNow) {
   if (!rawNow) return new Date();
@@ -187,129 +178,45 @@ function renderSoc2Markdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function toSarif(report) {
-  const rulesById = new Map();
-  const results = (report.exceptions || []).map((ex) => {
-    if (!rulesById.has(ex.ruleId)) {
-      rulesById.set(ex.ruleId, {
-        id: ex.ruleId,
-        shortDescription: { text: `SOC 2 TSC exception (${ex.criteria.join(', ')})` },
-        defaultConfiguration: { level: 'error' },
-        properties: { criteria: ex.criteria },
-      });
-    }
-    return {
-      ruleId: ex.ruleId,
-      level: 'error',
-      message: { text: ex.message },
-      locations: [{
-        physicalLocation: {
-          artifactLocation: { uri: toPosix(ex.file) },
-          region: { startLine: ex.line > 0 ? ex.line : 1 },
-        },
-      }],
-      properties: { criteria: ex.criteria },
-    };
-  });
-  return {
-    $schema: SARIF_SCHEMA,
-    version: '2.1.0',
-    runs: [{
-      tool: {
-        driver: {
-          name: 'GateTest SOC 2 Type II TSC Auditor',
-          version: PKG_VERSION,
-          informationUri: 'https://gatetest.io',
-          rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d),
-        },
-      },
-      results,
-      properties: {
-        disclaimer: DISCLAIMER,
-        platform: report.platform,
-        verdict: report.verdict,
-        counts: report.counts,
-        evidenceDigestSha256: report.evidenceDigestSha256,
-        reportDigestSha256: report.reportDigestSha256,
-        seriesSummary: report.seriesSummary,
-      },
-    }],
-  };
-}
+const toSarif = (report) => buildSarifReport({
+  name: 'GateTest SOC 2 Type II TSC Auditor', toolVersion: PKG_VERSION, items: report.exceptions, sortRules: 'codepoint',
+  runProperties: { disclaimer: DISCLAIMER, platform: report.platform, verdict: report.verdict, counts: report.counts, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, seriesSummary: report.seriesSummary },
+  mapItem: (ex) => ({ ruleId: ex.ruleId, level: 'error', message: ex.message, uri: toPosix(ex.file), line: ex.line > 0 ? ex.line : 1, properties: { criteria: ex.criteria }, ruleText: `SOC 2 TSC exception (${ex.criteria.join(', ')})`, ruleDefaultLevel: 'error', ruleProperties: { criteria: ex.criteria } }),
+});
 
 function signSoc2Report(report, privateKeyPem, keyId) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') {
-    throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  }
-  const derivedKeyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: report.platform || 'soc2-audit', digest: { sha256: report.evidenceDigestSha256 } }],
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: SOC2_AUDIT_PREDICATE_TYPE,
-    predicate: {
+    keyId,
+    buildSubjects: (r) => [{ name: r.platform || 'soc2-audit', digest: { sha256: r.evidenceDigestSha256 } }],
+    buildPredicate: (r) => ({
       disclaimer: DISCLAIMER,
-      platform: report.platform,
-      evaluatedAt: report.evaluatedAt,
-      verdict: report.verdict,
-      exitCode: report.exitCode,
-      counts: report.counts,
-      evidenceDigestSha256: report.evidenceDigestSha256,
-      reportDigestSha256: report.reportDigestSha256,
-      seriesSummary: report.seriesSummary,
-      criteria: report.criteria,
-      exceptions: report.exceptions,
-      notChecked: report.notChecked,
-      inspectedFiles: report.inspectedFiles,
-    },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return {
-    payloadType: DSSE_PAYLOAD_TYPE,
-    payload: payloadBuf.toString('base64'),
-    signatures: [{ keyid: keyId || derivedKeyId, sig }],
-  };
+      platform: r.platform,
+      evaluatedAt: r.evaluatedAt,
+      verdict: r.verdict,
+      exitCode: r.exitCode,
+      counts: r.counts,
+      evidenceDigestSha256: r.evidenceDigestSha256,
+      reportDigestSha256: r.reportDigestSha256,
+      seriesSummary: r.seriesSummary,
+      criteria: r.criteria,
+      exceptions: r.exceptions,
+      notChecked: r.notChecked,
+      inspectedFiles: r.inspectedFiles,
+    }),
+  });
 }
 
 function verifySoc2Envelope(envelope, publicKeyPem, opts = {}) {
-  const safeOpts = opts || {};
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${String(envelope.payloadType || '')}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or invalid canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope has no signatures');
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = safeOpts.keyId || keyIdForPublicKey(pubKey);
-  } catch (err) {
-    return fail(`Invalid public key PEM: ${err.message}`);
-  }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const candidates = safeOpts.keyId
-    ? envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId))
-    : envelope.signatures;
-  let matchedKeyId = null;
-  for (const entry of candidates) {
-    const sigBuf = entry && typeof entry === 'object' ? decodeStrictBase64(entry.sig) : null;
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)) {
-      matchedKeyId = entry.keyid || expectedKeyId;
-      break;
-    }
-  }
-  if (!matchedKeyId) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== SOC2_AUDIT_PREDICATE_TYPE) {
-    return fail('Unexpected in-toto statement or predicateType');
-  }
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.criteria)) {
+  const target = safeOpts.keyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, safeOpts.keyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: SOC2_AUDIT_PREDICATE_TYPE, requireKeyIdMatch: false });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.criteria)) {
     return fail('Invalid SOC 2 audit predicate');
   }
   if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the SOC 2 readiness disclaimer');
@@ -331,12 +238,12 @@ function verifySoc2Envelope(envelope, publicKeyPem, opts = {}) {
     verified: true,
     ok: true,
     status: 'verified',
-    keyId: matchedKeyId,
+    keyId: res.keyId,
     platform: pred.platform,
     verdict: pred.verdict,
     counts: pred.counts,
-    statement,
-    reason: `Verified Ed25519 DSSE SOC 2 TSC audit (platform=${pred.platform}, keyid=${matchedKeyId}, verdict=${pred.verdict})`,
+    statement: res.statement,
+    reason: `Verified Ed25519 DSSE SOC 2 TSC audit (platform=${pred.platform}, keyid=${res.keyId}, verdict=${pred.verdict})`,
   };
 }
 

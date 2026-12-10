@@ -6,12 +6,11 @@
  * and emits offline-verifiable Ed25519 DSSE v1 in-toto attestations with O_NOFOLLOW file I/O.
  */
 
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { validateSarif210 } = require('./sarif-validator');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { writeFileAtomic } = require('./atomic-write');
 
 const SCHEMA_VERSION = '1.0.0';
 const SARIF_GATE_PREDICATE_TYPE = 'https://gatetest.io/attestations/sarif-policy-gate/v1';
@@ -21,19 +20,11 @@ const MAX_READ_BYTES = 32 * 1024 * 1024;
 const LEVEL_RANK = Object.freeze({ error: 0, warning: 1, note: 2, none: 3 });
 const VALID_LEVELS = new Set(Object.keys(LEVEL_RANK));
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const strTrim = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
 const escMd = (v) => String(v === undefined || v === null ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
 const normalizeArtifactPath = (raw) => {
   if (typeof raw !== 'string') return '';
   let out = raw.trim().replace(/\\/g, '/');
@@ -59,75 +50,37 @@ function readFileAtomicNoFollow(filePath) {
   } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-function writeFileAtomicNoFollow(outPath, content) {
-  if (typeof outPath !== 'string' || !outPath.trim() || outPath.includes('\0')) { const e = new Error('Output path must be a non-empty string without null bytes'); e.code = 'INVALID_PATH'; throw e; }
-  const resolved = path.resolve(outPath.trim());
-  fs.mkdirSync(path.dirname(resolved), { recursive: true });
-  const target = path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved));
+const writeFileAtomicNoFollow = (outPath, content) => {
   const payload = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  let fd;
   try {
-    fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | O_NOFOLLOW, 0o644);
-    if (!fs.fstatSync(fd).isFile()) { const e = new Error(`Refusing non-regular output target: ${outPath}`); e.code = 'NOT_REGULAR_FILE'; throw e; }
-    fs.ftruncateSync(fd, 0);
-    for (let off = 0; off < payload.length; off += fs.writeSync(fd, payload, off, payload.length - off)) { /* write loop */ }
-    fs.fsyncSync(fd);
-    return target;
+    return writeFileAtomic(typeof outPath === 'string' ? outPath.trim() : outPath, payload, { mode: 0o644, ensureDir: true, label: 'SARIF gate output (O_NOFOLLOW)' });
   } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) { const e = new Error(`Symlink output target refused via O_NOFOLLOW: ${outPath}`); e.code = 'SYMLINK_REFUSED'; throw e; }
+    if (err && (err.code === 'ELOOP' || err.code === 'ERR_PATH_ESCAPE')) err.code = 'SYMLINK_REFUSED';
+    else if (err && (err.code === 'EISDIR' || err.code === 'ERR_NON_REGULAR_FILE')) err.code = 'NOT_REGULAR_FILE';
+    else if (err && err.code === 'EINVAL') err.code = 'INVALID_PATH';
     throw err;
-  } finally { if (fd !== undefined) fs.closeSync(fd); }
-}
-
-function signDsseStatement(statement, privateKeyPem) {
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyRawDsse(envelope, publicKeyPem) {
-  const fail = (reason, status = 'INVALID') => ({ ok: false, status, reason });
-  if (!isPlainObj(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('No trusted Ed25519 public key provided', 'NOT CHECKED');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('DSSE envelope missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => isPlainObj(s) && safeHexEqual(s.keyid, expectedKeyId));
-  if (!matching.length) return fail(`DSSE keyid mismatch for trusted public key "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((e) => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) return fail('DSSE Ed25519 signature verification failed');
-  try { return { ok: true, keyId: expectedKeyId, payload: JSON.parse(payloadBuf.toString('utf8')) }; }
-  catch (err) { return fail(`Decoded DSSE payload is invalid JSON: ${err.message}`); }
-}
+  }
+};
 
 function signWaiverBundle(waivers, privateKeyPem, opts = {}) {
   if (!Array.isArray(waivers)) throw new TypeError('waivers must be an array');
   const waiversSha256 = sha256Hex(canonicalJson(waivers));
-  return signDsseStatement({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: strTrim(opts.subject) || 'sarif-waiver-bundle', digest: { sha256: waiversSha256 } }], predicateType: WAIVER_BUNDLE_PREDICATE_TYPE, predicate: { schemaVersion: SCHEMA_VERSION, issuedAt: opts.issuedAt || null, waiversSha256, waivers } }, privateKeyPem);
+  const predicate = { schemaVersion: SCHEMA_VERSION, issuedAt: opts.issuedAt || null, waiversSha256, waivers };
+  return signDsseStatement(predicate, privateKeyPem, {
+    predicateType: WAIVER_BUNDLE_PREDICATE_TYPE,
+    keyId: opts.keyId,
+    subjects: [{ name: strTrim(opts.subject) || 'sarif-waiver-bundle', digest: { sha256: waiversSha256 } }],
+  });
 }
 
 function verifyWaiverBundleDsse(envelope, publicKeyPem) {
-  const verified = verifyRawDsse(envelope, publicKeyPem);
-  if (!verified.ok) return verified;
-  const body = verified.payload;
-  if (isPlainObj(body) && body._type === IN_TOTO_STATEMENT_TYPE && body.predicateType === WAIVER_BUNDLE_PREDICATE_TYPE) {
-    const pred = body.predicate; const sub = Array.isArray(body.subject) ? body.subject[0] : null;
-    if (!isPlainObj(pred) || !Array.isArray(pred.waivers) || !sub || !sub.digest) return { ok: false, status: 'INVALID', reason: 'Signed waiver statement missing waivers or subject digest' };
-    const actualSha = sha256Hex(canonicalJson(pred.waivers));
-    if (!safeHexEqual(actualSha, pred.waiversSha256) || !safeHexEqual(actualSha, sub.digest.sha256)) return { ok: false, status: 'INVALID', reason: 'Signed waiver bundle digest mismatch' };
-    return { ok: true, status: 'VERIFIED', keyId: verified.keyId, waivers: pred.waivers };
-  }
-  const waivers = isPlainObj(body) && Array.isArray(body.waivers) ? body.waivers : (Array.isArray(body) ? body : null);
-  return waivers ? { ok: true, status: 'VERIFIED', keyId: verified.keyId, waivers } : { ok: false, status: 'INVALID', reason: 'Decoded DSSE waiver bundle does not contain a waivers array' };
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: WAIVER_BUNDLE_PREDICATE_TYPE });
+  if (!res.ok) return { ok: false, status: res.status === 'not-checked' ? 'NOT CHECKED' : 'INVALID', reason: res.reason };
+  const pred = res.predicate; const sub = res.statement.subject[0];
+  if (!Array.isArray(pred.waivers) || !sub || !sub.digest) return { ok: false, status: 'INVALID', reason: 'Signed waiver statement missing waivers or subject digest' };
+  const actualSha = sha256Hex(canonicalJson(pred.waivers));
+  if (!safeHexEqual(actualSha, pred.waiversSha256) || !safeHexEqual(actualSha, sub.digest.sha256)) return { ok: false, status: 'INVALID', reason: 'Signed waiver bundle digest mismatch' };
+  return { ok: true, status: 'VERIFIED', keyId: res.keyId, waivers: pred.waivers };
 }
 
 function validateWaiverEntry(w, nowMs) {
@@ -233,7 +186,14 @@ function evaluateSarifPolicyGate(sarifDocs, opts = {}) {
   const gateDigestSha256 = sha256Hex(canonicalJson(digestBody));
   const result = { ...digestBody, evaluatedAt: nowIso, waiverKeyId: waiverRes.waiverKeyId, gateDigestSha256, markdownReport: '', dsse: null };
   result.markdownReport = renderGateMarkdown(result);
-  if (options.privateKeyPem) result.dsse = signDsseStatement({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: strTrim(options.subject) || 'sarif-policy-gate', digest: { sha256: gateDigestSha256 } }], predicateType: SARIF_GATE_PREDICATE_TYPE, predicate: { schemaVersion: SCHEMA_VERSION, evaluatedAt: nowIso, verdict, exitCode, gateDigestSha256, tools: extracted.tools, policy, waiverSignatureValid: waiverRes.waiverSignatureValid, summary, activeFindings, appliedWaivers, refusedWaivers, notChecked } }, options.privateKeyPem);
+  if (options.privateKeyPem) {
+    const predicate = { schemaVersion: SCHEMA_VERSION, evaluatedAt: nowIso, verdict, exitCode, gateDigestSha256, tools: extracted.tools, policy, waiverSignatureValid: waiverRes.waiverSignatureValid, summary, activeFindings, appliedWaivers, refusedWaivers, notChecked };
+    result.dsse = signDsseStatement(predicate, options.privateKeyPem, {
+      predicateType: SARIF_GATE_PREDICATE_TYPE,
+      keyId: options.keyId,
+      subjects: [{ name: strTrim(options.subject) || 'sarif-policy-gate', digest: { sha256: gateDigestSha256 } }],
+    });
+  }
   return result;
 }
 
@@ -261,15 +221,13 @@ function evaluateSarifFiles(sarifPaths, opts = {}) {
 }
 
 function verifySarifGateDsse(dsseEnvelope, publicKeyPem) {
-  const verified = verifyRawDsse(dsseEnvelope, publicKeyPem);
-  if (!verified.ok) return verified;
-  const stmt = verified.payload;
-  if (!isPlainObj(stmt) || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== SARIF_GATE_PREDICATE_TYPE) return { ok: false, status: 'INVALID', reason: 'DSSE statement _type or predicateType mismatch' };
-  const pred = stmt.predicate; const sub = Array.isArray(stmt.subject) ? stmt.subject[0] : null;
-  if (!isPlainObj(pred) || !sub || !sub.digest || !VALID_VERDICTS.has(pred.verdict) || !isPlainObj(pred.summary)) return { ok: false, status: 'INVALID', reason: 'DSSE statement missing valid predicate, verdict, or subject digest' };
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: SARIF_GATE_PREDICATE_TYPE });
+  if (!res.ok) return { ok: false, status: res.status === 'not-checked' ? 'NOT CHECKED' : 'INVALID', reason: res.reason };
+  const stmt = res.statement; const pred = res.predicate; const sub = stmt.subject[0];
+  if (!sub || !sub.digest || !VALID_VERDICTS.has(pred.verdict) || !isPlainObj(pred.summary)) return { ok: false, status: 'INVALID', reason: 'DSSE statement missing valid predicate, verdict, or subject digest' };
   if (!safeHexEqual(pred.gateDigestSha256, sub.digest.sha256)) return { ok: false, status: 'INVALID', reason: 'SARIF gate digest mismatch between subject and predicate' };
   if (pred.verdict === 'PASSED' && (pred.summary.validRunCount === 0 || pred.summary.blockingCount > 0 || pred.summary.appliedWaiverCount > 0 || pred.waiverSignatureValid === false || pred.summary.notCheckedCount > 0)) return { ok: false, status: 'INVALID', reason: 'Honesty violation: PASSED attestation cannot have 0 runs, blocking findings, waivers, or notChecked items' };
-  return { ok: true, status: 'VERIFIED', keyId: verified.keyId, predicateType: stmt.predicateType, verdict: pred.verdict, exitCode: pred.exitCode, gateDigestSha256: pred.gateDigestSha256, statement: stmt, predicate: pred };
+  return { ok: true, status: 'VERIFIED', keyId: res.keyId, predicateType: stmt.predicateType, verdict: pred.verdict, exitCode: pred.exitCode, gateDigestSha256: pred.gateDigestSha256, statement: stmt, predicate: pred };
 }
 
 module.exports = {

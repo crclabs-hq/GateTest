@@ -42,7 +42,7 @@ function startServer(handler) {
   });
 }
 
-describe('gatetest --server --format json (issue #677 item 1)', () => {
+describe('gatetest --server --format json (issue #677 item 1)', { concurrency: 4 }, () => {
   it('prints exactly one JSON document on stdout, with the documented top-level keys', async () => {
     const server = await startServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -131,6 +131,23 @@ describe('gatetest --server --format json (issue #677 item 1)', () => {
       const result = await runCli(['--server', url]);
       assert.throws(() => JSON.parse(result.stdout), 'plain text output must not parse as JSON');
       assert.match(result.stdout, /GATETEST — Server Scan/);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('ServerScanner leaves no idle keep-alive sockets on http.globalAgent (prevents 6s CLI drain hang)', async () => {
+    const ServerScanner = require('../src/scanners/server-scanner');
+    const server = await startServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><body>ok</body></html>');
+    });
+    const port = server.address().port;
+    const url = `http://127.0.0.1:${port}/`;
+    try {
+      await new ServerScanner().scan(url);
+      const leaked = Object.keys(http.globalAgent.freeSockets).filter((k) => k.includes(`:${port}:`));
+      assert.deepEqual(leaked, [], `ServerScanner must not leave idle keep-alive sockets for port ${port}`);
     } finally {
       server.close();
     }

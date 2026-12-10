@@ -26,6 +26,7 @@ const path = require('path');
 
 const PKG_VERSION = require('../../package.json').version;
 const { provenanceLine: ruleStandingLine } = require('./rule-standing');
+const { canonicalJson, sha256Hex: sha256, safeHexEqual } = require('./dsse-envelope');
 
 /**
  * The canonical identity of every failing check in a run — order-independent
@@ -116,19 +117,6 @@ function readGitHeadSha(projectRoot) {
 function fileDigest(p) {
   if (!fs.existsSync(p)) return { present: false, sha256: null };
   try { return { present: true, sha256: sha256(fs.readFileSync(p, 'utf8')) }; } catch { return { present: true, sha256: null }; } // error-ok — unreadable: present, digest unknown
-}
-
-function sha256(text) {
-  return crypto.createHash('sha256').update(text).digest('hex');
-}
-
-/** JSON with keys sorted at every level, so the same object always signs the same. */
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).filter((k) => value[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
-  }
-  return JSON.stringify(value === undefined ? null : value);
 }
 
 const LEGACY_WARNING = 'legacy pack: changeDetection, notChecked and notAssessed are not covered by the signature';
@@ -342,9 +330,7 @@ function verifyReport(report, key) {
   if (report.signature.algorithm && report.signature.algorithm !== 'HMAC-SHA256') return { ok: false, reason: `unsupported signature algorithm (${report.signature.algorithm})` };
   const expected = signProvenance(report.provenance, key);
   if (expected.keyId !== report.signature.keyId) return { ok: false, reason: `signed with a different key (keyId ${report.signature.keyId})` };
-  const a = Buffer.from(expected.signature, 'hex');
-  const b = Buffer.from(String(report.signature.signature), 'hex');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
+  if (!safeHexEqual(expected.signature, report.signature.signature)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
   if (report.provenance.gateStatus !== undefined && (!report.gatetest || report.gatetest.gateStatus !== report.provenance.gateStatus)) return { ok: false, reason: `gate status in the report (${report.gatetest && report.gatetest.gateStatus}) does not match the signed provenance (${report.provenance.gateStatus}) — the status was edited` };
   if (!report.provenance.findings || typeof report.provenance.findings !== 'object' || typeof report.provenance.findings.sha256 !== 'string') return { ok: false, reason: 'provenance is missing a valid findings digest' };
   if (report.results !== undefined) {

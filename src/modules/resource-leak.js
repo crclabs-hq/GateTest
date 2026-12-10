@@ -528,16 +528,16 @@ class ResourceLeakModule extends BaseModule {
     return this._packageTargets(path.dirname(file), projectRoot).has(path.resolve(file));
   }
 
-  // Source files named by the package.json files from `dir` up to the project
-  // root: `main`, `bin` (string or map) and every path-shaped token in a script.
+  // Package.json bin/script targets from `dir` up to `projectRoot`.
   _packageTargets(dir, projectRoot) {
     const root = path.resolve(projectRoot);
+    const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
     const cache = (this._pkgCache ||= new Map());
     const out = new Set();
-    for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    for (let d = path.resolve(dir); d === root || d.startsWith(rootPrefix); d = path.dirname(d)) {
       if (!cache.has(d)) cache.set(d, this._readPackageTargets(d));
       for (const t of cache.get(d)) out.add(t);
-      if (d === root || path.dirname(d) === d || !d.startsWith(root)) break;
+      if (d === root || path.dirname(d) === d) break;
     }
     return out;
   }

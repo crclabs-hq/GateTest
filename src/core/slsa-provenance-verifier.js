@@ -4,8 +4,9 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, keyIdForPublicKey, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const PKG_VERSION = require('../../package.json').version;
 
 const SLSA_PROVENANCE_V1 = 'https://slsa.dev/provenance/v1';
@@ -15,18 +16,15 @@ const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const TOOL_INFO_URI = 'https://gatetest.io';
 const MAX_PROVENANCE_BYTES = 16 * 1024 * 1024;
 const STREAM_CHUNK_BYTES = 64 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const failRes = (code, reason) => ({ ok: false, code, reason });
 const isRefusal = (code) => code === 'symlink-refused' || code === 'path-traversal' || code === 'not-regular-file';
 const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const closeQuiet = (fd) => { try { fs.closeSync(fd); } catch { /* error-ok: descriptor cleanup */ } };
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
-const decodeStrictBase64 = (v) => { if (typeof v !== 'string' || !v.length || v.length % 4 !== 0 || !STRICT_B64_RE.test(v)) return null; const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; };
+const safeTextEq = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 
 function openRegularNoFollow(absPath, label) {
   let fd;
@@ -42,34 +40,20 @@ function openRegularNoFollow(absPath, label) {
   } catch (err) { closeQuiet(fd); return failRes('file-unreadable', `Cannot stat ${label}: ${err.code || err.message}`); }
 }
 
-function readRegularFileAtomic(filePath, maxBytes = MAX_PROVENANCE_BYTES) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return failRes('invalid-path', 'Empty or invalid file path');
-  const opened = openRegularNoFollow(path.resolve(filePath), filePath);
-  if (!opened.ok) return opened;
-  try {
-    if (opened.size > maxBytes) return failRes('file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`);
-    return { ok: true, buffer: fs.readFileSync(opened.fd), bytes: opened.size };
-  } catch (err) { return failRes('file-unreadable', `Cannot read ${filePath}: ${err.code || err.message}`); }
-  finally { closeQuiet(opened.fd); }
+function readRegularFileAtomic(filePath, maxBytes = MAX_PROVENANCE_BYTES, ...rootArg) {
+  const hasRoot = rootArg.length > 0 && rootArg[0] !== undefined;
+  const res = readRegularFileNoFollow(filePath, maxBytes, hasRoot ? (rootArg[0] === null ? '' : rootArg[0]) : null);
+  if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes };
+  const errMap = { 'invalid-path': ['invalid-path', 'Empty or invalid file path'], 'symlink-refused': ['symlink-refused', `Symlink refused: ${filePath}`], 'path-escape-refused': ['path-traversal', `Path escapes root: ${filePath}`], 'not-found': ['file-not-found', `File not found: ${filePath}`], 'not-regular-file': ['not-regular-file', `Not a regular file: ${filePath}`], 'file-too-large': ['file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`] };
+  const [code, reason] = errMap[res.reason] || ['file-unreadable', `Cannot read ${filePath}: ${res.code || res.reason}`];
+  return failRes(code, reason);
 }
 
-function writeFileAtomic(outPath, text) {
-  const abs = path.resolve(outPath);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd;
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
-    fs.writeFileSync(fd, text, 'utf8');
-    fs.closeSync(fd); fd = undefined;
-    fs.renameSync(tmp, abs);
-    return abs;
-  } catch (err) {
-    if (fd !== undefined) closeQuiet(fd);
-    try { fs.rmSync(tmp, { force: true }); } catch { /* error-ok: temp file cleanup */ }
-    throw err;
-  }
-}
+const writeFileAtomic = (outPath, text, opts = {}) => canonicalWriteFileAtomic(
+  outPath,
+  text,
+  typeof opts === 'number' ? { mode: opts, ensureDir: true } : { mode: 0o600, ensureDir: true, ...opts },
+);
 
 function hashFileStreamingAtomic(filePath, rootReal = null) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return failRes('path-traversal', 'Invalid artifact path');
@@ -123,23 +107,17 @@ function extractSlsaFields(statement) {
 }
 
 function verifyDsseEd25519(envelope, publicKeyPem) {
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, configError: true, reason: `Public key must be ed25519, got "${pubKey.asymmetricKeyType}"` };
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return { ok: false, configError: true, reason: `Invalid public key PEM: ${err.message}` }; }
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return { ok: false, reason: 'DSSE envelope contains no signatures' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return { ok: false, reason: 'DSSE payload is not valid canonical base64' };
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  for (const e of envelope.signatures) {
-    if (!e || typeof e !== 'object') continue;
-    if (typeof e.keyid === 'string' && e.keyid.trim() && !safeHexEqual(e.keyid.trim(), expectedKeyId)) continue;
-    const sigBuf = decodeStrictBase64(e.sig);
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)) return { ok: true, keyId: expectedKeyId };
-  }
-  return { ok: false, reason: 'Ed25519 DSSE PAE signature verification failed against trusted public key' };
+  let expectedKeyId;
+  try { expectedKeyId = keyIdForPublicKey(publicKeyPem); }
+  catch (err) { return { ok: false, configError: true, reason: `Invalid public key PEM: ${err.message}` }; }
+  const sigs = Array.isArray(envelope.signatures)
+    ? envelope.signatures.filter((e) => e && typeof e === 'object' && (typeof e.keyid !== 'string' || !e.keyid.trim() || safeHexEqual(e.keyid.trim(), expectedKeyId)))
+    : [];
+  const probe = sigs.length ? { ...envelope, signatures: sigs } : { ...envelope, signatures: [{ keyid: '', sig: '' }] };
+  const res = verifyDsseStatement(probe, publicKeyPem, { requireKeyIdMatch: false });
+  if (res.ok) return { ok: true, keyId: expectedKeyId };
+  if (/^(?:Expected ed25519 public key|Invalid public key:)/.test(res.reason || '')) return { ok: false, configError: true, reason: res.reason };
+  return { ok: false, reason: res.reason };
 }
 
 function buildReport(b) {
@@ -255,27 +233,27 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function signSlsaVerificationReport(report, privateKeyPem) {
+function signSlsaVerificationReport(report, privateKeyPem, opts = {}) {
   if (!report || typeof report !== 'object' || !VALID_VERDICTS.has(report.verdict)) throw new TypeError('Valid verification report is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: path.basename(String(report.provenancePath || 'slsa-provenance')), digest: { sha256: report.verificationDigestSha256 } }], predicateType: SLSA_VERIFY_PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: SLSA_VERIFY_PREDICATE_TYPE,
+    keyId: typeof opts === 'string' ? opts : (opts && opts.keyId),
+    buildSubjects: (r) => [{ name: path.basename(String(r.provenancePath || 'slsa-provenance')), digest: { sha256: r.verificationDigestSha256 } }],
+  });
 }
 
-function verifySlsaVerificationEnvelope(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, verified: false, reason });
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail('Invalid DSSE v1 envelope');
-  const sigRes = verifyDsseEd25519(envelope, publicKeyPem);
-  if (!sigRes.ok) return fail(sigRes.reason);
-  let statement;
-  try { statement = JSON.parse(decodeStrictBase64(envelope.payload).toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== SLSA_VERIFY_PREDICATE_TYPE) return fail('Unexpected in-toto statement or predicateType');
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict)) return fail('Invalid verification predicate verdict');
+function verifySlsaVerificationEnvelope(envelope, publicKeyPem, opts = {}) {
+  const fail = (reason, status = 'tampered') => ({ ok: false, verified: false, status, reason });
+  const wantedKeyId = opts && typeof opts === 'object' ? opts.keyId : null;
+  const target = wantedKeyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeTextEq(s.keyid, wantedKeyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: SLSA_VERIFY_PREDICATE_TYPE, requireKeyIdMatch: !wantedKeyId });
+  if (!res.ok) return fail(res.reason, res.status);
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return fail('Invalid verification predicate verdict');
   if (pred.verdict === 'PASSED' && ((Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED')) || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Honesty violation in attested verification report');
-  return { ok: true, verified: true, keyId: sigRes.keyId, verdict: pred.verdict, slsaLevel: pred.slsaLevel, statement };
+  return { ok: true, verified: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, slsaLevel: pred.slsaLevel, statement: res.statement };
 }
 
 module.exports = { SLSA_PROVENANCE_V1, SLSA_PROVENANCE_V02, SLSA_VERIFY_PREDICATE_TYPE, readRegularFileAtomic, writeFileAtomic, hashFileStreamingAtomic, verifySlsaProvenance, toSarif, renderMarkdown, signSlsaVerificationReport, verifySlsaVerificationEnvelope };

@@ -116,6 +116,6 @@ test('route wiring: timeouts record not_checked + unknown (scan) and requested (
   assert.match(src, /last_status = 'unknown'/);
   assert.match(src, /'auto_fix_pr', 'requested'/);
   assert.match(src, /automaticHeader: \[AUTOMATIC_CALLER_HEADER, WATCH_AUTO_FIX_CALLER\]/);
-  assert.match(src, /setTimeout\(\(\) => controller\.abort\(\), 15_000\)/);
+  assert.match(src, /timeoutMs:\s*15_000/);
   assert.doesNotMatch(src, /await fetch\(`\$\{baseUrl\}\/api\/scan\/(server|run|fix)`/);
 });

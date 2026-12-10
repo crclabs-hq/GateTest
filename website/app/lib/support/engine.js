@@ -61,6 +61,7 @@ const { retrieve, runtimeFacts, factMap } = require('./facts');
 const { automationVerdict, retrievalQuestions, forcedFacts, touchesMoney } = require('./default-deny');
 const budget = require('./budget');
 const model = require('./model');
+const { checkServerSpend } = require('../server-spend-guard');
 const { COPY } = require('./copy');
 const { SUPPORT_EMAIL } = require('../site-url');
 const { loggedFailure } = require('../api-error');
@@ -265,7 +266,8 @@ async function answerQuestion(input, deps) {
       return { gated: { allowed: false, reason, state: budget.modelStateFor(reason) } };
     }
     const route = tierName === 'answer' ? budget.ROUTE_ANSWER : budget.ROUTE_ESCALATE;
-    const sent = await model.send(req, { fetch: deps.fetch || fetch, apiKey: deps.apiKey });
+    const spendCheck = (deps.spendGuard && deps.spendGuard.checkServerSpend) || checkServerSpend;
+    const sent = await model.send(req, { fetch: deps.fetch || fetch, apiKey: deps.apiKey, meter: { check: () => spendCheck({ sql: deps.sql, now }) } });
     const call = { tier: tierName, model: req.tier.model, route, worstCaseMicros: worst, outcome: null, booked: [] };
     calls.push(call);
     if (sent.response) {

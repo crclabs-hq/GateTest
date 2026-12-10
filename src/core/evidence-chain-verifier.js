@@ -8,8 +8,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey, signDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const EVIDENCE_CHAIN_SCHEMA = 'gatetest.evidence-chain-verification.v1';
 const REPORT_PREDICATE_TYPE = 'https://gatetest.io/attestation/evidence-chain-verification/v1';
@@ -18,27 +18,12 @@ const DEFAULT_MAX_ENVELOPES = 500;
 const DEFAULT_MAX_DEPTH = 12;
 const ENVELOPE_SUFFIXES = Object.freeze(['.dsse.json', '.attestation.json', '.sig.json']);
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosixRel = (rootReal, absPath) => path.relative(rootReal, absPath).split(path.sep).join('/');
 const isEnvelopeFilename = (name) => ENVELOPE_SUFFIXES.some((s) => String(name || '').toLowerCase().endsWith(s));
 const fail = (code, reason) => ({ ok: false, code, reason });
 const envelopeFail = (verdict, code, message) => ({ verdict, ok: false, verifiedSigners: [], verifiedSubjects: [], issues: [{ code, message }] });
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a.toLowerCase(), 'utf8');
-  const bufB = Buffer.from(b.toLowerCase(), 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function decodeStrictBase64(value) {
-  if (typeof value !== 'string' || !value.length || value.length % 4 !== 0 || !STRICT_B64_RE.test(value)) return null;
-  const buf = Buffer.from(value, 'base64');
-  return buf.toString('base64') === value ? buf : null;
-}
 
 function parseIsoMs(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
@@ -51,26 +36,16 @@ function isWithinRoot(rootReal, candidate) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-/** Atomic, TOCTOU-free, symlink-refusing regular file reader (O_NOFOLLOW + fstatSync). */
-function readRegularFileAtomic(targetPath, maxBytes = DEFAULT_MAX_FILE_BYTES) {
-  let fd;
-  try {
-    fd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return fail('symlink-disallowed', `Symlink refused at "${targetPath}"`);
-    if (err && err.code === 'ENOENT') return fail('file-not-found', `File not found: "${targetPath}"`);
-    return fail('file-unreadable', `Cannot open "${targetPath}": ${err.code || err.message}`);
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return fail('not-regular-file', `Not a regular file: "${targetPath}"`);
-    if (stat.size > maxBytes) return fail('file-too-large', `File size ${stat.size} exceeds limit ${maxBytes} bytes`);
-    return { ok: true, buffer: fs.readFileSync(fd), bytes: stat.size };
-  } catch (err) {
-    return fail('file-unreadable', `Cannot read "${targetPath}": ${err.code || err.message}`);
-  } finally {
-    try { fs.closeSync(fd); } catch { /* error-ok: descriptor closed during teardown */ }
-  }
+/** Atomic, TOCTOU-free, symlink-refusing regular file reader (delegates to safe-fs). */
+function readRegularFileAtomic(targetPath, maxBytes = DEFAULT_MAX_FILE_BYTES, rootPrefix = null) {
+  const res = readRegularFileNoFollow(targetPath, maxBytes, rootPrefix);
+  if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes };
+  if (res.reason === 'symlink-refused') return fail('symlink-disallowed', `Symlink refused at "${targetPath}"`);
+  if (res.reason === 'path-escape-refused') return fail('path-traversal', `Path escapes root: "${targetPath}"`);
+  if (res.reason === 'not-found') return fail('file-not-found', `File not found: "${targetPath}"`);
+  if (res.reason === 'not-regular-file') return fail('not-regular-file', `Not a regular file: "${targetPath}"`);
+  if (res.reason === 'file-too-large') return fail('file-too-large', `File size ${res.size} exceeds limit ${maxBytes} bytes`);
+  return fail('file-unreadable', `Cannot read "${targetPath}": ${res.code || res.reason}`);
 }
 
 /** Validate relative path and enforce canonical root containment without symlink escapes. */
@@ -104,11 +79,13 @@ function resolveContainedPath(rootReal, rawRelPath) {
 
 function parseSingleKeyEntry(entry, index, revokedSet) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { ok: false, reason: `Trusted key[${index}] must be an object` };
-  if (typeof entry.publicKeyPem !== 'string' || !entry.publicKeyPem.trim()) return { ok: false, reason: `Trusted key[${index}] missing publicKeyPem` };
+  const rawPem = Buffer.isBuffer(entry.publicKeyPem) ? entry.publicKeyPem.toString('utf8') : entry.publicKeyPem;
+  const isKeyObj = Boolean(rawPem && typeof rawPem === 'object' && rawPem.type === 'public');
+  if (!isKeyObj && (typeof rawPem !== 'string' || !rawPem.trim())) return { ok: false, reason: `Trusted key[${index}] missing publicKeyPem` };
   let publicKeyObj;
   let derivedKeyId;
   try {
-    publicKeyObj = crypto.createPublicKey(entry.publicKeyPem);
+    publicKeyObj = isKeyObj ? rawPem : crypto.createPublicKey(rawPem);
     if (publicKeyObj.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Key[${index}] type "${publicKeyObj.asymmetricKeyType}" is not ed25519` };
     derivedKeyId = keyIdForPublicKey(publicKeyObj);
   } catch (err) {
@@ -213,7 +190,7 @@ function verifyStatementSubjects(statement, opts) {
       continue;
     }
     const contained = resolveContainedPath(rootReal, subj.name);
-    const readRes = contained.ok ? readRegularFileAtomic(contained.absPath, maxFileBytes) : contained;
+    const readRes = contained.ok ? readRegularFileAtomic(contained.absPath, maxFileBytes, rootReal) : contained;
     if (!readRes.ok) {
       if (readRes.code === 'file-not-found' && !requireAll) {
         verifiedSubjects.push({ name: subj.name, relPath: contained.relPath || null, sha256: expectedHash.toLowerCase(), verifiedOnDisk: false, missingAllowed: true });
@@ -316,7 +293,7 @@ function walkEvidenceDir(rootReal, maxDepth, maxEnvelopes) {
 }
 
 function loadOptionalManifestEnvelopes(rootReal, maxFileBytes) {
-  const readRes = readRegularFileAtomic(path.join(rootReal, 'manifest.json'), maxFileBytes);
+  const readRes = readRegularFileAtomic(path.join(rootReal, 'manifest.json'), maxFileBytes, rootReal);
   if (!readRes.ok) {
     return readRes.code === 'file-not-found' ? { paths: [], issues: [] } : { paths: [], issues: [{ code: readRes.code, message: `manifest.json: ${readRes.reason}` }] };
   }
@@ -462,22 +439,15 @@ function verifyEvidenceDirectory(opts = {}) {
 /** Wrap and sign a verification report as an Ed25519 DSSE v1 in-toto Statement. */
 function signVerificationReport(report, privateKeyPem, keyId) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError('Verification report must be a JSON object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const derivedKeyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
+  const envelope = signDsseStatement(report, privateKeyPem, {
+    predicateType: REPORT_PREDICATE_TYPE,
+    buildSubjects: (r) => [{ name: 'evidence-chain-verification-report.json', digest: { sha256: sha256Hex(canonicalJson(r)) } }],
+  });
+  const derivedKeyId = envelope.signatures[0].keyid;
   if (keyId != null && !safeHexEqual(String(keyId), derivedKeyId)) {
     throw new Error(`Provided keyId "${keyId}" does not match signing key fingerprint "${derivedKeyId}"`);
   }
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: 'evidence-chain-verification-report.json', digest: { sha256: sha256Hex(Buffer.from(canonicalJson(report), 'utf8')) } }],
-    predicateType: REPORT_PREDICATE_TYPE,
-    predicate: report,
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: derivedKeyId, sig }] };
+  return envelope;
 }
 
 module.exports = {

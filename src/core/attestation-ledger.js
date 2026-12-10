@@ -13,39 +13,11 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { canonicalJson, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 
 const GENESIS_PREV_HASH = 'GENESIS';
 const VALID_KINDS = new Set(['attestation', 'key-register', 'key-rotate', 'key-revoke']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
-
-/** Deterministic canonical JSON serialization with recursively sorted keys. */
-function canonicalJson(value) {
-  if (value === null || value === undefined) return 'null';
-  if (typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
-  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
-  if (Array.isArray(value)) return `[${value.map((v) => (v === undefined ? 'null' : canonicalJson(v))).join(',')}]`;
-  if (typeof value === 'object') {
-    const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
-  }
-  return 'null';
-}
-
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function parseIsoTimestamp(ts, label) {
   const iso = ts === undefined || ts === null ? new Date().toISOString() : String(ts);
@@ -65,7 +37,7 @@ function parseEd25519Key(pemOrKey, kind) {
   }
   if (!isPub) return keyObj;
   const pem = keyObj.export({ type: 'spki', format: 'pem' }).toString('utf8');
-  const fingerprint = sha256(keyObj.export({ type: 'spki', format: 'der' }));
+  const fingerprint = keyIdForPublicKey(keyObj);
   return { keyObj, pem, fingerprint };
 }
 
@@ -89,8 +61,7 @@ function verifyDsseEnvelope(envelope, keyRecord) {
   const payloadBuf = decodeStrictBase64(envelope.payload);
   if (!payloadBuf) return { ok: false, reason: 'DSSE envelope payload is not valid canonical base64' };
   if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, reason: 'DSSE envelope missing signatures array' };
-  const ptBuf = Buffer.from(envelope.payloadType, 'utf8');
-  const pae = Buffer.concat([Buffer.from(`DSSEv1 ${ptBuf.length} `, 'ascii'), ptBuf, Buffer.from(` ${payloadBuf.length} `, 'ascii'), payloadBuf]);
+  const pae = dssePae(envelope.payloadType, payloadBuf);
   let matched = false;
   for (const s of envelope.signatures) {
     if (!s || typeof s !== 'object') continue;
@@ -110,10 +81,10 @@ function verifyDsseEnvelope(envelope, keyRecord) {
 const entryCoreFields = (e) => ({
   seq: e.seq, timestamp: e.timestamp, kind: e.kind, keyId: e.keyId, payloadHash: e.payloadHash, payload: e.payload,
 });
-const computeEntryHash = (prevHash, core) => sha256(`${prevHash}\n${canonicalJson(core)}`);
+const computeEntryHash = (prevHash, core) => sha256Hex(`${prevHash}\n${canonicalJson(core)}`);
 
 function buildEntry({ seq, timestamp, kind, keyId, payload, prevHash, operatorPrivateKeyPem }) {
-  const payloadHash = sha256(canonicalJson(payload));
+  const payloadHash = sha256Hex(canonicalJson(payload));
   const core = { seq, timestamp, kind, keyId, payloadHash, payload };
   const entryHash = computeEntryHash(prevHash, core);
   const entry = { seq, timestamp, kind, keyId, payloadHash, payload, prevHash, entryHash };
@@ -354,9 +325,9 @@ function verifyLedger(ledgerPath, opts = {}) {
     if (!VALID_KINDS.has(e.kind)) errs.push(`seq ${i}: unsupported entry kind "${e.kind}"`);
     const entryMs = Date.parse(e.timestamp);
     if (Number.isNaN(entryMs)) errs.push(`seq ${i}: invalid timestamp "${e.timestamp}"`);
-    const expectedPrev = i === 0 ? GENESIS_PREV_HASH : entries[i - 1].entryHash;
-    if (!safeHexEqual(e.prevHash, expectedPrev)) errs.push(`seq ${i}: prevHash mismatch (broken hash chain)`);
-    if (!safeHexEqual(e.payloadHash, sha256(canonicalJson(e.payload)))) errs.push(`seq ${i}: payloadHash mismatch (payload tampered)`);
+    const prevOk = i === 0 ? e.prevHash === GENESIS_PREV_HASH : safeHexEqual(e.prevHash, entries[i - 1].entryHash);
+    if (!prevOk) errs.push(`seq ${i}: prevHash mismatch (broken hash chain)`);
+    if (!safeHexEqual(e.payloadHash, sha256Hex(canonicalJson(e.payload)))) errs.push(`seq ${i}: payloadHash mismatch (payload tampered)`);
     if (!safeHexEqual(e.entryHash, computeEntryHash(String(e.prevHash || ''), entryCoreFields(e)))) errs.push(`seq ${i}: entryHash mismatch (entry tampered)`);
     if (opKeyObj) {
       if (!e.logSignature) errs.push(`seq ${i}: missing operator logSignature`);
@@ -435,7 +406,7 @@ function verifyConsistencyProof(checkpointA, proof) {
     if (typeof link.coreCanonical !== 'string') { errors.push(`Link ${i}: missing coreCanonical`); break; }
     try { if (JSON.parse(link.coreCanonical).seq !== expectedSeq) errors.push(`Link ${i}: coreCanonical seq mismatch`); }
     catch { errors.push(`Link ${i}: coreCanonical is not valid JSON`); } /* error-ok — reported as proof error */
-    if (!safeHexEqual(sha256(`${link.prevHash}\n${link.coreCanonical}`), link.entryHash)) errors.push(`Link ${i}: entryHash recomputation failed at seq ${expectedSeq}`);
+    if (!safeHexEqual(sha256Hex(`${link.prevHash}\n${link.coreCanonical}`), link.entryHash)) errors.push(`Link ${i}: entryHash recomputation failed at seq ${expectedSeq}`);
     cursor = link.entryHash;
   }
   if (!safeHexEqual(cursor, proof.toHash)) errors.push('Final chain hash does not match proof.toHash');

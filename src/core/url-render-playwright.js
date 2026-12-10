@@ -8,9 +8,8 @@
  */
 
 const net = require('net');
-const path = require('path');
 const { resolveAndValidateUrl, isPrivateOrReservedIp, isMetadataHost, literalHostBlockReason, guardBrowser } = require('./ssrf-guard');
-const { launchBrowser } = require('./browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('./browser-launcher');
 const { stableGoto, installThirdPartyStubs, withPageTimeout } = require('./playwright-stability');
 
 const DEFAULT_TIMEOUT_MS = 15_000, DEFAULT_MAX_BYTES = 2 * 1024 * 1024, MAX_REDIRECT_HOPS = 5;
@@ -35,15 +34,6 @@ function filterHopHeaders(rawHeaders, { crossedOrigin, downgradedToGet }) {
     } else if (!downgradedToGet || (lk !== 'content-length' && lk !== 'content-type')) out[k] = v;
   }
   return out;
-}
-
-function resolvePlaywright() {
-  try { return require('playwright'); } catch {
-    for (const d of [path.join(__dirname, '..', '..', 'website'), path.join(process.cwd(), 'website')]) {
-      try { return require(require.resolve('playwright', { paths: [d] })); } catch { /* error-ok — optional dir */ }
-    }
-  }
-  return null;
 }
 
 async function validatePlaywrightTargetUrl(rawUrl, opts = {}) {

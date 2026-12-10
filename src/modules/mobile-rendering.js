@@ -23,14 +23,14 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { splitDiagnostics } = require('../core/diagnostic');
 const { botUserAgent } = require('../core/site-url');
 const { findClippedText } = require('../core/clipped-text');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
+const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'iphone', width: 390, height: 844 },
@@ -43,24 +43,6 @@ const DEFAULT_VIEWPORTS = [
 const NARROW_VIEWPORT_NAMES = new Set(['iphone', 'android', 'tablet']);
 const DEFAULT_MIN_FONT_PX = 10;
 const DEFAULT_WAIT_MS = 500;
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
-}
 
 function isExempt(route, exemptRoutes) {
   if (!Array.isArray(exemptRoutes)) return false;
@@ -136,6 +118,9 @@ class MobileRenderingModule extends BaseModule {
   }
 
   async _checkOne({ browser, baseUrl, route, viewport, minFontPx, waitMs, timeout, stats }) {
+    const evalTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
+      ? Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS)
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
       userAgent: botUserAgent('MobileRendering'),
@@ -160,9 +145,9 @@ class MobileRenderingModule extends BaseModule {
         return;
       }
       await page.waitForTimeout(waitMs);
-      stats.pagesChecked++;
 
-      const findings = await page.evaluate((minFont) => {
+      const findings = await withPageTimeout(
+        () => page.evaluate((minFont) => {
         const out = { hasOverflow: false, overflowPx: 0, tinyTextSamples: [] };
         out.hasOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
         out.overflowPx = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -190,16 +175,24 @@ class MobileRenderingModule extends BaseModule {
         });
 
         return out;
-      }, minFontPx);
+      }, minFontPx),
+        evalTimeout,
+        'mobile-rendering.overflow-and-font',
+      );
 
       if (findings.hasOverflow) {
         stats.overflow.push({ route, viewport: viewport.name, width: viewport.width, overflowPx: findings.overflowPx });
       } else {
         // No sideways scroll, but a container may be hiding the overflow —
         // text cut off with nothing to scroll to (core/clipped-text.js).
-        const clipped = await page.evaluate(findClippedText, viewport.width);
+        const clipped = await withPageTimeout(
+          () => page.evaluate(findClippedText, viewport.width),
+          evalTimeout,
+          'mobile-rendering.clipped-text',
+        );
         if (clipped.length > 0) stats.clipped.push({ route, viewport: viewport.name, width: viewport.width, samples: clipped });
       }
+      stats.pagesChecked++;
       if (findings.tinyTextSamples.length > 0) {
         stats.tinyText.push({ route, viewport: viewport.name, width: viewport.width, samples: findings.tinyTextSamples });
       }

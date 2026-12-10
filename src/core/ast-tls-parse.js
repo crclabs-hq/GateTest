@@ -7,22 +7,11 @@
  */
 
 const path = require('path');
-const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
-
-let _acorn;
-let _ts;
-
-function loadAcorn() {
-  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
-  return _acorn;
-}
-function loadTypeScript() {
-  if (_ts === undefined) { try { _ts = require('typescript'); } catch { _ts = null; } }
-  return _ts;
-}
 
 function tsLoc(sf, node) {
   const pos = typeof node.getStart === 'function' ? node.getStart(sf) : node.pos;
@@ -124,43 +113,26 @@ function parseWithAcorn(code, ext) {
   }
 }
 
-function remapAstLocations(root, sourceMap) {
-  if (!root || !sourceMap) return root;
-  const visitedNodes = new WeakSet();
-  const visitedLocs = new WeakSet();
-  const stack = [root];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (!node || typeof node !== 'object' || visitedNodes.has(node)) continue;
-    visitedNodes.add(node);
-    if (node.loc && typeof node.loc === 'object' && !visitedLocs.has(node.loc)) {
-      visitedLocs.add(node.loc);
-      if (node.loc.start) node.loc.start = resolveOriginalLocation(sourceMap, node.loc.start);
-      if (node.loc.end) node.loc.end = resolveOriginalLocation(sourceMap, node.loc.end);
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'start' || key === 'end') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (let i = val.length - 1; i >= 0; i -= 1) {
-          if (val[i] && typeof val[i] === 'object' && !visitedNodes.has(val[i])) stack.push(val[i]);
-        }
-      } else if (val && typeof val === 'object' && val.type && !visitedNodes.has(val)) {
-        stack.push(val);
+function parseProgram(code, filePath, options = {}) {
+  const opts = options || {};
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  const hasCustomTs = TS_EXTS.has(ext) && opts.ts !== undefined && (opts.ts === null || opts.ts !== (opts.parseIndex && opts.parseIndex._ts));
+  if (!hasCustomTs && opts.parseIndex && typeof opts.parseIndex.parse === 'function') {
+    const entry = opts.parseIndex.parse(filePath, code);
+    if (entry && entry.ok && entry.ast) {
+      if (entry.dialect === 'estree') return { ok: true, program: entry.ast, sourceMap: null };
+      if (entry.dialect === 'typescript') {
+        const ts = opts.parseIndex._ts || loadTypeScript();
+        if (ts) return { ok: true, program: normalizeTs(entry.ast, entry.ast, ts), sourceMap: null };
       }
     }
   }
-  return root;
-}
-
-function parseProgram(code, filePath, options = {}) {
-  const ext = path.extname(String(filePath || '')).toLowerCase();
   if (JS_EXTS.has(ext) || !ext) {
     const parsed = parseWithAcorn(code, ext);
     return parsed.ok ? { ...parsed, sourceMap: null } : parsed;
   }
   if (TS_EXTS.has(ext)) {
-    const ts = options.ts === null ? null : (options.ts || loadTypeScript());
+    const ts = opts.ts === null ? null : (opts.ts || loadTypeScript());
     if (ts) {
       const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
       const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
@@ -172,7 +144,7 @@ function parseProgram(code, filePath, options = {}) {
       if (!stripped.ok) return { ok: false, reason: stripped.reason };
       const parsed = parseWithAcorn(stripped.code, ext);
       if (!parsed.ok) return parsed;
-      if (stripped.sourceMap) remapAstLocations(parsed.program, stripped.sourceMap);
+      remapAstLocations(parsed.program, stripped.sourceMap, code, { strippedCode: stripped.code, remapRanges: false });
       return { ok: true, program: parsed.program, sourceMap: stripped.sourceMap };
     }
     return { ok: false, reason: 'parser_unavailable' };

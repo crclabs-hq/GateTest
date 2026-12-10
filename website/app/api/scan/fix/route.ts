@@ -42,7 +42,10 @@ const {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { modelForTier, CHEAP_MODEL, needsRefusalFallback, resolveModelChoice, allowedModelIds } = require("@/app/lib/engine-models");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
+const { callModel, trusted, untrusted, scrubError } = require("../../../../../src/core/ai-gateway") as {
+  callModel: (opts: Record<string, unknown>) => Promise<{ ok: boolean; status: string; code?: string; httpStatus?: number; errorCode?: string; reason?: string; data?: Record<string, unknown>; text?: string }>;
+  trusted: (value: unknown) => unknown; untrusted: (label: string, value: unknown) => unknown; scrubError: (raw: unknown, apiKey?: string) => string;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { isAutomaticFixCaller, bookFixSpend, withPaidRun } = require("@/app/lib/server-spend-guard") as {
   isAutomaticFixCaller: (req: { isAdmin: boolean; headers?: Headers }) => boolean;
@@ -793,61 +796,58 @@ function isRetryableNetworkError(err: unknown): boolean {
 }
 
 async function anthropicCall(body: string): Promise<{ status: number; data: Record<string, unknown> }> {
-  // Budget guard — checks the per-tier USD/token cap BEFORE making the
-  // call. If the cap was already crossed on a prior call this throws a
-  // BUDGET_EXCEEDED Error carrying a snapshot for the route handler to
-  // surface as a clean 402. Caller does NOT need to wrap — the throw
-  // propagates through the retry layer to the POST handler's catch.
-  // When no tracker is in context (e.g. tests that don't wrap), this is
-  // a no-op.
   const tracker = getCurrentTracker();
-  // Invocation circuit breaker — check BEFORE the USD budget preflight so
-  // over-limit repos get a clear "upgrade to enterprise" message rather
-  // than an opaque 402 budget-exceeded error.
-  if (tracker && tracker._maxInvocations !== undefined) {
-    if (tracker.callCount >= tracker._maxInvocations) {
-      const err = new Error(`INVOCATION_LIMIT_EXCEEDED:${tracker._maxInvocations}`);
-      err.name = "INVOCATION_LIMIT_EXCEEDED";
-      throw err;
-    }
+  if (tracker && tracker._maxInvocations !== undefined && tracker.callCount >= tracker._maxInvocations) {
+    const err = new Error(`INVOCATION_LIMIT_EXCEEDED:${tracker._maxInvocations}`);
+    err.name = "INVOCATION_LIMIT_EXCEEDED";
+    throw err;
   }
   if (tracker) tracker.preflight();
 
-  const controller = new AbortController();
-  // Anthropic max_tokens=8192 at sonnet speeds rarely exceeds 30s. 45s is a
-  // safe per-request ceiling that leaves room for retries inside the 300s
-  // function budget and won't let a single stuck request monopolise.
-  const timer = setTimeout(() => controller.abort(), 45_000);
-  try {
-    const res = await fetch(anthropicApiUrl(), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "anthropic-version": anthropicVersion(),
-        // BYOK: a customer key on the request tracker takes priority over the
-        // server key. Read per-call (not per-module) so each request stays
-        // isolated on Fluid Compute's shared-instance model.
-        "x-api-key": ((tracker as unknown as Record<string, unknown>)?.apiKeyOverride as string) || ANTHROPIC_API_KEY,
-        "connection": "close",
-      },
-      body,
-      signal: controller.signal,
-      // Don't reuse stale keep-alive sockets from the undici pool — one bad
-      // TLS socket poisons every parallel request otherwise.
-      keepalive: false,
-    });
-    const text = await res.text();
-    let data: Record<string, unknown>;
-    try { data = JSON.parse(text); } catch { data = { raw: text }; }
-    const response = { status: res.status, data };
-    // Account for spend AFTER receiving — uses Anthropic's exact token
-    // counts from the `usage` field when available, falls back to a
-    // char-based estimate when the response is malformed / errored.
-    if (tracker) tracker.record(body, response);
-    return response;
-  } finally {
-    clearTimeout(timer);
+  const req = JSON.parse(body) as { model: string; max_tokens?: number; system?: unknown; messages: Array<{ role: string; content: string }>; output_config?: unknown };
+  const rawOverride = (tracker as unknown as Record<string, unknown>)?.apiKeyOverride;
+  const apiKeyOverride = typeof rawOverride === "string" ? rawOverride.trim() : "";
+  const isByok = Boolean(apiKeyOverride || tracker?.byok);
+  const apiKey = isByok ? apiKeyOverride : (process.env.ANTHROPIC_API_KEY || ANTHROPIC_API_KEY).trim();
+  const meter = isByok ? undefined : {
+    check: () => {
+      if (!tracker) return { allowed: false, reason: "server-key fix calls require an active budget tracker" };
+      if (tracker.aborted) return { allowed: false, reason: tracker.abortReason || "per-request budget exceeded" };
+      if (Number.isFinite(tracker.maxUsd) && tracker.estimatedUsd() >= tracker.maxUsd) return { allowed: false, reason: "per-request usd cap reached" };
+      if (Number.isFinite(tracker.maxTokens) && (tracker.inputTokens + tracker.outputTokens) >= tracker.maxTokens) return { allowed: false, reason: "per-request token cap reached" };
+      if (tracker._maxInvocations !== undefined && tracker.callCount >= tracker._maxInvocations) return { allowed: false, reason: "invocation limit reached" };
+      return { allowed: true };
+    },
+  };
+  const pre = fixScreen.withPreamble("");
+  // fixScreen prompts carry ANTI_INJECTION_PREAMBLE + randomized-nonce <untrusted_*> blocks; trusted() still redacts.
+  const wrapUser = (c: string) => (c.startsWith(pre) ? trusted(c) : untrusted("fix_prompt", c));
+  const gw = await callModel({
+    model: req.model, maxTokens: req.max_tokens ?? 4096, timeoutMs: 45_000, apiKey,
+    keySource: isByok ? "customer" : "server", meter,
+    ...(req.system !== undefined ? { system: req.system } : {}),
+    ...(req.output_config !== undefined ? { outputConfig: req.output_config } : {}),
+    messages: req.messages.map((m) => ({ role: m.role, content: m.role === "user" ? wrapUser(m.content) : m.content })),
+  });
+  if (!gw.ok) {
+    if (gw.code === "PROVIDER_ERROR") {
+      let data: Record<string, unknown>;
+      try { data = JSON.parse(gw.reason || ""); } catch { data = { raw: gw.reason || "" }; }
+      const response = { status: gw.httpStatus ?? 0, data };
+      if (tracker) tracker.record(body, response);
+      return response;
+    }
+    if (gw.code === "TIMEOUT" || gw.code === "NETWORK_ERROR") {
+      const err = new Error(scrubError(gw.reason || gw.code, apiKey)) as Error & { code?: string };
+      if (gw.code === "TIMEOUT") err.name = "AbortError";
+      if (gw.errorCode) err.code = gw.errorCode;
+      throw err;
+    }
+    throw new Error(`AI gateway ${gw.code}: ${scrubError(gw.reason || gw.code, apiKey)}`);
   }
+  const response = { status: 200, data: (gw.data || {}) as Record<string, unknown> };
+  if (tracker) tracker.record(body, response);
+  return response;
 }
 
 // Retry wrapper — handles both HTTP-status retries (429/5xx) and raw network
@@ -1286,7 +1286,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (!ANTHROPIC_API_KEY && !byokKey) {
+  if (!(process.env.ANTHROPIC_API_KEY || ANTHROPIC_API_KEY).trim() && !byokKey) {
     // The variable's name is an operator fact: it goes to the server log,
     // never into the customer's response (security:error-detail-leak).
     console.warn("[scan/fix] ANTHROPIC_API_KEY is not configured — AI fixing unavailable without BYOK");

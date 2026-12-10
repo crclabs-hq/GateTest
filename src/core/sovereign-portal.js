@@ -12,16 +12,12 @@ const crypto = require('node:crypto');
 const { escapeHtml, canonicalJson, loadEvidence, renderDashboardHtml } = require('./sovereign-console');
 const { loadComplianceEvidence } = require('./sovereign-console-compliance');
 const { sanitizeColor } = require('./template-escape');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
 
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_KEY_BYTES = 64 * 1024;
 const SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const PORTAL_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-const isContainedPath = (realRoot, realTarget) => {
-  const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-  return realTarget === realRoot || realTarget.startsWith(prefix);
-};
 
 /** Strict slug validation: refuses traversal, separators, control chars, and non-lowercase names. */
 function sanitizeRepoSlug(name) {
@@ -46,42 +42,27 @@ function assertNotSymlink(targetPath, label) {
   return st;
 }
 
-/** Read a regular file with O_NOFOLLOW and size cap. */
-function readRegularFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
+function readKeyFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
   const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw makeSymlinkError(label, resolved);
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) { const err = new Error(`${label} must be a regular file: ${resolved}`); err.code = 'EINVAL'; throw err; }
-    if (stat.size > maxBytes) { const err = new Error(`${label} exceeds size ceiling (${stat.size} > ${maxBytes} bytes)`); err.code = 'EFBIG'; throw err; }
-    return fs.readFileSync(fd, 'utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
+  const res = readFileNoFollow(resolved, maxBytes);
+  if (res.ok) return res.content;
+  if (res.reason === 'symlink-refused') throw makeSymlinkError(label, resolved);
+  const msg = res.reason === 'not-regular-file' ? `${label} must be a regular file: ${resolved}`
+    : (res.reason === 'file-too-large' ? `${label} exceeds size ceiling (${res.size} > ${maxBytes} bytes)` : `${label} unreadable (${res.reason}): ${resolved}`);
+  throw Object.assign(new Error(msg), { code: res.reason === 'not-regular-file' ? 'EINVAL' : res.code });
 }
 
 function readRepoPublicKey(realRepoDir, fallbackPem) {
-  const candidate = path.join(realRepoDir, 'public.pem');
-  let fd;
-  try { fd = fs.openSync(candidate, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && err.code === 'ENOENT') return { pem: fallbackPem, source: fallbackPem ? 'shared' : 'none', refused: null };
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { pem: null, source: 'refused', refused: { file: 'public.pem', reason: 'symlink refused by O_NOFOLLOW (public.pem)' } };
-    return { pem: null, source: 'refused', refused: { file: 'public.pem', reason: `open failed: ${err.code || err.message}` } };
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_KEY_BYTES) return { pem: null, source: 'refused', refused: { file: 'public.pem', reason: 'public.pem must be a regular file within 64 KB' } };
-    const realFile = fs.realpathSync(candidate);
-    if (!isContainedPath(realRepoDir, realFile)) return { pem: null, source: 'refused', refused: { file: 'public.pem', reason: 'public.pem escapes repository directory' } };
-    const pem = fs.readFileSync(fd, 'utf8').trim();
+  const res = readFileNoFollow(path.join(realRepoDir, 'public.pem'), MAX_KEY_BYTES, realRepoDir);
+  if (res.ok) {
+    const pem = res.content.trim();
     return { pem: pem || fallbackPem, source: pem ? 'repo' : (fallbackPem ? 'shared' : 'none'), refused: null };
-  } finally {
-    fs.closeSync(fd);
   }
+  if (res.code === 'ENOENT') return { pem: fallbackPem, source: fallbackPem ? 'shared' : 'none', refused: null };
+  const reason = res.reason === 'symlink-refused' ? 'symlink refused by O_NOFOLLOW (public.pem)'
+    : (res.reason === 'path-escape-refused' ? 'public.pem escapes repository directory'
+      : (res.reason === 'not-regular-file' || res.reason === 'file-too-large' ? 'public.pem must be a regular file within 64 KB' : `open failed: ${res.code || res.reason}`));
+  return { pem: null, source: 'refused', refused: { file: 'public.pem', reason } };
 }
 
 function deriveRepoVerdict(ev, compliance, extraRefusals) {
@@ -109,7 +90,7 @@ function computeRepoDigest(slug, verdict, ev, compliance, refusedFiles) {
 function resolveSharedPublicKey(opts) {
   if (typeof opts.publicKeyPem === 'string' && opts.publicKeyPem.trim()) return opts.publicKeyPem.trim();
   if (typeof opts.publicKeyPath === 'string' && opts.publicKeyPath.trim()) {
-    return readRegularFileNoFollow(opts.publicKeyPath.trim(), 'publicKeyPath', MAX_KEY_BYTES).trim();
+    return readKeyFileNoFollow(opts.publicKeyPath.trim(), 'publicKeyPath', MAX_KEY_BYTES).trim();
   }
   return null;
 }
@@ -156,7 +137,7 @@ function collectPortalRepos(reposDir, opts = {}) {
       notChecked.push({ name: slug, reason: `realpath resolution failed: ${err.code || err.message}` });
       continue;
     }
-    if (!isContainedPath(realReposDir, realRepoDir) || realRepoDir === realReposDir) {
+    if (!isWithinRealRoot(realReposDir, realRepoDir) || realRepoDir === realReposDir) {
       notChecked.push({ name: slug, reason: 'repository realpath escapes repos-dir containment' });
       continue;
     }
@@ -297,51 +278,26 @@ function buildCompliancePortal(reposDir, opts = {}) {
   return portal;
 }
 
-function ensureDirNoFollow(dirPath, label) {
-  const existing = assertNotSymlink(dirPath, label);
-  if (existing && !existing.isDirectory()) throw new Error(`${label} exists and is not a directory: ${dirPath}`);
-  if (!existing) fs.mkdirSync(dirPath, { recursive: true, mode: 0o755 });
-  const verified = assertNotSymlink(dirPath, label);
-  if (!verified || !verified.isDirectory()) throw new Error(`${label} could not be verified as a regular directory: ${dirPath}`);
-  return fs.realpathSync(dirPath);
-}
-
-function writeFileAtomicNoFollow(realRoot, destPath, content, label) {
-  assertNotSymlink(destPath, label);
-  const realParent = fs.realpathSync(path.dirname(destPath));
-  if (!isContainedPath(realRoot, realParent)) throw new Error(`Destination escapes outDir containment for ${label}: ${destPath}`);
-  const tmpPath = path.join(realParent, `.portal-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-  try {
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-  } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmpPath); } catch (unlinkErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${unlinkErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  assertNotSymlink(destPath, label);
-  fs.renameSync(tmpPath, destPath);
-  return destPath;
-}
-
 /** Build and atomically write the static compliance portal to `outDir`, refusing all symlinks. */
 function writeCompliancePortal(reposDir, outDir, opts = {}) {
-  if (typeof outDir !== 'string' || !outDir.trim()) throw new Error('outDir is required');
+  if (typeof outDir !== 'string' || !outDir.trim() || outDir.includes('\0')) throw Object.assign(new Error('outDir is required'), { code: 'EINVAL' });
   const resolvedOut = path.resolve(outDir.trim());
   assertNotSymlink(resolvedOut, 'outDir');
   const portal = buildCompliancePortal(reposDir, opts);
-  const realOutDir = ensureDirNoFollow(resolvedOut, 'outDir');
-  const reposOutDir = ensureDirNoFollow(path.join(realOutDir, 'repos'), 'outDir/repos');
+  const writeAtom = (destPath, body, label, wOpts) => {
+    try { return writeFileAtomic(destPath, body, { mode: 0o644, dirMode: 0o755, label, ...wOpts }); }
+    catch (err) { if (err && err.code === 'ELOOP') throw makeSymlinkError(label, destPath); throw err; }
+  };
 
-  const writtenFiles = [];
-  const indexPath = writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, 'index.html'), portal.indexHtml, 'index.html');
-  writtenFiles.push(indexPath);
+  writeAtom(path.join(resolvedOut, 'index.html'), portal.indexHtml, 'index.html', { ensureDir: true });
+  const realOutDir = fs.realpathSync(resolvedOut);
+  const indexPath = path.join(realOutDir, 'index.html');
+  const writtenFiles = [indexPath];
 
   for (const repo of portal.repos) {
-    const repoOutDir = ensureDirNoFollow(path.join(reposOutDir, repo.slug), `repos/${repo.slug}`);
-    writtenFiles.push(writeFileAtomicNoFollow(realOutDir, path.join(repoOutDir, 'index.html'), portal.repoPages[repo.slug], `repos/${repo.slug}/index.html`));
+    const dest = path.join(realOutDir, 'repos', repo.slug, 'index.html');
+    writeAtom(dest, portal.repoPages[repo.slug], `repos/${repo.slug}/index.html`, { ensureDir: true, realRoot: realOutDir });
+    writtenFiles.push(dest);
   }
 
   const manifest = {
@@ -350,7 +306,8 @@ function writeCompliancePortal(reposDir, outDir, opts = {}) {
     summary: portal.summary, notChecked: portal.notChecked,
     repos: portal.repos.map(({ evidence: _e, compliance: _c, ...rest }) => rest),
   };
-  const manifestPath = writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, 'portal-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'portal-manifest.json');
+  const manifestPath = path.join(realOutDir, 'portal-manifest.json');
+  writeAtom(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'portal-manifest.json', { realRoot: realOutDir });
   writtenFiles.push(manifestPath);
   return { ...portal, outDir: realOutDir, indexPath, manifestPath, writtenFiles };
 }

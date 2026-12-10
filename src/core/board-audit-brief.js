@@ -9,22 +9,15 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { collectPortalRepos, PORTAL_CSP } = require('./sovereign-portal');
 const { escapeHtml } = require('./sovereign-console');
 const { sanitizeColor } = require('./template-escape');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const BOARD_BRIEF_PREDICATE_TYPE = 'https://gatetest.io/attestations/sovereign-board-brief/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_KEY_BYTES = 64 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-
-const isContainedPath = (realRoot, realTarget) => {
-  const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-  return realTarget === realRoot || realTarget.startsWith(prefix);
-};
 
 function makeSymlinkError(label, targetPath) {
   const err = new Error(`Symlink refused by O_NOFOLLOW for ${label}: ${targetPath}`);
@@ -32,36 +25,15 @@ function makeSymlinkError(label, targetPath) {
   return err;
 }
 
-function assertNotSymlink(targetPath, label) {
-  let st;
-  try { st = fs.lstatSync(targetPath); } catch (err) { if (err && err.code === 'ENOENT') return null; throw err; }
-  if (st.isSymbolicLink()) throw makeSymlinkError(label, targetPath);
-  return st;
-}
-
-function readRegularFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
+function readKeyFileNoFollow(filePath, label, maxBytes = MAX_KEY_BYTES) {
   const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw makeSymlinkError(label, resolved);
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) { const e = new Error(`${label} must be a regular file: ${resolved}`); e.code = 'EINVAL'; throw e; }
-    if (stat.size > maxBytes) { const e = new Error(`${label} exceeds size ceiling (${stat.size} > ${maxBytes} bytes)`); e.code = 'EFBIG'; throw e; }
-    return fs.readFileSync(fd, 'utf8');
-  } finally { fs.closeSync(fd); }
+  const res = readFileNoFollow(resolved, maxBytes);
+  if (res.ok) return res.content;
+  if (res.reason === 'symlink-refused') throw makeSymlinkError(label, resolved);
+  const msg = res.reason === 'not-regular-file' ? `${label} must be a regular file: ${resolved}`
+    : (res.reason === 'file-too-large' ? `${label} exceeds size ceiling (${res.size} > ${maxBytes} bytes)` : `${label} unreadable (${res.reason}): ${resolved}`);
+  throw Object.assign(new Error(msg), { code: res.reason === 'not-regular-file' ? 'EINVAL' : res.code });
 }
-
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
-
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length
-  && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /** Deterministic executive grade: A, B, C, D, F, or NOT CHECKED (0 repos). */
 function computePortfolioGrade(summary) {
@@ -190,51 +162,25 @@ function renderHtmlBrief(brief) {
 function resolvePrivateKeyPem(opts) {
   if (typeof opts.privateKeyPem === 'string' && opts.privateKeyPem.trim()) return opts.privateKeyPem.trim();
   if (typeof opts.privateKeyPath === 'string' && opts.privateKeyPath.trim()) {
-    return readRegularFileNoFollow(opts.privateKeyPath.trim(), 'privateKeyPath', MAX_KEY_BYTES).trim();
+    return readKeyFileNoFollow(opts.privateKeyPath.trim(), 'privateKeyPath', MAX_KEY_BYTES).trim();
   }
   return null;
 }
 
-function signBriefDsse(payloadObj, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: payloadObj.org, digest: { sha256: payloadObj.briefDigestSha256 } }],
+function signBriefDsse(payloadObj, privateKeyPem, keyId) {
+  const dsse = signDsseStatement(payloadObj, privateKeyPem, {
     predicateType: BOARD_BRIEF_PREDICATE_TYPE,
-    predicate: payloadObj,
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { keyid, dsse: { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] } };
+    keyId,
+    buildSubjects: (p) => [{ name: p.org, digest: { sha256: p.briefDigestSha256 } }],
+  });
+  return { keyid: dsse.signatures[0].keyid, dsse };
 }
 
 /** Verify a board brief Ed25519 DSSE v1 envelope offline using only the public key. */
 function verifyBoardAuditBriefDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, status: 'invalid', reason });
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail('Invalid DSSE envelope or payloadType');
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('Missing canonical base64 payload or signatures');
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail('Trusted key must be ed25519');
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && safeHexEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail('No signature entry matches trusted public key');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((s) => { const b = decodeStrictBase64(s.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) {
-    return fail('Ed25519 signature verification failed');
-  }
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== BOARD_BRIEF_PREDICATE_TYPE) {
-    return fail('Unexpected in-toto statement type or predicateType');
-  }
-  return { ok: true, status: 'verified', keyId: expectedKeyId, statement };
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: BOARD_BRIEF_PREDICATE_TYPE });
+  if (!res.ok) return { ok: false, status: res.status === 'not-checked' ? 'not-checked' : 'invalid', reason: res.reason };
+  return { ok: true, status: 'verified', keyId: res.keyId, statement: res.statement };
 }
 
 /** Build the executive board audit brief in memory from a multi-repo evidence directory. */
@@ -265,14 +211,14 @@ function buildBoardAuditBrief(reposDir, opts = {}) {
   const verdict = derivePortfolioVerdict(collected.ok, summary);
   const repos = collected.repos.map(({ evidence: _e, compliance: _c, ...rest }) => rest);
   const gaps = collectGaps(repos, collected.notChecked, collected.reason);
-  const briefDigestSha256 = crypto.createHash('sha256').update(canonicalJson({
+  const briefDigestSha256 = sha256Hex(canonicalJson({
     schemaVersion: 1, title, org, verdict, grade, summary,
     repos: repos.map((r) => ({ slug: r.slug, verdict: r.verdict, digestSha256: r.digestSha256 })),
     notChecked: collected.notChecked,
-  }), 'utf8').digest('hex');
+  }));
   const signed = privateKeyPem ? signBriefDsse({
     schemaVersion: 1, title, org, generatedAt, verdict, grade, briefDigestSha256, summary, repos, notChecked: collected.notChecked, gaps,
-  }, privateKeyPem) : null;
+  }, privateKeyPem, opts.keyId) : null;
   const brief = {
     schemaVersion: 1, ok: collected.ok, reason: collected.reason, title, org, generatedAt,
     verdict, grade, briefDigestSha256, summary: { ...summary, grade, verdict },
@@ -284,47 +230,22 @@ function buildBoardAuditBrief(reposDir, opts = {}) {
   return brief;
 }
 
-function ensureDirNoFollow(dirPath, label) {
-  const existing = assertNotSymlink(dirPath, label);
-  if (existing && !existing.isDirectory()) throw new Error(`${label} exists and is not a directory: ${dirPath}`);
-  if (!existing) fs.mkdirSync(dirPath, { recursive: true, mode: 0o755 });
-  const verified = assertNotSymlink(dirPath, label);
-  if (!verified || !verified.isDirectory()) throw new Error(`${label} could not be verified as a regular directory: ${dirPath}`);
-  return fs.realpathSync(dirPath);
-}
-
-function writeFileAtomicNoFollow(realRoot, destPath, content, label) {
-  assertNotSymlink(destPath, label);
-  const realParent = fs.realpathSync(path.dirname(destPath));
-  if (!isContainedPath(realRoot, realParent)) throw new Error(`Destination escapes outDir containment for ${label}: ${destPath}`);
-  const tmpPath = path.join(realParent, `.board-brief-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-  try {
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-  } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmpPath); } catch (unlinkErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${unlinkErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  assertNotSymlink(destPath, label);
-  fs.renameSync(tmpPath, destPath);
-  return destPath;
-}
-
 /** Atomically write board-brief.html, .md, .json, and optional .dsse.json, refusing all symlinks. */
 function writeBoardAuditBrief(brief, outDir) {
   if (!brief || typeof brief !== 'object' || typeof brief.htmlBrief !== 'string' || typeof brief.markdownBrief !== 'string') {
     throw new TypeError('A built board audit brief object is required');
   }
-  if (typeof outDir !== 'string' || !outDir.trim()) throw new Error('outDir is required');
+  if (typeof outDir !== 'string' || !outDir.trim() || outDir.includes('\0')) throw Object.assign(new Error('outDir is required'), { code: 'EINVAL' });
   const resolvedOut = path.resolve(outDir.trim());
-  assertNotSymlink(resolvedOut, 'outDir');
-  const realOutDir = ensureDirNoFollow(resolvedOut, 'outDir');
-  const write = (name, body) => writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, name), body, name);
+  const writeAtom = (destPath, body, label, opts) => {
+    try { return writeFileAtomic(destPath, body, { mode: 0o644, dirMode: 0o755, label, ...opts }); }
+    catch (err) { if (err && err.code === 'ELOOP') throw makeSymlinkError(label, destPath); throw err; }
+  };
   const { htmlBrief: _h, markdownBrief: _m, dsse, ...jsonPayload } = brief;
-  const htmlPath = write('board-brief.html', brief.htmlBrief);
+  writeAtom(path.join(resolvedOut, 'board-brief.html'), brief.htmlBrief, 'board-brief.html', { ensureDir: true });
+  const realOutDir = fs.realpathSync(resolvedOut);
+  const htmlPath = path.join(realOutDir, 'board-brief.html');
+  const write = (name, body) => { const dest = path.join(realOutDir, name); writeAtom(dest, body, name, { realRoot: realOutDir }); return dest; };
   const markdownPath = write('board-brief.md', brief.markdownBrief);
   const jsonPath = write('board-brief.json', `${JSON.stringify(jsonPayload, null, 2)}\n`);
   const dssePath = dsse ? write('board-brief.dsse.json', `${JSON.stringify(dsse, null, 2)}\n`) : null;

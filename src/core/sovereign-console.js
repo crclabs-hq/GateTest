@@ -15,6 +15,7 @@ const { verifyMergeAttestation } = require('./merge-attestation');
 const { verifyWithTrustBundle } = require('./trust-bundle');
 const { loadComplianceEvidence, renderComplianceSectionHtml } = require('./sovereign-console-compliance');
 const { sanitizeColor } = require('./template-escape');
+const { canonicalJson } = require('./dsse-envelope');
 
 const LOOPBACK_HOSTS = Object.freeze(new Set(['127.0.0.1', '::1']));
 const ALLOWED_METHODS = Object.freeze(new Set(['GET', 'HEAD']));
@@ -49,14 +50,6 @@ function escapeHtml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
-  }
-  return JSON.stringify(value === undefined ? null : value);
 }
 
 function isContainedPath(realRoot, realTarget) {

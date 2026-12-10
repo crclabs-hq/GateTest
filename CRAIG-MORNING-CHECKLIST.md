@@ -177,9 +177,10 @@ I did not re-check these; they may already be done.
 - [ ] Rotate the `vpk_live_...` platform key (Tallrig, then Vapron) that was pasted into a chat
       (it's in transcripts and shell history).
 - [ ] Tallrig: add + DNS-verify a sending domain, or no tenant can send email.
-- [ ] Pricing wording ruling: the page says Quick/Full are "free via the
-      open-source CLI" directly above $29/$99 cards. Both are true (free =
-      local CLI, paid = hosted scan + report) but the page never says so.
+- [ ] Pricing wording ruling: the old page said Quick/Full were "free via the
+      local CLI" (formerly misstated as open-source; GateTest is proprietary,
+      not open source) directly above $29/$99 cards. Both are true (free =
+      local proprietary CLI, paid = hosted scan + report) and the page should state so clearly.
       Also: the support-chat prompt lists a "$19 WordPress Health Check" tier
       that is not one of the Bible's six — confirm real or remove.
 - [ ] Optional: flip the Tallrig repo's CI gate from advisory to hard (Bible Forbidden

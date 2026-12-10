@@ -19,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { BoundedLru } = require('./bounded-lru');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { extractEstreeFacts, extractTypeScriptFacts } = require('./parse-index-facts');
 const { TYPESCRIPT_MISSING_REASON, parseTypeScriptSource } = require('./typescript-parser');
 
@@ -33,30 +34,6 @@ const DEFAULT_MAX_WEIGHT = 64 * 1024 * 1024; // bytes of AST heap the cache may 
 // tree keeps parent pointers and is larger; its figure is a conservative estimate (typescript is not installed here).
 const AST_BYTES_PER_CHAR = 48;
 const TS_AST_BYTES_PER_CHAR = 100;
-
-let _acornCached;
-function loadAcorn() {
-  if (_acornCached !== undefined) return _acornCached;
-  try {
-    _acornCached = require('acorn');
-    return _acornCached;
-  } catch {
-    _acornCached = null;
-    return null;
-  }
-}
-
-let _tsCached;
-function loadTypeScript() {
-  if (_tsCached !== undefined) return _tsCached;
-  try {
-    _tsCached = require('typescript');
-    return _tsCached;
-  } catch {
-    _tsCached = null;
-    return null;
-  }
-}
 
 function sha256(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');

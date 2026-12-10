@@ -6,18 +6,15 @@
  * deterministic SHA-256 policy digest, and optional Ed25519 DSSE v1 signing.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { SECRET_SCAN_INCLUDES } = require('./walk-excludes');
 
 const AGENT_POLICY_PREDICATE_TYPE = 'https://gatetest.io/attestations/agent-policy-audit/v1';
 const DEFAULT_POLICY_FILES = Object.freeze(['.mcp.json', 'mcp.json', '.agent/mcp.json', '.agent/settings.json', 'AGENTS.md']);
 const EXTRA_DISCOVERY_FILES = Object.freeze(['.cursor/mcp.json', '.vscode/mcp.json']);
 const MAX_POLICY_FILE_BYTES = 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 
 const WILDCARD_RULE_RE = /^(?:\*|(?:bash|shell|sh|zsh|cmd|powershell|exec|terminal|run)\s*\(\s*\*\s*\)|(?:shell|bash|exec|cmd|tool|mcp)\s*:\s*\*)$/i;
@@ -35,21 +32,7 @@ const DANGER_BOOL_KEYS = new Set(['dangerouslySkipPermissions', 'dangerously_ski
 const URL_KEYS = new Set(['url', 'endpoint', 'serverUrl', 'server_url', 'baseUrl', 'base_url', 'sseUrl', 'sse_url']);
 const PKG_FLAG_WITH_VALUE = new Set(['-p', '--package', '--from', '--with']);
 
-const sha256 = (input) => crypto.createHash('sha256').update(input).digest('hex');
 const toPosix = (rel) => String(rel || '').replace(/\\/g, '/').replace(/^\.\//, '');
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeEqualText(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function safeReadPolicyFile(realRoot, rootPrefix, relPath, explicit) {
   const norm = toPosix(relPath);
@@ -69,7 +52,7 @@ function safeReadPolicyFile(realRoot, rootPrefix, relPath, explicit) {
     if (!realFile.startsWith(rootPrefix)) return { status: 'not-checked', reason: 'path-escape-refused', path: norm };
     if (realFile !== targetPath) return { status: 'not-checked', reason: 'symlink-refused', path: norm };
     const buf = fs.readFileSync(fd);
-    return { status: 'ok', path: norm, bytes: buf.length, sha256: sha256(buf), content: buf.toString('utf8') };
+    return { status: 'ok', path: norm, bytes: buf.length, sha256: sha256Hex(buf), content: buf.toString('utf8') };
   } catch (err) {
     if (err && err.code === 'ELOOP') return { status: 'not-checked', reason: 'symlink-refused', path: norm };
     if (err && err.code === 'ENOENT') return explicit ? { status: 'not-checked', reason: 'missing', path: norm } : { status: 'absent' };
@@ -188,17 +171,6 @@ function buildMarkdownSummary({ verdict, policyDigestSha256, inspectedFiles, fin
   return lines.join('\n');
 }
 
-function signPolicyStatement(statement, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') {
-    throw new Error(`Unsupported attestation key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  }
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
-}
-
 function auditAgentPolicyDir(targetDir, opts = {}) {
   const notChecked = [];
   const findings = [];
@@ -207,17 +179,20 @@ function auditAgentPolicyDir(targetDir, opts = {}) {
   const finalize = (verdict, exitCode, subjectName) => {
     notChecked.sort((a, b) => a.path.localeCompare(b.path));
     inspectedFiles.sort((a, b) => a.path.localeCompare(b.path));
-    const policyDigestSha256 = sha256(canonicalJson({
+    const policyDigestSha256 = sha256Hex(canonicalJson({
       files: inspectedFiles.map((f) => ({ path: f.path, sha256: f.sha256 })),
       notChecked,
     }));
     const markdownSummary = buildMarkdownSummary({ verdict, policyDigestSha256, inspectedFiles, findings, notChecked });
-    const dsse = opts.privateKeyPem ? signPolicyStatement({
-      _type: IN_TOTO_STATEMENT_TYPE,
-      subject: [{ name: subjectName || 'agent-policy', digest: { sha256: policyDigestSha256 } }],
-      predicateType: AGENT_POLICY_PREDICATE_TYPE,
-      predicate: { auditedAt, verdict, exitCode, policyDigestSha256, filesAudited: inspectedFiles, findings, notChecked },
-    }, opts.privateKeyPem) : null;
+    const dsse = opts.privateKeyPem ? signDsseStatement(
+      { auditedAt, verdict, exitCode, policyDigestSha256, filesAudited: inspectedFiles, findings, notChecked },
+      opts.privateKeyPem,
+      {
+        predicateType: AGENT_POLICY_PREDICATE_TYPE,
+        subjects: [{ name: subjectName || 'agent-policy', digest: { sha256: policyDigestSha256 } }],
+        keyId: opts.keyId,
+      },
+    ) : null;
     return { verdict, exitCode, auditedAt, policyDigestSha256, inspectedFiles, findings, notChecked, markdownSummary, dsse };
   };
 
@@ -265,46 +240,20 @@ function auditAgentPolicyDir(targetDir, opts = {}) {
   return finalize('PASSED', 0, name);
 }
 
-function verifyAgentPolicyAttestation(dsseEnvelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, reason });
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Public key PEM is required');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf) return fail('Invalid canonical base64 DSSE payload');
-  if (!Array.isArray(dsseEnvelope.signatures) || dsseEnvelope.signatures.length === 0) return fail('DSSE envelope has no signatures');
-
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Unsupported key type "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) {
-    return fail(`Invalid public key: ${err.message}`);
-  }
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  const matching = dsseEnvelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail('No signature matches trusted public keyId');
-  const sigOk = matching.some((e) => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); });
-  if (!sigOk) return fail('Ed25519 DSSE signature verification failed');
-
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== AGENT_POLICY_PREDICATE_TYPE) {
-    return fail('Unexpected in-toto statement or predicateType');
-  }
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict)) return fail('Invalid predicate verdict');
+function verifyAgentPolicyAttestation(dsseEnvelope, publicKeyPem, opts = {}) {
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: AGENT_POLICY_PREDICATE_TYPE, requireKeyIdMatch: opts.requireKeyIdMatch });
+  if (!res.ok) return { verified: false, ok: false, status: res.status, reason: res.reason };
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return { verified: false, ok: false, status: 'tampered', reason: 'Invalid predicate verdict' };
   const audited = Array.isArray(pred.filesAudited) ? pred.filesAudited : [];
   const blocked = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
   if (pred.verdict === 'PASSED' && (audited.length === 0 || blocked || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) {
-    return fail('Honesty violation in PASSED attestation');
+    return { verified: false, ok: false, status: 'tampered', reason: 'Honesty violation in PASSED attestation' };
   }
   return {
-    verified: true, ok: true, keyId: expectedKeyId, verdict: pred.verdict,
-    policyDigestSha256: pred.policyDigestSha256 || null, predicateType: statement.predicateType,
-    statement, reason: `Verified Ed25519 DSSE agent policy attestation (verdict=${pred.verdict})`,
+    verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict,
+    policyDigestSha256: pred.policyDigestSha256 || null, predicateType: res.statement.predicateType,
+    statement: res.statement, reason: `Verified Ed25519 DSSE agent policy attestation (verdict=${pred.verdict})`,
   };
 }
 

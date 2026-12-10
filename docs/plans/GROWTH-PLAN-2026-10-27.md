@@ -53,7 +53,7 @@ Seven read-only investigations fed this plan, all cited in this session:
 ### What the repo inventory found (current truth)
 
 **Blocking adoption today:**
-- The GitHub source repo is private, while the site says "free and open-source, MIT". That hides the Action and breaks the MCP registry link.
+- The GitHub source repo is private, and GateTest is proprietary software (owner decision 2026-11-29: NOT open source and NOT MIT; all stale "free and open-source, MIT" site copy has been removed). That hides the Action and requires distributing compiled packages rather than opening source.
 - The GitHub App lacks the `statuses` and `contents:write` permissions, publisher verification is pending, and the legal pages still say DRAFT. All of this is on Craig's queue (D-U, GT-F.48).
 - No release can ship until `NPM_TOKEN` is set (D-I).
 
@@ -74,7 +74,7 @@ Seven read-only investigations fed this plan, all cited in this session:
 
 ## Craig's decisions (2026-10-27, via the plan questions)
 
-1. **Make the source repo public.** This makes the "free, open-source, MIT" claim true, makes the Action usable, and fixes the MCP registry links.
+1. **Superseded 2026-11-29 — GateTest stays proprietary (not open source, not MIT).** Earlier 2026-10-27 plan considered making the source repo public; superseded by owner decision 2026-11-29 to keep GateTest proprietary and distribute free local binaries/packages under our proprietary LICENSE.
 2. **Free for public repos** on every PR, through the App and the Action. Private repos stay on today's paid tiers.
 3. **First bet after Phase 0: the agent definition-of-done gate** (D.3–D.6).
 4. **Public grades only on request.** Anyone can grade any public repo or site, and the result page is public. No pre-computed leaderboard for now.
@@ -107,12 +107,12 @@ Items marked ⚑ need Craig's authorization under the Boss Rule.
     - `docs/ops` runbooks;
     - `.env.example` values;
     - customer names in fixtures.
-  - **Licence:** confirm the MIT `LICENSE` file and the headers.
+  - **Licence:** GateTest is proprietary (`LICENSE` is proprietary, NOT MIT — superseded 2026-11-29). Confirm proprietary headers on any public distribution artifacts.
   - **Output:** a list of keep / move-to-private / scrub for each path. Recommended shape: a public repo for the engine, CLI, Action and MCP. Ops docs, handoff logs and the website's private config stay in a private ops repo.
   - **Which host is the public source:** GitHub (where customers and the Action live) vs Gluecron. D-AH says Gluecron first, with GitHub kept as a customer surface, so the public mirror on GitHub carries source code only.
   - ⚑ Craig flips the visibility after reviewing the audit.
 - **D.0 Honest distribution facts.**
-  - Once D.0a lands, the "open-source, MIT" copy is true. Until then, no new copy repeats it.
+  - GateTest is proprietary (NOT open source, NOT MIT — owner decision 2026-11-29); no public or legal copy may ever claim open source or MIT.
   - Point the header button away from the Gluecron dead end until D.9 lands.
   - Make one statement about the App (free, not "private beta").
   - Fix the stale `server.json` free-tier text.
@@ -149,7 +149,7 @@ Items marked ⚑ need Craig's authorization under the Boss Rule.
 
 - **D.7 Free for public repos** (decided 2026-10-27), through the App and the Action. Pricing page, Bible pricing table and the Marketplace listing all change in the same commit (Sync Rule).
   - One sticky PR comment, updated in place, showing only new findings in the diff. Silent when the PR is clean.
-  - Footer: "Checked by GateTest · free for open source · add to your repo →" with a `?ref=` link.
+  - Footer: "Checked by GateTest · free for public repos · add to your repo →" with a `?ref=` link.
   - Built on `github-callback.js` (already sticky, already advisory by default).
 - **D.8 Public grade pages.** These are generated on request only (decided). Nothing is pre-computed.
   - Permanent `/r/<owner>/<repo>` and `/site/<domain>` pages with an A–F grade, an OG share image, a "rescan" button, and a "claim / dispute this finding" flow (the guard against false positives).

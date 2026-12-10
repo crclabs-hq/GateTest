@@ -40,28 +40,54 @@ function identTokens(name) {
   return String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[\s_$]+/).map((t) => t.toLowerCase()).filter(Boolean);
 }
 const IDENT_RE = /[A-Za-z_$][\w$]*/g;
+const isIdentChar = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+const isDigitChar = (c) => c >= 48 && c <= 57;
+const OWNER_STATE_HINT_RE = /suspend|removed|banned|blocked|disabled|deactivat|offboard|eligib|active|account|user|owner|tenant/gi;
 const OWNER_STATE_TOKEN_RE = /^(?:suspend\w*|removed|banned|blocked|disabled|deactivat\w*|offboard\w*|eligib\w*|active|inactive)$/;
 const OWNER_SUBJECT_TOKENS = new Set(['account', 'user', 'owner', 'tenant']);
 const STATE_NOUN_TOKENS = new Set(['block', 'blocks', 'state', 'status']);
-/** True when some identifier in `text` names an owner's account state, by segments. */
-function hasOwnerStateTokens(text) {
-  for (const id of String(text).match(IDENT_RE) || []) {
-    const toks = identTokens(id);
-    if (toks.some((t) => OWNER_STATE_TOKEN_RE.test(t))) return true;
-    if (toks.some((t) => OWNER_SUBJECT_TOKENS.has(t)) && toks.some((t) => STATE_NOUN_TOKENS.has(t))) return true;
+/**
+ * Check whether any `[A-Za-z_$][\w$]*` identifier in `text` satisfies `pred(identTokens(id))`.
+ * Scans only identifiers containing a hint substring so long-line files (e.g. 900 KB chains)
+ * do not allocate hundreds of thousands of identifier strings and token arrays.
+ */
+function hasMatchingIdentTokens(text, hintRe, pred) {
+  const src = String(text);
+  hintRe.lastIndex = 0;
+  let m;
+  while ((m = hintRe.exec(src)) !== null) {
+    let start = m.index;
+    while (start > 0 && isIdentChar(src.charCodeAt(start - 1))) start -= 1;
+    while (start < m.index && isDigitChar(src.charCodeAt(start))) start += 1;
+    let end = m.index + m[0].length;
+    while (end < src.length && isIdentChar(src.charCodeAt(end))) end += 1;
+    if (start < end && !isDigitChar(src.charCodeAt(start))) {
+      if (pred(identTokens(src.slice(start, end)))) return true;
+    }
+    hintRe.lastIndex = end;
   }
   return false;
 }
+/** True when some identifier in `text` names an owner's account state, by segments. */
+function hasOwnerStateTokens(text) {
+  return hasMatchingIdentTokens(
+    text,
+    OWNER_STATE_HINT_RE,
+    (toks) => toks.some((t) => OWNER_STATE_TOKEN_RE.test(t))
+      || (toks.some((t) => OWNER_SUBJECT_TOKENS.has(t)) && toks.some((t) => STATE_NOUN_TOKENS.has(t))),
+  );
+}
+const CRED_HINT_RE = /key|bearer|credential|secret|pat|token/gi;
 const CRED_TOKENS = new Set(['key', 'keys', 'apikey', 'apikeys', 'bearer', 'credential', 'credentials', 'secret', 'secrets', 'pat']);
 const TOKEN_QUALIFIERS = new Set(['auth', 'access', 'api', 'bearer', 'session']);
 /** The code names a credential (an API key, a bearer or access token), not a single-purpose link token. */
 function hasCredentialTokens(text) {
-  for (const id of String(text).match(IDENT_RE) || []) {
-    const toks = identTokens(id);
-    if (toks.some((t) => CRED_TOKENS.has(t))) return true;
-    if (toks.includes('token') && toks.some((t) => TOKEN_QUALIFIERS.has(t))) return true;
-  }
-  return false;
+  return hasMatchingIdentTokens(
+    text,
+    CRED_HINT_RE,
+    (toks) => toks.some((t) => CRED_TOKENS.has(t))
+      || (toks.includes('token') && toks.some((t) => TOKEN_QUALIFIERS.has(t))),
+  );
 }
 
 /** Function-sized windows: from each line that opens a function to its closing brace. */

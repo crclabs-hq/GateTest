@@ -23,6 +23,7 @@ const { auditAgentPolicyDir, verifyAgentPolicyAttestation } = require('./agent-p
 const { auditOciBuildDir, verifyOciAttestation } = require('./oci-hardening-attestor');
 const { generateThirdPartyNotices, generateNoticesFromSbomFile, verifyThirdPartyNoticesDsse } = require('./license-notice-generator');
 const { compareComplianceSnapshots, compareSnapshotFiles, verifyComplianceTrendDsse } = require('./compliance-trend-diff');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -142,28 +143,21 @@ function resolveSafeDir(rawDir, label) {
   }
 }
 
+function readCheckedNoFollow(target, displayAbs, label, maxBytes = MAX_FILE_BYTES, rootPrefix = null) {
+  const res = readRegularFileNoFollow(target, maxBytes, rootPrefix);
+  if (!res.ok) {
+    if (res.reason === 'path-escape-refused') return { error: `${label} "${displayAbs}" escapes allowed workspace root` };
+    if (res.reason === 'symlink-refused') return { error: `${label} symlink refused (O_NOFOLLOW): "${displayAbs}"` };
+    if (res.reason === 'not-regular-file') return { error: `${label} "${displayAbs}" is not a regular file` };
+    if (res.reason === 'file-too-large') return { error: `${label} "${displayAbs}" exceeds ${maxBytes} byte cap` };
+    return { error: `Failed to read ${label} "${displayAbs}": ${res.code || res.reason || 'io_error'}` };
+  }
+  return { text: res.content, path: target };
+}
+
 function readFileNoFollow(rawPath, label, maxBytes = MAX_FILE_BYTES) {
   const checked = validateRawPath(rawPath, label);
-  if (checked.error) return checked;
-  let fd;
-  try {
-    fd = fs.openSync(checked.abs, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { error: `${label} "${checked.abs}" is not a regular file` };
-    if (stat.size > maxBytes) return { error: `${label} "${checked.abs}" exceeds ${maxBytes} byte cap` };
-    const buf = Buffer.alloc(stat.size);
-    let offset = 0;
-    while (offset < stat.size) {
-      const readLen = fs.readSync(fd, buf, offset, stat.size - offset, offset);
-      if (readLen <= 0) break;
-      offset += readLen;
-    }
-    return { text: buf.subarray(0, offset).toString('utf8'), path: checked.abs };
-  } catch (err) {
-    return { error: formatOpenError(err, label, checked.abs, 'Failed to read') };
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
+  return checked.error ? checked : readCheckedNoFollow(checked.abs, checked.abs, label, maxBytes, null);
 }
 
 function readJsonFileNoFollow(rawPath, label, allowArray = false) {
@@ -383,43 +377,62 @@ const ENTERPRISE_SOVEREIGN_TOOL_DEFS = Object.freeze([
   }),
 ]);
 
-const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
-function openContainedPath(rawPath, label, rootReal, expectDir) {
+const isContained = (root, target) => {
+  const rel = path.relative(path.resolve(root), path.resolve(target));
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+};
+function normalizeForRoot(abs, rootReal, rawRoot) {
+  if (!rootReal || isContained(rootReal, abs)) return abs;
+  if (rawRoot && isContained(rawRoot, abs)) return path.join(rootReal, path.relative(rawRoot, abs));
+  const parts = process.platform === 'darwin' ? rootReal.split(path.sep) : [];
+  if (parts[0] === '' && parts[1] === 'private' && parts.length > 2) {
+    const aliasRoot = path.sep + parts.slice(2).join(path.sep);
+    if (isContained(aliasRoot, abs)) return path.join(rootReal, path.relative(aliasRoot, abs));
+  }
+  return abs;
+}
+function openContainedPath(rawPath, label, root, expectDir) {
   const checked = validateRawPath(rawPath, label);
   if (checked.error) return checked;
+  const rootReal = root && typeof root === 'object' ? root.dir : root;
+  const rawRoot = root && typeof root === 'object' ? root.raw : null;
   const abs = rootReal && !path.isAbsolute(checked.trimmed) ? path.resolve(rootReal, checked.trimmed) : checked.abs;
+  if (!expectDir) {
+    const target = normalizeForRoot(abs, rootReal, rawRoot);
+    const res = readCheckedNoFollow(target, abs, label, MAX_FILE_BYTES, rootReal || null);
+    if (res.error) return res;
+    if (rootReal) return res;
+    try { return { path: fs.realpathSync(target), text: res.text }; } catch (err) { return { error: formatOpenError(err, label, abs, 'Failed to read') }; }
+  }
   let fd;
   try {
     fd = fs.openSync(abs, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (expectDir ? !st.isDirectory() : !st.isFile()) return { error: `${label} "${abs}" is not a ${expectDir ? 'directory' : 'regular file'}` };
+    if (!fs.fstatSync(fd).isDirectory()) return { error: `${label} "${abs}" is not a directory` };
     const real = fs.realpathSync(abs);
     if (rootReal && !isContained(rootReal, real)) return { error: `${label} "${abs}" escapes allowed workspace root` };
-    if (expectDir) return { dir: real };
-    if (st.size > MAX_FILE_BYTES) return { error: `${label} "${abs}" exceeds ${MAX_FILE_BYTES} byte cap` };
-    return { path: real, text: fs.readFileSync(fd, 'utf8') };
-  } catch (err) { return { error: formatOpenError(err, label, abs, expectDir ? 'Cannot access' : 'Failed to read') }; }
+    return { dir: real, raw: abs };
+  } catch (err) { return { error: formatOpenError(err, label, abs, 'Cannot access') }; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 function runWithWorkspace(args, opts, verifyFn, handlerFn) {
   const input = isPlainObject(args) ? args : {};
   const rawWs = (opts && (opts.workspaceRoot || opts.allowedRoot)) || input.workspaceRoot;
-  const ws = isNonEmptyArg(rawWs) ? openContainedPath(rawWs, 'workspaceRoot', null, true) : { dir: null };
+  const ws = isNonEmptyArg(rawWs) ? openContainedPath(rawWs, 'workspaceRoot', null, true) : { dir: null, raw: null };
   if (ws.error) return errorResult(ws.error);
   if (input.envelope !== undefined || hasText(input.envelopePath)) {
     const envRes = input.envelope !== undefined
       ? (isPlainObject(input.envelope) ? { value: input.envelope } : { error: 'envelope must be a JSON object' })
       : (() => {
-        const f = openContainedPath(input.envelopePath, 'envelopePath', ws.dir, false);
+        const f = openContainedPath(input.envelopePath, 'envelopePath', ws, false);
         if (f.error) return f;
         try { const p = JSON.parse(f.text); return isPlainObject(p) ? { value: p } : { error: 'envelopePath must contain a JSON object' }; }
         catch (e) { return { error: `Invalid JSON in envelopePath: ${e.message}` }; }
       })();
     if (envRes.error) return errorResult(envRes.error);
-    const keyRes = hasText(input.publicKeyPem) ? { text: input.publicKeyPem } : openContainedPath(input.publicKeyPath, 'publicKeyPath', ws.dir, false);
+    const keyRes = hasText(input.publicKeyPem) ? { text: input.publicKeyPem } : openContainedPath(input.publicKeyPath, 'publicKeyPath', ws, false);
     return keyRes.error ? errorResult(keyRes.error) : jsonResult({ mode: 'verify', ...verifyFn(envRes.value, keyRes.text) });
   }
-  return handlerFn(input, ws.dir);
+  return handlerFn(input, ws);
 }
 
 const handleSovereignWpCertify = (args = {}, opts = {}) => runWithWorkspace(args, opts, verifyWordPressCertification, (input, root) => {

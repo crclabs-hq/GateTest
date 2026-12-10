@@ -25,6 +25,8 @@ const { repoRelative } = require('./repo-path');
 // 1MB default — covers 99% of source files; bundles / minified output that
 // blow past this are exactly what we want to skip anyway.
 const DEFAULT_MAX_BYTES = 1024 * 1024;
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
 
 // 5000 default — most real codebases have far fewer source files. Enterprise
 // monorepos can override per-module via { maxFiles }.
@@ -306,6 +308,90 @@ function readTextFiles(root, opts = {}) {
   return { files: out, skipped, truncatedAt: walk.truncatedAt };
 }
 
+// =============================================================================
+// readRegularFileNoFollow — canonical O_NOFOLLOW bounded regular-file reader
+// =============================================================================
+
+/**
+ * Read a regular file without following symlinks, enforcing a byte cap (fstat
+ * pre-check + bounded chunked read against growing-file TOCTOU) and optional
+ * canonical root-directory containment.
+ */
+function readRegularFileNoFollow(filePath, maxBytes = DEFAULT_MAX_BYTES, rootPrefix = null) {
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
+    return { ok: false, code: 'EINVAL', reason: 'invalid-path' };
+  }
+  if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || maxBytes < 0) {
+    return { ok: false, code: 'EINVAL', reason: 'invalid-max-bytes' };
+  }
+  let absRoot = null;
+  let realRoot = null;
+  if (rootPrefix !== null && rootPrefix !== undefined) {
+    if (typeof rootPrefix !== 'string' || !rootPrefix.trim() || rootPrefix.includes('\0')) {
+      return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
+    }
+    absRoot = path.resolve(rootPrefix);
+    try {
+      realRoot = fs.realpathSync(absRoot);
+      if (!fs.statSync(realRoot).isDirectory()) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
+    } catch (err) {
+      void err; /* error-ok: missing or unreadable rootPrefix fails closed */
+      return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
+    }
+  }
+
+  const resolved = path.resolve(filePath);
+  if (!O_NOFOLLOW) {
+    try {
+      if (fs.lstatSync(resolved).isSymbolicLink()) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
+    } catch (err) {
+      const code = (err && err.code) || 'EIO';
+      return { ok: false, code, reason: code === 'ENOENT' ? 'not-found' : `read-error:${code}` };
+    }
+  }
+
+  let fd = null;
+  try {
+    fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { ok: false, code: 'EINVAL', reason: 'not-regular-file' };
+    if (realRoot) {
+      const sepRoot = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+      const real = fs.realpathSync(resolved);
+      if (!real.startsWith(sepRoot)) return { ok: false, code: 'EACCES', reason: 'path-escape-refused' };
+      const rel = path.relative(absRoot, resolved);
+      const expected = rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+        ? path.join(realRoot, rel) : resolved;
+      if (real !== expected) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
+      const realSt = fs.statSync(real);
+      if (realSt.dev !== st.dev || realSt.ino !== st.ino) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
+    }
+    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: 'file-too-large', size: st.size };
+
+    const maxRead = maxBytes + 1;
+    const scratch = Buffer.allocUnsafe(Math.min(65536, Math.max(4096, st.size + 1), maxRead));
+    const chunks = [];
+    let total = 0;
+    while (total < maxRead) {
+      const n = fs.readSync(fd, scratch, 0, Math.min(scratch.length, maxRead - total), null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) return { ok: false, code: 'EFBIG', reason: 'file-too-large', size: total };
+      chunks.push(Buffer.from(scratch.subarray(0, n)));
+    }
+    const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+    return { ok: true, content: buffer.toString('utf8'), buffer, size: buffer.length, bytes: buffer.length };
+  } catch (err) {
+    const code = (err && err.code) || 'EIO';
+    if (code === 'ELOOP' || code === 'EMLINK') return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
+    if (code === 'EISDIR') return { ok: false, code, reason: 'not-regular-file' };
+    if (code === 'ENOENT') return { ok: false, code, reason: 'not-found' };
+    return { ok: false, code, reason: `read-error:${code}` };
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; /* error-ok: fd cleanup */ } }
+  }
+}
+
 module.exports = {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_FILES,
@@ -314,6 +400,7 @@ module.exports = {
   detectEncoding,
   errorReason,
   safeReadFile,
+  readRegularFileNoFollow,
   walkFiles,
   readTextFiles,
 };

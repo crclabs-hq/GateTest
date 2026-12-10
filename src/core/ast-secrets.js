@@ -9,9 +9,10 @@
 
 const path = require('path');
 const { tsToEstree } = require('./ts-estree-adapter');
-const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 const { honoured } = require('./inline-markers');
 const { buildIdentifierShapeFinder, extractQuotedSlot, quotedLiteralContinues } = require('./ast-secrets-shapes');
+const { walkAst } = require('./ast-walk');
 
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
@@ -30,92 +31,6 @@ function loadOptional(name) {
   } catch { loaded = null; }
   _modCache.set(name, loaded);
   return loaded;
-}
-
-function buildLineTable(source) {
-  const starts = [0];
-  const lengths = [];
-  let lineStart = 0;
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source.charCodeAt(i);
-    if (ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029) {
-      lengths.push(i - lineStart);
-      if (ch === 13 && source.charCodeAt(i + 1) === 10) i += 1;
-      lineStart = i + 1;
-      starts.push(lineStart);
-    }
-  }
-  lengths.push(source.length - lineStart);
-  return { starts, lengths };
-}
-
-function remapPos(pos, sourceMap, lengths, bomShift, isEnd) {
-  if (!pos || !Number.isInteger(pos.line) || pos.line < 1) return pos;
-  const col = Number.isInteger(pos.column) && pos.column >= 0 ? pos.column : 0;
-  let orig = sourceMap
-    ? resolveOriginalLocation(sourceMap, { line: pos.line, column: col })
-    : { line: pos.line, column: col };
-  if (isEnd && sourceMap && typeof sourceMap.findEntry === 'function') {
-    try {
-      const entry = sourceMap.findEntry(pos.line - 1, col);
-      if (entry && entry.generatedLine === pos.line - 1
-        && Number.isInteger(entry.generatedColumn) && col > entry.generatedColumn) {
-        orig = { line: orig.line, column: orig.column + (col - entry.generatedColumn) };
-      }
-    } catch {
-      /* error-ok: unmapped end segment preserves resolved location */
-    }
-  }
-  const line = Math.min(Math.max(1, orig.line), lengths.length);
-  const adjustedCol = line === 1 ? orig.column + bomShift : orig.column;
-  const maxCol = lengths[line - 1] || 0;
-  return { line, column: Math.min(Math.max(0, adjustedCol), maxCol) };
-}
-
-function remapAstLocations(ast, originalSource, strippedCode, sourceMap) {
-  const bomShift = typeof originalSource === 'string' && originalSource.charCodeAt(0) === 0xFEFF
-    && typeof strippedCode === 'string' && !strippedCode.startsWith('\uFEFF') ? 1 : 0;
-  if (!sourceMap && bomShift === 0) return ast;
-  const { starts, lengths } = buildLineTable(originalSource);
-  const toOffset = (pos) => {
-    if (!pos || !Number.isInteger(pos.line) || pos.line < 1) return 0;
-    const idx = Math.min(Math.max(0, pos.line - 1), starts.length - 1);
-    const col = Number.isInteger(pos.column) && pos.column >= 0 ? pos.column : 0;
-    return Math.min(originalSource.length, starts[idx] + col);
-  };
-  const visitedNodes = new WeakSet();
-  const visitedLocs = new WeakSet();
-  const stack = [ast];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (!node || typeof node !== 'object') continue;
-    if (Array.isArray(node)) {
-      for (let i = node.length - 1; i >= 0; i -= 1) {
-        if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
-      }
-      continue;
-    }
-    if (typeof node.type !== 'string' || visitedNodes.has(node)) continue;
-    visitedNodes.add(node);
-    if (node.loc && typeof node.loc === 'object') {
-      if (!visitedLocs.has(node.loc)) {
-        visitedLocs.add(node.loc);
-        if (node.loc.start) node.loc.start = remapPos(node.loc.start, sourceMap, lengths, bomShift, false);
-        if (node.loc.end) node.loc.end = remapPos(node.loc.end, sourceMap, lengths, bomShift, true);
-      }
-      const oStart = toOffset(node.loc.start);
-      const oEnd = Math.max(oStart, toOffset(node.loc.end));
-      if (typeof node.start === 'number') node.start = oStart;
-      if (typeof node.end === 'number') node.end = oEnd;
-      if (Array.isArray(node.range)) node.range = [oStart, oEnd];
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-      const child = node[key];
-      if (child && typeof child === 'object') stack.push(child);
-    }
-  }
-  return ast;
 }
 
 function tryAcornParse(acorn, source, opts) {
@@ -149,7 +64,9 @@ function parseToEstree(filePath, content, parseIndex) {
     const stripped = stripTypeScriptWithSourceMap(content);
     if (!stripped.ok) return null;
     const ast = tryAcornParse(acorn, stripped.code, baseOpts);
-    return ast ? remapAstLocations(ast, content, stripped.code, stripped.sourceMap) : null;
+    return ast
+      ? remapAstLocations(ast, stripped.sourceMap, content, { strippedCode: stripped.code, remapRanges: true })
+      : null;
   }
   return null;
 }
@@ -267,49 +184,17 @@ function evalStaticString(node, bindings, visited = new Set(), depth = 0) {
 const isRegExpConstructor = (node) => Boolean(node && (node.type === 'NewExpression' || node.type === 'CallExpression')
   && node.callee && node.callee.type === 'Identifier' && node.callee.name === 'RegExp');
 
-const MAX_AST_DEPTH = 128;
-const MAX_AST_NODES = 100000;
-
-function walkAst(root, fn) {
-  if (!root || typeof root !== 'object') return;
-  const visited = new WeakSet();
-  const stack = [{ node: root, parent: null, depth: 0 }];
-  let visitedNodes = 0;
-
-  while (stack.length > 0) {
-    const { node, parent, depth } = stack.pop();
-    if (!node || typeof node !== 'object') continue;
-    if (Array.isArray(node)) {
-      for (let i = node.length - 1; i >= 0; i -= 1) {
-        const item = node[i];
-        if (item && typeof item === 'object') stack.push({ node: item, parent, depth });
-      }
-      continue;
-    }
-    if (typeof node.type !== 'string') continue;
-    if (visited.has(node)) continue;
-    visited.add(node);
-    if (depth > MAX_AST_DEPTH || visitedNodes >= MAX_AST_NODES) continue;
-    if (isRegExpConstructor(node)) continue; // never scan regex pattern assembly
-    visitedNodes += 1;
-
+function walkSecretNodes(root, fn) {
+  walkAst(root, (node, parent) => {
+    if (isRegExpConstructor(node)) return false; // never scan regex pattern assembly
     fn(node, parent);
-
-    const keys = Object.keys(node);
-    for (let i = keys.length - 1; i >= 0; i -= 1) {
-      const key = keys[i];
-      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-      const child = node[key];
-      if (child && typeof child === 'object') {
-        stack.push({ node: child, parent: node, depth: depth + 1 });
-      }
-    }
-  }
+    return undefined;
+  });
 }
 
 function collectBindings(ast, lines) {
   const bindings = new Map();
-  walkAst(ast, (node) => {
+  walkSecretNodes(ast, (node) => {
     if (node.type !== 'VariableDeclarator' || !node.id || node.id.type !== 'Identifier' || !node.init) return;
     const declLine = lineOf(node);
     const lnText = lines[declLine - 1] || '';
@@ -363,7 +248,7 @@ function findAstReconstructedSecrets(filePath, content, options = {}) {
   const hits = [];
   const seen = new Set();
 
-  walkAst(ast, (node, parent) => {
+  walkSecretNodes(ast, (node, parent) => {
     const isCandidate = (
       (node.type === 'BinaryExpression' && node.operator === '+' && !(parent && parent.type === 'BinaryExpression' && parent.operator === '+'))
       || (node.type === 'TemplateLiteral' && node.expressions && node.expressions.length > 0)
@@ -393,7 +278,7 @@ function findAstReconstructedSecrets(filePath, content, options = {}) {
 
 
 const findIdentifierShapeCandidates = buildIdentifierShapeFinder({
-  JS_TS_EXTS, lineOf, evalStaticString, parseToEstree, collectBindings, walkAst,
+  JS_TS_EXTS, lineOf, evalStaticString, parseToEstree, collectBindings, walkAst: walkSecretNodes,
 });
 
 module.exports = { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues, parseToEstree };

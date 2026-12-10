@@ -8,6 +8,7 @@
 
 const path = require('path');
 const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
+const { walkAst, walkAstSome } = require('./ast-walk');
 
 const words = (s) => new Set(s.split(' '));
 const JS_EXTS = words('.js .mjs .cjs'), TS_EXTS = words('.ts .mts .cts');
@@ -67,21 +68,7 @@ const calleeName = (n) => { const c = unwrap(n && n.callee); return c && c.type 
 const classifyTimeoutValue = (v) => (v === UNKNOWN ? 'dynamic' : v === undefined ? 'none' : (typeof v === 'number' && Number.isFinite(v) && v > 0 ? 'finite' : 'infinite'));
 const isTimeoutWrapper = (n) => { const nm = calleeName(n); return Boolean(nm && WRAPPER_RE.test(nm) && !TIMEOUT_SETTERS.has(nm) && nm !== 'waitForTimeout'); };
 
-function eachChild(node, fn) {
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end') continue;
-    const val = node[key];
-    if (Array.isArray(val)) { for (const item of val) if (item && typeof item === 'object' && item.type) fn(item); }
-    else if (val && typeof val === 'object' && val.type) fn(val);
-  }
-}
-function subtreeMatches(node, predicate) {
-  if (!node || typeof node !== 'object') return false;
-  if (predicate(node)) return true;
-  let found = false;
-  eachChild(node, (child) => { if (!found && subtreeMatches(child, predicate)) found = true; });
-  return found;
-}
+const subtreeMatches = (node, predicate) => walkAstSome(node, (n) => Boolean(predicate(n)));
 const createScope = (parent) => ({
   parent: parent || null,
   consts: new Map(), objects: new Map(), pages: new Set(), locators: new Set(), contexts: new Set(),
@@ -253,20 +240,27 @@ function inspectCall(node, scope, ancestors, findings, filePath) {
   const hasDefault = NAV_METHODS.has(method) ? scope.hasNavDefaultTimeout : scope.hasDefaultTimeout;
   if (!hasDefault && !isBounded(node, ancestors) && !scope.hasJobDeadline) push('reliability:untrusted-page-no-timeout', `Unbounded ${method}() on untrusted page without per-call timeout, default timeout, or job deadline.`);
 }
-function walkAst(node, scope, ancestors, findings, filePath) {
-  const nextScope = SCOPE_TYPES.has(node.type) ? createScope(scope) : scope;
-  if (node.type === 'VariableDeclarator') recordDeclarator(node, nextScope);
-  if (node.type === 'CallExpression') inspectCall(node, nextScope, ancestors, findings, filePath);
-  ancestors.push(node);
-  eachChild(node, (child) => walkAst(child, nextScope, ancestors, findings, filePath));
-  ancestors.pop();
-}
 function analyzeUntrustedPageTimeouts(source, options = {}) {
   const filePath = options.filePath || null;
   const parsed = parseSource(source, filePath);
   if (!parsed.ok) return { status: 'not_checked', checked: false, unparsed: true, reason: parsed.reason, findings: [] };
   const findings = [];
-  walkAst(parsed.ast, createScope(null), [], findings, filePath);
+  const scopes = [createScope(null)];
+  const ancestors = [];
+  walkAst(parsed.ast, (node) => {
+    const curScope = scopes[scopes.length - 1];
+    const nextScope = SCOPE_TYPES.has(node.type) ? createScope(curScope) : curScope;
+    if (node.type === 'VariableDeclarator') recordDeclarator(node, nextScope);
+    if (node.type === 'CallExpression') inspectCall(node, nextScope, ancestors, findings, filePath);
+    scopes.push(nextScope);
+    ancestors.push(node);
+  }, {
+    pruneOnFalse: false,
+    leave: () => {
+      ancestors.pop();
+      scopes.pop();
+    },
+  });
   for (const f of findings) {
     const loc = resolveOriginalLocation(parsed.sourceMap, f);
     f.line = loc.line;

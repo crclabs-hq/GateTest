@@ -10,7 +10,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, sha256Hex, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
+const { writeFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const CRA_ARTICLE14_REGULATION = 'Regulation (EU) 2024/2847 — Article 14';
 const CRA_NOTIFICATION_SCHEMA_VERSION = '1.0.0';
@@ -25,13 +27,10 @@ const LEGAL_DISCLAIMER = 'Technical readiness evidence for legal counsel and CSI
   + 'This dossier is not legal advice, does not certify regulatory compliance, and does not replace qualified legal counsel.';
 
 const STAGE_SET = new Set(NOTIFICATION_STAGES);
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
 const trimOrNull = (v) => (isNonEmptyStr(v) ? v.trim() : null);
@@ -41,54 +40,31 @@ const normalizeList = (v) => (Array.isArray(v) ? v.map((x) => String(x || '').tr
 const escapeMdCell = (v) => String(v === null || v === undefined ? '' : v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const makeCodedError = (message, code) => Object.assign(new Error(message), { code });
 
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
 
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function assertNotSymlink(targetPath, label) {
-  let st;
-  try { st = fs.lstatSync(targetPath); } catch (err) { if (err && err.code === 'ENOENT') return null; throw err; }
-  if (st.isSymbolicLink()) throw makeCodedError(`Symlink refused by O_NOFOLLOW for ${label}: ${targetPath}`, 'ELOOP');
-  return st;
-}
-
-/** Read a regular file via O_NOFOLLOW + fstatSync with size cap; refuses symlinks. */
-function readFileNoFollow(filePath, label, maxBytes = MAX_ARTIFACT_BYTES) {
+/** Read a regular file via canonical safe-fs O_NOFOLLOW with size cap and optional root containment. */
+function readFileNoFollow(filePath, label, maxBytes = MAX_ARTIFACT_BYTES, rootDir) {
   if (!isNonEmptyStr(filePath)) throw makeCodedError(`${label} path must be a non-empty string`, 'EINVAL');
   const resolved = path.resolve(filePath.trim());
-  assertNotSymlink(resolved, label);
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw makeCodedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw makeCodedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
-    if (stat.size > maxBytes) throw makeCodedError(`${label} exceeds size ceiling (${stat.size} > ${maxBytes} bytes)`, 'EFBIG');
-    const buf = fs.readFileSync(fd);
-    return { path: resolved, fileName: path.basename(resolved), bytes: buf.length, sha256: sha256Hex(buf), buffer: buf };
-  } finally { fs.closeSync(fd); }
+  const hasRoot = arguments.length >= 4 && rootDir !== undefined;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, hasRoot ? (rootDir === null ? '' : normDarwin(rootDir)) : null);
+  if (r.ok) return { path: resolved, fileName: path.basename(resolved), bytes: r.bytes, sha256: sha256Hex(r.buffer), buffer: r.buffer };
+  if (r.reason === 'symlink-refused') throw makeCodedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
+  if (r.reason === 'not-regular-file') throw makeCodedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
+  if (r.reason === 'file-too-large') throw makeCodedError(`${label} exceeds size ceiling (${r.size} > ${maxBytes} bytes)`, 'EFBIG');
+  if (r.reason === 'path-escape-refused') throw makeCodedError(`${label} escapes allowed root directory: ${resolved}`, 'EACCES');
+  throw makeCodedError(`${label} unreadable (${r.reason || r.code}): ${resolved}`, r.code || 'EIO');
 }
 
-function readJsonNoFollow(filePath, label, maxBytes = MAX_ARTIFACT_BYTES) {
-  const file = readFileNoFollow(filePath, label, maxBytes);
+function readJsonNoFollow(filePath, label, maxBytes = MAX_ARTIFACT_BYTES, rootDir) {
+  const file = arguments.length >= 4 && rootDir !== undefined ? readFileNoFollow(filePath, label, maxBytes, rootDir) : readFileNoFollow(filePath, label, maxBytes);
   let parsed;
   try { parsed = JSON.parse(file.buffer.toString('utf8')); } catch (err) { throw makeCodedError(`Invalid JSON in ${label}: ${err.message}`, 'EINVAL'); }
   if (!isPlainObject(parsed)) throw makeCodedError(`${label} JSON must be a top-level object`, 'EINVAL');
   return { ...file, value: parsed };
 }
 
-const readTextNoFollow = (filePath, label, maxBytes = 64 * 1024) => readFileNoFollow(filePath, label, maxBytes).buffer.toString('utf8');
+const readTextNoFollow = (filePath, label, maxBytes = 64 * 1024, rootDir) => (rootDir !== undefined ? readFileNoFollow(filePath, label, maxBytes, rootDir) : readFileNoFollow(filePath, label, maxBytes)).buffer.toString('utf8');
 
 function computeDeadlines(detectedAtIso) {
   const ms = isNonEmptyStr(detectedAtIso) && ISO_UTC_RE.test(detectedAtIso.trim()) ? Date.parse(detectedAtIso.trim()) : NaN;
@@ -103,11 +79,13 @@ function computeDeadlines(detectedAtIso) {
 
 function resolveEvidenceArtifacts(raw, opts) {
   const baseDir = isNonEmptyStr(opts.baseDir) ? path.resolve(opts.baseDir) : process.cwd();
+  let root;
+  for (const k of ['rootDir', 'realRoot', 'rootReal']) if (Object.prototype.hasOwnProperty.call(opts, k) && opts[k] !== undefined) { root = opts[k]; break; }
   const artifacts = { sbom: null, vex: null, sarif: null };
   for (const [key, candidate] of [['sbom', raw.sbomPath || opts.sbomPath], ['vex', raw.vexPath || opts.vexPath], ['sarif', raw.sarifPath || opts.sarifPath]]) {
     if (!isNonEmptyStr(candidate)) continue;
     const target = path.isAbsolute(candidate.trim()) ? candidate.trim() : path.resolve(baseDir, candidate.trim());
-    const info = readFileNoFollow(target, `${key}Path`);
+    const info = root !== undefined ? readFileNoFollow(target, `${key}Path`, MAX_ARTIFACT_BYTES, root) : readFileNoFollow(target, `${key}Path`);
     artifacts[key] = { fileName: info.fileName, bytes: info.bytes, sha256: info.sha256 };
   }
   return artifacts;
@@ -251,7 +229,7 @@ function verifyCraIncidentDossier(dsseEnvelope, publicKeyPem) {
     expectedKeyId = keyIdForPublicKey(pubKey);
   } catch (err) { return fail(`Invalid Ed25519 public key: ${err.message}`); }
 
-  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && safeHexEqual(s.keyid, expectedKeyId));
+  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && isValidSha256(s.keyid) && safeHexEqual(s.keyid, expectedKeyId));
   if (matching.length === 0) return fail(`No signature matches trusted public key "${expectedKeyId}"`);
   const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
   let verifiedSig = false;
@@ -271,7 +249,7 @@ function verifyCraIncidentDossier(dsseEnvelope, publicKeyPem) {
   if (!isPlainObject(dossier) || !isValidSha256(dossier.dossierDigestSha256)) return fail('Dossier predicate missing valid dossierDigestSha256');
   if (!safeHexEqual(dossier.dossierDigestSha256, computeDossierDigest(dossier))) return fail('Dossier digest mismatch: payload modified');
   const subjectSha = statement.subject[0] && statement.subject[0].digest && statement.subject[0].digest.sha256;
-  if (!safeHexEqual(subjectSha, dossier.dossierDigestSha256)) return fail('in-toto subject digest does not match dossierDigestSha256');
+  if (!isValidSha256(subjectSha) || !safeHexEqual(subjectSha, dossier.dossierDigestSha256)) return fail('in-toto subject digest does not match dossierDigestSha256');
   if (Array.isArray(dossier.missingFields) && dossier.missingFields.length > 0 && dossier.verdict === 'PASSED') {
     return fail('Honesty violation: dossier with missingFields cannot claim PASSED');
   }
@@ -283,38 +261,17 @@ function verifyCraIncidentDossier(dsseEnvelope, publicKeyPem) {
   };
 }
 
-function writeFileAtomicNoFollow(realOutDir, destPath, content, label) {
-  assertNotSymlink(destPath, label);
-  const realParent = fs.realpathSync(path.dirname(destPath));
-  const prefix = realOutDir.endsWith(path.sep) ? realOutDir : `${realOutDir}${path.sep}`;
-  if (realParent !== realOutDir && !realParent.startsWith(prefix)) throw new Error(`Destination escapes outDir containment for ${label}: ${destPath}`);
-  const tmpPath = path.join(realParent, `.cra-notify-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-  try { fs.writeFileSync(fd, Buffer.from(content, 'utf8')); fs.fsyncSync(fd); } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmpPath); } catch (unlinkErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${unlinkErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  assertNotSymlink(destPath, label);
-  fs.renameSync(tmpPath, destPath);
-  return destPath;
-}
-
 /** Atomically write dossier JSON, Markdown brief, and optional DSSE envelope to `outDir`, refusing symlinks. */
 function writeCraIncidentDossier(result, outDir) {
   if (!isPlainObject(result) || !isPlainObject(result.dossier) || typeof result.markdownBrief !== 'string') throw new TypeError('writeCraIncidentDossier requires a built dossier result object');
   if (!isNonEmptyStr(outDir)) throw new Error('outDir is required');
   const resolvedOut = path.resolve(outDir.trim());
-  const existing = assertNotSymlink(resolvedOut, 'outDir');
-  if (existing && !existing.isDirectory()) throw new Error(`outDir exists and is not a directory: ${resolvedOut}`);
-  if (!existing) fs.mkdirSync(resolvedOut, { recursive: true, mode: 0o755 });
-  const verified = assertNotSymlink(resolvedOut, 'outDir');
-  if (!verified || !verified.isDirectory()) throw new Error(`outDir is not a regular directory: ${resolvedOut}`);
+  writeFileAtomic(path.join(resolvedOut, 'cra-article14-dossier.json'), `${JSON.stringify(result.dossier, null, 2)}\n`, { mode: 0o644, dirMode: 0o755, ensureDir: true, label: 'cra-article14-dossier.json' });
   const realOutDir = fs.realpathSync(resolvedOut);
-  const dossierPath = writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, 'cra-article14-dossier.json'), `${JSON.stringify(result.dossier, null, 2)}\n`, 'cra-article14-dossier.json');
-  const briefPath = writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, 'cra-article14-brief.md'), result.markdownBrief, 'cra-article14-brief.md');
-  const dssePath = result.dsse ? writeFileAtomicNoFollow(realOutDir, path.join(realOutDir, 'cra-article14-dossier.dsse.json'), `${JSON.stringify(result.dsse, null, 2)}\n`, 'cra-article14-dossier.dsse.json') : null;
+  const dossierPath = path.join(realOutDir, 'cra-article14-dossier.json');
+  const writeOut = (name, content) => writeFileAtomic(path.join(realOutDir, name), content, { mode: 0o644, realRoot: realOutDir, label: name });
+  const briefPath = writeOut('cra-article14-brief.md', result.markdownBrief);
+  const dssePath = result.dsse ? writeOut('cra-article14-dossier.dsse.json', `${JSON.stringify(result.dsse, null, 2)}\n`) : null;
   return { outDir: realOutDir, dossierPath, briefPath, dssePath, writtenFiles: dssePath ? [dossierPath, briefPath, dssePath] : [dossierPath, briefPath] };
 }
 

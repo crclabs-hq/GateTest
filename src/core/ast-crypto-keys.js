@@ -21,6 +21,7 @@
  */
 
 const path = require('path');
+const { loadAcorn } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, resolveOriginalLocation } = require('./ts-strip-sourcemap');
 
 const CANDIDATE_RE = /createCipheriv|createDecipheriv|createHmac|importKey|CryptoJS|crypto-js|jsonwebtoken|\bjwt\b|\bsign\b|\bverify\b|\bHmac/;
@@ -35,12 +36,6 @@ const PUBLIC_HMAC_SALT_RE = /^WebAppData$/;
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const BLOCK_TYPES = new Set(['BlockStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause', 'SwitchStatement', 'StaticBlock']);
 const MAX_AST_DEPTH = 128;
-
-let _acorn;
-function loadAcorn() {
-  if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
-  return _acorn;
-}
 
 function parse(code, filePath) {
   const acorn = loadAcorn();

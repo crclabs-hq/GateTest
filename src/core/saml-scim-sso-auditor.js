@@ -8,9 +8,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
 const { standingFor } = require('./rule-standing');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
+const { buildSarifReport } = require('./sarif-builder');
 
 const SSO_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestation/saml-scim-sso-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -18,7 +20,6 @@ const O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SAML_XML_NAME_RE = /(?:saml|idp|sp|metadata).*\.xml$/i;
 const SSO_JSON_NAME_RE = /(?:saml|scim|sso).*\.json$/i;
 const DTD_RE = /<!\s*(?:DOCTYPE|ENTITY)\b/i;
@@ -29,50 +30,37 @@ const ENV_REF_RE = /^(?:\$\{[A-Z0-9_]+\}|env:[A-Z0-9_]+)$/i;
 const WEAK_TOKEN_RE = /(?:changeme|change_me|replace_me|replace|example|dummy|default|your[_-]?token|secret|password|12345|test[_-]?token|sample)/i;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
-const safeStrEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64.length > 0 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? (() => { const b = Buffer.from(b64, 'base64'); return b.toString('base64') === b64 ? b : null; })() : null);
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
-function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES) {
+function openDirNoFollow(dirPath) {
   let fd;
-  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW | (isDir ? O_DIRECTORY : 0)); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'ELOOP', reason: `${isDir ? 'symlinked directory' : 'symlink'} refused by O_NOFOLLOW` };
+  try { fd = fs.openSync(dirPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_DIRECTORY); } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'ELOOP', reason: 'symlinked directory refused by O_NOFOLLOW' };
     return { ok: false, code: (err && err.code) || 'ERR_OPEN', reason: `open failed: ${(err && (err.code || err.message)) || 'unknown'}` };
   }
-  try {
-    const st = fs.fstatSync(fd);
-    if (isDir) return st.isDirectory() ? { ok: true, realPath: fs.realpathSync(targetPath) } : { ok: false, code: 'ENOTDIR', reason: 'target is not a directory' };
-    if (!st.isFile()) return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${st.size} > ${maxBytes} bytes)` };
-    return { ok: true, buf: fs.readFileSync(fd), size: st.size };
-  } finally { fs.closeSync(fd); }
+  try { return fs.fstatSync(fd).isDirectory() ? { ok: true, realPath: fs.realpathSync(dirPath) } : { ok: false, code: 'ENOTDIR', reason: 'target is not a directory' }; }
+  finally { fs.closeSync(fd); }
 }
-const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES) => openNoFollow(filePath, false, maxBytes);
 
-function writeTextAtomicNoFollow(destPath, text) {
-  const resolved = path.resolve(String(destPath));
-  let checkFd;
-  try {
-    checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(checkFd).isFile()) { const e = new Error(`Refusing non-regular output path: ${resolved}`); e.code = 'EINVAL'; throw e; }
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) { const e = new Error(`Symlink refused by O_NOFOLLOW: ${resolved}`); e.code = 'ELOOP'; throw e; }
-    if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (checkFd !== undefined) fs.closeSync(checkFd); }
-  const parent = path.dirname(resolved);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o755 });
-  const tmp = path.join(fs.realpathSync(parent), `.gt-sso-audit-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, Buffer.from(text, 'utf8')); fs.fsyncSync(fd); } catch (err) {
-    fs.closeSync(fd);
-    try { fs.unlinkSync(tmp); } catch (uErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${uErr.message})`); }
-    throw err;
-  }
-  fs.closeSync(fd);
-  fs.renameSync(tmp, resolved);
-  return resolved;
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(normDarwin(filePath), maxBytes, rootPrefix === undefined || rootPrefix === null ? null : normDarwin(rootPrefix));
+  if (r.ok) return { ok: true, buf: r.buffer, size: r.size };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'ELOOP', reason: 'symlink refused by O_NOFOLLOW' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${r.size} > ${maxBytes} bytes)` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'EACCES', reason: 'path escapes root containment' };
+  return { ok: false, code: r.code || 'ERR_OPEN', reason: `open failed: ${r.code || r.reason || 'unknown'}` };
+};
+
+const writeTextAtomicNoFollow = (destPath, text, opts = {}) => {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, typeof text === 'string' || Buffer.isBuffer(text) ? text : String(text), {
+    mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'sso-audit', ...rootOpt,
+  });
+};
 
 function isCleartextNonLocalHttp(rawUrl) {
   if (typeof rawUrl !== 'string' || !/^http:\/\//i.test(rawUrl.trim())) return false;
@@ -176,12 +164,12 @@ function auditScimConfig(rel, cfg, findings) {
   if (typeof cfg.tokenRotationDays === 'number' && cfg.tokenRotationDays > 90) pushFinding(findings, 'auth-bypass:scim-weak-bearer-or-unrestricted', false, rel, 1, `SCIM tokenRotationDays (${cfg.tokenRotationDays}) exceeds 90-day rotation ceiling.`, 'Set tokenRotationDays <= 90 and enforce automated SCIM credential rotation.');
 }
 
-function processFile(abs, rel, nowMs, state) {
+function processFile(abs, rel, nowMs, state, rootReal = null) {
   const base = path.basename(abs);
   const isXml = SAML_XML_NAME_RE.test(base);
   const isJson = SSO_JSON_NAME_RE.test(base);
   if (!isXml && !isJson) return;
-  const readRes = readRegularFileNoFollow(abs, MAX_FILE_BYTES);
+  const readRes = readRegularFileNoFollow(abs, MAX_FILE_BYTES, rootReal);
   if (!readRes.ok) { state.notChecked.push({ file: rel, reason: readRes.reason }); return; }
   if (readRes.buf.subarray(0, 512).includes(0)) return;
   const text = readRes.buf.toString('utf8');
@@ -203,46 +191,28 @@ function processFile(abs, rel, nowMs, state) {
   state.filesAudited += 1;
 }
 
-const computeDigest = (r) => sha256(canonicalJson({ status: r.status, summary: r.summary, findings: r.findings, notChecked: r.notChecked }));
+const computeDigest = (r) => sha256Hex(canonicalJson({ status: r.status, summary: r.summary, findings: r.findings, notChecked: r.notChecked }));
 
-function signDsse(report, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(report.target || 'workspace') || 'workspace', digest: { sha256: report.digestSha256 } }],
-    predicateType: SSO_AUDIT_PREDICATE_TYPE,
-    predicate: { schemaVersion: report.schemaVersion, status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked, digestSha256: report.digestSha256 },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
+  predicateType: SSO_AUDIT_PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: path.basename(r.target || 'workspace') || 'workspace', digest: { sha256: r.digestSha256 } }],
+  buildPredicate: (r) => ({ schemaVersion: r.schemaVersion, status: r.status, summary: r.summary, findings: r.findings, notChecked: r.notChecked, digestSha256: r.digestSha256 }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ ok: false, verified: false, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || !publicKeyPem) return fail('Invalid DSSE envelope or missing public key');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Invalid DSSE payload or missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const sigOk = envelope.signatures.some((s) => s && typeof s === 'object' && safeStrEqual(s.keyid, expectedKeyId) && (() => { const sb = decodeStrictBase64(s.sig); return Boolean(sb && sb.length === 64 && crypto.verify(null, pae, pubKey, sb)); })());
-  if (!sigOk) return fail('Ed25519 DSSE signature verification failed');
-  let st;
-  try { st = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  const p = st && st.predicate;
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== SSO_AUDIT_PREDICATE_TYPE || !p || !VALID_STATUSES.has(p.status) || !Array.isArray(p.findings) || !Array.isArray(p.notChecked)) return fail('Invalid in-toto statement or predicate structure');
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: SSO_AUDIT_PREDICATE_TYPE });
+  if (!res.ok) return res;
+  const p = res.predicate;
+  if (!VALID_STATUSES.has(p.status) || !Array.isArray(p.findings) || !Array.isArray(p.notChecked)) {
+    return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Invalid in-toto statement or predicate structure' };
+  }
   const recomputed = computeDigest(p);
-  const subjDigest = Array.isArray(st.subject) && st.subject[0] && st.subject[0].digest && st.subject[0].digest.sha256;
-  if (!safeStrEqual(recomputed, p.digestSha256) || !safeStrEqual(recomputed, subjDigest)) return fail('Audit digest mismatch');
-  return { ok: true, verified: true, keyId: expectedKeyId, status: p.status, digestSha256: recomputed, statement: st, reason: `Verified Ed25519 DSSE SAML/SCIM SSO audit attestation (${p.status})` };
-}
+  const subjDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
+  if (!safeHexEqual(recomputed, p.digestSha256) || !safeHexEqual(recomputed, subjDigest)) {
+    return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Audit digest mismatch' };
+  }
+  return { ...res, status: p.status, digestSha256: recomputed, reason: `Verified Ed25519 DSSE SAML/SCIM SSO audit attestation (${p.status})` };
+};
 
 function formatMarkdown(report) {
   const s = report.summary;
@@ -256,12 +226,10 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const seen = new Set();
-  const rules = report.findings.filter((f) => !seen.has(f.rule) && seen.add(f.rule)).map((f) => ({ id: f.rule, shortDescription: { text: f.rule }, defaultConfiguration: { level: f.severity === 'error' ? 'error' : 'warning' } }));
-  const results = report.findings.map((f) => ({ ruleId: f.rule, level: f.severity === 'error' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }] }));
-  return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'gatetest-sso-audit', informationUri: 'https://gatetest.io', rules } }, results }] };
-}
+const formatSarif = (report) => buildSarifReport({
+  name: 'gatetest-sso-audit', items: report.findings, sortRules: false,
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'error' ? 'error' : 'warning', message: f.message, uri: f.file, line: f.line, ruleDefaultLevel: true }),
+});
 
 function auditSamlScimSso(targetPath, opts = {}) {
   const nowMs = opts.nowIso ? Date.parse(String(opts.nowIso)) : Date.now();
@@ -273,7 +241,7 @@ function auditSamlScimSso(targetPath, opts = {}) {
   if (st && st.isSymbolicLink()) state.notChecked.push({ file: path.basename(resolved), reason: 'symlink refused by O_NOFOLLOW' });
   else if (st && st.isFile()) processFile(resolved, path.basename(resolved), nowMs, state);
   else if (st && st.isDirectory()) {
-    const rootOpen = openNoFollow(resolved, true);
+    const rootOpen = openDirNoFollow(resolved);
     if (!rootOpen.ok) state.notChecked.push({ file: '.', reason: rootOpen.reason });
     else {
       const visit = (absDir, ancestors) => {
@@ -283,10 +251,10 @@ function auditSamlScimSso(targetPath, opts = {}) {
           if (entry.isSymbolicLink()) { state.notChecked.push({ file: rel, reason: 'symlink refused by O_NOFOLLOW' }); continue; }
           if (entry.isDirectory()) {
             if (isExcludedDirAt(ancestors, entry.name)) continue;
-            const sub = openNoFollow(abs, true);
-            if (!sub.ok || !isContained(rootOpen.realPath, sub.realPath)) { state.notChecked.push({ file: rel, reason: sub.ok ? 'directory escapes root containment' : sub.reason }); continue; }
+            const sub = openDirNoFollow(abs);
+            if (!sub.ok || !isWithinRealRoot(rootOpen.realPath, sub.realPath)) { state.notChecked.push({ file: rel, reason: sub.ok ? 'directory escapes root containment' : sub.reason }); continue; }
             visit(sub.realPath, [...ancestors, entry.name]);
-          } else if (entry.isFile()) processFile(abs, rel, nowMs, state);
+          } else if (entry.isFile()) processFile(abs, rel, nowMs, state, rootOpen.realPath);
         }
       };
       visit(rootOpen.realPath, []);

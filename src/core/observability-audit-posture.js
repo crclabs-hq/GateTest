@@ -5,15 +5,14 @@
  * Zero-Egress / PII Posture Auditor with four-state honesty, SARIF 2.1.0 & Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const OBSERVABILITY_PREDICATE_TYPE = 'https://gatetest.io/schemas/observability-audit-posture/v1';
 const MAX_CONFIG_BYTES = 1024 * 1024, MIN_RETENTION_DAYS = 90;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SENSITIVE_FIELD_RE = /(?:^|[^a-z0-9])(authorization|set-cookie|cookie|password|passwd|ssn|credit_card|credit-card|x-api-key)(?:$|[^a-z0-9])/i;
 const ENDPOINT_KEY_RE = /^(?:endpoint|url|traces_endpoint|metrics_endpoint|logs_endpoint|webhook_url|api_url|remote_url|otlp_endpoint)$/i;
 const CAPTURE_KEY_RE = /^(?:include_headers|capture_headers|headers|headers_to_capture|record_headers|http_headers|fields|log_fields|include_fields|logged_fields|attributes|extract_fields|capture_fields)$/i;
@@ -32,34 +31,19 @@ const RULES = Object.freeze({
   'security:audit-log-retention-short': defRule('security:audit-log-retention-short', 'AuditLogRetentionShort', 'ADVISORY', 'Audit log or metric retention is below the 90-day sovereign floor', 'Increase audit/telemetry retention to at least 90 days (e.g. 90d or 365d).'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
 const makeFinding = (rule, file, line, message) => ({ rule, ruleId: rule, severity: RULES[rule].severity, file, line: Math.max(1, line || 1), message, remediation: RULES[rule].remediation });
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
+
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_CONFIG_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal) {
-      const real = fs.realpathSync(filePath);
-      if (real !== opts.rootReal && !real.startsWith(`${opts.rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes root' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rk = ['rootReal', 'realRoot', 'rootDir'].find((k) => Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined);
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_CONFIG_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, rk ? (o[rk] === null ? '' : normDarwin(o[rk])) : null);
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  const errs = { 'symlink-refused': ['SYMLINK_REJECTED', 'Symlink rejected (O_NOFOLLOW)'], 'not-regular-file': ['NOT_A_FILE', 'Target path is not a regular file'], 'file-too-large': ['FILE_TOO_LARGE', `File exceeds ${maxBytes} byte limit`], 'path-escape-refused': ['PATH_ESCAPE', 'Resolved path escapes root'] };
+  const [code, reason] = Object.prototype.hasOwnProperty.call(errs, r.reason) ? errs[r.reason] : [r.code || 'READ_ERROR', r.reason || 'Unreadable file'];
+  return { ok: false, code, reason };
 }
 
 const isAuditdRulesPath = (relPath) => {
@@ -260,7 +244,7 @@ function auditObservabilityPosture(opts = {}) {
   const disc = discoverObservabilityFiles(targetPath);
   notChecked.push(...disc.notChecked);
   for (const item of disc.entries) {
-    const read = readTextSafe(item.absPath, { rootReal: disc.rootReal });
+    const read = readTextSafe(item.absPath, disc.rootReal ? { rootReal: disc.rootReal } : undefined);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     const lower = item.relPath.toLowerCase();
     let count = 0;
@@ -298,36 +282,14 @@ function formatMarkdown(report) {
   return lines.join('\n');
 }
 
-function signDsse(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subject = (report.files || []).length ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: report.target || 'observability', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject, predicateType: OBSERVABILITY_PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('Invalid DSSE envelope');
-  if (!publicKeyPem) return fail('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Malformed DSSE payload or missing signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); }
-  catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => {
-    const sigBuf = e && decodeStrictBase64(e.sig);
-    if (!sigBuf || sigBuf.length !== 64) return false;
-    try { return crypto.verify(null, pae, pubKey, sigBuf); } catch { return false; /* error-ok: signature rejected */ }
-  });
-  if (!matched) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== OBSERVABILITY_PREDICATE_TYPE || !statement.predicate || typeof statement.predicate.status !== 'string') return fail('Statement type, predicateType, or status mismatch');
-  return { ok: true, status: 'verified', verdict: statement.predicate.status, keyId: matched.keyid || keyIdForPublicKey(pubKey), statement, report: statement.predicate };
-}
+const signDsse = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: OBSERVABILITY_PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => ((r.files || []).length ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: r.target || 'observability', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: OBSERVABILITY_PREDICATE_TYPE, requireKeyIdMatch: false, requireStatus: true });
+  return res.ok ? { ...res, verdict: res.report.status } : res;
+};
 
 module.exports = { OBSERVABILITY_PREDICATE_TYPE, RULES, readTextSafe, isObservabilityConfig, discoverObservabilityFiles, auditObservabilityPosture, formatMarkdown, formatSarif, signDsse, verifyDsse };

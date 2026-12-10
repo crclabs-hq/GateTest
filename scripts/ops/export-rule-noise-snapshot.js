@@ -21,6 +21,14 @@ const [DEFAULT_DAYS, MIN_DAYS, MAX_DAYS] = [90, 1, 365];
 const [DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, MAX_RULE_COUNT] = [20000, 1, 50000, 1_000_000_000];
 const EXIT = Object.freeze({ OK: 0, INVALID_ARGS: 2, NOT_CHECKED: 3 });
 const ORG_COLUMNS = Object.freeze(['org_hash', 'org_key', 'org', 'owner_hash', 'account_key']);
+const SCAN_FINDINGS_QUERIES = Object.freeze({
+  org_hash: "SELECT id, ts, org_hash AS org, rules FROM scan_findings WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int",
+  org_key: "SELECT id, ts, org_key AS org, rules FROM scan_findings WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int",
+  org: "SELECT id, ts, org AS org, rules FROM scan_findings WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int",
+  owner_hash: "SELECT id, ts, owner_hash AS org, rules FROM scan_findings WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int",
+  account_key: "SELECT id, ts, account_key AS org, rules FROM scan_findings WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int",
+});
+const SCAN_FINDINGS_NULL_ORG_QUERY = "SELECT id, ts, NULL::text AS org, rules FROM scan_findings WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int";
 const OPAQUE_ORG_RE = /^(?:org_[0-9a-f]{16,64}|em:[0-9a-f]{16,64}|sha256:[0-9a-f]{32,64}|[0-9a-f]{32,64})$/i;
 const USAGE = 'usage: DATABASE_URL=... node scripts/ops/export-rule-noise-snapshot.js [--days 1..365] [--limit 1..50000] [--out <file>] [--apply | --dry-run] [--json]\n';
 
@@ -161,12 +169,10 @@ async function exportRuleNoiseSnapshot(opts = {}, deps = {}) {
       return notCheckedResult('scan_findings table or required columns (ts, rules) missing', meta);
     }
     const orgCol = ORG_COLUMNS.find((c) => colSet.has(c)) || null;
-    const rawRows = await sql.query(
-      `SELECT id, ts, ${orgCol || 'NULL::text'} AS org, rules FROM scan_findings `
-      + "WHERE CASE WHEN jsonb_typeof(rules) = 'array' THEN jsonb_array_length(rules) > 0 ELSE false END "
-      + "AND ts > NOW() - ($1::int * INTERVAL '1 day') AND source = ANY($2::text[]) ORDER BY ts DESC, id DESC LIMIT $3::int",
-      [windowDays, [...PUBLIC_FIGURE_SOURCES], limit],
-    );
+    const queryText = (orgCol && Object.prototype.hasOwnProperty.call(SCAN_FINDINGS_QUERIES, orgCol))
+      ? SCAN_FINDINGS_QUERIES[orgCol]
+      : SCAN_FINDINGS_NULL_ORG_QUERY;
+    const rawRows = await sql.query(queryText, [windowDays, [...PUBLIC_FIGURE_SOURCES], limit]);
     const accepted = [];
     let unattributedRows = 0;
     let droppedRows = 0;
@@ -229,5 +235,6 @@ if (require.main === module) {
 
 module.exports = {
   DEFAULT_DAYS, MIN_DAYS, MAX_DAYS, DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT, MAX_RULE_COUNT, EXIT, ORG_COLUMNS,
+  SCAN_FINDINGS_QUERIES, SCAN_FINDINGS_NULL_ORG_QUERY,
   toOpaqueOrgKey, normalizeNoiseRow, parseArgs, exportRuleNoiseSnapshot, runCli,
 };

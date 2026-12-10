@@ -646,8 +646,8 @@ class ServerScanner {
   _fetchHeaders(url) {
     return new Promise((resolve) => {
       const client = url.startsWith('https') ? https : http;
-      const req = client.request(url, { method: 'HEAD', timeout: 10000 }, (res) => {
-        resolve(res.headers);
+      const req = client.request(url, { method: 'HEAD', agent: false, timeout: 10000 }, (res) => {
+        res.resume(); resolve(res.headers);
       });
       req.on('error', () => resolve(null));
       req.setTimeout(10000, () => { req.destroy(); resolve(null); });
@@ -659,7 +659,7 @@ class ServerScanner {
     return new Promise((resolve, reject) => {
       const client = url.startsWith('https') ? https : http;
       const req = client.request(url, {
-        method: 'GET',
+        method: 'GET', agent: false,
         timeout: 15000,
         headers: {
           'User-Agent': 'GateTest/1.0 ServerScanner',
