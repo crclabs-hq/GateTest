@@ -52,6 +52,9 @@ import { runMaintenanceTick } from "@/app/lib/maintenance-tick";
 // CommonJS interop.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanWorker = require("@/app/lib/scan-worker");
+const { makeNoCiTestRun } = require("@/app/lib/scan-worker-no-ci") as {
+  makeNoCiTestRun: (o: { env: NodeJS.ProcessEnv; sql: unknown; getHost: () => string | undefined; resolveToken: (owner: string, repo: string) => Promise<string | null> }) => unknown;
+};
 const { withComputeDispatch } = require("@/app/lib/compute-dispatch") as { withComputeDispatch: <T>(run: T) => T };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { guardSweepCallbacks } = require("@/app/lib/estate-sweep") as { guardSweepCallbacks: (a: { queueStore: unknown; sendCallback: (args: CallbackArgs) => Promise<Delivery | void> }) => { queueStore: unknown; sendCallback: (args: CallbackArgs) => Promise<Delivery | void> } };
@@ -355,6 +358,16 @@ export async function POST(req: NextRequest) {
       recordModuleStats: (scanId: string, modules: unknown[]) =>
         recordModuleStatsRows(sql, scanId, modules as Parameters<typeof recordModuleStatsRows>[2]),
       recordEstateTelemetry: makeEstateFeed({ recordBatch: recordScanBatch }),
+      // GT-C.34: no-CI microVM test run for PR scans; each missing prerequisite reads NOT CHECKED with its reason.
+      noCiTestRun: makeNoCiTestRun({
+        env: process.env,
+        sql,
+        getHost: () => (claimedJob as ClaimedJobMeta | null)?.host,
+        resolveToken: async (owner: string, repo: string) => {
+          const { githubCallbackToken } = await import("@/app/lib/github-app");
+          return (await githubCallbackToken(owner, repo, null)).token || null;
+        },
+      }),
     });
 
     // Mission Control S0: the tick's own heartbeat. A failed write never
