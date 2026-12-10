@@ -243,7 +243,6 @@ async function checkAiAllowance(sql, subscriptionId, opts = {}) {
 }
 
 module.exports = {
-  DEFAULT_MONTHLY_AI_BUDGET_USD,
   monthlyAiBudgetUsd,
   normalizeRepoUrl,
   monthKey,

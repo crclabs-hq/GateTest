@@ -196,6 +196,5 @@ module.exports = {
   budgetExhaustionMessage,
   renderBudgetSummaryMarkdown,
   // Exposed for tests.
-  HIGH_SEVERITIES,
   formatUsd,
 };
