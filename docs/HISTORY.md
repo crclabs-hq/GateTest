@@ -2495,7 +2495,6 @@ Retired row, verbatim:
 |---|-------|----------|--------|
 | 39 | **BYOK × $29/mo MCP gate** — does a BYOK user (own Anthropic key funds the AI calls) still need the `gtmcp_` subscription for premium tools? Shipped default: yes, gate stays (removing it is a pricing change → Boss Rule). Asked 2026-07-10, unanswered. | MEDIUM | Craig decision. |
 
-
 ---
 
 ## Moved from CLAUDE.md on 2026-10-27
