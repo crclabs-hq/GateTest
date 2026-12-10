@@ -2,25 +2,26 @@
 
 const { describe, test } = require('node:test');
 const assert = require('node:assert');
-const { buildEuReadiness } = require('../src/core/eu-readiness');
-const { loadScorecards } = require('../website/app/account/compliance/scorecard');
+const { buildEuReadiness, panelRows } = require('../src/core/eu-readiness');
 
-describe('compliance scorecard loader', () => {
-  test('returns the engine output for no project root and no scan summary', () => {
-    assert.deepStrictEqual(loadScorecards(), buildEuReadiness(null, {}));
+describe('account panel rows (folded into /account)', () => {
+  test('one row per engine item, derived from the engine builder', () => {
+    const items = Object.values(buildEuReadiness(null, {}).scorecards).flatMap((c) => c.items);
+    const rows = panelRows();
+    assert.ok(rows.length > 0);
+    assert.deepStrictEqual(rows.map((r) => r.id), items.map((i) => i.id));
   });
 
-  test('is a synchronous, non-empty, deterministic object', () => {
-    const result = loadScorecards();
-    assert.strictEqual(typeof result, 'object');
-    assert.notStrictEqual(typeof result.then, 'function');
-    assert.ok(Object.keys(result).length > 0);
-    assert.deepStrictEqual(loadScorecards(), loadScorecards());
+  test('is deterministic and every row cites its article', () => {
+    assert.deepStrictEqual(panelRows(), panelRows());
+    assert.ok(panelRows().every((r) => r.cite && r.title && r.group));
   });
 
   test('reports not checked, never a pass, when there is no evidence', () => {
-    const items = Object.values(loadScorecards().scorecards).flatMap((c) => c.items);
-    assert.ok(items.length > 0);
-    assert.ok(items.every((i) => i.state === 'NOT CHECKED'));
+    assert.ok(panelRows().every((r) => r.state === 'NOT CHECKED'));
+  });
+
+  test('the dedicated /account/compliance route no longer exists', () => {
+    assert.ok(!require('node:fs').existsSync(require('node:path').join(__dirname, '../website/app/account/compliance')));
   });
 });

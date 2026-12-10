@@ -5,6 +5,7 @@ import { sessionAccount } from "@/app/lib/verified-account";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { siteUrl } from "@/app/lib/site-url";
 import { PanelHead, PanelShell } from "@/app/components/panel/PanelParts";
+import { panelRows } from "../../../src/core/eu-readiness";
 
 /**
  * /account — the index of the signed-in customer's settings pages, so
@@ -64,6 +65,11 @@ export default async function AccountIndexPage() {
               </Link>
             </li>
           ))}
+        </ul>
+      </div>
+      <div className="glass-card rp-card cp-card">
+        <ul className="cp-links" aria-label="EU CRA and EU AI Act readiness">
+          {panelRows().map((r: { id: string; group: string; title: string; cite: string; state: string }) => (<li key={r.id}><b>{r.title}</b><span className="d">{r.group}, {r.cite}: {r.state === "NOT CHECKED" ? "Not checked (run gatetest eu-readiness)" : r.state}</span></li>))}
         </ul>
       </div>
       <p className="cp-foot"><Link href="/dashboard">&larr; Back to your scans</Link></p>

@@ -181,4 +181,10 @@ function runEuReadinessCommand(argv, io = console) {
   return 0;
 }
 
-module.exports = { buildEuReadiness, renderEuReadinessMarkdown, runEuReadinessCommand, STATES, NOTICE };
+/** Flat rows for the account panel: no project root or scan summary exists on a page request, so every row is NOT CHECKED with its reason. */
+function panelRows() {
+  const { scorecards } = buildEuReadiness(null, {});
+  return Object.values(scorecards).flatMap((c) => c.items.map((i) => ({ id: i.id, group: c.name, title: i.title, cite: i.cite, state: i.state, reasons: i.reasons.join('; ') })));
+}
+
+module.exports = { panelRows, buildEuReadiness, renderEuReadinessMarkdown, runEuReadinessCommand, STATES, NOTICE };
