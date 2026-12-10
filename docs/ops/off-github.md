@@ -11,7 +11,7 @@ origin flip (`docs/deploy/PULL-DEPLOY.md`; measured 2026-10-23, ledger
 `codeOfRecord`). GitHub stays the customer distribution channel (App,
 Marketplace, public Action, npm provenance).
 
-**Last updated:** 2026-12-09 (GT-C.30: added native weekly `statute-watch-weekly.yml` schedule and deduplicated legal-review alert routing; GT-1.3 disk diet phase 2D: `Install all workspaces` passes `INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension"` to `scripts/install-workspaces.sh` so `vscode-extension/node_modules` is installed, verified, and pruned before `website/node_modules` unpacks while keeping `INSTALL_WORKSPACES_CLEAN_CACHE` at default `0` for full offline cache hits on normal runners; GT-S.20: wired `tests/gt-f124-s20-db-rls-pg.test.js` and `tests/heavy/scan-finding-ids-pg.test.js` into `pg-stores` under `GATETEST_REQUIRE_PG=1` and excluded `tests/gt-f124-s20-db-rls-pg.test.js` from `fast-suite-*` shards; GT-1.3 disk diet phase 2B: `Install all workspaces` reclaims `.gatetest/npm-cache` strictly on exact cache hit plus `vscode-extension/node_modules` safety-net reclaim after `npm ci` lockfile verification; `fast-suite-1`/`fast-suite-2` export `NODE_DISABLE_COMPILE_CACHE=1` when `df -Pm .` < 2048 MB; `scripts/run-tests.js` honors `NODE_DISABLE_COMPILE_CACHE=1` and kills live children to fail fast with exit 2 on `makeTmp` errors; `Website builds clean` deletes website/.next on EXIT alongside `tsc --incremental false` and `browser-tests` website/.pw cleanup).
+**Last updated:** 2026-12-10 (GT-C.30: added native weekly `statute-watch-weekly.yml` schedule and deduplicated legal-review alert routing; GT-1.3 disk diet phase 2D: `Install all workspaces` passes `INSTALL_WORKSPACES_PRUNE_DIRS="vscode-extension"` to `scripts/install-workspaces.sh` so `vscode-extension/node_modules` is installed, verified, and pruned before `website/node_modules` unpacks while keeping `INSTALL_WORKSPACES_CLEAN_CACHE` at default `0` for full offline cache hits on normal runners; GT-S.20: wired `tests/gt-f124-s20-db-rls-pg.test.js` and `tests/heavy/scan-finding-ids-pg.test.js` into `pg-stores` under `GATETEST_REQUIRE_PG=1` and excluded `tests/gt-f124-s20-db-rls-pg.test.js` from `fast-suite-*` shards; GT-1.3 disk diet phase 2B: `Install all workspaces` reclaims `.gatetest/npm-cache` strictly on exact cache hit plus `vscode-extension/node_modules` safety-net reclaim after `npm ci` lockfile verification; `fast-suite-1`/`fast-suite-2` export `NODE_DISABLE_COMPILE_CACHE=1` when `df -Pm .` < 2048 MB; `scripts/run-tests.js` honors `NODE_DISABLE_COMPILE_CACHE=1` and kills live children to fail fast with exit 2 on `makeTmp` errors; `Website builds clean` deletes website/.next on EXIT alongside `tsc --incremental false` and `browser-tests` website/.pw cleanup).
 
 **Refreshed 2026-10-16 from code, not from the 2026-10-11 version of this
 page.** Merjax facts are read from Merjax's own `main`
@@ -215,6 +215,18 @@ polls with a growing interval for up to 10 minutes
 at once on any registry error other than 404, and fails when the budget runs
 out (run #6 gave up after about 2 minutes on a release that was live minutes
 later).
+
+**Release commands (GT-F.33).** The header of `publish.yml` now carries the
+exact release sequence, so the tag push is the only credential step:
+`git fetch merjax && git checkout main && git pull --ff-only merjax main`,
+`node scripts/release/npm-release.js preflight` (mode and tag check), then an
+annotated `v<package.json version>` tag pushed to `merjax`. Everything before
+the tag is verified on main without a token: `npm pack --dry-run` for both
+packages plus `tests/publish-readiness.test.js` (bins ship with a shebang, the
+tarballs carry README and LICENSE and exclude tests, the MCP server requires
+`@gatetest/cli` `^1.62.0` and never the version being released, and the header
+names these commands and never runs `npm publish` by hand). The workflow's
+steps did not change; only that comment block did.
 
 **What it does not do, and why**
 
