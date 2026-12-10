@@ -201,6 +201,7 @@
   "/api/sales-status": {"probe":"read","expect":[200]},
   "/api/sbom": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/scan/ci-fix": {"probe":"mount","expect":[405]},
+  "/api/scan/ci-fix/reconcile": {"probe":"mount","expect":[405]},
   "/api/scan/fix": {"probe":"mount","expect":[405]},
   "/api/scan/fix/stream": {"probe":"mount","expect":[405]},
   "/api/scan/fleet": {"probe":"mount","expect":[405]},
