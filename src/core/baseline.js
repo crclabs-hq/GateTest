@@ -288,33 +288,33 @@ function load(projectRoot) {
  * that carries nothing and says NOT CHECKED (full blocking). GATETEST_BLOCK_ON_ALL=1 opts out.
  */
 /**
- * The PR base this run is judged against, or '' when this is not a PR run. Explicit GATETEST_PR_BASE wins;
- * otherwise a PR / merge-queue context (GITHUB_BASE_REF, which Merjax also exports, or a pull_request /
- * merge_group event) is resolved by the one base definition, diff-base.js. A PR context whose base cannot
- * resolve still returns a ref, so the caller reports NOT CHECKED and blocks on everything.
+ * The PR base this run is judged against, or '' when diff-only blocking is not requested. Opt-in: only an
+ * explicit GATETEST_PR_BASE turns it on. A PR / merge-queue environment alone (GITHUB_BASE_REF, pull_request)
+ * never changes the gate, so a default full run behaves exactly as before.
  */
-function resolvePrBaseRef(projectRoot, env) {
-  const explicit = String((env && env.GATETEST_PR_BASE) || '').trim();
-  if (explicit) return explicit;
-  const event = String((env && env.GITHUB_EVENT_NAME) || '').trim();
-  const baseEnv = String((env && env.GITHUB_BASE_REF) || '').trim();
-  if (!baseEnv && event !== 'pull_request' && event !== 'merge_group') return '';
-  const resolved = require('./diff-base').resolveDiffBase({ projectRoot, env, remoteOnly: true });
-  return (resolved && resolved.ref) || (baseEnv ? `origin/${baseEnv}` : 'origin/main');
+function resolvePrBaseRef(env) {
+  return String((env && env.GATETEST_PR_BASE) || '').trim();
 }
 
 /** Uncommitted and untracked files are part of the change under scan (no line restriction). */
 function includeWorkingTree(scope, projectRoot) {
-  const { spawnSync } = require('child_process');
-  const run = (args) => spawnSync('git', args, { cwd: projectRoot, encoding: 'utf8', timeout: 15000 });
-  const tracked = run(['diff', '--name-only', 'HEAD']);
-  const untracked = run(['ls-files', '--others', '--exclude-standard']);
-  const extra = [tracked, untracked].filter((r) => r.status === 0).flatMap((r) => r.stdout.split('\n')).map((f) => f.trim()).filter(Boolean);
+  const { gitSync } = require('./hosted-mode');
+  const run = (args) => {
+    try {
+      return gitSync(args, { hosted: false, cwd: projectRoot, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return '';
+    }
+  };
+  const extra = [run(['diff', '--name-only', 'HEAD']), run(['ls-files', '--others', '--exclude-standard'])]
+    .flatMap((out) => out.split('\n')).map((f) => f.trim()).filter(Boolean);
   for (const f of extra) if (!scope.files.includes(f)) scope.files.push(f);
 }
 
-function loadDiffOnly(projectRoot, env = process.env) {
-  const baseRef = resolvePrBaseRef(projectRoot, env);
+function loadDiffOnly(projectRoot, env = process.env, { hosted = false } = {}) {
+  // Hosted scans carry their own PR scope (pr-diff-scope.js); the CLI gate is the only diff-only caller.
+  if (hosted === true) return null;
+  const baseRef = resolvePrBaseRef(env);
   if (!baseRef) return null;
   const prScope = require('./pr-diff-scope');
   if (!prScope.diffOnlyBlockingEnabled({ env })) return null;
@@ -360,10 +360,10 @@ function combineMatchers(fileMatcher, diffMatcher) {
   };
 }
 
-function loadActive(projectRoot, env = process.env) {
+function loadActive(projectRoot, env = process.env, opts = {}) {
   try {
     const matcher = load(projectRoot);
-    return combineMatchers(matcher.isEmpty ? null : matcher, loadDiffOnly(projectRoot, env));
+    return combineMatchers(matcher.isEmpty ? null : matcher, loadDiffOnly(projectRoot, env, opts));
   } catch {
     return null;
   }
