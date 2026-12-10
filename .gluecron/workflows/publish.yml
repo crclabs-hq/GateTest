@@ -47,6 +47,17 @@ name: Publish to npm
 #   NPM_TOKEN — an npm granular access token that may publish both packages.
 #   Owner steps: docs/ops/off-github.md, "npm releases".
 #
+# RELEASE COMMANDS (the tag push is the credential step; GT-F.33). Everything
+# before it is verified on main: `npm pack --dry-run` for both packages and
+# tests/publish-readiness.test.js. With NPM_TOKEN set in Merjax secrets and
+# package.json "version" already on main (the tag must equal it):
+#   git fetch merjax && git checkout main && git pull --ff-only merjax main
+#   node scripts/release/npm-release.js preflight        # mode + tag check
+#   git tag -a "v$(node -p "require('./package.json').version")" -m "release"
+#   git push merjax "v$(node -p "require('./package.json').version")"
+# A dry run first: dispatch this workflow with dry_run=true (the Run button).
+# Nothing here runs `npm publish` by hand.
+#
 # Gluecron names its runs: a tag push is `push`; the Actions page's Run
 # button queues `manual` (default branch, no inputs, no ref picker) and is
 # ALWAYS a dry run; Re-run queues `rerun` with the original ref, which on a
