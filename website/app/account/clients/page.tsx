@@ -11,11 +11,7 @@ type Load = "loading" | "signedOut" | "failed" | "ready";
 const API = "/api/account/clients";
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 
-/**
- * /account/clients: an agency groups repos into named clients (logo and name brand each export),
- * sees each client's scan count for a month, and downloads a branded report. Counts are read from
- * existing scan rows; nothing here touches billing.
- */
+/** /account/clients: group repos into branded clients, see monthly scan counts, export a report. */
 export default function ClientsPage() {
   const [period, setPeriod] = useState(thisMonth());
   const [load, setLoad] = useState<Load>("loading");
@@ -26,7 +22,6 @@ export default function ClientsPage() {
   const [repos, setRepos] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
   const [attempt, setAttempt] = useState(0);
   const refresh = () => setAttempt((n) => n + 1);
   useEffect(() => {
@@ -42,7 +37,6 @@ export default function ClientsPage() {
   }, [period, attempt]);
 
   const reset = () => { setEditing(null); setName(""); setLogoUrl(""); setRepos(""); };
-
   async function send(method: "POST" | "PUT" | "DELETE", body: Record<string, unknown>) {
     setBusy(true);
     setMessage(null);
@@ -59,10 +53,7 @@ export default function ClientsPage() {
     }
   }
 
-  const save = () => {
-    const list = repos.split(/\s+/).filter(Boolean);
-    void send(editing ? "PUT" : "POST", { id: editing, name, logoUrl, repos: list });
-  };
+  const save = () => void send(editing ? "PUT" : "POST", { id: editing, name, logoUrl, repos: repos.split(/\s+/).filter(Boolean) });
 
   if (load === "loading") return <PanelShell width="narrow"><SkeletonRows rows={3} label="Loading clients" /></PanelShell>;
   if (load === "signedOut") {

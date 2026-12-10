@@ -1,5 +1,4 @@
--- 0020 client_groups (GT-C.23): an agency groups repos into named, branded clients.
--- Every row carries owner_email (the verified account); every query filters on it.
+-- 0020 client_groups (GT-C.23): agency clients; every row carries owner_email and every query filters on it.
 --#
 CREATE TABLE IF NOT EXISTS client_groups (
   id BIGSERIAL PRIMARY KEY,

@@ -1,14 +1,7 @@
 /**
- * /api/account/clients: agency client groups (GT-C.23), scoped to the verified session account.
- *
- *   GET    ?period=YYYY-MM          clients with repos and per-client scan counts
- *   GET    ?report=<id>&period=...  branded HTML export for one client
- *   POST   { name, logoUrl?, repos? }   create
- *   PUT    { id, name?, logoUrl?, repos? }   update
- *   DELETE { id }                    remove
- *
- * Identity is the verified session email, never the body; every store call filters on it, so
- * another account's client id answers 404. Mutations are CSRF-checked. No billing calls.
+ * /api/account/clients (GT-C.23): GET ?period=YYYY-MM lists clients with scan counts; GET adds
+ * &report=<id> for a branded HTML export; POST/PUT/DELETE manage clients. Identity is the verified
+ * session email, never the body; another account's id answers 404; mutations are CSRF-checked.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";

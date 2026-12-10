@@ -1,9 +1,8 @@
 'use strict';
 /**
- * Agency client groups (GT-C.23): named, branded groups of repos per account, with per-client
- * scan counts read from `scans`. Tables: website/migrations/schema/0020. Every statement filters
- * on owner_email (the verified account) inside withTenantTransaction; no state lives here.
- * The caller injects the tagged-template `sql`. No Stripe, no billing writes.
+ * Agency client groups (GT-C.23): branded groups of repos per account, scan counts read from
+ * `scans` (tables: migrations 0020). Every statement filters on owner_email inside
+ * withTenantTransaction; `sql` is injected. No Stripe, no billing writes.
  */
 const { assertSchema } = require('./migrate/require-schema');
 const { withTenantTransaction } = require('./tenant-rls');
@@ -47,7 +46,6 @@ function periodRange(period, now = new Date()) {
 }
 
 const need = () => assertSchema(20);
-
 /** Clients with repos and the period's scan count each: one tenant transaction, three reads. */
 async function listClients(sql, owner, range) {
   await need();
@@ -106,7 +104,6 @@ async function updateClient(sql, owner, id, input) {
   if (!rows.length) return false;
   return input.repos ? setRepos(sql, owner, id, input.repos) : true;
 }
-
 async function deleteClient(sql, owner, id) {
   await need();
   const [rows] = await withTenantTransaction(sql, owner, (tx) => [
