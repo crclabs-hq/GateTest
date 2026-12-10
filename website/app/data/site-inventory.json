@@ -29,6 +29,7 @@
 {"id":"page:/checkout","kind":"page","path":"/checkout","source":"website/app/checkout/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/checkout","expect":[200]},
 {"id":"page:/checkout/success","kind":"page","path":"/checkout/success","source":"website/app/checkout/success/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/checkout/success","expect":[200]},
 {"id":"page:/coming","kind":"page","path":"/coming","source":"website/app/coming/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/coming","expect":[200]},
+{"id":"page:/compare/calculator","kind":"page","path":"/compare/calculator","source":"website/app/compare/calculator/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/compare/calculator","expect":[200]},
 {"id":"page:/compare/codeql","kind":"page","path":"/compare/codeql","source":"website/app/compare/codeql/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/compare/codeql","expect":[200]},
 {"id":"page:/compare/deepsource","kind":"page","path":"/compare/deepsource","source":"website/app/compare/deepsource/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/compare/deepsource","expect":[200]},
 {"id":"page:/compare/eslint","kind":"page","path":"/compare/eslint","source":"website/app/compare/eslint/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/compare/eslint","expect":[200]},
