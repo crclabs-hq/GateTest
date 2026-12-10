@@ -6,7 +6,7 @@
  *   gatetest --module fakeFixDetector --project <fixture> --json
  *
  * The fixture commit weakens one test (`test.skip`, a weakened assertion) and
- * swallows an error (`catch (e) {}`) instead of fixing `parsePrice`. Rule ids
+ * swallows an error in an empty catch block instead of fixing `parsePrice`. Rule ids
  * and messages are the `ruleId` and `message` fields of that JSON report, line
  * numbers are the fixture's. The rules are the pattern engine in
  * src/modules/fake-fix-detector.js and their standing is "unproven", so the
