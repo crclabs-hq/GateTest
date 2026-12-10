@@ -35,6 +35,14 @@ import { getDb } from "@/app/lib/db";
 const githubEvents = require("@/app/lib/github-events");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const queueStore = require("@/app/lib/scan-queue-store");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const installScan = require("../../../../src/core/scan-queue-install");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { verifyGitHubSignature } = require("@/app/lib/github-signature");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const githubApp = require("@/app/lib/github-app");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { postCommitStatus } = require("@/app/lib/github-callback");
 
 export async function POST(req: NextRequest) {
   let rawBody: string;
@@ -61,7 +69,7 @@ export async function POST(req: NextRequest) {
 
   let result: { status: number; body: unknown };
   try {
-    result = await githubEvents.processGitHubEvent({
+    const event = {
       rawBody,
       eventType,
       delivery,
@@ -71,7 +79,12 @@ export async function POST(req: NextRequest) {
       queueStore,
       fetchImpl: typeof fetch === "function" ? fetch : undefined,
       baseUrl,
-    });
+    };
+    // GT-C.31: installation.created / installation_repositories.added enqueue the first quick scan at top priority.
+    // Any other event type returns null here and takes the ordinary path.
+    const installResult = await installScan.processInstallEvent({ ...event, githubApp, postCommitStatus, verifyGitHubSignature });
+    if (installResult) result = installResult;
+    else result = await githubEvents.processGitHubEvent(event);
   } catch (err) { // error-ok — webhook handler must never crash the Vercel function
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[GateTest] GitHub webhook processing error:", msg);

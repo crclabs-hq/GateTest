@@ -383,7 +383,7 @@ describe('what is stored: only the host-stated literal "public" is public', () =
 
   it('the worker states visibility on both history writes: the signed row for host jobs, never for an API row', () => {
     const w = fs.readFileSync(path.join(WEB, 'app/lib/scan-worker.js'), 'utf8');
-    assert.match(w, /recordCompletedScan\(\{ sql, repoUrl: targetUrl, tier, scanResult, visibility: VISIBILITY\.NOT_CHECKED/);
+    assert.match(w, /recordCompletedScan\(\{ sql, repoUrl: targetUrl, tier: runTier, scanResult, visibility: VISIBILITY\.NOT_CHECKED/);
     assert.match(w, /recordCompletedScan\(\{ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility\(job\)/);
     assert.equal((w.match(/recordCompletedScan\(/g) || []).length, 2, 'a new caller must state its visibility');
   });

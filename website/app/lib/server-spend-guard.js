@@ -96,7 +96,6 @@ function parseCeilingUsd() {
 function tryDefaultSql() {
   if (!process.env.DATABASE_URL) return null;
   try {
-    // eslint-disable-next-line global-require
     const { createSql } = require('./db-driver');
     return createSql(process.env.DATABASE_URL);
   } catch {
@@ -157,6 +156,7 @@ const NOT_CHECKED = {
   'invalid-estimate': { code: 'budget_estimate_invalid', message: 'not checked: AI spend estimate is invalid' },
   'invalid-reservation-ttl': { code: 'budget_ttl_invalid', message: 'not checked: AI spend reservation TTL is invalid' },
   'request-id-conflict': { code: 'budget_reservation_conflict', message: 'not checked: AI spend reservation id conflicted' },
+  'actual-usage-missing': { code: 'actual-usage-missing', message: 'not checked: actual AI usage was not reported' },
   'reservation-already-settled': { code: 'budget_reservation_settled', message: 'not checked: AI spend reservation id already settled' },
 };
 
@@ -194,6 +194,7 @@ async function recordServerSpend({
   outputTokens,
   now = new Date(),
   isCustomerKey = false,
+  sourceEventId,
 } = {}) {
   // Guard-level backstop: a BYOK call must never count against OUR ceiling,
   // regardless of what any call site does or forgets (Doctrine #4).
@@ -218,6 +219,7 @@ async function recordServerSpend({
       keyOwner: 'gatetest',
       modelTier: modelTierFor(model),
       occurredAt: now,
+      sourceEventId,
     });
     return { recorded: true, id, usdEstimated };
   } catch (err) {
