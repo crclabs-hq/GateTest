@@ -15,7 +15,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { loadPublicScanRow } = require("@/app/lib/badge-verdict.js") as {
+const { loadPublicScanRow, verdictOfRow } = require("@/app/lib/badge-verdict.js") as {
+  verdictOfRow: (row: unknown) => { state: string; text: string; sentence: string };
   loadPublicScanRow: (sql: unknown, owner: string, repo: string) => Promise<{ isPublic: boolean; row: ScanRow | null }>;
 };
 interface ScanRow { score: number | null; results: Array<{ issues?: number }> | null; completed_at: string | null }
@@ -64,9 +65,10 @@ export async function GET(_req: NextRequest, context: { params: Promise<{ owner:
     const flake = flakeSegment(scan.results);
     const scannedText = scan.completed_at ? relativeTimeShort(scan.completed_at) : "recently";
 
-    // No score, or a legacy cut row that kept one: say so, never a letter and never an older scan's grade.
-    if (scan.score === null || scan.score === undefined || storedGradeWithheldOf(scan) !== null) {
-      const ungraded = ungradedBadgeText();
+    // No score, a legacy cut row, or a scan older than the stale window (GT-C.26): NOT CHECKED, never a letter.
+    const verdict = verdictOfRow(scan);
+    if (verdict.state === "not_checked" || scan.score === null || scan.score === undefined || storedGradeWithheldOf(scan) !== null) {
+      const ungraded = verdict.state === "not_checked" ? verdict.text : ungradedBadgeText();
       const aria = `GateTest: ${owner}/${repo} latest scan (${scannedText}) is ${ungraded} — no grade is given for a scan that did not check everything — ${siteUrl()}`;
       return new NextResponse(greyBadge(ungraded, aria), { headers });
     }
