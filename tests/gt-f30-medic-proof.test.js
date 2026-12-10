@@ -4,6 +4,7 @@
 // no jobs array) documents what the run-log reader must parse.
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const ciRun = require('../website/app/lib/heal/ci-run');
 const { runProof, logsStep, exitCodeOf } = require('../scripts/ops/medic-proof');
 
 const board = [{ id: 'ci:main-red', verdict: 'pass' }];
@@ -47,9 +48,17 @@ describe('medic-proof', () => {
   it('unknown-shape logs answer is failed, never ok', () => {
     for (const bad of [null, 'zip', { nothing: true }, []]) assert.equal(logsStep(bad).status, 'failed');
   });
-  // TODO(GT-F.30): needs website/app/lib/heal/ci-run.js logsFromAnswer to accept answers with no `jobs` array; that file is outside this brief's file list.
-  it('live-shape logs (failedSteps/testFailures/tail) are parsed by the reader', { todo: 'ci-run.js logsFromAnswer requires a jobs array' }, () => {
+  it('live-shape logs (failedSteps/testFailures/tail) are parsed by the reader', () => {
     const live = { failedSteps: ['tests'], testFailures: ['a.test.js'], tail: ['line1', 'line2'] };
     assert.equal(logsStep(live).status, 'ok');
+  });
+  it('reader: live shape parsed with log text; snake_case too; unknown shape not ok', () => {
+    const live = ciRun.logsFromAnswer({ failedSteps: ['tests'], testFailures: ['a.test.js'], tail: ['l1'] });
+    assert.equal(live.ok, true);
+    assert.deepEqual(live.failedSteps, ['tests']);
+    assert.match(live.log, /a\.test\.js/);
+    assert.equal(ciRun.logsFromAnswer({ failed_steps: ['x'] }).ok, true);
+    assert.equal(ciRun.logsFromAnswer({ nothing: true }).ok, false);
+    assert.equal(ciRun.logsFromAnswer({ raw: 'PK' }).ok, false);
   });
 });

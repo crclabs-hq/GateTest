@@ -95,13 +95,37 @@ function stepFailed(step) {
 }
 
 /**
+ * The live Merjax shape: no `jobs`, flat `failedSteps` / `testFailures` /
+ * `tail` (also snake_case). Anything with none of them is not a logs answer.
+ */
+function liveLogsFromAnswer(data) {
+  const list = (v) => (Array.isArray(v) ? v.map(str).filter(Boolean) : null);
+  const failedSteps = list(data.failedSteps) || list(data.failed_steps);
+  const testFailures = list(data.testFailures) || list(data.test_failures);
+  const tail = list(data.tail);
+  if (!failedSteps && !testFailures && !tail) {
+    return { ok: false, reason: 'run logs answer carries no jobs array and no failedSteps/testFailures/tail (not a logs shape)' };
+  }
+  const log = [...(testFailures || []), ...(tail || [])].join('\n');
+  const n = Number(data.runNumber ?? data.run_number);
+  return {
+    ok: true,
+    runNumber: Number.isInteger(n) ? n : null,
+    workflow: str(data.workflow) || null,
+    failedSteps: failedSteps || [],
+    failedJobs: [],
+    log,
+  };
+}
+
+/**
  * The run-logs answer: failed steps, the failed jobs with their step names
  * and log text. A body without a `jobs` array (a ZIP, an error page) is
  * `ok: false` with the reason.
  */
 function logsFromAnswer(data) {
   if (!data || typeof data !== 'object') return { ok: false, reason: 'run logs answer is not an object' };
-  if (!Array.isArray(data.jobs)) return { ok: false, reason: 'run logs answer carries no jobs array (not the JSON logs shape)' };
+  if (!Array.isArray(data.jobs)) return liveLogsFromAnswer(data);
   const failedSteps = (Array.isArray(data.failedSteps) ? data.failedSteps : Array.isArray(data.failed_steps) ? data.failed_steps : [])
     .map(str).filter(Boolean);
   const jobs = data.jobs.map((job) => {
