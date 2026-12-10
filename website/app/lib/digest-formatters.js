@@ -5,10 +5,7 @@
  * destination's `secret`, go only into a header, and are never echoed.
  */
 
-function summary(digest) {
-  const c = digest.counts;
-  return `GateTest digest: ${c.highSignal} high-signal event(s)`;
-}
+const summary = (digest) => `GateTest digest: ${digest.counts.highSignal} high-signal event(s)`;
 
 function lines(digest) {
   const out = digest.events.map((e) =>

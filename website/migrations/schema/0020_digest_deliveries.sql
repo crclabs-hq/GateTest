@@ -1,6 +1,4 @@
--- 0020 digest_deliveries (GT-C.27). Delivery ledger for coalesced digests: one row per
--- (destination, window), so claiming a window is the INSERT and a retried tick or a second
--- worker can never send the same digest twice. Additive and idempotent.
+-- 0020 digest_deliveries (GT-C.27): one row per (destination, window); claiming is the INSERT.
 --#
 CREATE TABLE IF NOT EXISTS digest_deliveries (
   destination_id TEXT NOT NULL,

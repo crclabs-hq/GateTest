@@ -1,31 +1,16 @@
 'use strict';
 /**
- * Digest coalescer (GT-C.27). Given a window of events, emit ONE digest per destination holding
- * only the high-signal events, deduplicated by finding identity, with counts for the rest. A
- * window with nothing high-signal emits nothing: silence is the answer, not an empty card.
- *
- * High signal, and nothing else:
- *   - a new blocking finding on the default branch        (`finding`, blocking, default branch)
- *   - a verdict flip pass -> blocked                       (`verdict_flip`)
- *   - a secret found                                       (`secret_found`)
- *   - a scan that failed or came back NOT CHECKED          (`scan_failed`, `not_checked`)
- *
- * Pure: no clock, no I/O, no module state. Delivery state (which window already went out) lives
- * in Postgres via notify-store `claimDigestWindow`. Outbound posts go through guardedFetch (the
- * one SSRF guard: RFC 1918, loopback, link-local, metadata, 10.77.0.0/24, no redirects). Webhook
- * URLs and tokens are never logged or returned in an error.
+ * Digest coalescer (GT-C.27): ONE digest per destination, high-signal events only (new blocking
+ * finding on the default branch, pass -> blocked flip, secret found, scan failed or NOT CHECKED),
+ * deduplicated by finding identity, with counts for the rest. Nothing high-signal emits nothing.
+ * Pure: no clock, no I/O. Delivery state lives in Postgres (notify-store); posts go through
+ * guardedFetch and never log or return a webhook URL or token.
  */
 
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { guardedFetch, GuardedFetchError } = require('./guarded-fetch');
 
-const LABELS = {
-  finding: 'New blocking finding',
-  verdict_flip: 'Verdict flipped to blocked',
-  secret_found: 'Secret found',
-  scan_failed: 'Scan failed',
-  not_checked: 'Scan NOT CHECKED',
-};
+const LABELS = { finding: 'New blocking finding', verdict_flip: 'Verdict flipped to blocked', secret_found: 'Secret found', scan_failed: 'Scan failed', not_checked: 'Scan NOT CHECKED' };
 
 function isDefaultBranch(e) {
   return Boolean(e.branch) && e.branch === (e.defaultBranch || 'main');
@@ -47,9 +32,7 @@ function signalType(e) {
 /** Deduplication identity: same repo, same type, same rule at the same file is one finding. */
 function eventKey(type, e) {
   const check = e.check || { name: e.rule || '', file: e.file };
-  const rule = type === 'verdict_flip' || type === 'scan_failed' || type === 'not_checked'
-    ? String(e.branch || '')
-    : ruleIdentity(check);
+  const rule = type === 'finding' || type === 'secret_found' ? ruleIdentity(check) : String(e.branch || '');
   return [type, e.repo || '', rule, (check && (check.file || check.filePath)) || ''].join('|');
 }
 
@@ -59,11 +42,7 @@ function inWindow(e, window) {
   return Number.isFinite(t) && t >= new Date(window.start).getTime() && t < new Date(window.end).getTime();
 }
 
-/**
- * @param {object[]} events
- * @param {{ window?: {start: string|Date, end: string|Date}, destinations: {id: string, kind: string}[] }} opts
- * @returns {{ destination: object, digest: object }[]}  one entry per destination, none when quiet
- */
+/** @returns {{ destination: object, digest: object }[]} one entry per destination, none when quiet */
 function coalesce(events, opts = {}) {
   const destinations = Array.isArray(opts.destinations) ? opts.destinations : [];
   const list = (Array.isArray(events) ? events : []).filter((e) => e && inWindow(e, opts.window));
@@ -93,10 +72,7 @@ function coalesce(events, opts = {}) {
   return destinations.map((destination) => ({ destination, digest }));
 }
 
-/**
- * POST one JSON payload to a destination. The only egress; guardedFetch refuses internal hosts
- * and never follows a redirect. Errors name the refusal reason, never the URL or the token.
- */
+/** POST one JSON payload (the only egress): guardedFetch, no redirects; errors never carry the URL or token. */
 async function postJson(url, payload, headers = {}, opts = {}) {
   if (!/^https:\/\//i.test(String(url || '').trim())) return { ok: false, error: 'destination must be https' };
   try {

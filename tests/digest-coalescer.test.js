@@ -12,7 +12,6 @@ const ts = '2026-12-10T05:00:00Z';
 function noisyDay() {
   const ev = [];
   for (let i = 0; i < 150; i++) ev.push({ type: 'finding', blocking: i % 2 === 0, branch: i % 2 ? 'main' : 'feature/x', defaultBranch: 'main', repo: 'a/b', check: { name: `r${i}:f.js:1`, file: 'f.js' }, ts });
-  // 150 above: odd ones are on main but non-blocking, even are blocking on a feature branch -> all low
   for (let i = 0; i < 20; i++) ev.push({ type: 'finding', blocking: true, branch: 'main', repo: 'a/b', check: { name: `rule-a:src/a.js:${i}`, file: 'src/a.js' }, ts }); // 20 dupes -> 1
   for (let i = 0; i < 10; i++) ev.push({ type: 'secret_found', repo: 'a/b', check: { name: 'secrets:aws', file: 'k.js' }, ts }); // -> 1
   for (let i = 0; i < 10; i++) ev.push({ type: 'scan_failed', repo: 'a/b', branch: 'main', ts }); // -> 1
@@ -40,8 +39,7 @@ test('noisy day: one digest per destination, high-signal only, deduplicated', ()
 });
 
 test('quiet day yields nothing (control)', () => {
-  const quiet = [{ type: 'finding', blocking: false, branch: 'main', repo: 'a/b', ts }, { type: 'scan_complete', ts }];
-  assert.deepStrictEqual(coalesce(quiet, { window: W, destinations: DESTS }), []);
+  assert.deepStrictEqual(coalesce([{ type: 'finding', blocking: false, branch: 'main', repo: 'a/b', ts }, { type: 'scan_complete', ts }], { window: W, destinations: DESTS }), []);
   assert.deepStrictEqual(coalesce([], { destinations: DESTS }), []);
   assert.strictEqual(signalType({ type: 'finding', blocking: true, branch: 'dev', defaultBranch: 'main' }), null);
 });
@@ -149,7 +147,6 @@ test('driver: quiet day sends nothing and claims nothing (control)', async () =>
 
 test('driver: SSRF refused at the driver level (10.77.0.5, 127.0.0.1), no URL leaked', async () => {
   for (const url of ['https://10.77.0.5/hook', 'https://127.0.0.1/hook']) {
-    // kind comes from the host, so use a destination with an explicit kind to reach the guard
     const d = { id: 'x', repo: 'a/b', url, kind: 'slack' };
     const r = await runDigestTick(fakeSql(), { now: NOW, destinations: [d], events: async () => noisy() });
     assert.strictEqual(r.sent, 0, url);

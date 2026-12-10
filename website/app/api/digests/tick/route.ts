@@ -1,7 +1,6 @@
 /**
  * POST /api/digests/tick — deliver the coalesced high-signal digest (GT-C.27).
- * Driven by a daily timer (unit pending G1 sign-off) hitting this route with the CRON_SECRET bearer. Sends at most one digest
- * per destination per UTC day (digest_deliveries); a second fire sends nothing.
+ * Daily timer (unit pending G1 sign-off) with the CRON_SECRET bearer; one digest per destination per UTC day.
  */
 
 import { NextRequest, NextResponse } from "next/server";
