@@ -17,6 +17,7 @@ const { repoRelative, toPosix } = require('./repo-path');
 const { ruleIdentity } = require('./rule-identity');
 const { diagnosticText } = require('./diagnostic');
 const { tailOutput, scrubLocalPaths } = require('./fix-proof');
+const { checkPatchSyntax } = require('./fix-guard');
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -202,6 +203,8 @@ function formatFixProofMarkdown(proof) {
   const proven = Boolean(proof && proof.proven === true);
   const rc = (proof && proof.ruleCheck) || { status: CHECK_STATUS.NOT_CHECKED };
   const tc = (proof && proof.testCheck) || { status: CHECK_STATUS.NOT_CHECKED };
+  const pc = (proof && proof.parseCheck) || { status: CHECK_STATUS.NOT_CHECKED };
+  const lc = (proof && proof.lintCheck) || { status: CHECK_STATUS.NOT_CHECKED };
   const ruleMeta = [rc.moduleId && `module: \`${rc.moduleId}\``, rc.ruleId && `rule: \`${rc.ruleId}\``].filter(Boolean).join(', ');
   const testMeta = [tc.command && `command: \`${tc.command}\``, tc.timedOut ? 'timed out' : (typeof tc.exitCode === 'number' ? `exit code: ${tc.exitCode}` : ''), tc.counts ? `pass: ${tc.counts.passed ?? '?'}, fail: ${tc.counts.failed ?? '?'}` : ''].filter(Boolean).join(', ');
   const lines = [
@@ -211,22 +214,56 @@ function formatFixProofMarkdown(proof) {
     rc.status === CHECK_STATUS.PASSED ? '  - Original finding cleared; 0 new blocking findings on patched files.' : (rc.reason ? `  - ${rc.reason}` : ''),
     `- **Test suite re-run:** \`${tc.status}\`${testMeta ? ` (${testMeta})` : ''}`,
     tc.status !== CHECK_STATUS.PASSED && tc.reason ? `  - ${tc.reason}` : '',
+    `- **Syntax check:** \`${pc.status}\`${pc.reason ? ` (${pc.reason})` : ''}`,
+    `- **Lint:** \`${lc.status}\`${lc.reason ? ` (${lc.reason})` : ''}`,
     !proven && proof && proof.reason ? `- **Verdict:** NOT PROVEN — ${proof.reason}` : '',
   ].filter(Boolean);
   if (tc.output) lines.push('', '<details><summary>Test re-run output</summary>', '', '```text', tc.output, '```', '</details>');
   return lines.join('\n');
 }
 
-function buildProofResult({ moduleId, ruleId, targetFile, patchedFiles, ruleCheck, testCheck, overrideReason }) {
-  const proven = !overrideReason && ruleCheck.status === CHECK_STATUS.PASSED && testCheck.status === CHECK_STATUS.PASSED;
-  const reasons = overrideReason ? [overrideReason] : [ruleCheck.status !== CHECK_STATUS.PASSED ? (ruleCheck.reason || `Rule re-run ${ruleCheck.status}`) : '', testCheck.status !== CHECK_STATUS.PASSED ? (testCheck.reason || `Test suite ${testCheck.status}`) : ''].filter(Boolean);
-  const proof = { proven, status: proven ? PROOF_STATUS.PROVEN : PROOF_STATUS.NOT_PROVEN, withhold: !proven, reason: proven ? null : reasons.join('; '), moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, patchedFiles: patchedFiles || [], ruleCheck, testCheck };
+const LINT_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx']);
+const ESLINT_CONFIGS = ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs', 'eslint.config.ts', '.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.json', '.eslintrc.yml', '.eslintrc.yaml'];
+
+// GT-C.17: lint the patched files with the repo's own ESLint when configured.
+// No config / no binary / no lintable file -> NOT_CHECKED (recorded, never a silent pass).
+async function runLintStep({ sandboxRoot, projectRoot, patchedFiles, timeoutMs, runLint }) {
+  const files = patchedFiles.filter((f) => LINT_EXTS.has(path.extname(f).toLowerCase()));
+  const nc = (reason) => ({ status: CHECK_STATUS.NOT_CHECKED, passed: false, reason });
+  if (typeof runLint === 'function') {
+    try {
+      const res = await runLint({ sandboxDir: sandboxRoot, files, timeoutMs });
+      if (!res || res.status === CHECK_STATUS.NOT_CHECKED) return nc((res && res.reason) || 'Linter was not checked');
+      const passed = res.status === CHECK_STATUS.PASSED || res.passed === true;
+      return { status: passed ? CHECK_STATUS.PASSED : CHECK_STATUS.FAILED, passed, reason: passed ? null : (res.reason || 'Lint failed') };
+    } catch (err) { return { status: CHECK_STATUS.FAILED, passed: false, reason: 'Lint execution failed unexpectedly', diagnostic: diagnosticText(err) }; }
+  }
+  if (files.length === 0) return nc('No lintable (JS/TS) files changed');
+  if (!ESLINT_CONFIGS.some((c) => fs.existsSync(path.join(sandboxRoot, c)))) return nc('No linter configured for this repository');
+  const bin = path.join(projectRoot, 'node_modules', '.bin', 'eslint');
+  if (!fs.existsSync(bin)) return nc('Configured linter (eslint) is not installed');
+  return new Promise((resolve) => {
+    execFile(bin, ['--no-warn-ignored', ...files], { cwd: sandboxRoot, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MAX_BUFFER_BYTES, windowsHide: true }, (err, stdout, stderr) => {
+      if (!err) return resolve({ status: CHECK_STATUS.PASSED, passed: true, reason: null });
+      const out = scrubLocalPaths(tailOutput([stdout, stderr].filter(Boolean).join('\n')), sandboxRoot);
+      resolve({ status: CHECK_STATUS.FAILED, passed: false, reason: `Lint failed: ${out.slice(0, 500)}` });
+    });
+  });
+}
+
+function buildProofResult({ moduleId, ruleId, targetFile, patchedFiles, ruleCheck, testCheck, parseCheck, lintCheck, overrideReason }) {
+  const parseC = parseCheck || { status: CHECK_STATUS.NOT_CHECKED, reason: 'Syntax check did not execute' };
+  const lintC = lintCheck || { status: CHECK_STATUS.NOT_CHECKED, reason: 'Lint did not execute' };
+  const hardFail = parseC.status === CHECK_STATUS.FAILED || lintC.status === CHECK_STATUS.FAILED;
+  const proven = !overrideReason && !hardFail && ruleCheck.status === CHECK_STATUS.PASSED && testCheck.status === CHECK_STATUS.PASSED;
+  const reasons = overrideReason ? [overrideReason] : [parseC.status === CHECK_STATUS.FAILED ? `Syntax check failed: ${parseC.reason}` : '', lintC.status === CHECK_STATUS.FAILED ? lintC.reason : '', ruleCheck.status !== CHECK_STATUS.PASSED ? (ruleCheck.reason || `Rule re-run ${ruleCheck.status}`) : '', testCheck.status !== CHECK_STATUS.PASSED ? (testCheck.reason || `Test suite ${testCheck.status}`) : ''].filter(Boolean);
+  const proof = { proven, status: proven ? PROOF_STATUS.PROVEN : PROOF_STATUS.NOT_PROVEN, withhold: !proven, reason: proven ? null : reasons.join('; '), moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, patchedFiles: patchedFiles || [], ruleCheck, testCheck, parseCheck: parseC, lintCheck: lintC };
   proof.evidenceMarkdown = formatFixProofMarkdown(proof);
   return proof;
 }
 
 async function proveFix(options = {}) {
-  const { projectRoot, patches, moduleId, ruleId, targetFile, testCommand, runModuleCheck, runTestCommand, timeoutMs } = options || {};
+  const { projectRoot, patches, moduleId, ruleId, targetFile, testCommand, runModuleCheck, runTestCommand, runLint, timeoutMs } = options || {};
   const boundedTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS;
   const ruleCheck0 = { status: CHECK_STATUS.NOT_CHECKED, passed: false, moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, originalFindingGone: null, remainingMatches: [], newBlockingFindings: [], reason: 'Rule re-run did not execute' };
   const testCheck0 = { status: CHECK_STATUS.NOT_CHECKED, passed: false, command: cmdLabelOf(testCommand), exitCode: null, timedOut: false, counts: null, output: '', reason: 'Test suite did not execute' };
@@ -237,9 +274,14 @@ async function proveFix(options = {}) {
     const sandboxRoot = fs.realpathSync(sandbox.dir);
     const applied = applyPatchesInSandbox(sandboxRoot, patches);
     if (!applied.ok) return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: [], ruleCheck: ruleCheck0, testCheck: testCheck0, overrideReason: applied.reason });
+    const parseCheck = checkPatchSyntax(patches.map((p) => ({ file: normRelPath(p.file ?? p.path), content: p.content ?? p.fixed })));
+    if (parseCheck.status === CHECK_STATUS.FAILED) {
+      return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck: ruleCheck0, testCheck: testCheck0, parseCheck, overrideReason: `Syntax check failed: ${parseCheck.reason}` });
+    }
+    const lintCheck = await runLintStep({ sandboxRoot, projectRoot, patchedFiles: applied.patchedFiles, timeoutMs: boundedTimeout, runLint });
     const ruleCheck = await runRuleStep({ sandboxRoot, projectRoot, moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, runModuleCheck });
     const testCheck = await runTestStep({ sandboxRoot, testCommand, timeoutMs: boundedTimeout, runTestCommand });
-    return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck, testCheck });
+    return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck, testCheck, parseCheck, lintCheck });
   } finally {
     removeTree(sandbox.dir);
   }
