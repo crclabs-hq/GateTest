@@ -212,7 +212,15 @@ function buildRootCause({ results, failedModules, diffOnly, changedFiles, confid
   const since = resolveSince({ hits: classification.hits, projectRoot, hosted });
   const replay = resolveReplay({ suite, moduleName, projectRoot, env });
 
+  let attackChains = [];
+  try {
+    attackChains = require('./attack-chain').buildAttackChains({ results, projectRoot });
+  } catch (err) { // error-ok — correlation is presentation; never break a scan
+    attackChains = [];
+  }
+
   return {
+    attackChains,
     why: classification.why,
     since: since.commit
       ? { sha: since.commit.sha, subject: since.commit.subject, author: since.commit.author, date: since.commit.date }

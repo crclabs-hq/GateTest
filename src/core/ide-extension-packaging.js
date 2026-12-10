@@ -27,6 +27,8 @@ const addViolation = (violations, code, field, message, targets = ALL_TARGETS) =
   violations.push({ code, field, severity: 'error', targets: [...targets], message });
 };
 
+const MIN_ICON_PX = 128;
+
 function isSafeRelativePath(rel) {
   if (!isNonEmptyString(rel) || rel.includes('\0')) return false;
   if (path.isAbsolute(rel) || /^[\\/]/.test(rel) || /^[A-Za-z]:/.test(rel)) return false;
@@ -168,6 +170,8 @@ function validateIconAsset(icon, io, violations, checkedAssets) {
     asset.width = dims.width;
     asset.height = dims.height;
     if (dims.width === 0 || dims.height === 0) return fail('icon-corrupt-ihdr', `Icon "${rel}" has invalid 0px IHDR dimensions.`);
+    if (dims.width < MIN_ICON_PX || dims.height < MIN_ICON_PX) return fail('icon-too-small', `Icon "${rel}" is ${dims.width}x${dims.height}; the Marketplace and Open VSX need at least ${MIN_ICON_PX}x${MIN_ICON_PX}.`);
+    if (dims.width !== dims.height) return fail('icon-not-square', `Icon "${rel}" is ${dims.width}x${dims.height}; the icon must be square.`);
   }
   asset.validPng = true;
   asset.status = 'PASSED';

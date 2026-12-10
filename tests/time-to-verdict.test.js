@@ -46,6 +46,10 @@ const BIN = path.join(ROOT, 'bin', 'gatetest.js');
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 
+// These tests judge a full scan of this checkout. A PR / merge-queue run (GITHUB_BASE_REF etc.) turns on
+// diff-only blocking (GT-C.14), which would carry the planted finding as legacy: no PR context here.
+for (const k of ['GATETEST_PR_BASE', 'GATETEST_PR_HEAD', 'GITHUB_BASE_REF', 'GITHUB_EVENT_NAME']) delete process.env[k];
+
 function makeRunner(options = {}) {
   return new GateTestRunner({ projectRoot: process.cwd() }, options);
 }

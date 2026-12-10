@@ -14,7 +14,6 @@
  *   gatetest --list             List available modules
  *   gatetest --init             Initialize GateTest in a project
  */
-
 // A scan runs in a supervised child so a kill ends it even when a module is stuck in
 // synchronous work, and installs its own signal handlers before anything else (GT-F.263).
 const interruptSupervisor = require('../src/core/interrupt-supervisor');
@@ -617,15 +616,20 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'wp-presubmit', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'wp-presubmit', 'import-suppressions', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
     process.exit(code);
   }
-  if (first === 'gitlab-mr-note') process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
+  if (first === 'gitlab-mr-note') {
+    process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
+  }
   if (first === 'wp-presubmit') process.exit(require('../src/core/wp-presubmit').main(rawArgs.slice(1)));
-  if (first === 'pre-commit') process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
+  if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').run(process.cwd(), { dryRun: rawArgs.includes('--dry-run'), json: rawArgs.includes('--json') }); console.log(r.text); process.exit(r.code); } // GT-C.25
+  if (first === 'pre-commit') {
+    process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
+  }
   if (first === 'verify-report') {
     // gatetest verify-report <report.json> [--key <key>]
     // Checks the HMAC signature over the provenance block and that the
@@ -659,7 +663,7 @@ async function main() {
     process.exit(code);
   }
   // Subcommands that are one module's `main(args)` (including audit front door and verify-release).
-  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli' };
+  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli', 'evidence-bundle': '../src/core/evidence-bundle-cli' };
   if (first === 'usage') { // the customer usage meter (GET /api/v1/usage); no key: one line, exit 2
     process.exit((await require('./gatetest-usage').main(rawArgs.slice(1))) || 0);
   }

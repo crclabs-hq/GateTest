@@ -26,6 +26,10 @@
 
 const { inspectEnvValue } = require('./env-placeholder');
 const { aiModeByok, AI_BYOK_REASON } = require('./health-composite');
+const { salesPaused } = require('./sales-pause');
+const SALES_PAUSED_REASON = 'payments off by design: sales are paused';
+// A REQUIRED payment-flow entry (per its `why`) is optional while sales are paused (lib/sales-pause.js).
+const PAYMENT_FLOW_RE = /\bpayment\b/i;
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
 const REQUIRED = [
@@ -81,7 +85,7 @@ const IMPORTANT = [
 
 // Purely optional integrations.
 const OPTIONAL = [
-  "GATETEST_BYOK_API_KEY", "GATETEST_EVIDENCE_HMAC_SECRET",
+  "GATETEST_BYOK_API_KEY", "GATETEST_EVIDENCE_HMAC_SECRET", "GATETEST_PR_BASE", "GATETEST_PR_HEAD",
   "GATETEST_ENGINE_RESCAN", "GATETEST_ENGINE_FIX_RESCANS",
   "GATETEST_APP_TRUST", "GATETEST_APP_TRUSTED_REPOS", "GATETEST_APP_GIT_BASE",
   "GATETEST_CONSOLE",
@@ -144,6 +148,8 @@ const OPTIONAL = [
 // object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
 // secrets module (and to every other scanner a customer runs on this repo).
 const OPTIONAL_WHY_LIST = [
+  { name: "GATETEST_PR_BASE", why: "names the PR base ref for diff-only blocking (GT-C.14): findings new in the diff block, legacy findings are advisory; unset outside a PR run means no diff scope and every finding blocks" },
+  { name: "GATETEST_PR_HEAD", why: "names the PR head ref paired with GATETEST_PR_BASE for diff-only blocking (GT-C.14); defaults to HEAD" },
   { name: "GATETEST_EVIDENCE_HMAC_SECRET", why: "keyed HMAC key (16+ chars) that hashes IP, e-mail and user-agent before they enter the refund evidence ledger; unset, evidence hashing fails closed" },
   { name: "GATETEST_BYOK_API_KEY", why: "customer BYOK API key read first by the demote-only AI referee (ADR-034 section 9); unset leaves findings labelled not_refereed" },
   { name: "GATETEST_ENGINE_RESCAN", why: "set to 1 to enable ADR-026 engine-fix rescans on open PR heads after a new engine release; defaults off (dark Stage 1)" },
@@ -441,8 +447,11 @@ function nameForCatalogueId(id) {
 function catalogueEntries(env = process.env) {
   const off = serverAiOff(env);
   return [
-    ...REQUIRED.map((v) => (off && v.name === 'ANTHROPIC_API_KEY'
-      ? { name: v.name, tier: 'optional', why: AI_BYOK_REASON } : { name: v.name, tier: 'required', why: v.why })),
+    ...REQUIRED.map((v) => {
+      if (off && v.name === 'ANTHROPIC_API_KEY') return { name: v.name, tier: 'optional', why: AI_BYOK_REASON };
+      if (PAYMENT_FLOW_RE.test(v.why) && salesPaused(env)) return { name: v.name, tier: 'optional', why: SALES_PAUSED_REASON };
+      return { name: v.name, tier: 'required', why: v.why };
+    }),
     ...IMPORTANT.map((v) => ({ name: v.name, tier: 'important', why: v.why })),
     ...OPTIONAL.map((n) => ({ name: n, tier: 'optional', why: OPTIONAL_WHY[n] || '' })),
   ];

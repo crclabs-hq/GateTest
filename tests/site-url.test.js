@@ -255,7 +255,6 @@ describe('site-url — no new hardcoded domains', () => {
     'website/app/lib/executive-summary.js',
     'website/app/lib/nuclear-diagnoser.js',
     'website/app/lib/pair-review.js',
-    'website/app/lib/pentest/http-client.js',
     'website/app/lib/pr-composer.js',
     'website/app/lib/trainers/hacker-news-monitor.js',
     'website/app/lib/url-stack-detector.js',
