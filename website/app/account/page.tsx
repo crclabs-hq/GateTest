@@ -5,6 +5,7 @@ import { sessionAccount } from "@/app/lib/verified-account";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { siteUrl } from "@/app/lib/site-url";
 import { PanelHead, PanelShell } from "@/app/components/panel/PanelParts";
+import { AccountCancelAction } from "./data/AccountCancelAction";
 
 /**
  * /account — the index of the signed-in customer's settings pages, so
@@ -66,6 +67,7 @@ export default async function AccountIndexPage() {
           ))}
         </ul>
       </div>
+      <AccountCancelAction />
       <p className="cp-foot"><Link href="/dashboard">&larr; Back to your scans</Link></p>
     </PanelShell>
   );
