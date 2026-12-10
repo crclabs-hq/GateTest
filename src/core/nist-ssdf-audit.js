@@ -14,6 +14,7 @@ const { standingFor } = require('./rule-standing');
 const { LOCKFILE_NAMES } = require('./lockfile-names');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
 const { writeFileAtomic } = require('./atomic-write');
+const { buildSarifReport } = require('./sarif-builder');
 const PKG_VERSION = require('../../package.json').version;
 
 const NIST_SSDF_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/nist-ssdf-audit/v1';
@@ -21,7 +22,6 @@ const DISCLAIMER = 'Technical evidence only. This is not an attestation, certifi
 const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
 const MODULE_NAME = 'nistSsdf';
 const FRAMEWORK_NAME = 'NIST SP 800-218 (SSDF v1.1)';
-const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -176,15 +176,11 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function toSarif(report) {
-  const rulesById = new Map();
-  const results = (report.findings || []).map((f) => {
-    const level = f.severity === 'BLOCKED' ? 'error' : 'warning';
-    if (!rulesById.has(f.ruleId)) rulesById.set(f.ruleId, { id: f.ruleId, shortDescription: { text: `GateTest NIST SSDF ${f.practice} rule ${f.ruleId}` }, defaultConfiguration: { level }, properties: { practice: f.practice, cwe: f.cwe } });
-    return { ruleId: f.ruleId, level, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: toPosix(f.file) }, region: { startLine: f.line > 0 ? f.line : 1 } } }], properties: { severity: f.severity, practice: f.practice, cwe: f.cwe } };
-  });
-  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest NIST SSDF Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { disclaimer: DISCLAIMER, framework: report.framework, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, notCheckedCount: (report.notChecked || []).length } }] };
-}
+const toSarif = (report) => buildSarifReport({
+  name: 'GateTest NIST SSDF Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'codepoint',
+  runProperties: { disclaimer: DISCLAIMER, framework: report.framework, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, notCheckedCount: (report.notChecked || []).length },
+  mapItem: (f) => ({ ruleId: f.ruleId, level: f.severity === 'BLOCKED' ? 'error' : 'warning', message: f.message, uri: toPosix(f.file), line: f.line > 0 ? f.line : 1, properties: { severity: f.severity, practice: f.practice, cwe: f.cwe }, ruleText: `GateTest NIST SSDF ${f.practice} rule ${f.ruleId}`, ruleDefaultLevel: true, ruleProperties: { practice: f.practice, cwe: f.cwe } }),
+});
 
 function signNistSsdfReport(report, privateKeyPem, keyId) {
   return signDsseStatement(report, privateKeyPem, {
