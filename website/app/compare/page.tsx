@@ -81,12 +81,7 @@ export default function CompareIndexPage() {
             ))}
           </div>
         </Block>
-        <Block title="Cost and noise calculator" lede="Change the number of people who commit code. Nothing is sent anywhere; the sum runs in your browser.">
-          <Calculator />
-          <p className="mk-prose">
-            Prices are public list prices, not quotes, each with its source and date. A plan we could not price at your team size says so instead of guessing. GateTest prices are the approved plan and are not live yet. The noise figure comes from our nightly precision run on pinned third-party repositories, published at /precision.
-          </p>
-        </Block>
+        <Calculator />
       </MarketingPage>
     </>
   );

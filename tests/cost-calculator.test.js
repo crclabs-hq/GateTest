@@ -10,7 +10,7 @@ const root = path.join(__dirname, "..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
 const prices = JSON.parse(read("website/app/data/competitor-prices.json"));
 const precision = JSON.parse(read("website/app/data/precision.json"));
-const calc = require("../website/app/components/cost-calculator/calc.js");
+const calc = require("../src/core/cost-calculator.js");
 
 test("every incumbent entry has an https source and a valid asOf date", () => {
   assert.ok(prices.incumbents.length >= 4);

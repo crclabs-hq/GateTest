@@ -55,4 +55,13 @@ function corpusNoise(precision) {
   };
 }
 
-module.exports = { annualCost, gatetestAnnual, compare, corpusNoise, MONTHS };
+const usd = (n) => `$${Math.abs(n).toLocaleString("en-US")}`;
+
+/** Display strings for one compare() row. A null saving reads "Not checked", never zero. */
+function rowView(r) {
+  const cost = r.ok ? usd(r.annualUsd) : `Not priced: ${r.reason}`;
+  const diff = r.savingUsd === null ? "Not checked" : `GateTest is ${usd(r.savingUsd)} ${r.savingUsd >= 0 ? "lower" : "higher"}`;
+  return { cost, diff };
+}
+
+module.exports = { usd, rowView, annualCost, gatetestAnnual, compare, corpusNoise, MONTHS };
