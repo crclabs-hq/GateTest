@@ -708,7 +708,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
         soft: 0,
         status: m.status === "failed" || m.status === "skipped" ? m.status : "ok",
       })),
-    }]);
+    }], { org: owner });
   } catch (err) { // error-ok — telemetry must never break the scan response
     console.error("[GateTest] scan telemetry record failed (non-blocking):", err instanceof Error ? err.message : String(err));
   }

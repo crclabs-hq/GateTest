@@ -65,12 +65,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "records[] required" }, { status: 400 });
   }
 
-  const result = await recordScanBatch(records);
+  // Attribution only from an authenticated key's account; anonymous uploads stay unattributed.
+  const presented = req.headers.get("authorization") || req.headers.get("x-api-key");
+  const auth = presented ? await _authenticate(req) : null;
+  const email = auth?.ok ? (auth.key as { customer_email?: unknown }).customer_email : null;
+  const result = await recordScanBatch(records, { org: typeof email === "string" ? email : null });
 
   if (result.ok) {
     // Written only after the telemetry itself persisted: a 503 makes the client
     // keep and re-send the batch, and a row written before that would double.
-    const usage = await _recordLocalUsage(req, records);
+    const usage = await _recordLocalUsage(auth, records);
     // The anonymous install id (src/core/install-id.js) books the install and
     // its first scan once. Absent from an opted-out or older client, in which
     // case nothing is counted and the response shape is unchanged.
@@ -98,6 +102,18 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ ok: false, error: result.reason || "rejected" }, { status: 400 });
 }
 
+type TelemetryAuth = Awaited<ReturnType<typeof authenticateTelemetryKey>>;
+
+/** One key lookup per upload (it names both the usage row and the org); a throw is an unverifiable key. */
+async function _authenticate(req: NextRequest): Promise<TelemetryAuth> {
+  try {
+    return await authenticateTelemetryKey(req);
+  } catch (err) { // error-ok — an unverifiable key is simply not used
+    console.warn("[telemetry/scan] key check skipped:", (err as Error)?.message);
+    return { ok: false } as TelemetryAuth;
+  }
+}
+
 /**
  * Best-effort usage rows for an upload that carries a valid API key. Returns
  * null when no key was presented (anonymous, the common case); otherwise the
@@ -106,13 +122,11 @@ export async function POST(req: NextRequest) {
  * recordLocalSurfaceUsage), never the response.
  */
 async function _recordLocalUsage(
-  req: NextRequest,
+  auth: TelemetryAuth | null,
   records: unknown[],
 ): Promise<{ state: string; written: number; duplicates?: number } | null> {
-  const presented = req.headers.get("authorization") || req.headers.get("x-api-key");
-  if (!presented) return null;
+  if (!auth) return null;
   try {
-    const auth = await authenticateTelemetryKey(req);
     if (!auth.ok) return { state: "not_checked", written: 0 };
     const clean: object[] = [];
     for (const raw of records) {
