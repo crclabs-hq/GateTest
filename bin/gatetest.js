@@ -14,7 +14,6 @@
  *   gatetest --list             List available modules
  *   gatetest --init             Initialize GateTest in a project
  */
-
 // A scan runs in a supervised child so a kill ends it even when a module is stuck in
 // synchronous work, and installs its own signal handlers before anything else (GT-F.263).
 const interruptSupervisor = require('../src/core/interrupt-supervisor');
@@ -613,7 +612,7 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'eu-readiness', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'eu-readiness', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'import-suppressions', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
@@ -622,6 +621,7 @@ async function main() {
   if (first === 'gitlab-mr-note') {
     process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
   }
+  if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').run(process.cwd(), { dryRun: rawArgs.includes('--dry-run'), json: rawArgs.includes('--json') }); console.log(r.text); process.exit(r.code); } // GT-C.25
   if (first === 'pre-commit') {
     process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
   }
