@@ -12,7 +12,7 @@ const ROOT = path.join(__dirname, '..');
 const WATCH_URL = pathToFileURL(path.join(ROOT, 'scripts', 'ops', 'statute-watch.mjs')).href;
 const ALERT_PATH = path.join(ROOT, 'scripts', 'ops', 'statute-watch-alert.mjs');
 const ALERT_URL = pathToFileURL(ALERT_PATH).href;
-const WORKFLOW_PATH = path.join(ROOT, '.gluecron', 'workflows', 'statute-watch-weekly.yml');
+const WORKFLOW_PATH = path.join(ROOT, '.gluecron', 'workflows', 'statute-watch-weekly.yml'); // retired-ok: workflow directory compatibility name
 
 function makeMemoryClient() {
   const issues = []; const calls = { create: 0, update: 0, ensureLabel: 0, list: 0 };
