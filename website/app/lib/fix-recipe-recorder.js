@@ -272,11 +272,7 @@ async function recordOwnerScopedFixRecipes(opts = {}) {
 module.exports = {
   recordAcceptedFixRecipes,
   recordOwnerScopedFixRecipes,
-  isEligibleFix,
-  normalizeFixEntry,
-  containsSecret,
   stripSecrets,
   MAX_DIFF_CHARS,
-  MAX_ISSUE_CHARS,
   MAX_ISSUES_PER_FIX,
 };

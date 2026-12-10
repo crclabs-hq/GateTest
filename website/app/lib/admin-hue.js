@@ -322,12 +322,9 @@ function contrastRatio(fg, bg) {
 module.exports = {
   AMBER_TOKENS,
   BANNED_HUE_RANGES,
-  BANNED_FAMILIES,
-  GREEN_HUE_RANGE,
   FINDING_SELECTOR_RE,
   FINDING_SELECTORS,
   MIN_CHROMA,
-  MIN_ALPHA,
   parseColor,
   hueOf,
   isBannedHue,
@@ -339,6 +336,5 @@ module.exports = {
   compositeOver,
   PICTOGRAPHIC_RE,
   findHueBreaches,
-  relativeLuminance,
   contrastRatio,
 };
