@@ -349,7 +349,13 @@ function renderCraVulnerabilityHandlingMarkdown(log) {
   return lines.join('\n');
 }
 
+/** EU AI Act + EU CRA readiness scorecards (GT-C.19); see eu-readiness.js. */
+function buildEuReadinessEvidence(summary, options = {}) {
+  return require('./eu-readiness').buildEuReadiness(summary, options); // lazy: eu-readiness requires this file
+}
+
 module.exports = {
+  buildEuReadinessEvidence,
   buildComplianceEvidence,
   renderComplianceMarkdown,
   bucketOf,

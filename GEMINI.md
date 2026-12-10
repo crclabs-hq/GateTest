@@ -4,6 +4,8 @@
 
 **Updated (Craig, 2026-12-06 — Concentrate on the Future, Zero Parked Work):** Aligned with modernized `AGENTS.md` (Continuous Dual-Lane Delivery, independent read-only Hostile Audit -> `merjax_set_auto_merge(enabled: true)` on exact audited head SHA, and the 3 real blast-radius Boss Rules).
 
+**One plan (Craig 2026-12-10, owner directive):** The plan is `docs/plans/build-plan.json`; the order is `docs/plans/launch-path.json` (prose in `docs/plans/LAUNCH-PATH.md`). There is no other plan. `node scripts/ops/build-plan-status.js --launch` shows where we are.
+
 ## Assigned Role in Dual-Provider Orchestration
 * **Primary Role — Continuous Dual-Lane Builder:** Execute scoped PRs in isolated worktrees across **Lane 1** (serialized 1-by-1 hot-file ledgers like `website/app/data/rule-standing.json`) and **Lane 2** (3–5 parallel zero-overlap feature/security/reliability/UX builders), verify against real third-party repositories and `G1–G15` guardrails, and open PRs unarmed for independent read-only Hostile Audit (`VERDICT: READY` on exact head SHA) -> `merjax_set_auto_merge(enabled: true)` through Merjax's merge train. Zero parked PRs.
 
