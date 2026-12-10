@@ -23,7 +23,7 @@ function badge(text: string, bg: string, cache: string): NextResponse {
   });
 }
 
-// TODO(host-parity): these badges serve github.com repositories only (no Merjax push scan records visibility yet).
+// TODO(host-parity): github.com repositories only; a Merjax push scan records no visibility, so its gate never opens.
 export async function GET(req: NextRequest) {
   const repo = req.nextUrl.searchParams.get("repo") || "";
   if (!repo) return badge("no repo", "gray", NO_STORE);
