@@ -36,7 +36,7 @@ const githubEvents = require("@/app/lib/github-events");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const queueStore = require("@/app/lib/scan-queue-store");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const installScan = require("@/app/lib/scan-queue-install");
+const installScan = require("../../../../src/core/scan-queue-install");
 
 export async function POST(req: NextRequest) {
   let rawBody: string;

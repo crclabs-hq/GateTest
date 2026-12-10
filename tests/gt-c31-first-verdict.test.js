@@ -6,7 +6,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const path = require('node:path');
-const inst = require('../website/app/lib/scan-queue-install.js');
+const inst = require('../src/core/scan-queue-install.js');
 const store = require('../website/app/lib/scan-queue-store.js');
 const ttfv = require('../scripts/ops/time-to-first-verdict.js');
 

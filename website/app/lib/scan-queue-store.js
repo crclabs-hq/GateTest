@@ -44,7 +44,7 @@ const {
   extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance, MIN_PER_OWNER_CAP, MAX_PER_OWNER_CAP,
 } = require('../../../src/core/queue-owner-round-robin');
 const { applyDiffFilesMetadata, buildNotCheckedResult } = require('../../../src/core/diff-size-breaker');
-const { INSTALL_REASON, INSTALL_FIRST_VERDICT_KEY } = require('./scan-queue-install'); // GT-C.31: claimed first (bucket -2)
+const { INSTALL_REASON, INSTALL_FIRST_VERDICT_KEY } = require('../../../src/core/scan-queue-install'); // GT-C.31: claimed first (bucket -2)
 const {
   QUEUE_PAUSED_CONTROL_KEY, DEFERRED_PAUSED, QUEUE_PAUSED_REASON,
   isQueuePausedByEnv, buildPausedOutcome, readScanQueuePauseState, setScanQueuePaused,

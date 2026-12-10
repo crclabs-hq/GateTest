@@ -19,7 +19,7 @@
  * No I/O is hard-wired: fetch, the token mint, the queue store and the clock are injected (tests/gt-c31-first-verdict).
  */
 
-const { verifyGitHubSignature } = require('./github-signature');
+const { verifyGitHubSignature } = require('../../website/app/lib/github-signature');
 
 const INSTALL_REASON = 'install';
 const INSTALL_FIRST_VERDICT_KEY = 'first_verdict_at';
@@ -147,13 +147,13 @@ async function processInstallEvent({
   if (ex.repositories.length === 0) return { status: 200, body: { queued: 0, results: [], skipped: ex.skipped } };
 
   // eslint-disable-next-line global-require
-  const app = githubApp || require('./github-app');
+  const app = githubApp || require('../../website/app/lib/github-app');
   let token;
   try { token = await app.getInstallationToken(ex.installationId); } catch { token = null; }
   if (!token) return { status: 502, body: { error: 'installation token unavailable', queued: 0, notChecked: true } };
 
   // eslint-disable-next-line global-require
-  const post = postCommitStatus || require('./github-callback').postCommitStatus;
+  const post = postCommitStatus || require('../../website/app/lib/github-callback').postCommitStatus;
   const deps = { fetchImpl: fetchImpl || fetch, queueStore, sql, env, baseUrl, now, postCommitStatus: post };
   const results = [];
   for (const repo of ex.repositories) {
