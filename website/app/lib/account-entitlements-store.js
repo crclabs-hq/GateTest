@@ -1,6 +1,6 @@
 'use strict';
 /**
- * account_entitlements store (GT-C.6). Table: migration 0024. Every query is parameterised and
+ * account_entitlements store (GT-C.6). Table: migration 0021. Every query is parameterised and
  * scoped by account_scope; the caller injects the tagged-template `sql`. No state in this process.
  */
 

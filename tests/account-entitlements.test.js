@@ -15,7 +15,7 @@ const store = require('../website/app/lib/account-entitlements-store');
 const ful = require('../website/app/lib/account-entitlements-fulfilment');
 const { issuePackLicence, verifyPackLicence } = require('../src/core/pack-licence');
 
-const MIGRATION = path.join(__dirname, '..', 'website', 'migrations', 'schema', '0024_account_entitlements.sql');
+const MIGRATION = path.join(__dirname, '..', 'website', 'migrations', 'schema', '0021_account_entitlements.sql');
 const kp = crypto.generateKeyPairSync('ed25519');
 const PRIV = kp.privateKey.export({ type: 'pkcs8', format: 'pem' });
 const PUB = kp.publicKey.export({ type: 'spki', format: 'pem' });
@@ -29,7 +29,7 @@ before(async () => {
   sql = pg.sql;
   const text = fs.readFileSync(MIGRATION, 'utf8').split('--#').map((x) => `${x.trim()};`).join('\n');
   const r = await pg.runScript(text);
-  if (r.code !== 0) throw new Error(`migration 0024: ${r.err}`);
+  if (r.code !== 0) throw new Error(`migration 0021: ${r.err}`);
 });
 after(() => { if (pg && pg.available) pg.stop(); });
 const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
