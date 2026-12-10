@@ -99,6 +99,21 @@ describe('authBypass: a local helper is a guard by shape (GT-S.0)', () => {
     const f = await findings({ [ROUTE]: route(helper, ['  if (!who.ok) return json({}, 401);']) });
     assert.equal(f.length, 0, dump(f));
   });
+  it('FIRES: destructured SUCCESS key `if (account) return account` is not a refusal gate', async () => {
+    const helper = HELPER.replace('{ email: a.email }', '{ account: a.email }');
+    const f = await findings({ [ROUTE]: [helper, 'export async function GET() {', '  const { account } = await owner();',
+      '  if (account) return Response.json(account);', '  return Response.json(await db.query("select 1"));', '}'].join('\n') });
+    assert.equal(f.length, 1, dump(f));
+  });
+  it('QUIET: destructured REFUSAL key early-returned gates the handler', async () => {
+    const f = await findings({ [ROUTE]: [HELPER, 'export async function GET() {', '  const { refusal } = await owner();',
+      '  if (refusal) return refusal;', '  return Response.json(await db.query("select 1"));', '}'].join('\n') });
+    assert.equal(f.length, 0, dump(f));
+  });
+  it('FIRES: member access of the SUCCESS key is not a refusal gate', async () => {
+    const f = await findings({ [ROUTE]: route(HELPER, ['  if (who.email) return json({}, 401);']) });
+    assert.equal(f.length, 1, dump(f));
+  });
   it('unit: non-handler methods and unparsable input are not protected', () => {
     assert.equal(localGuardProtects('a/route.ts', route(HELPER, ['  if ("refusal" in who) return who.refusal;']), 'GET', null), true);
     assert.equal(localGuardProtects('a/route.ts', route(HELPER, ['  if ("refusal" in who) return who.refusal;']), 'POST', null), false);

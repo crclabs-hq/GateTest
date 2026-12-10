@@ -34,6 +34,16 @@ const isPrimitive = (name) => Boolean(name) && (AUTH_PRIMITIVES.has(name) || SES
 const isRefusalNode = (n) => (n.type === 'Literal' && (n.value === 401 || n.value === 403))
   || (n.type === 'CallExpression' && REFUSAL_FN.test(calleeName(n) || ''));
 
+const hasRefusal = (node) => { let hit = false; walkAst(node, (m) => { if (isRefusalNode(m)) hit = true; }); return hit; };
+
+/** Keys of a returned object literal whose value is the refusal (`{ refusal: json(.., 401) }` -> `refusal`). */
+function refusalKeysOf(arg) {
+  if (!arg || arg.type !== 'ObjectExpression') return [];
+  return arg.properties
+    .filter((p) => p.type === 'Property' && !p.computed && p.value && hasRefusal(p.value))
+    .map((p) => (p.key.type === 'Identifier' ? p.key.name : String(p.key.value)));
+}
+
 /** Returns `{ primitiveAt, returns, throws }` when `fn` is a guard by shape, else null. */
 function guardShape(fn) {
   if (!fn.body || fn.body.type !== 'BlockStatement') return null;
@@ -42,13 +52,15 @@ function guardShape(fn) {
     if (n.type === 'CallExpression' && isPrimitive(calleeName(n)) && (primitiveAt < 0 || n.start < primitiveAt)) primitiveAt = n.start;
   }, { skipNestedFns: true, isRoot: false });
   if (primitiveAt < 0) return null;
-  const shape = { returns: false, throws: false };
+  const shape = { returns: false, throws: false, refusalKeys: new Set() };
   walkAst(fn.body, (n) => {
     if ((n.type !== 'ReturnStatement' && n.type !== 'ThrowStatement') || !n.argument || n.start < primitiveAt) return;
     let refuses = false;
     walkAst(n.argument, (m) => { if (isRefusalNode(m)) refuses = true; });
     if (!refuses) return;
-    if (n.type === 'ThrowStatement') shape.throws = true; else shape.returns = true;
+    if (n.type === 'ThrowStatement') { shape.throws = true; return; }
+    shape.returns = true;
+    for (const key of refusalKeysOf(n.argument)) shape.refusalKeys.add(key);
   }, { skipNestedFns: true, isRoot: false });
   return shape.returns || shape.throws ? shape : null;
 }
@@ -83,6 +95,8 @@ function handlerFunction(program, method) {
 const unwrap = (e) => (e && e.type === 'AwaitExpression' ? unwrap(e.argument) : e);
 
 /** The guard call a statement makes, with the names its result is bound to (`const who = await owner()`). */
+const calleeIdent = (c) => (c && c.type === 'CallExpression' && c.callee.type === 'Identifier' ? c.callee.name : null);
+
 function guardCallOf(stmt, guards) {
   let expr = null;
   let bound = [];
@@ -92,11 +106,17 @@ function guardCallOf(stmt, guards) {
     expr = stmt.declarations[0].init;
     const id = stmt.declarations[0].id;
     if (id.type === 'Identifier') bound = [id.name];
-    else if (id.type === 'ObjectPattern') { destructured = true; bound = id.properties.map((p) => p.value && p.value.type === 'Identifier' ? p.value.name : (p.argument && p.argument.name)).filter(Boolean); }
+    else if (id.type === 'ObjectPattern') {
+      destructured = true;
+      const keys = guards.get(calleeIdent(unwrap(expr)))?.refusalKeys || new Set();
+      bound = id.properties
+        .filter((p) => p.type === 'Property' && !p.computed && p.key.type === 'Identifier' && keys.has(p.key.name) && p.value.type === 'Identifier')
+        .map((p) => p.value.name);
+    }
   }
   const call = unwrap(expr);
   const name = call && call.type === 'CallExpression' && call.callee.type === 'Identifier' ? call.callee.name : null;
-  return name && guards.has(name) ? { name, bound, destructured } : null;
+  return name && guards.has(name) ? { name, bound, destructured, refusalKeys: guards.get(name).refusalKeys } : null;
 }
 
 const OK_PROPS = new Set(['ok', 'authenticated', 'authorized', 'success', 'verified']);
@@ -114,7 +134,9 @@ function refusalPolarity(test, g) {
   if (t.type === 'MemberExpression') {
     if (!isName(t.object)) return false;
     const prop = !t.computed && t.property.type === 'Identifier' ? t.property.name : null;
-    return OK_PROPS.has(prop) ? neg : !neg;
+    if (OK_PROPS.has(prop)) return neg;
+    const keys = g.refusalKeys;
+    return keys.size > 0 && !keys.has(prop) ? false : !neg;
   }
   if (t.type === 'BinaryExpression' && !neg) {
     if (t.operator === 'in') return isName(t.right);
