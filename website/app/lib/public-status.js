@@ -2,6 +2,7 @@
 const { judgeRecentQueue } = require('./queue-recency');
 const { SALES_PAUSED_LEAD } = require('./sales-pause');
 const { redactTextWithCount } = require('../../../src/core/redact');
+const { validateIncidentTimes } = require('../legal/_facts');
 /**
  * Public status summary — the PURE mapper behind /status and
  * GET /api/status/public (Fifty move 22, Craig 2026-09-16: "best customer
@@ -546,18 +547,9 @@ function summarisePublicStatus(readings) {
 // ---------------------------------------------------------------------------
 
 /**
- * Validate the incidents file. Returns a list of human-readable problems;
- * empty means valid. Never throws.
- *
- * Schema per entry: { date: ISO-8601, title, components: COMPONENT_NAMES[],
- * impact: 'none'|'minor'|'major', resolved: boolean, summary,
- * startedAt, endedAt }.
- *
- * `startedAt` / `endedAt` are full UTC timestamps, or null (or absent) when
- * the time was not recorded: a time is never guessed. The service credit in
- * the SLA is counted from these two fields, so a MAJOR incident cannot be
- * published as resolved without both: that is the one case where "not
- * recorded" would leave a customer unable to work out what they are owed.
+ * Validate the incidents file: human-readable problems, empty means valid. Never throws.
+ * Per entry: { date, title, components: COMPONENT_NAMES[], impact: 'none'|'minor'|'major',
+ * resolved: boolean, summary, startedAt?, endedAt? } (times: legal/_facts.js).
  */
 function validateIncidents(data) {
   const problems = [];
@@ -575,83 +567,9 @@ function validateIncidents(data) {
     if (!INCIDENT_IMPACTS.includes(inc.impact)) problems.push(`${at}.impact: must be one of ${INCIDENT_IMPACTS.join(', ')}`);
     if (typeof inc.resolved !== 'boolean') problems.push(`${at}.resolved: must be a boolean`);
     if (typeof inc.summary !== 'string' || !inc.summary.trim()) problems.push(`${at}.summary: required`);
-    const started = incidentTime(inc.startedAt);
-    const ended = incidentTime(inc.endedAt);
-    if (started === undefined) problems.push(`${at}.startedAt: must be a full UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) or null`);
-    if (ended === undefined) problems.push(`${at}.endedAt: must be a full UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) or null`);
-    if (typeof ended === 'number' && typeof started !== 'number') problems.push(`${at}.endedAt: an end needs a recorded start`);
-    if (typeof ended === 'number' && typeof started === 'number' && ended < started) problems.push(`${at}.endedAt: is before startedAt`);
-    if (typeof ended === 'number' && inc.resolved === false) problems.push(`${at}.endedAt: an ongoing incident has no end yet`);
-    if (inc.impact === 'major' && inc.resolved === true && (typeof started !== 'number' || typeof ended !== 'number')) {
-      problems.push(`${at}: a resolved major incident needs startedAt and endedAt (the SLA credit is counted from them)`);
-    }
+    problems.push(...validateIncidentTimes(inc, at));
   });
   return problems;
-}
-
-const INCIDENT_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/;
-
-/** A recorded incident time in ms; null when not recorded; undefined when present but malformed. */
-function incidentTime(value) {
-  if (value === null || value === undefined) return null;
-  if (typeof value !== 'string' || !INCIDENT_TIMESTAMP.test(value)) return undefined;
-  const t = Date.parse(value);
-  return Number.isNaN(t) ? undefined : t;
-}
-
-/** How long an incident lasted, in ms; null unless both times are recorded. */
-function incidentDurationMs(inc) {
-  if (!isObject(inc)) return null;
-  const started = incidentTime(inc.startedAt);
-  const ended = incidentTime(inc.endedAt);
-  return typeof started === 'number' && typeof ended === 'number' && ended >= started ? ended - started : null;
-}
-
-/** "45 min", "3 h 20 min", "2 days 4 h". */
-function formatDuration(ms) {
-  const totalMin = Math.max(0, Math.round(ms / 60_000));
-  if (totalMin < 60) return `${totalMin} min`;
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  if (h < 48) return m ? `${h} h ${m} min` : `${h} h`;
-  const d = Math.floor(h / 24);
-  return h % 24 ? `${d} days ${h % 24} h` : `${d} days`;
-}
-
-/**
- * Recorded major-outage time inside one UTC calendar month, in ms: the number
- * the SLA's service credit is counted from. Only resolved or ongoing MAJOR
- * incidents with a recorded start count; an ongoing one runs to `now`; time
- * outside the month is clipped; overlapping incidents count once. Malformed
- * entries count nothing.
- */
-function majorOutageMs(data, year, month, now = Date.now()) {
-  const list = isObject(data) && Array.isArray(data.incidents) ? data.incidents : Array.isArray(data) ? data : [];
-  const from = Date.UTC(year, month - 1, 1);
-  const to = Math.min(Date.UTC(year, month, 1), now);
-  const spans = [];
-  for (const inc of list) {
-    if (!isObject(inc) || inc.impact !== 'major') continue;
-    const started = incidentTime(inc.startedAt);
-    if (typeof started !== 'number') continue;
-    const recordedEnd = incidentTime(inc.endedAt);
-    const ended = typeof recordedEnd === 'number' ? recordedEnd : inc.resolved === false ? now : null;
-    if (ended === null) continue;
-    const a = Math.max(started, from);
-    const b = Math.min(ended, to);
-    if (b > a) spans.push([a, b]);
-  }
-  // Overlapping incidents are one outage: merge the spans, then sum, so a
-  // minute covered by two records is counted once.
-  spans.sort((x, y) => x[0] - y[0]);
-  let total = 0;
-  let end = -Infinity;
-  for (const [a, b] of spans) {
-    if (b <= end) continue;
-    total += b - Math.max(a, end);
-    end = b;
-  }
-  return total;
 }
 
 /**
@@ -682,9 +600,6 @@ module.exports = {
   summarisePublicStatus,
   validateIncidents,
   recentIncidents,
-  incidentDurationMs,
-  formatDuration,
-  majorOutageMs,
   formatAge,
   redactIfLeaky,
   // exposed for tests and for /api/health/deep, whose queue sub-check reuses

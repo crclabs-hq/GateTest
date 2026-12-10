@@ -301,7 +301,7 @@ describe('the SLA promises only what is measured', () => {
     for (const inc of record.incidents) assert.ok('startedAt' in inc && 'endedAt' in inc);
     const major = { date: '2026-11-01', title: 't', components: ['Hosted scans'], impact: 'major', resolved: true, summary: 's', startedAt: null, endedAt: null };
     assert.ok(status.validateIncidents([major]).length > 0, 'a resolved major incident with no times must be refused');
-    assert.equal(typeof status.majorOutageMs(record, 2026, 11, Date.parse('2026-12-01T00:00:00Z')), 'number');
+    assert.equal(typeof F.majorOutageMs(record, 2026, 11, Date.parse('2026-12-01T00:00:00Z')), 'number');
     const text = renderedText(docs.sla);
     assert.match(text, /between the recorded start and the recorded end/);
     assert.match(text, /Where a time was not recorded the entry says so/);

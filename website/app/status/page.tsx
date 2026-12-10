@@ -8,9 +8,12 @@ import type { ComponentState, OverallState, PublicStatus } from "../lib/public-s
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { recentIncidents, INCIDENT_WINDOW_DAYS, incidentDurationMs, formatDuration, majorOutageMs } = require("../lib/public-status") as {
+const { recentIncidents, INCIDENT_WINDOW_DAYS } = require("../lib/public-status") as {
   recentIncidents: (data: unknown, now?: number) => Incident[];
   INCIDENT_WINDOW_DAYS: number;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { incidentDurationMs, formatDuration, majorOutageMs } = require("../legal/_facts") as {
   incidentDurationMs: (inc: Incident) => number | null;
   formatDuration: (ms: number) => string;
   majorOutageMs: (data: unknown, year: number, month: number, now?: number) => number;
