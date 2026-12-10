@@ -194,6 +194,7 @@ async function recordServerSpend({
   outputTokens,
   now = new Date(),
   isCustomerKey = false,
+  sourceEventId,
 } = {}) {
   // Guard-level backstop: a BYOK call must never count against OUR ceiling,
   // regardless of what any call site does or forgets (Doctrine #4).
@@ -218,6 +219,7 @@ async function recordServerSpend({
       keyOwner: 'gatetest',
       modelTier: modelTierFor(model),
       occurredAt: now,
+      sourceEventId,
     });
     return { recorded: true, id, usdEstimated };
   } catch (err) {
