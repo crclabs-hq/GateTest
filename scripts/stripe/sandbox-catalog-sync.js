@@ -44,7 +44,10 @@ function client(key, fetchImpl) {
     const res = await fetchImpl(`${API}${route}${isGet && body ? `?${body}` : ''}`, { method, headers, body: isGet ? undefined : body });
     const json = await res.json();
     if (!res.ok) throw new Error(`Stripe ${method} ${route} failed: ${json && json.error ? json.error.message : res.status}`);
-    if (json && json.livemode === true) throw new RefusedKey(`Stripe answered livemode:true on ${route}: aborting`);
+    const live = (o) => o && o.livemode === true;
+    if (live(json) || (json && Array.isArray(json.data) && json.data.some(live))) {
+      throw new RefusedKey(`Stripe answered livemode:true on ${route}: aborting`);
+    }
     return json;
   }
   async function list(route, params) {

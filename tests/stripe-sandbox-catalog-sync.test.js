@@ -99,3 +99,22 @@ test('the real catalog loads and every keyed SKU plans cleanly', async () => {
   assert.equal(r.code, 0);
   assert.ok(r.changes >= 30);
 });
+
+test('a livemode:true object inside a list response aborts (list has no top-level livemode)', async () => {
+  const bad = async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: 'prod_x', livemode: true, metadata: {} }], has_more: false }) });
+  assert.equal((await run({ env, fetchImpl: bad, argv: [], log: () => {}, catalog })).code, 2);
+  const ok = async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: 'prod_x', livemode: false, metadata: {} }], has_more: false }) });
+  assert.equal((await run({ env, fetchImpl: ok, argv: ['--dry-run'], log: () => {}, catalog })).code, 0);
+});
+
+test('a drifted product (name/kind) is updated in place; control: second run is clean', async () => {
+  const f = fakeStripe();
+  await go(f);
+  f.st.products.find((p) => p.metadata.gatetest_sku === 'quick').name = 'Old name';
+  const lines = [];
+  const r = await go(f, { log: (l) => lines.push(l) });
+  assert.equal(r.changes, 1);
+  assert.ok(lines.some((l) => l.startsWith('APPLY: update_product quick')));
+  assert.equal(f.st.products.find((p) => p.metadata.gatetest_sku === 'quick').name, 'Quick Scan');
+  assert.equal((await go(f)).changes, 0);
+});
