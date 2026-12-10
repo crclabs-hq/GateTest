@@ -26,6 +26,10 @@
 
 const { inspectEnvValue } = require('./env-placeholder');
 const { aiModeByok, AI_BYOK_REASON } = require('./health-composite');
+const { salesPaused } = require('./sales-pause');
+const SALES_PAUSED_REASON = 'payments off by design: sales are paused';
+// A REQUIRED payment-flow entry (per its `why`) is optional while sales are paused (lib/sales-pause.js).
+const PAYMENT_FLOW_RE = /\bpayment\b/i;
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
 const REQUIRED = [
@@ -443,8 +447,11 @@ function nameForCatalogueId(id) {
 function catalogueEntries(env = process.env) {
   const off = serverAiOff(env);
   return [
-    ...REQUIRED.map((v) => (off && v.name === 'ANTHROPIC_API_KEY'
-      ? { name: v.name, tier: 'optional', why: AI_BYOK_REASON } : { name: v.name, tier: 'required', why: v.why })),
+    ...REQUIRED.map((v) => {
+      if (off && v.name === 'ANTHROPIC_API_KEY') return { name: v.name, tier: 'optional', why: AI_BYOK_REASON };
+      if (PAYMENT_FLOW_RE.test(v.why) && salesPaused(env)) return { name: v.name, tier: 'optional', why: SALES_PAUSED_REASON };
+      return { name: v.name, tier: 'required', why: v.why };
+    }),
     ...IMPORTANT.map((v) => ({ name: v.name, tier: 'important', why: v.why })),
     ...OPTIONAL.map((n) => ({ name: n, tier: 'optional', why: OPTIONAL_WHY[n] || '' })),
   ];

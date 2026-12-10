@@ -46,6 +46,7 @@ const catalogue = require("@/app/lib/env-catalogue") as {
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
   ready: (env: Record<string, string | undefined>) => { ready: boolean; total: number; missing: Array<{ name: string; why: string }> };
 };
+const { salesPaused } = require("@/app/lib/sales-pause") as { salesPaused: (env: Record<string, string | undefined>) => boolean };
 const { SELF_TEST_CHECKS, selfTestLabel } = require("@/app/lib/health-composite") as {
   SELF_TEST_CHECKS: ReadonlyArray<{ id: string; label: string }>;
   selfTestLabel: (id: string) => string;
@@ -159,6 +160,10 @@ async function checkGitHost(): Promise<Check> {
 async function checkPayments(): Promise<Check> {
   const started = Date.now();
   const key = process.env.STRIPE_SECRET_KEY || "";
+  // Sales are paused by design (lib/sales-pause.js): no checkout is offered, so an absent key is not a fault.
+  if (salesPaused(env())) {
+    return check("payments", "warn", "Paused: paid scans are not on sale (GATETEST_SALES_PAUSED), so payments are not probed and test mode or a missing key is expected");
+  }
   if (!catalogue.isSet("STRIPE_SECRET_KEY", env())) return check("payments", "fail", "STRIPE_SECRET_KEY is not set");
   try {
     const res = await httpsGet({
