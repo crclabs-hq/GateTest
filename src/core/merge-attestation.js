@@ -5,71 +5,21 @@
  *
  * Emits an offline-verifiable asymmetric Ed25519 DSSE v1 envelope wrapping an
  * in-toto Statement v1. Auditors verify merge receipts using ONLY the public key.
- * Reuses `canonicalJson` and `buildProvenance` from `src/core/report-provenance.js`.
+ * Reuses `buildProvenance` from `src/core/report-provenance.js` and canonical
+ * DSSE/JSON/base64 helpers from `src/core/dsse-envelope.js`.
  */
 
 const crypto = require('crypto');
 const path = require('path');
-const { canonicalJson, buildProvenance } = require('./report-provenance');
+const { buildProvenance } = require('./report-provenance');
+const {
+  DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE,
+  canonicalJson, sha256Hex, safeHexEqual, dssePae, keyIdForPublicKey, signDsseStatement, verifyDsseStatement,
+} = require('./dsse-envelope');
 
-const DSSE_PAYLOAD_TYPE = 'application/vnd.in-toto+json';
-const IN_TOTO_STATEMENT_TYPE = 'https://in-toto.io/Statement/v1';
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/merge-verdict/v1';
 const ATTESTATION_SCHEMA = PREDICATE_TYPE;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT_CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-
-function sha256(data) {
-  return crypto.createHash('sha256').update(data).digest('hex');
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) {
-    return null;
-  }
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function toPublicKeyObject(publicKeyPemOrObj) {
-  if (publicKeyPemOrObj && typeof publicKeyPemOrObj === 'object' && publicKeyPemOrObj.type === 'public') {
-    return publicKeyPemOrObj;
-  }
-  return crypto.createPublicKey(publicKeyPemOrObj);
-}
-
-/**
- * Official DSSE v1 Pre-Authentication Encoding (PAE):
- * `DSSEv1 ${ptBuf.length} ${payloadType} ${bodyBuf.length} ${bodyBuf}`
- */
-function dssePae(payloadType, payloadBuf) {
-  if (typeof payloadType !== 'string' || payloadType.length === 0) {
-    throw new TypeError('DSSE payloadType must be a non-empty string');
-  }
-  const ptBuf = Buffer.from(payloadType, 'utf8');
-  const bodyBuf = Buffer.isBuffer(payloadBuf)
-    ? payloadBuf
-    : (payloadBuf instanceof Uint8Array ? Buffer.from(payloadBuf) : Buffer.from(String(payloadBuf), 'utf8'));
-  return Buffer.concat([
-    Buffer.from(`DSSEv1 ${ptBuf.length} `, 'ascii'),
-    ptBuf,
-    Buffer.from(` ${bodyBuf.length} `, 'ascii'),
-    bodyBuf,
-  ]);
-}
-
-/** Deterministic SHA-256 hex fingerprint of SPKI DER public key bytes. */
-function keyIdForPublicKey(publicKeyPemOrObj) {
-  const der = toPublicKeyObject(publicKeyPemOrObj).export({ type: 'spki', format: 'der' });
-  return sha256(der);
-}
 
 /** Generate an Ed25519 keypair in PEM format with a SHA-256 SPKI fingerprint keyId. */
 function generateAttestationKeypair() {
@@ -136,11 +86,11 @@ function buildMergeAttestation(summary, opts = {}) {
 
   const bomDigests = {};
   if (opts.sbom && typeof opts.sbom === 'object') {
-    bomDigests.sbomSha256 = sha256(canonicalJson(opts.sbom));
+    bomDigests.sbomSha256 = sha256Hex(canonicalJson(opts.sbom));
     bomDigests.sbomComponents = Array.isArray(opts.sbom.components) ? opts.sbom.components.length : 0;
   }
   if (opts.aibom && typeof opts.aibom === 'object') {
-    bomDigests.aibomSha256 = sha256(canonicalJson(opts.aibom));
+    bomDigests.aibomSha256 = sha256Hex(canonicalJson(opts.aibom));
     bomDigests.aibomComponents = Array.isArray(opts.aibom.components) ? opts.aibom.components.length : 0;
   }
 
@@ -194,7 +144,7 @@ function buildMergeAttestation(summary, opts = {}) {
         warnings: counts.warnings,
         sha256: provenance.findings.sha256,
       },
-      policyHash: sha256(canonicalJson(policy)),
+      policyHash: sha256Hex(canonicalJson(policy)),
       policy,
       bomDigests: Object.keys(bomDigests).length > 0 ? bomDigests : null,
       engine: provenance.engine,
@@ -243,27 +193,15 @@ function createMergeAttestation(statementOrSummary, privateKeyPem, opts = {}) {
     throw new TypeError('statement or summary must be an object');
   }
   if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') {
-    throw new Error(`Unsupported attestation key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  }
-
   const statement = '_type' in statementOrSummary
     ? statementOrSummary
     : buildMergeAttestation(statementOrSummary, opts);
   const statementErr = validateInTotoStatement(statement);
   if (statementErr) throw new Error(statementErr);
-
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const pae = dssePae(DSSE_PAYLOAD_TYPE, payloadBuf);
-  const sig = crypto.sign(null, pae, privKey).toString('base64');
-
-  return {
-    payloadType: DSSE_PAYLOAD_TYPE,
-    payload: payloadBuf.toString('base64'),
-    signatures: [{ keyid, sig }],
-  };
+  return signDsseStatement(statement.predicate, privateKeyPem, {
+    predicateType: statement.predicateType,
+    subjects: statement.subject,
+  });
 }
 
 function checkExpectedBindings(statement, expected) {
@@ -296,82 +234,33 @@ function checkExpectedBindings(statement, expected) {
  * using ONLY the trusted public key.
  */
 function verifyMergeAttestation(envelope, publicKeyPem, expected = {}) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
-    return { ok: false, status: 'invalid', reason: 'Attestation is not a valid DSSE envelope object' };
-  }
-  if (!publicKeyPem) {
-    return { ok: false, status: 'not-checked', reason: 'No trusted Ed25519 public key provided for verification' };
-  }
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) {
-    return { ok: false, status: 'invalid', reason: `Unsupported DSSE payloadType "${envelope.payloadType}"` };
-  }
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) {
-    return { ok: false, status: 'invalid', reason: 'DSSE envelope payload is missing or not valid canonical base64' };
-  }
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) {
-    return { ok: false, status: 'invalid', reason: 'DSSE envelope missing signatures array' };
-  }
-
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = toPublicKeyObject(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') {
-      return { ok: false, status: 'invalid', reason: `Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"` };
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  if (!res.ok) {
+    if (res.status === 'not-checked') return { ok: false, status: 'not-checked', reason: res.reason };
+    let reason = res.reason;
+    if (reason === 'DSSE Ed25519 signature verification failed' && envelope && Array.isArray(envelope.signatures)) {
+      try {
+        const expectedKeyId = keyIdForPublicKey(publicKeyPem);
+        if (!envelope.signatures.some((e) => e && typeof e === 'object' && safeHexEqual(e.keyid, expectedKeyId))) {
+          reason = `DSSE signature keyid mismatch: no signature entry matches trusted public key "${expectedKeyId}"`;
+        }
+      } catch { /* error-ok: fallback to canonical verification failure reason */ }
     }
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) {
-    return { ok: false, status: 'invalid', reason: `Invalid public key PEM: ${err.message}` };
+    return { ok: false, status: 'invalid', reason };
   }
-
-  const matching = envelope.signatures.filter(
-    (entry) => entry && typeof entry === 'object' && safeHexEqual(entry.keyid, expectedKeyId)
-  );
-  if (matching.length === 0) {
-    return {
-      ok: false,
-      status: 'invalid',
-      reason: `DSSE signature keyid mismatch: no signature entry matches trusted public key "${expectedKeyId}"`,
-    };
-  }
-
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let verifiedSig = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try {
-      if (crypto.verify(null, pae, pubKey, sigBuf)) { verifiedSig = true; break; }
-    } catch (err) {
-      return { ok: false, status: 'invalid', reason: `Ed25519 signature verification error: ${err.message}` };
-    }
-  }
-  if (!verifiedSig) {
-    return { ok: false, status: 'invalid', reason: 'DSSE Ed25519 cryptographic signature verification failed' };
-  }
-
-  let statement;
-  try {
-    statement = JSON.parse(payloadBuf.toString('utf8'));
-  } catch (err) {
-    return { ok: false, status: 'invalid', reason: `Decoded DSSE payload is not valid JSON: ${err.message}` };
-  }
-  const statementErr = validateInTotoStatement(statement);
+  const statementErr = validateInTotoStatement(res.statement);
   if (statementErr) return { ok: false, status: 'invalid', reason: statementErr };
-
-  const bindingErr = checkExpectedBindings(statement, expected);
+  const bindingErr = checkExpectedBindings(res.statement, expected);
   if (bindingErr) return { ok: false, status: 'invalid', reason: bindingErr };
-
-  const verdict = statement.predicate.verdict;
+  const verdict = res.statement.predicate.verdict;
   return {
     ok: true,
     status: 'verified',
-    reason: `DSSE v1 Ed25519 merge attestation verified (keyid=${expectedKeyId}, verdict=${verdict})`,
-    keyId: expectedKeyId,
-    keyid: expectedKeyId,
+    reason: `DSSE v1 Ed25519 merge attestation verified (keyid=${res.keyId}, verdict=${verdict})`,
+    keyId: res.keyId,
+    keyid: res.keyId,
     verdict,
-    statement,
+    statement: res.statement,
   };
 }
 

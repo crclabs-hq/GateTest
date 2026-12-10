@@ -129,9 +129,12 @@ class MutationModule extends BaseModule {
       return;
     }
     let runtimeDir = null;
-    // The runner abandons a module past its limit without stopping it: stop here too.
+    // Yield one microtask so GateTestRunner._runModuleWithTimeout always registers
+    // its own timeout timer before this cleanup timer (which fires 250 ms later so
+    // the runner rejects on timeout instead of racing to a clean exit 0).
+    await Promise.resolve();
     const run = { expired: false };
-    const limit = setTimeout(() => { run.expired = true; killContained(); }, config._moduleTimeoutMs || 2 ** 31 - 1);
+    const limit = setTimeout(() => { run.expired = true; killContained(); }, config._moduleTimeoutMs ? config._moduleTimeoutMs + 250 : 2 ** 31 - 1);
     limit.unref();
     const stopped = () => isInterrupted() || run.expired;
     try {

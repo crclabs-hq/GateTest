@@ -5,20 +5,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, canonicalJson, sha256Hex, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { isExcludedDir } = require('./walk-excludes');
+const { writeFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const VAULT_SCHEMA_VERSION = '1.0.0';
 const VAULT_PREDICATE_TYPE = 'https://gatetest.io/attestation/evidence-vault/v1';
 const DEFAULT_RETENTION_YEARS = 7;
 const ARTIFACTS_DIR = 'artifacts'; const INDEX_FILE = 'vault-index.json'; const DSSE_FILE = 'vault-index.dsse.json';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0; const MAX_FILE_BYTES = 50 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/; const HEX64_RE = /^[0-9a-f]{64}$/;
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const HEX64_RE = /^[0-9a-f]{64}$/;
 const ROOT_ALLOWED = new Set([ARTIFACTS_DIR, INDEX_FILE, DSSE_FILE]);
 
 const sha256Buf = (data) => crypto.createHash('sha256').update(data).digest();
-const sha256Hex = (data) => sha256Buf(data).toString('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const exitCodeForVerdict = (v) => ((v === 'PASSED' || v === 'ADVISORY') ? 0 : (v === 'BLOCKED' ? 1 : 2));
 const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
@@ -26,10 +26,6 @@ const isSafeRelPath = (rel) => typeof rel === 'string' && rel.length > 0 && !rel
   && !rel.startsWith('/') && rel.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..');
 const safeEq = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length > 0
   && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null;
-};
 
 function resolveDirNoFollow(dirPath, label, { create = false } = {}) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) return { ok: false, reason: `${label} must be a valid directory path` };
@@ -48,45 +44,25 @@ function resolveDirNoFollow(dirPath, label, { create = false } = {}) {
   return { ok: true, realPath: fs.realpathSync(resolved), resolved };
 }
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
+
 function readRegularNoFollow(filePath, realRoot = null, maxBytes = MAX_FILE_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
-    const realFile = fs.realpathSync(filePath);
-    if (realRoot && !isContained(realRoot, realFile)) return { ok: false, code: 'ESCAPE', reason: 'path escapes root directory' };
-    return { ok: true, buf: fs.readFileSync(fd), bytes: st.size, realPath: realFile };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
-    if (err && err.code === 'ENOENT') return { ok: false, code: 'ENOENT', reason: 'file not present' };
-    return { ok: false, code: (err && err.code) || 'READ_ERR', reason: err ? (err.code || err.message) : 'read error' };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } } }
+  const target = normDarwin(filePath);
+  const r = readRegularFileNoFollow(target, maxBytes, realRoot === null || realRoot === undefined ? null : normDarwin(realRoot));
+  if (r.ok) return { ok: true, buf: r.buffer, bytes: r.bytes, realPath: fs.realpathSync(target) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK', reason: 'symlink refused via O_NOFOLLOW' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_FILE', reason: 'not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'TOO_LARGE', reason: `exceeds ${maxBytes} byte cap` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'ESCAPE', reason: 'path escapes root directory' };
+  if (r.reason === 'not-found') return { ok: false, code: 'ENOENT', reason: 'file not present' };
+  return { ok: false, code: r.code || 'READ_ERR', reason: r.reason || 'read error' };
 }
 
-function atomicWriteNoFollow(targetPath, realRoot, content) {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const realParent = fs.realpathSync(path.dirname(targetPath));
-  if (!isContained(realRoot, realParent)) throw new Error(`Target escapes vault root: ${targetPath}`);
-  const safeTarget = path.join(realParent, path.basename(targetPath));
-  try {
-    const st = fs.lstatSync(safeTarget);
-    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Refusing symlink or non-regular target: ${safeTarget}`);
-  } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+const writeVaultFile = (targetPath, realRoot, content) => {
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  const tmpPath = path.join(realParent, `.gt-vault-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  let fd = null;
-  try {
-    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-    for (let w = 0; w < buf.length;) w += fs.writeSync(fd, buf, w, buf.length - w);
-    fs.fsyncSync(fd); fs.closeSync(fd); fd = null; fs.renameSync(tmpPath, safeTarget);
-  } catch (err) {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-    fs.rmSync(tmpPath, { force: true }); throw err;
-  }
-  return { path: safeTarget, bytes: buf.length, sha256: sha256Hex(buf) };
-}
+  const written = writeFileAtomic(targetPath, buf, { mode: 0o644, ensureDir: true, realRoot, label: 'vault output' });
+  return { path: written, bytes: buf.length, sha256: sha256Hex(buf) };
+};
 
 /** Deterministic binary SHA-256 Merkle root over sorted `path:sha256` leaves. */
 function computeMerkleRoot(entries) {
@@ -190,7 +166,7 @@ function sealEvidenceVault({ inDir, outDir, retentionYears = DEFAULT_RETENTION_Y
   collected.sort((a, b) => cmpStr(a.path, b.path));
   const files = []; let totalBytes = 0;
   for (const item of collected) {
-    atomicWriteNoFollow(path.join(artRes.realPath, ...item.path.split('/')), artRes.realPath, item.buf);
+    writeVaultFile(path.join(artRes.realPath, ...item.path.split('/')), artRes.realPath, item.buf);
     files.push({ path: item.path, bytes: item.bytes, sha256: item.sha256 }); totalBytes += item.bytes;
   }
   const merkleRootSha256 = computeMerkleRoot(files);
@@ -200,9 +176,9 @@ function sealEvidenceVault({ inDir, outDir, retentionYears = DEFAULT_RETENTION_Y
     let signed;
     try { signed = signVaultIndexDsse(indexObj, signKeyPem); } catch (err) { return failNC(`Signing failed: ${err.message}`); }
     keyId = signed.keyId;
-    dssePath = atomicWriteNoFollow(path.join(outRes.realPath, DSSE_FILE), outRes.realPath, `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
+    dssePath = writeVaultFile(path.join(outRes.realPath, DSSE_FILE), outRes.realPath, `${JSON.stringify(signed.envelope, null, 2)}\n`).path;
   }
-  const idx = atomicWriteNoFollow(path.join(outRes.realPath, INDEX_FILE), outRes.realPath, `${JSON.stringify(indexObj, null, 2)}\n`);
+  const idx = writeVaultFile(path.join(outRes.realPath, INDEX_FILE), outRes.realPath, `${JSON.stringify(indexObj, null, 2)}\n`);
   const verdict = notChecked.length ? 'NOT CHECKED' : 'PASSED';
   return {
     ok: verdict === 'PASSED', verdict, exitCode: exitCodeForVerdict(verdict),

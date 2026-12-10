@@ -28,9 +28,7 @@ const { maskSource } = require('../core/source-strip');
 const { judgeTestIntegrity } = require('../core/test-integrity-rules');
 const { judgeTestIntegrityConfig } = require('../core/test-integrity-config');
 const { TEST_INTEGRITY_RULES } = require('../core/test-integrity-catalog');
-const https = require('https');
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
-
+const { callModel, untrusted, scrubError } = require('../core/ai-gateway');
 const MODEL_SONNET = 'claude-sonnet-5';
 // The cheap model the cost ledger downgrades to at 80% of the ceiling. This
 // MUST stay a genuinely different (and cheaper) model from MODEL_SONNET: a
@@ -541,6 +539,7 @@ class FakeFixDetectorModule extends BaseModule {
     const moduleConfig = config.getModuleConfig
       ? config.getModuleConfig('fakeFixDetector')
       : {};
+    this._fetchImpl = config._fetchImpl || moduleConfig._fetchImpl || null;
 
     const runnerOptions = config._runnerOptions || {};
     const patternEnabled = moduleConfig.patternEngine !== false;
@@ -1234,62 +1233,37 @@ Be ruthless. We are building a product that kills fake fixes.`;
     return `${header}\n${hunk.lines.join('\n')}`;
   }
 
-  _callClaude(apiKey, prompt, model) {
-    return new Promise((resolve, reject) => {
-      const body = JSON.stringify({
-        model: model || MODEL_SONNET,
-        max_tokens: 2048,
-        messages: [{ role: 'user', content: prompt }],
-      });
-
-      const options = {
-        hostname: anthropicEndpoint().hostname,
-
-        port: anthropicEndpoint().port,
-        path: anthropicApiPath('/v1/messages'),
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'anthropic-version': anthropicVersion(),
-          'x-api-key': apiKey,
-          'Content-Length': Buffer.byteLength(body),
-        },
-      };
-
-      const req = https.request(options, (res) => {
-        const chunks = [];
-        res.on('data', c => chunks.push(c));
-        res.on('end', () => {
-          const raw = Buffer.concat(chunks).toString('utf-8');
-          try {
-            const response = JSON.parse(raw);
-            if (res.statusCode !== 200) {
-              reject(new Error(`API returned ${res.statusCode}: ${response.error?.message || raw}`));
-              return;
-            }
-            const text = response.content?.[0]?.text || '';
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            const parsed = jsonMatch
-              ? JSON.parse(jsonMatch[0])
-              : { findings: [], verdict: 'unknown', summary: text };
-            // Attach real usage so the cost ledger can use actual tokens.
-            parsed._usage = response.usage || null;
-            resolve(parsed);
-          } catch (err) {
-            reject(new Error(`Failed to parse AI response: ${err.message}`));
-          }
-        });
-      });
-
-      req.on('error', reject);
-      req.setTimeout(AI_TIMEOUT_MS, () => {
-        req.destroy();
-        reject(new Error(`AI fake-fix analysis timed out after ${AI_TIMEOUT_MS / 1000}s`));
-      });
-
-      req.write(body);
-      req.end();
+  async _callClaude(apiKey, prompt, model, opts = {}) {
+    const timeoutMs = opts.timeoutMs || AI_TIMEOUT_MS;
+    const fetchImpl = opts.fetchImpl || this._fetchImpl;
+    const res = await callModel({
+      model: model || MODEL_SONNET,
+      apiKey,
+      keySource: 'cli',
+      maxTokens: 2048,
+      timeoutMs,
+      messages: [{ role: 'user', content: untrusted('diff_hunk', prompt) }],
+      ...(fetchImpl ? { fetchImpl } : {}),
     });
+    if (!res.ok) {
+      if (res.code === 'TIMEOUT') throw new Error(`AI fake-fix analysis timed out after ${timeoutMs / 1000}s`);
+      if (res.httpStatus) throw new Error(`API returned ${res.httpStatus}: ${res.reason}`);
+      throw new Error(scrubError(res.reason || 'AI fake-fix analysis failed', apiKey));
+    }
+    const data = res.data || {};
+    if (data.error) {
+      const msg = typeof data.error === 'string' ? data.error : data.error.message;
+      throw new Error(`API error: ${scrubError(msg || 'provider error', apiKey)}`);
+    }
+    const text = res.text || '';
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    try {
+      const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { findings: [], verdict: 'unknown', summary: text };
+      parsed._usage = data.usage || null;
+      return parsed;
+    } catch (err) {
+      throw new Error(`Failed to parse AI response: ${scrubError(err && err.message, apiKey)}`);
+    }
   }
 
   // ------------------------------------------------------------------

@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "../../lib/db";
+import { withTenantTransaction } from "@/app/lib/tenant-rls.js";
 import { getOAuthConfig, CUSTOMER_COOKIE_NAME } from "../../lib/customer-session";
 import { accountFromToken, emailNotVerified } from "../../lib/verified-account";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
@@ -68,23 +69,24 @@ export async function POST(req: NextRequest) {
   try {
     const sql = getDb();
 
-    const scans = await sql`
-      SELECT
-        id, session_id, repo_url, tier, status, score, results,
-        duration_ms, tier_price_usd, summary,
-        created_at, completed_at
-      FROM scans
-      WHERE LOWER(customer_email) = ${email}
-      ORDER BY created_at DESC
-      LIMIT 50
-    `;
-
-    const customers = await sql`
-      SELECT email, github_login, total_scans, total_spent_usd, created_at
-      FROM customers
-      WHERE LOWER(email) = ${email}
-      LIMIT 1
-    `;
+    const [scans, customers] = (await withTenantTransaction(sql, email, (tx) => [
+      tx`
+        SELECT
+          id, session_id, repo_url, tier, status, score, results,
+          duration_ms, tier_price_usd, summary,
+          created_at, completed_at
+        FROM scans
+        WHERE LOWER(customer_email) = ${email}
+        ORDER BY created_at DESC
+        LIMIT 50
+      `,
+      tx`
+        SELECT email, github_login, total_scans, total_spent_usd, created_at
+        FROM customers
+        WHERE LOWER(email) = ${email}
+        LIMIT 1
+      `,
+    ])) as [Array<Record<string, unknown>>, Array<Record<string, unknown>>];
 
     // A cut, report-only or fallback scan shows no score (GT-F.84): the row's
     // number is withheld and the reason is said. `results` is read only to

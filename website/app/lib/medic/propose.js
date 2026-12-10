@@ -28,6 +28,7 @@
 const healStore = require('../heal/store');
 const { applyUnifiedDiff } = require('../heal/unified-diff');
 const { recordServerSpend } = require('../server-spend-guard');
+const { redactText } = require('../../../../src/core/redact');
 
 const SLUG_MAX_LENGTH = 40;
 const REASON_STORE_UNAVAILABLE = 'heal store unavailable';
@@ -170,15 +171,18 @@ async function proposeDraftPr(host, repoCfg, { repoPath, content, patch, branch,
   const beforeCommit = guard();
   if (!beforeCommit.ok) return beforeCommit;
   const existingSha = await client.fetchFileSha(repoCfg.owner, repoCfg.repo, repoPath, branch, token);
+  const safeCommitMessage = typeof commitMessage === 'string' ? redactText(commitMessage) : commitMessage;
   const committed = await client.upsertFile(
-    repoCfg.owner, repoCfg.repo, repoPath, applied.content, commitMessage, branch, existingSha || null, token,
+    repoCfg.owner, repoCfg.repo, repoPath, applied.content, safeCommitMessage, branch, existingSha || null, token,
   );
   if (!httpOk(committed, [200, 201])) return { ok: false, reason: `file commit refused: HTTP ${committed && committed.status}` };
 
   const beforePr = guard();
   if (!beforePr.ok) return beforePr;
+  const safeTitle = typeof title === 'string' ? redactText(title) : title;
+  const safeBody = typeof body === 'string' ? redactText(body) : body;
   const pr = await client.openPullRequest(
-    repoCfg.owner, repoCfg.repo, title, body, branch, host.defaultBranch, token,
+    repoCfg.owner, repoCfg.repo, safeTitle, safeBody, branch, host.defaultBranch, token,
     { draft: true },
   );
   if (!httpOk(pr, [200, 201])) return { ok: false, reason: `draft PR refused: HTTP ${pr && pr.status}` };

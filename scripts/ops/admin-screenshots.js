@@ -46,6 +46,7 @@ const BASE_URL = flag('base-url');
 const COOKIE = flag('cookie');
 const BUILD_TIMEOUT_MS = 300_000;
 const START_TIMEOUT_MS = 60_000;
+const SCREENSHOT_TIMEOUT_MS = 30_000;
 // Not a credential: this script's own throwaway admin login for a build it
 // just produced locally, never a value anyone deploys with. Overridable via
 // env; the fallback deliberately matches the secrets module's own
@@ -136,7 +137,7 @@ async function shoot(page, baseUrl, p, vp, who) {
     await page.goto(`${baseUrl}${p.path}`, { waitUntil: 'load', timeout: 60000 });
     await page.waitForTimeout(1500);
     const file = path.join(OUT_DIR, `${p.name}-${vp.width}.png`);
-    await page.screenshot({ path: file, fullPage: true });
+    await page.screenshot({ path: file, fullPage: true, timeout: SCREENSHOT_TIMEOUT_MS });
     console.log(`  ok ${who} ${p.path} -> ${path.relative(REPO, file)}`);
     return true;
   } catch (err) {
@@ -150,16 +151,24 @@ async function capture(browser, baseUrl, cookie) {
   for (const vp of VIEWPORTS) {
     console.log(`\n[${vp.width}x${vp.height}]`);
     const context = await browser.newContext({ viewport: vp });
-    const page = await context.newPage();
-    // Signed out, /admin is the login screen: no session is needed to see it.
-    complete = (await shoot(page, baseUrl, { path: '/admin', name: 'login' }, vp, 'signed out')) && complete;
-    await context.close();
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(SCREENSHOT_TIMEOUT_MS);
+      // Signed out, /admin is the login screen: no session is needed to see it.
+      complete = (await shoot(page, baseUrl, { path: '/admin', name: 'login' }, vp, 'signed out')) && complete;
+    } finally {
+      await context.close();
+    }
     if (!cookie) continue;
     const signedIn = await browser.newContext({ viewport: vp });
-    await signedIn.addCookies([{ name: cookie.name, value: cookie.value, url: baseUrl }]);
-    const signedInPage = await signedIn.newPage();
-    for (const p of PAGES) complete = (await shoot(signedInPage, baseUrl, p, vp, 'signed in')) && complete;
-    await signedIn.close();
+    try {
+      await signedIn.addCookies([{ name: cookie.name, value: cookie.value, url: baseUrl }]);
+      const signedInPage = await signedIn.newPage();
+      signedInPage.setDefaultTimeout(SCREENSHOT_TIMEOUT_MS);
+      for (const p of PAGES) complete = (await shoot(signedInPage, baseUrl, p, vp, 'signed in')) && complete;
+    } finally {
+      await signedIn.close();
+    }
   }
   return complete;
 }
@@ -189,8 +198,12 @@ async function main() {
   try {
     const cookie = await adminCookie(baseUrl);
     const browser = await chromium.launch({ headless: true });
-    const complete = await capture(browser, baseUrl, cookie);
-    await browser.close();
+    let complete = false;
+    try {
+      complete = await capture(browser, baseUrl, cookie);
+    } finally {
+      await browser.close();
+    }
     if (!cookie || !complete) process.exitCode = 2;
   } finally {
     if (server) server.kill();

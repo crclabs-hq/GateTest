@@ -13,8 +13,9 @@
  * Same semantics as parseTar: GNU `L` long names, PAX `x` path (`g` ignored),
  * ustar prefix, regular files only, the top-level directory dropped, every
  * regular file listed in `paths`, contents kept for non-binary files within the
- * size bounds. Plus path safety: an entry whose path is absolute, holds a `..`
- * segment or a NUL is neither listed nor kept.
+ * size bounds. Plus ADR-010 path safety (`unsafeArchiveEntryReason` in
+ * `scan-git-hardening.js`): an entry whose path is absolute/drive-prefixed,
+ * holds a `..` segment, a NUL, or exceeds 4096 bytes is neither listed nor kept.
  */
 
 const crypto = require("node:crypto");
@@ -25,6 +26,7 @@ const {
   isLockfilePath,
   createLockfileTextBudget,
 } = require("./snapshot-limits");
+const { unsafeArchiveEntryReason } = require("./scan-git-hardening");
 
 const BLOCK = 512;
 const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record over this is ignored (its path is lost; the entry keeps its header name)
@@ -83,10 +85,9 @@ function looksBinary(buf) {
   return probe.indexOf(0) !== -1;
 }
 
-/** A relative archive path that may be listed: not absolute, no `..`, no NUL. */
+/** A relative archive path that may be listed (ADR-010: single definition in scan-git-hardening.js). */
 function isSafeRelativePath(rel) {
-  if (rel.includes("\0") || rel.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rel)) return false;
-  return !rel.split(/[\\/]/).includes("..");
+  return unsafeArchiveEntryReason(rel) === null;
 }
 
 class TarStreamParser {
@@ -188,6 +189,7 @@ class TarStreamParser {
     if (this.paxPath) { name = this.paxPath; this.paxPath = null; }
     const skip = { remaining: size, pad, kind: "skip", chunks: [] };
     if (type !== "0" && type !== "\0" && type !== "7") return skip;
+    if (unsafeArchiveEntryReason(name) !== null) return skip;
     const slash = name.indexOf("/");
     const rel = slash === -1 ? name : name.slice(slash + 1);
     if (!rel || !isSafeRelativePath(rel)) return skip;

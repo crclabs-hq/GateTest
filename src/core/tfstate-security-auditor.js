@@ -6,18 +6,16 @@
  * Markdown/SARIF output, and Ed25519 DSSE v1 attestations.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { maskHcl, skipString, matchDelim, lineIndex, evalHclExpr } = require('./ast-hcl-lexer');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/tfstate-security-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const SENSITIVE_ATTR_KEYS = new Set(['password', 'master_password', 'secret_key', 'private_key_pem', 'client_secret', 'access_token', 'db_password', 'connection_string']);
 const SENSITIVE_RES_TYPES = new Set(['aws_secretsmanager_secret_version', 'tls_private_key', 'random_password']);
@@ -29,10 +27,8 @@ const SENSITIVE_OUTPUT_RE = /(?:^|_)(?:password|secret|private_key|access_token|
 const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const cmpAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const toPosix = (p) => String(p || '').split(path.sep).join('/');
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const isNonEmptySecret = (v) => typeof v === 'string' && v.trim().length > 0 && v.trim() !== '<redacted>';
 const isInsideRoot = (root, p) => p === root || ((r) => r !== '' && !r.startsWith('..') && !path.isAbsolute(r))(path.relative(root, p));
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? ((buf) => (buf.toString('base64') === b64 ? buf : null))(Buffer.from(b64, 'base64')) : null);
 
 function readRegularNoFollow(absPath, rootReal, maxBytes = DEFAULT_MAX_BYTES) {
   let fd = null;
@@ -274,42 +270,22 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const ruleIds = [...new Set((report.findings || []).map((f) => f.rule))].sort(cmpAsc);
-  return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest', rules: ruleIds.map((id) => ({ id, shortDescription: { text: id } })) } }, results: (report.findings || []).map((f) => ({ ruleId: f.rule, level: f.verdict === 'BLOCKED' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line || 1 } } }] })) }] };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest', informationUri: null, items: report.findings, sortRules: 'codepoint',
+  mapItem: (f) => ({ ruleId: f.rule, level: f.verdict === 'BLOCKED' ? 'error' : 'warning', message: f.message, uri: f.file, line: f.line || 1 }),
+});
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  if (!isPlainObj(report) || !privateKeyPem) throw new TypeError('report object and Ed25519 private key PEM are required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: String(opts.subjectName || path.basename(report.target || 'tfstate-audit') || 'tfstate-audit'), digest: { sha256: report.digestSha256 } }], predicateType: PREDICATE_TYPE, predicate: { status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked, digestSha256: report.digestSha256 } };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: String(opts.subjectName || path.basename(r.target || 'tfstate-audit') || 'tfstate-audit'), digest: { sha256: r.digestSha256 } }],
+  buildPredicate: (r) => ({ status: r.status, summary: r.summary, findings: r.findings, notChecked: r.notChecked, digestSha256: r.digestSha256 }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason, status = 'invalid') => ({ ok: false, verified: false, status, reason });
-  if (!isPlainObj(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE payload or signatures invalid');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const expBuf = Buffer.from(expectedKeyId, 'utf8');
-  const matching = envelope.signatures.filter((s) => isPlainObj(s) && typeof s.keyid === 'string' && Buffer.byteLength(s.keyid) === expBuf.length && crypto.timingSafeEqual(Buffer.from(s.keyid, 'utf8'), expBuf));
-  if (matching.length === 0) return fail('No signature matches trusted public key');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((e) => { const sigBuf = decodeStrictBase64(e.sig); return Boolean(sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)); })) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!isPlainObj(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE || !isPlainObj(statement.predicate) || !VALID_STATUSES.has(statement.predicate.status)) return fail('Invalid in-toto Statement v1 envelope');
-  return { ok: true, verified: true, status: 'verified', reason: `Verified DSSE Ed25519 attestation (${expectedKeyId.slice(0, 12)})`, keyId: expectedKeyId, statement };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  if (!res.ok) return res;
+  if (!VALID_STATUSES.has(res.predicate.status)) return { ok: false, valid: false, verified: false, status: 'tampered', reason: 'Invalid in-toto Statement v1 envelope' };
+  return { ...res, reason: `Verified DSSE Ed25519 attestation (${res.keyId.slice(0, 12)})` };
+};
 
 module.exports = { PREDICATE_TYPE, auditTfstateSecurity, formatMarkdown, formatSarif, signDsse, verifyDsse, readRegularNoFollow };

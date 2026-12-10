@@ -192,6 +192,25 @@ describe('[GT-F.309] Offline ESLint resolver & invocation wired into LintModule'
     const cleanCheck = cleanResult.checks.find((c) => c.name === 'lint:eslint');
     assert.ok(cleanCheck && cleanCheck.passed === true);
   });
+
+  it('THREE-STATE HONESTY: bundled ESLint v9 reports NOT CHECKED (never false-blocks catch(e)) when target repo pins ESLint 8.x without node_modules', async () => {
+    writeFile(tmp, 'package.json', { name: 'express-like', devDependencies: { eslint: '8.47.0' } });
+    writeFile(tmp, '.eslintrc.json', {
+      root: true,
+      env: { es2022: true, node: true },
+      rules: { 'no-unused-vars': ['error', { vars: 'all', args: 'none', ignoreRestSiblings: true }] },
+    });
+    writeFile(tmp, 'view.js', 'function tryStat(fn) { try { return fn(); } catch (e) { return undefined; } }\nmodule.exports = { tryStat };\n');
+    const mod = new LintModule();
+    const result = makeCollector();
+    await mod.run(result, { projectRoot: tmp, eslintOptions: { cliRoot: ROOT } });
+    const check = result.checks.find((c) => c.name === 'lint:eslint');
+    assert.ok(check, JSON.stringify(result.checks));
+    assert.equal(check.passed, false);
+    assert.equal(check.severity, 'info');
+    assert.equal(check.notChecked, true);
+    assert.match(check.message, /eslint_major_version_mismatch/);
+  });
 });
 
 describe('[GT-D.13] BitbucketReporter, AzureDevOpsReporter, pre-commit hook & .pre-commit-hooks.yaml', () => {

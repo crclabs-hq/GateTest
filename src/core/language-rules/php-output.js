@@ -29,9 +29,10 @@ const SUPER_RE = /\$_(GET|POST|REQUEST|COOKIE|SERVER)\b/g;
 const SERVER_TAINTED_RE = /^\$_SERVER\[\s*['"]?(HTTP_\w+|REQUEST_URI|QUERY_STRING|PHP_SELF|PATH_INFO|PATH_TRANSLATED|ORIG_PATH_INFO|PHP_AUTH_USER|PHP_AUTH_PW|PHP_AUTH_DIGEST)\b/;
 // A call whose result cannot carry markup when it wraps the value.
 const SAFE_CALLS = new Set([
-  'htmlspecialchars', 'htmlentities', 'esc_html', 'esc_attr', 'esc_url', 'esc_textarea',
+  'htmlspecialchars', 'htmlentities', 'html_escape', 'esc_html', 'esc_attr', 'esc_url', 'esc_textarea',
   'esc_js', 'esc_xml', 'attribute_escape', 'wp_kses', 'wp_kses_post', 'wp_kses_data',
   'intval', 'floatval', 'absint', 'number_format', 'number_format_i18n',
+  'strtotime', 'round', 'floor', 'ceil', 'abs', 'ord',
   'urlencode', 'rawurlencode', 'wp_create_nonce', 'wp_hash', 'md5', 'sha1', 'crc32',
 ]);
 // WordPress plural-selector calls whose 3rd argument (index 2) is only measured as a count.
@@ -42,13 +43,24 @@ const PREDICATE_CALLS = new Set([
   'strlen', 'mb_strlen', 'defined',
 ]);
 const PREDICATE_PREFIXES = ['is_', 'ctype_'];
+const NON_PASSTHROUGH_CALLS = new Set([
+  'mysql_query', 'mysqli_query', 'pg_query', 'sqlite_query',
+]);
+// Strict allowlist of object/static method names whose return value is unambiguously
+// HTML-escaped or a boolean predicate (never DB/SQL escaping, query/prepare/execute, or passthrough).
+const SAFE_METHOD_CALLS = new Set([
+  'escapehtml', 'escape_html', 'esc',
+  'exists', 'has', 'contains', 'isvalid', 'isempty',
+]);
 const SAFE_CAST_RE = /\(\s*(?:int|integer|float|double|bool|boolean)\s*\)\s*$/;
 // An operator whose result is a boolean or number (PHP string concat is `.`, never `+`):
-// `==`, `!=`, `===`, `!==`, `<>`, `<`, `>`, `<=`, `>=`, `&&`, `||`, `!`, binary `+`, `-`, `*`, `/`, `%` (never `=>`, `->`, `++`, `--`).
+// `==`, `!=`, `===`, `!==`, `<>`, `<`, `>`, `<=`, `>=`, `&&`, `||`, `!`, binary `+`, `-`, `*`, `/`, `%`, `**` (never `=>`, `->`, `++`, `--`).
 const BOOL_BEFORE_RE = /(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||!|\band|\bor|(?<![+])\+|\*(?!\/)|(?<![*])\/(?!\/)|%|(?<![-])-)\s*$/;
 const BOOL_AFTER_RE = /^\s*(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||\band\b|\bor\b|\+(?!\+)|-(?![->])|\*(?!\/)|\/(?![/*])|%)/;
 // Precedes `[` when `[...]` is a subscript on a variable/property/call (not an array literal like `echo [...]`).
 const SUBSCRIPT_BASE_RE = /(?:\$[A-Za-z_]\w*|(?:->|::)\s*[A-Za-z_]\w*|[)\]])\s*$/;
+// Indexing directly into a request superglobal (`$_GET[$_POST['x']]`, `$_SERVER[$_GET['k']]`) still carries request data.
+const SUPER_BASE_RE = /\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*$/;
 const REGION_CAP = 4000; // a statement longer than this is not followed (keeps a hostile line linear)
 
 function isPredicate(fn) {
@@ -75,9 +87,14 @@ function isInsideSafeCall(masked, stmtStart, at) {
     if (masked[k] === ')') depth += 1;
     else if (masked[k] === '(') {
       if (depth > 0) { depth -= 1; continue; }
-      const fn = /([A-Za-z_]\w*)\s*$/.exec(masked.slice(Math.max(stmtStart, k - 60), k));
-      const name = fn ? fn[1].toLowerCase() : '';
-      if (SAFE_CALLS.has(name) || isPredicate(name)) return true;
+      const slice = masked.slice(Math.max(stmtStart, k - 60), k);
+      const fn = /(->|\?->|::)?\s*([A-Za-z_]\w*)\s*$/.exec(slice);
+      const name = fn ? fn[2].toLowerCase() : '';
+      if (fn && fn[1]) {
+        if (SAFE_CALLS.has(name) || NON_PASSTHROUGH_CALLS.has(name) || isPredicate(name) || SAFE_METHOD_CALLS.has(name)) return true;
+        continue;
+      }
+      if (SAFE_CALLS.has(name) || NON_PASSTHROUGH_CALLS.has(name) || isPredicate(name)) return true;
       if (PLURAL_COUNT_CALLS.has(name) && callArgIndex(masked, k, at) === 2) return true;
     }
   }
@@ -178,14 +195,16 @@ function conditionRanges(masked, start, end) {
   return t.conds;
 }
 
-/** Is `at` inside the `[...]` subscript of another expression (e.g. `$messages[$_GET['m']]`), not an array literal? */
+/** Is `at` inside the `[...]` subscript of a non-superglobal expression (e.g. `$messages[$_GET['m']]`), not an array literal? */
 function isInsideArraySubscript(masked, stmtStart, at) {
   let depth = 0;
   for (let k = at - 1; k >= stmtStart; k -= 1) {
     if (masked[k] === ']') depth += 1;
     else if (masked[k] === '[') {
       if (depth > 0) { depth -= 1; continue; }
-      if (SUBSCRIPT_BASE_RE.test(masked.slice(Math.max(stmtStart, k - 80), k))) return true;
+      const base = masked.slice(Math.max(stmtStart, k - 80), k);
+      if (SUPER_BASE_RE.test(base)) return false;
+      if (SUBSCRIPT_BASE_RE.test(base)) return true;
     }
   }
   return false;

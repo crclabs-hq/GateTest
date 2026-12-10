@@ -17,10 +17,10 @@
 
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
+const { transpileFileCached } = require('./helpers/ts-transpile-cache');
 
 const ROOT = path.resolve(__dirname, '..');
 const SRC_PATH = path.join(ROOT, 'website/app/lib/gluecron-client.ts');
@@ -61,10 +61,8 @@ function fakeHost() {
 }
 
 function loadClient() {
-  const source = fs.readFileSync(SRC_PATH, 'utf8');
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-    fileName: SRC_PATH,
+  const outputText = transpileFileCached(ts, SRC_PATH, {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true,
   });
   const patched = outputText
     .replace('require("https")', 'global.__GT_MOCK_HTTPS__')
@@ -109,10 +107,11 @@ const OK_TREE = { sha: SHA, tree: [BLOB('package.json'), BLOB('src/a.js')] };
 function everyString(result) {
   return JSON.stringify(result) + logged.join('\n');
 }
+const NO_SLEEP = { sleep: async () => {} };
 async function failure(opts = {}, ref = SHA) {
   const { loadRepoFiles } = loadClient();
   try {
-    await loadRepoFiles('acme', 'app', ref, TOKEN, { host: 'gluecron', maxBlobReads: 0, ...opts });
+    await loadRepoFiles('acme', 'app', ref, TOKEN, { host: 'gluecron', maxBlobReads: 0, readDeps: NO_SLEEP, ...opts });
   } catch (err) { return err; }
   throw new Error('expected loadRepoFiles to throw');
 }

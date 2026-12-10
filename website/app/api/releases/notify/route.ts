@@ -18,6 +18,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { getDb } from "@/app/lib/db";
 import { safeEqual } from "@/app/lib/github-signature";
 
@@ -29,6 +30,7 @@ const {
 // Same fallback as /api/fixes — falls back to GATETEST_ADMIN_PASSWORD so
 // existing infra doesn't need a new secret.
 const INTERNAL_TOKEN = process.env.GATETEST_INTERNAL_TOKEN || process.env.GATETEST_ADMIN_PASSWORD || "";
+const MAX_BODY_BYTES = 16 * 1024;
 
 export async function POST(req: NextRequest) {
   const authHeader = req.headers.get("authorization") || "";
@@ -44,12 +46,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: { version?: string };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: read.status === 413 ? "Request body too large" : "invalid JSON body" },
+      { status: read.status },
+    );
   }
+  const body = read.body as { version?: string };
 
   const version = typeof body.version === "string" ? body.version.trim() : "";
   if (!version) {

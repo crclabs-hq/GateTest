@@ -12,7 +12,8 @@ const crypto = require('crypto');
 const { parseJsAst } = require('./cfg-taint-domain');
 const { parseJsonText } = require('./json-text');
 const { tokenizePython, splitLogicalLines } = require('./ast-python-lexer');
-const { readImports, tokenize } = require('./ts-tokens');
+const { neutralizeJsx } = require('./jsx-neutralize');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { buildOversightTransparencyLog, buildExtendedAibom } = require('./ai-inventory-aibom');
 
@@ -23,6 +24,7 @@ const HASH_CHUNK = 64 * 1024;
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
+const TS_STRIP_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 const PY_EXTS = new Set(['.py', '.pyw']);
 const WEIGHT_EXTENSIONS = Object.freeze(['.gguf', '.safetensors', '.onnx', '.pt', '.pth', '.ckpt', '.tflite', '.mlmodel']);
 const WEIGHT_EXT_SET = new Set(WEIGHT_EXTENSIONS);
@@ -48,14 +50,6 @@ const PY_MODULE_ALIASES = Object.freeze({
   sentence_transformers: 'sentence-transformers', mlx_lm: 'mlx-lm',
 });
 
-let _stripTs;
-function getStripTs() {
-  if (_stripTs !== undefined) return _stripTs;
-  try { _stripTs = typeof require('module').stripTypeScriptTypes === 'function' ? require('module').stripTypeScriptTypes : null; }
-  catch (err) { _stripTs = err ? null : null; }
-  return _stripTs;
-}
-
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const normalizeRelPath = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
 
@@ -79,8 +73,9 @@ function lookupCatalog(rawName, isPython = false) {
   return null;
 }
 
-function walkEstreeImports(node, out) {
-  if (!node || typeof node !== 'object') return;
+function walkEstreeImports(node, out, visited = new WeakSet()) {
+  if (!node || typeof node !== 'object' || visited.has(node)) return;
+  visited.add(node);
   const line = (node.loc && node.loc.start && node.loc.start.line) || 1;
   const isImp = node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration'
     || node.type === 'ExportAllDeclaration' || node.type === 'ImportExpression';
@@ -94,40 +89,44 @@ function walkEstreeImports(node, out) {
   for (const key of Object.keys(node)) {
     if (key === 'loc' || key === 'range') continue;
     const val = node[key];
-    if (Array.isArray(val)) { for (const item of val) if (item && typeof item.type === 'string') walkEstreeImports(item, out); }
-    else if (val && typeof val.type === 'string') walkEstreeImports(val, out);
+    if (Array.isArray(val)) { for (const item of val) if (item && typeof item.type === 'string') walkEstreeImports(item, out, visited); }
+    else if (val && typeof val.type === 'string') walkEstreeImports(val, out, visited);
   }
-}
-
-function extractJsTsTokenImports(code) {
-  const raw = String(code || '');
-  const found = readImports(raw).statements.filter((s) => s.spec).map((s) => ({ specifier: s.spec, line: s.line || 1 }));
-  const { tokens } = tokenize(raw);
-  for (let i = 0; i < tokens.length - 3; i += 1) {
-    const c = tokens[i];
-    if (c.t === 'id' && (c.v === 'require' || c.v === 'import') && tokens[i + 1].v === '(' && tokens[i + 2].t === 'str') {
-      const spec = raw.slice(tokens[i + 2].s + 1, tokens[i + 2].e - 1);
-      if (spec) found.push({ specifier: spec, line: c.line || 1 });
-    }
-  }
-  return found;
 }
 
 function extractJsTsImports(code, relPath, notChecked) {
   const ext = path.extname(relPath).toLowerCase();
   const language = TS_EXTS.has(ext) ? 'typescript' : 'javascript';
-  let parsed = parseJsAst(code, relPath);
-  if (parsed.status !== 'ok' && (ext === '.ts' || ext === '.mts' || ext === '.cts')) {
-    const strip = getStripTs();
-    if (strip) {
-      try { parsed = parseJsAst(strip(code, { mode: 'strip' }), 'synthetic.mjs'); }
-      catch (err) { parsed = { status: 'parse_error', ast: null, error: err.message }; }
+  let parsed;
+  let sourceMap = null;
+  let prepared = code;
+  let strippedCode = null;
+  if (JS_EXTS.has(ext)) {
+    parsed = parseJsAst(code, relPath);
+  } else if (ext === '.jsx') {
+    parsed = parseJsAst(neutralizeJsx(code), 'synthetic.mjs');
+  } else if (TS_STRIP_EXTS.has(ext)) {
+    prepared = ext === '.tsx' ? neutralizeJsx(code) : code;
+    const stripped = stripTypeScriptWithSourceMap(prepared);
+    if (!stripped.ok) {
+      notChecked.push({ path: relPath, reason: `TS AST parse failed: ${stripped.reason}` });
+      return [];
     }
+    sourceMap = stripped.sourceMap;
+    strippedCode = stripped.code;
+    parsed = parseJsAst(stripped.code, 'synthetic.mjs');
+  } else {
+    parsed = parseJsAst(code, relPath);
   }
   const rawSpecs = [];
-  if (parsed.status === 'ok' && parsed.dialect === 'estree' && parsed.ast) walkEstreeImports(parsed.ast, rawSpecs);
-  else if (TS_EXTS.has(ext)) rawSpecs.push(...extractJsTsTokenImports(code));
-  else { notChecked.push({ path: relPath, reason: `JS AST parse failed: ${parsed.error || parsed.status}` }); return []; }
+  if (parsed.status === 'ok' && parsed.dialect === 'estree' && parsed.ast) {
+    if (strippedCode !== null) remapAstLocations(parsed.ast, sourceMap, prepared, { strippedCode, remapRanges: false });
+    walkEstreeImports(parsed.ast, rawSpecs);
+  } else {
+    const label = TS_EXTS.has(ext) ? 'TS' : 'JS';
+    notChecked.push({ path: relPath, reason: `${label} AST parse failed: ${parsed.error || parsed.status}` });
+    return [];
+  }
   const hits = [];
   for (const { specifier, line } of rawSpecs) {
     const m = lookupCatalog(normalizeJsPackage(specifier), false);

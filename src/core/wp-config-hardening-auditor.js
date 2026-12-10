@@ -6,19 +6,17 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 const { tokenizePhp } = require('./ast-php-lexer');
 const { findMatchingDelim, splitTopLevelArgs } = require('./ast-php-taint');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/wp-config-hardening/v1';
-const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const PKG_VERSION = require('../../package.json').version;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 512 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const SALT_CONSTANTS = new Set(['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT']);
 const DEBUG_CONSTANTS = new Set(['WP_DEBUG', 'WP_DEBUG_DISPLAY', 'SCRIPT_DEBUG']);
@@ -33,52 +31,26 @@ const RULES = Object.freeze({
   'security:wp-htaccess-unsafe-exposure': { cwe: 'CWE-538', summary: 'Unsafe .htaccess indexing, PHP execution in uploads, or missing sensitive file deny rules', remediation: 'Set Options -Indexes, block .php in uploads/.htaccess, and deny wp-config.php and xmlrpc.php.' },
 });
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosix = (p) => String(p || '').replace(/\\/g, '/');
 const isWpConfigName = (name) => /^wp-config(?:-[A-Za-z0-9._-]+)?\.php$/i.test(name);
 const isUploadsHtaccess = (rel) => rel === 'uploads/.htaccess' || rel.endsWith('/uploads/.htaccess');
-const safeEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
-function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const code = (err && err.code) || 'ERR_OPEN';
-    return { ok: false, code, reason: (code === 'ELOOP' || code === 'EMLINK') ? 'symlink refused by O_NOFOLLOW' : `open failed (${code})` };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `exceeds ${maxBytes}-byte ceiling` };
-    return { ok: true, text: fs.readFileSync(fd, 'utf8'), size: st.size };
-  } finally { fs.closeSync(fd); }
-}
+const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) => {
+  const r = readFileNoFollowCore(normDarwin(filePath), maxBytes, rootPrefix === undefined || rootPrefix === null ? null : normDarwin(rootPrefix));
+  return r.ok ? { ok: true, text: r.content, size: r.size } : { ok: false, code: r.code || 'ERR_OPEN', reason: r.reason === 'symlink-refused' ? 'symlink refused by O_NOFOLLOW' : r.reason };
+};
 
-function writeTextAtomicNoFollow(destPath, content) {
-  const resolved = path.resolve(String(destPath));
-  let checkFd;
-  try {
-    checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(checkFd).isFile()) throw Object.assign(new Error(`Non-regular output path: ${resolved}`), { code: 'EINVAL' });
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw Object.assign(new Error(`Symlink output refused: ${resolved}`), { code: 'ELOOP' });
-    if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (checkFd !== undefined) fs.closeSync(checkFd); }
-  const parent = path.dirname(resolved);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o755 });
-  const tmp = path.join(fs.realpathSync(parent), `.gt-wp-hardening-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, Buffer.from(String(content), 'utf8')); fs.fsyncSync(fd); }
-  catch (err) { fs.closeSync(fd); try { fs.unlinkSync(tmp); } catch { /* error-ok: temp file cleanup */ } throw err; }
-  fs.closeSync(fd);
-  fs.renameSync(tmp, resolved);
-  return resolved;
-}
+const writeTextAtomicNoFollow = (destPath, content, opts = {}) => {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, typeof content === 'string' || Buffer.isBuffer(content) ? content : String(content), {
+    mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'wp-hardening', ...rootOpt,
+  });
+};
 
 function collectTargets(targetPath) {
   const resolved = path.resolve(String(targetPath || '.'));
@@ -231,7 +203,7 @@ function auditWordPressHardening(targetPath, opts = {}) {
   let wpConfigFiles = 0;
   let htaccessFiles = 0;
   for (const entry of files) {
-    const read = readRegularFileNoFollow(entry.full, opts.maxFileBytes || MAX_FILE_BYTES);
+    const read = readRegularFileNoFollow(entry.full, opts.maxFileBytes || MAX_FILE_BYTES, root);
     if (!read.ok) { notChecked.push({ file: entry.rel, reason: read.reason }); continue; }
     filesAudited += 1;
     if (entry.kind === 'wp-config') { wpConfigFiles += 1; findings.push(...auditWpConfig(entry.rel, read.text)); }
@@ -242,7 +214,7 @@ function auditWordPressHardening(targetPath, opts = {}) {
   const advisory = findings.filter((f) => f.standing === 'advisory').length;
   const status = filesAudited === 0 ? 'NOT CHECKED' : (blocking > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : (notChecked.length > 0 ? 'NOT CHECKED' : 'PASSED')));
   const summary = { filesAudited, wpConfigFiles, htaccessFiles, blocking, advisory };
-  const digest = sha256(canonicalJson({ status, summary, findings, notChecked }));
+  const digest = sha256Hex(canonicalJson({ status, summary, findings, notChecked }));
   return { tool: 'gatetest-wp-config-hardening-auditor', status, target: path.resolve(String(targetPath || '.')), root, auditedAt: opts.auditedAt || new Date().toISOString(), summary, findings, notChecked, digest };
 }
 
@@ -262,47 +234,21 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const ruleIds = [...new Set(report.findings.map((f) => f.rule))].sort();
-  return {
-    $schema: SARIF_SCHEMA,
-    version: '2.1.0',
-    runs: [{
-      tool: { driver: { name: 'GateTest WordPress Hardening Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: ruleIds.map((id) => ({ id, shortDescription: { text: (RULES[id] && RULES[id].summary) || id }, help: { text: (RULES[id] && RULES[id].remediation) || '' } })) } },
-      results: report.findings.map((f) => ({ ruleId: f.rule, level: f.standing === 'blocking' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }], properties: { standing: f.standing, cwe: f.cwe } })),
-      properties: { status: report.status, summary: report.summary, digest: report.digest },
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest WordPress Hardening Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'codepoint',
+  runProperties: { status: report.status, summary: report.summary, digest: report.digest },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.standing === 'blocking' ? 'error' : 'warning', message: f.message, uri: f.file, line: f.line, properties: { standing: f.standing, cwe: f.cwe }, ruleText: (RULES[f.rule] && RULES[f.rule].summary) || f.rule, ruleHelp: (RULES[f.rule] && RULES[f.rule].remediation) || '' }),
+});
 
-function signDsse(report, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: path.basename(report.target || 'wordpress-target'), digest: { sha256: report.digest } }], predicateType: PREDICATE_TYPE, predicate: { status: report.status, auditedAt: report.auditedAt, summary: report.summary, findings: report.findings, notChecked: report.notChecked } };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
-}
+const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: path.basename(r.target || 'wordpress-target'), digest: { sha256: r.digest } }],
+  buildPredicate: (r) => ({ status: r.status, auditedAt: r.auditedAt, summary: r.summary, findings: r.findings, notChecked: r.notChecked }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, verified: false, reason: 'Invalid DSSE envelope or unsupported payloadType' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, verified: false, reason: 'Missing or malformed DSSE payload/signatures' };
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, verified: false, reason: 'Trusted key must be ed25519' };
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return { ok: false, verified: false, reason: `Invalid public key: ${err.message}` }; }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.some((e) => e && safeEqual(e.keyid, expectedKeyId) && (() => { const sb = decodeStrictBase64(e.sig); return Boolean(sb && sb.length === 64 && crypto.verify(null, pae, pubKey, sb)); })());
-  if (!matched) return { ok: false, verified: false, reason: 'Ed25519 signature verification failed' };
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return { ok: false, verified: false, reason: `Invalid statement JSON: ${err.message}` }; }
-  if (statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return { ok: false, verified: false, reason: 'Unexpected in-toto statement or predicateType' };
-  return { ok: true, verified: true, keyid: expectedKeyId, status: statement.predicate.status, statement };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, status: res.predicate.status } : res;
+};
 
 module.exports = { PREDICATE_TYPE, RULES, auditWordPressHardening, formatMarkdown, formatSarif, signDsse, verifyDsse, readRegularFileNoFollow, writeTextAtomicNoFollow };

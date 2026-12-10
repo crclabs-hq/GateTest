@@ -202,6 +202,14 @@ function validateExtraArgs(cliArgs) {
   return args;
 }
 
+/** Include first-party `website/node_modules` (e.g. `typescript`) in child NODE_PATH when present. */
+function buildChildEnv(baseEnv, reportDir, rootDir = ROOT) {
+  const websiteNm = path.join(rootDir, 'website', 'node_modules');
+  const existing = String((baseEnv && baseEnv.NODE_PATH) || '').split(path.delimiter).filter(Boolean);
+  const nodePath = fs.existsSync(websiteNm) && !existing.includes(websiteNm) ? [...existing, websiteNm] : existing;
+  return { ...baseEnv, ...(nodePath.length ? { NODE_PATH: nodePath.join(path.delimiter) } : {}), GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_DIR: reportDir };
+}
+
 function runUnifiedSelfScan(cliArgs, opts = {}) {
   const extraArgs = validateExtraArgs(cliArgs);
   const skippedModules = parseSkippedModules(extraArgs);
@@ -209,10 +217,11 @@ function runUnifiedSelfScan(cliArgs, opts = {}) {
   const reportDir = opts.reportDir || fs.mkdtempSync(path.join(os.tmpdir(), 'gt-unified-scan-'));
   const out = typeof opts.out === 'function' ? opts.out : (s) => process.stdout.write(s);
   const errOut = typeof opts.err === 'function' ? opts.err : (s) => process.stderr.write(s);
+  const cwd = opts.cwd || ROOT;
   try {
     const r = spawnSync(process.execPath, [FIRST_PARTY_CLI, '--suite', 'full', ...extraArgs], {
-      cwd: opts.cwd || ROOT,
-      env: { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_DIR: reportDir },
+      cwd,
+      env: buildChildEnv(process.env, reportDir, cwd),
       stdio: opts.stdio || 'inherit',
     });
     const fullExitCode = typeof r.status === 'number' ? r.status : 1;
@@ -235,4 +244,4 @@ if (require.main === module) {
   catch (err) { process.stderr.write(`unified-self-scan: ${err.message}\n`); process.exit(2); }
 }
 
-module.exports = { PRE_GATE_SKIP_ALLOWLIST, KNOWN_MODULES, collectCrashedModules, deferredSecuritySecretChecks, projectModuleResultAtThreshold, parseSkippedModules, evaluateUnifiedReport, formatSummary, validateExtraArgs, runUnifiedSelfScan };
+module.exports = { PRE_GATE_SKIP_ALLOWLIST, KNOWN_MODULES, buildChildEnv, collectCrashedModules, deferredSecuritySecretChecks, projectModuleResultAtThreshold, parseSkippedModules, evaluateUnifiedReport, formatSummary, validateExtraArgs, runUnifiedSelfScan };

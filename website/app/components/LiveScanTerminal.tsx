@@ -2,10 +2,12 @@
 
 import { useState, useEffect, useRef } from "react";
 import { TIERS } from "@/app/lib/checkout-tiers";
+import CopyButton from "@/app/components/CopyButton";
 import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
 import "./report/report.css";
 import "./report/report-rows.css";
 import "./panel/panel.css";
+import { formatScanTranscript } from "@/app/lib/copy-formatters";
 import { publicModuleName } from "@/app/lib/module-label";
 import {
   classifyScanResponse,
@@ -144,13 +146,27 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
     : outcome === "failed" ? "failed" : outcome === "issues" ? "blocking" : outcome === "partial" ? "notChecked" : "pass";
   const barClass = running ? "rp-t-bar rp-t-wait" : "rp-t-bar";
 
+  const commandLine = `gatetest --suite ${tier} ${repoUrl.replace(/^https?:\/\/[^/]+\//, "")}`;
+  const transcript = logs.length > 0
+    ? formatScanTranscript({ logs, command: commandLine, prefixFor: getPrefix })
+    : "";
+
   return (
     <div className="rp-term" data-outcome={running ? "waiting" : outcome ?? "none"}>
       {/* Terminal header */}
       <div className="rp-term-head">
         <span className="grow">
-          gatetest --suite {tier} {repoUrl.replace(/^https?:\/\/[^/]+\//, "")}
+          {commandLine}
         </span>
+        {logs.length > 0 && (
+          <CopyButton
+            text={transcript}
+            label="scan transcript"
+            buttonText="Copy log"
+            variant="report"
+            style={{ padding: "0 12px", fontSize: 12.5 }}
+          />
+        )}
         <span role="status"><StateGlyph state={glyph} label={statusWord} /></span>
       </div>
 

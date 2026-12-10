@@ -7,21 +7,19 @@
  * Ed25519 DSSE v1 in-toto Statement v1 signing & offline verification.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const PKG_VERSION = require('../../package.json').version;
 const { isExcludedDirAt } = require('./walk-excludes');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow: readFileNoFollow } = require('./safe-fs');
 
 const HELM_KUSTOMIZE_PREDICATE_TYPE = 'https://gatetest.io/schemas/helm-kustomize-audit/v1';
 const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const DEFAULTS = Object.freeze({ maxFileBytes: 2 * 1024 * 1024, maxFiles: 5000, maxDepth: 25, maxAstDepth: 48 });
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const FLOATING_TAG_RE = /^(?:latest|main|master|dev|nightly)$/i;
 const IMAGE_FLOATING_RE = /:(?:latest|main|master|dev|nightly)$/i;
 const SHA256_DIGEST_RE = /sha256:[0-9a-f]{16,}/i;
@@ -40,37 +38,25 @@ const RULES = Object.freeze({
   missingNetpolOrSecCtx: mkRule('kubernetes:helm-missing-network-policy-default', 'ADVISORY', 'CWE-284', 'Helm values disable networkPolicy or omit securityContext hardening defaults', 'Enable networkPolicy.enabled: true and declare explicit non-root securityContext defaults.'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const getProp = (n, k) => (n && n.type === 'map' && Object.prototype.hasOwnProperty.call(n.map, k) ? n.map[k] : null);
 const asBool = (n) => (n && n.type === 'scalar' && typeof n.value === 'boolean' ? n.value : null);
 const asStr = (n) => (n && n.type === 'scalar' && n.value !== null ? String(n.value) : null);
 const asList = (n) => (n && n.type === 'seq' ? n.items : []);
 const asInt = (n) => (!n || n.type !== 'scalar' || n.value === null ? null : (typeof n.value === 'number' && Number.isInteger(n.value) ? n.value : (typeof n.value === 'string' && /^\d+$/.test(n.value.trim()) ? Number(n.value.trim()) : null)));
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null;
-};
+const safeTextEq = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 const isInsideRoot = (root, target) => {
   if (target === root) return true;
   const rel = path.relative(root, target); return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-function readRegularFileNoFollow(absPath, canonicalRoot, maxBytes = DEFAULTS.maxFileBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (stat.size > maxBytes) return { ok: false, reason: `exceeds-${maxBytes}-bytes` };
-    if (canonicalRoot && !isInsideRoot(canonicalRoot, fs.realpathSync(absPath))) return { ok: false, reason: 'realpath-escape' };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    const code = (err && err.code) || 'read-error';
-    return { ok: false, reason: code === 'ELOOP' || code === 'EMLINK' ? 'symlink-refused' : code };
-  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd close */ } } }
-}
+const readRegularFileNoFollow = (absPath, canonicalRoot = null, maxBytes = DEFAULTS.maxFileBytes) => {
+  const res = readFileNoFollow(absPath, maxBytes, canonicalRoot);
+  if (res.ok) return { ok: true, content: res.content };
+  const reason = res.reason === 'file-too-large' ? `exceeds-${maxBytes}-bytes`
+    : (res.reason === 'path-escape-refused' ? 'realpath-escape' : (res.reason === 'symlink-refused' || res.reason === 'not-regular-file' ? res.reason : (res.code || res.reason)));
+  return { ok: false, reason };
+};
 
 function classifyFileName(fileName) {
   const base = path.basename(String(fileName || ''));
@@ -174,47 +160,28 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
-function signHelmKustomizeReport(report, privateKeyPem, opts = {}) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const subjectName = opts.subjectName || (report.rootDir ? path.basename(report.rootDir) : 'helm-kustomize-target') || 'helm-kustomize-target';
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: String(subjectName), digest: { sha256: report.digestSha256 } }],
+const signHelmKustomizeReport = (report, privateKeyPem, opts = {}) => {
+  const o = typeof opts === 'string' ? { keyId: opts } : (opts || {});
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: HELM_KUSTOMIZE_PREDICATE_TYPE,
-    predicate: { issuedAt: opts.issuedAt || null, verdict: report.verdict, digestSha256: report.digestSha256, summary: report.summary, scannedFiles: report.scannedFiles, notChecked: report.notChecked, findings: report.findings },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+    keyId: o.keyId,
+    buildSubjects: (r) => [{ name: String(o.subjectName || (r.rootDir ? path.basename(r.rootDir) : 'helm-kustomize-target') || 'helm-kustomize-target'), digest: { sha256: r.digestSha256 } }],
+    buildPredicate: (r) => ({ issuedAt: o.issuedAt || null, verdict: r.verdict, digestSha256: r.digestSha256, summary: r.summary, scannedFiles: r.scannedFiles, notChecked: r.notChecked, findings: r.findings }),
+  });
+};
 
-function verifyHelmKustomizeEnvelope(envelope, publicKeyPem) {
+function verifyHelmKustomizeEnvelope(envelope, publicKeyPem, opts = {}) {
   const fail = (reason, status = 'invalid') => ({ ok: false, verified: false, status, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Trusted Ed25519 public key PEM is required', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('DSSE envelope missing signatures array');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (!matching.length) return fail(`No signature entry matches trusted public key "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((e) => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) return fail('DSSE Ed25519 cryptographic signature verification failed');
-  let stmt;
-  try { stmt = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-  if (!stmt || typeof stmt !== 'object' || Array.isArray(stmt) || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== HELM_KUSTOMIZE_PREDICATE_TYPE) return fail('Invalid in-toto Statement v1 or unsupported predicateType');
-  const sub = Array.isArray(stmt.subject) ? stmt.subject[0] : null; const pred = stmt.predicate;
-  if (!sub || !sub.digest || !pred || typeof pred !== 'object' || !VALID_VERDICTS.has(pred.verdict) || !safeHexEqual(sub.digest.sha256, pred.digestSha256)) return fail('Statement subject digest, predicate, or verdict invalid');
+  const wantedKeyId = opts && typeof opts === 'object' ? opts.keyId : null;
+  const target = wantedKeyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeTextEq(s.keyid, wantedKeyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: HELM_KUSTOMIZE_PREDICATE_TYPE, requireKeyIdMatch: !wantedKeyId });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const sub = res.statement.subject[0]; const pred = res.predicate;
+  if (!sub || !sub.digest || !VALID_VERDICTS.has(pred.verdict) || !safeHexEqual(sub.digest.sha256, pred.digestSha256)) return fail('Statement subject digest, predicate, or verdict invalid');
   if (pred.verdict === 'PASSED' && (!pred.summary || pred.summary.filesScanned === 0 || pred.summary.blocked > 0)) return fail('Honesty violation: PASSED verdict requires scanned files and zero blocking findings');
-  return { ok: true, verified: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, digestSha256: pred.digestSha256, statement: stmt, reason: `DSSE v1 Ed25519 Helm/Kustomize attestation verified (keyid=${expectedKeyId}, verdict=${pred.verdict})` };
+  return { ok: true, verified: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, digestSha256: pred.digestSha256, statement: res.statement, reason: `DSSE v1 Ed25519 Helm/Kustomize attestation verified (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 function auditHelmKustomize(targetOrOpts = {}, maybeOpts = {}) {

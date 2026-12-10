@@ -60,7 +60,6 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const https = require('https');
 const { parentPort, workerData } = require('worker_threads');
 
 // Mirrors the engine transport's request timeout (cli-fix-orchestrator TIMEOUT_MS).
@@ -76,11 +75,13 @@ function safeString(v) {
 
 // Modules write with console.*; in the extension host that lands in the
 // developer tools, invisible to the user. Forward it to the output channel.
-for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
-  console[level] = (...args) => {
-    const text = args.map((a) => (typeof a === 'string' ? a : safeString(a))).join(' ');
-    post({ type: 'log', level, text });
-  };
+if (parentPort) {
+  for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+    console[level] = (...args) => {
+      const text = args.map((a) => (typeof a === 'string' ? a : safeString(a))).join(' ');
+      post({ type: 'log', level, text });
+    };
+  }
 }
 
 function pruneModuleResult(r) {
@@ -161,33 +162,46 @@ async function runScan() {
 
 // ─── fix mode ────────────────────────────────────────────────────────────────
 
-/** The HTTPS transport: the same request the engine sends, with `usage` kept. */
-function httpsTransport(bridge, packageDir, engineVersion) {
-  const cfg = bridge.loadEngineModule(packageDir, 'anthropic-config.js');
-  if (!cfg || typeof cfg.endpoint !== 'function') {
-    throw new Error(`engine ${engineVersion} has no provider endpoint config (src/core/anthropic-config.js) — upgrade @gatetest/cli`);
+/** The gateway transport: routes through src/core/ai-gateway.js with `usage` kept. */
+function gatewayTransport(bridge, packageDir, engineVersion, opts = {}) {
+  const gateway = bridge.loadEngineModule(packageDir, 'ai-gateway.js');
+  if (!gateway || typeof gateway.callModel !== 'function' || typeof gateway.untrusted !== 'function') {
+    throw new Error(`engine ${engineVersion} has no AI gateway (src/core/ai-gateway.js) — upgrade @gatetest/cli`);
   }
-  return ({ apiKey, body }) => new Promise((resolve, reject) => {
-    const ep = cfg.endpoint();
-    const req = https.request({
-      hostname: ep.hostname,
-      port: ep.port,
-      path: cfg.apiPath('/v1/messages'),
-      method: 'POST',
-      headers: { ...cfg.headers(apiKey), 'Content-Length': Buffer.byteLength(body) },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        try { resolve({ status: res.statusCode, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); }
-        catch (e) { reject(e); }
-      });
+  const scrub = typeof gateway.scrubError === 'function' ? gateway.scrubError : (raw) => String(raw || 'provider error');
+  return async ({ apiKey, model, system, user, maxTokens, body }) => {
+    let reqModel = model;
+    let reqSystem = system;
+    let reqUser = user;
+    let reqMaxTokens = maxTokens;
+    if (reqUser === undefined && typeof body === 'string') {
+      const parsed = JSON.parse(body);
+      reqModel = reqModel || parsed.model;
+      reqSystem = reqSystem !== undefined ? reqSystem : parsed.system;
+      reqUser = Array.isArray(parsed.messages) && parsed.messages[0] ? parsed.messages[0].content : '';
+      reqMaxTokens = reqMaxTokens || parsed.max_tokens;
+    }
+    const res = await gateway.callModel({
+      model: reqModel,
+      apiKey,
+      keySource: 'customer',
+      system: reqSystem,
+      messages: [{ role: 'user', content: gateway.untrusted('code', reqUser) }],
+      maxTokens: reqMaxTokens,
+      timeoutMs: opts.timeoutMs || PROVIDER_TIMEOUT_MS,
+      ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     });
-    req.setTimeout(PROVIDER_TIMEOUT_MS, () => { req.destroy(); reject(new Error('AI provider timeout')); });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
-  });
+    if (!res.ok) {
+      if (res.code === 'TIMEOUT') throw new Error('AI provider timeout');
+      throw new Error(scrub(res.reason || `HTTP ${res.httpStatus || 'error'}`, apiKey));
+    }
+    const data = res.data || {};
+    if (data.error) {
+      const errMsg = typeof data.error === 'string' ? data.error : data.error.message;
+      throw new Error(scrub(errMsg || 'provider error', apiKey));
+    }
+    return { status: 200, data };
+  };
 }
 
 function waitForProceed() {
@@ -212,7 +226,7 @@ function emptyCost(model, depth, priced, priceNote, capUsd) {
 async function runFix() {
   const {
     entry, file, issues, apiKey, depth: rawDepth, maxUsd, maxAttempts,
-    autoProceed, transportPath, eventsPath, recipePath,
+    autoProceed, transportPath, fetchImplPath, eventsPath, recipePath,
   } = workerData || {};
   if (!entry || !file) throw new Error('engine-worker: entry and file are required for mode "fix"');
   if (!Array.isArray(issues) || issues.length === 0) throw new Error('engine-worker: at least one issue is required for mode "fix"');
@@ -246,7 +260,7 @@ async function runFix() {
     done({ fixed: false, reason: 'declined', cost: emptyCost(model, depth, priced, priceNote, cap) });
     return;
   }
-  if (!apiKey) {
+  if (!apiKey || !String(apiKey).trim()) {
     done({ fixed: false, reason: 'no-api-key', cost: emptyCost(model, depth, priced, priceNote, cap) });
     return;
   }
@@ -254,7 +268,10 @@ async function runFix() {
   // The request shape the engine sends; FIX_CALL_SHAPE is exported from the
   // orchestrator since 1.61.1 — older engines used the same 8192 max_tokens.
   const maxOutputTokens = (orchestrator.FIX_CALL_SHAPE && orchestrator.FIX_CALL_SHAPE.maxOutputTokens) || 8192;
-  const transport = transportPath ? require(transportPath).callProvider : httpsTransport(bridge, packageDir, version);
+  const fetchImpl = fetchImplPath ? require(fetchImplPath).fetchImpl : undefined;
+  const transport = transportPath
+    ? require(transportPath).callProvider
+    : gatewayTransport(bridge, packageDir, version, { fetchImpl });
   const tracker = priced ? new budget.BudgetTracker({ maxUsd: cap === null ? Infinity : cap, label: 'editor-fix' }) : null;
   const totals = { tokensIn: 0, tokensOut: 0, calls: 0, exact: true };
 
@@ -265,7 +282,7 @@ async function runFix() {
     totals.calls += 1;
     post({ type: 'progress', event: 'fix:call', payload: { call: totals.calls, model: callModel } });
     const body = JSON.stringify({ model: callModel, max_tokens: maxOutputTokens, system, messages: [{ role: 'user', content: user }] });
-    const res = await transport({ apiKey: key, body, model: callModel });
+    const res = await transport({ apiKey: key, body, model: callModel, system, user, maxTokens: maxOutputTokens });
     const data = res && res.data;
     if (data && data.error) throw new Error(data.error.message || 'provider error');
 
@@ -355,6 +372,10 @@ async function main() {
   return runScan();
 }
 
-main().catch((err) => {
-  post({ type: 'error', message: (err && err.message) || String(err), stack: err && err.stack });
-});
+if (parentPort) {
+  main().catch((err) => {
+    post({ type: 'error', message: (err && err.message) || String(err), stack: err && err.stack });
+  });
+}
+
+module.exports = { gatewayTransport };

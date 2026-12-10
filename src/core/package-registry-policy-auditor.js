@@ -6,14 +6,13 @@
  * with O_NOFOLLOW bounded reads, four-state honesty, SARIF 2.1.0, Markdown, and Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const PREDICATE_TYPE = 'https://gatetest.io/schemas/package-registry-policy/v1';
 const MAX_CONFIG_BYTES = 512 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const ENV_PLACEHOLDER_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)$/;
 const MAVEN_ENCRYPTED_RE = /^\{[A-Za-z0-9+/=\\-]+\}$/;
 const EMBEDDED_CREDS_RE = /^https?:\/\/([^/\s@:]+):([^/\s@]+)@/i;
@@ -27,18 +26,11 @@ const RULES = Object.freeze({
   'dependencies:npm-scripts-unrestricted': defRule('dependencies:npm-scripts-unrestricted', 'NpmScriptsUnrestricted', 'ADVISORY', 'Package lifecycle scripts are explicitly enabled in registry config', 'Set ignore-scripts=true in .npmrc or enableScripts: false in .yarnrc.yml for supply-chain defense.'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
 const addHit = (out, rule, ecosystem, file, line, message) => out.push({ rule, severity: RULES[rule].severity, ecosystem, file, line, message, remediation: RULES[rule].remediation });
 const unquote = (val) => { const s = String(val || '').trim(); return s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'")) ? s.slice(1, -1) : s; };
 const isEnvPlaceholder = (val) => ENV_PLACEHOLDER_RE.test(String(val || '').trim());
 const stripXmlComments = (text) => String(text || '').replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '));
 const lineAt = (text, idx) => text.slice(0, idx).split('\n').length;
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
 const isLoopbackHost = (raw) => {
   const h = String(raw || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split(':')[0];
   return h === 'localhost' || h === '::1' || h === '127.0.0.1' || /^127\.\d+\.\d+\.\d+$/.test(h);
@@ -66,25 +58,20 @@ function parseXmlAttrs(rawAttrs) {
   return attrs;
 }
 
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
+
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_CONFIG_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal) {
-      const real = fs.realpathSync(filePath);
-      if (real !== opts.rootReal && !real.startsWith(`${opts.rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let root;
+  for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { root = o[k]; break; }
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_CONFIG_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, root === undefined ? null : (root === null ? '' : normDarwin(root)));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
+  return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
 
 function auditNpmrc(content, file, out) {
@@ -214,7 +201,7 @@ function auditPackageRegistryPolicy(targetOrOpts, maybeOpts = {}) {
   const disc = discoverRegistryConfigs(opts.target || '.'), files = [], findings = [], notChecked = [...disc.notChecked];
   const counts = { npm: 0, pip: 0, nuget: 0, maven: 0 };
   for (const item of disc.entries) {
-    const read = readTextSafe(item.absPath, { rootReal: disc.rootReal, maxBytes: opts.maxBytes });
+    const read = readTextSafe(item.absPath, { ...(disc.rootReal !== null ? { rootReal: disc.rootReal } : {}), maxBytes: opts.maxBytes });
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     const res = auditRegistryContent(read.content, item.relPath, item.info.kind);
     counts[item.info.ecosystem] += 1;
@@ -255,40 +242,16 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subjects = (report.files || []).length ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: report.target || 'package-registry', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: PREDICATE_TYPE, predicate: report };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('Invalid DSSE envelope');
-  if (!publicKeyPem) return fail('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('Malformed base64 DSSE payload');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail('Missing DSSE signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); }
-  catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => {
-    const sigBuf = e && decodeStrictBase64(e.sig);
-    if (!sigBuf || sigBuf.length !== 64) return false;
-    try { return crypto.verify(null, pae, pubKey, sigBuf); } catch { return false; /* error-ok: signature rejected */ }
-  });
-  if (!matched) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return fail('Statement type or predicateType mismatch');
-  const report = statement.predicate;
-  if (!report || typeof report.status !== 'string') return fail('Statement missing audit status');
-  return { ok: true, status: 'verified', reportStatus: report.status, keyId: matched.keyid || keyIdForPublicKey(pubKey), statement, report };
-}
+const signDsse = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => ((r.files || []).length
+    ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } }))
+    : [{ name: r.target || 'package-registry', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE, requireKeyIdMatch: false, requireStatus: true });
+  return res.ok ? { ...res, reportStatus: res.report.status } : res;
+};
 
 module.exports = { PREDICATE_TYPE, RULES, readTextSafe, auditRegistryContent, auditPackageRegistryPolicy, formatMarkdown, formatSarif, signDsse, verifyDsse };

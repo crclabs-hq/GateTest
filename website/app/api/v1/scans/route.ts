@@ -38,6 +38,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { authenticateApiKey, checkRateLimit, recordApiCall } from "@/app/lib/api-key";
 import { getDb } from "@/app/lib/db";
 import crypto from "crypto";
@@ -48,6 +49,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 30; // Quick handoff; the actual scan runs in the worker.
 
 const VALID_SUITES = new Set(["web", "wp", "quick", "full", "nuclear", "standard"]);
+const MAX_BODY_BYTES = 16 * 1024;
 
 interface PostScanBody {
   url?: string;
@@ -94,15 +96,16 @@ export async function POST(req: NextRequest) {
   }
 
   // 3. Parse body
-  let body: PostScanBody;
-  try {
-    body = (await req.json()) as PostScanBody;
-  } catch {
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
     return NextResponse.json(
-      { error: "Invalid JSON body", code: "BAD_REQUEST" },
-      { status: 400 }
+      read.status === 413
+        ? { error: "Request body too large", code: "PAYLOAD_TOO_LARGE" }
+        : { error: "Invalid JSON body", code: "BAD_REQUEST" },
+      { status: read.status }
     );
   }
+  const body = read.body as PostScanBody;
 
   // 4. Validate fields
   if (!body.url || typeof body.url !== "string") {

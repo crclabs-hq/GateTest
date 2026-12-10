@@ -13,6 +13,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
@@ -29,15 +30,19 @@ const store = require("@/app/lib/support/store") as {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const MAX_BODY_BYTES = 16 * 1024;
+
 export async function POST(req: NextRequest) {
   // Privacy gate: with the agent off nothing is stored, so there is nothing to rate.
   if (!supportAgentEnabled(process.env)) return NextResponse.json({ error: "not found" }, { status: 404 });
-  let body: { conversationId?: unknown; rating?: unknown };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: read.status === 413 ? "Request body too large" : "Invalid JSON body" },
+      { status: read.status },
+    );
   }
+  const body = read.body as { conversationId?: unknown; rating?: unknown };
   const id = typeof body.conversationId === "string" ? body.conversationId : "";
   const rating = typeof body.rating === "string" ? body.rating : "";
   if (!id || !store.RATINGS.includes(rating)) {

@@ -980,8 +980,8 @@ describe('diagnose.js — the CI diagnosis shares the surgeon\'s model path', ()
 
   it('one model path: diagnoseWithClaude and diagnoseCiFailure both go through askModel (source pin)', () => {
     const src = read('website/app/lib/heal/diagnose.js');
-    assert.equal((src.match(/'x-api-key'/g) || []).length, 1, 'the secret is attached in exactly one place');
-    assert.equal((src.match(/fetchImpl\(/g) || []).length, 1, 'exactly one fetch of the model API');
+    assert.equal((src.match(/\bcallModel\(/g) || []).length, 1, 'exactly one canonical ai-gateway call');
+    assert.equal((src.match(/'x-api-key'/g) || []).length, 0, 'API key is attached only inside canonical ai-gateway');
     assert.match(src, /async function askModel\(/);
   });
 });

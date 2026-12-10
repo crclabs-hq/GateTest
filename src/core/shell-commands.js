@@ -18,6 +18,8 @@
 
 'use strict';
 
+const path = require('path');
+
 // Index of the `)` that closes the `((` starting at text[open] (or the end of text).
 function arithmeticEnd(text, open) {
   let depth = 0;
@@ -290,7 +292,7 @@ function isInert(leaf, functions) {
   const { name, args } = leaf;
   if (INERT_NAMES.has(name) || notifies(leaf)) return true;
   if (/^(?:nc|ncat|netcat)$/.test(name)) return args.some((a) => /^-\w*z\w*$/.test(a));
-  if (name === 'touch') return args.filter((a) => !a.startsWith('-')).every((a) => a.startsWith('/tmp/'));
+  if (name === 'touch') return args.filter((a) => !a.startsWith('-')).every((a) => path.posix.normalize(a).startsWith('/tmp/'));
   if (name === 'curl') return curlIsInert(args);
   if (name === 'wget') return args.includes('--spider') || (!args.some((a) => /^--(?:post|method)/.test(a)) && args.some((a) => /^-\w*O-$/.test(a)));
   if (name === 'service') return args.includes('status');

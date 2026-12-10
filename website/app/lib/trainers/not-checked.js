@@ -14,18 +14,16 @@
  * lists them in the PR body and turns the run red.
  */
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+const { writeLatestTrainerJson } = require('./trainer-io.js');
 
 /** Markdown lines for a report's NOT CHECKED block ([] when there is none). */
 function notCheckedLines(notChecked) {
   const list = Array.isArray(notChecked) ? notChecked : [];
   if (list.length === 0) return [];
-  const lines = ['## NOT CHECKED', '', 'This report is not a clean result. What was not checked, and why:', ''];
-  for (const n of list) lines.push(`- **${n.input || 'input'}**: ${n.reason}`);
-  lines.push('');
-  return lines;
+  return [
+    '## NOT CHECKED', '', 'This report is not a clean result. What was not checked, and why:', '',
+    ...list.map((n) => `- **${n.input || 'input'}**: ${n.reason}`), '',
+  ];
 }
 
 /** The entries of an upstream report's notChecked that concern `inputs`. */
@@ -41,7 +39,6 @@ function createWarnOnce(tag) {
   return function warnOnce(msg) {
     if (warned) return;
     warned = true;
-    // eslint-disable-next-line no-console
     console.warn(`[${tag}] ${msg}`);
   };
 }
@@ -52,11 +49,7 @@ function runTrainerCli({ run, renderMarkdown, latestFilename, warnOnce }) {
     .then(() => run())
     .then((report) => {
       process.stdout.write(`${renderMarkdown(report)}\n`);
-      const outDir = path.join(os.homedir(), '.gatetest', 'trainers');
-      try {
-        fs.mkdirSync(outDir, { recursive: true });
-        fs.writeFileSync(path.join(outDir, latestFilename), JSON.stringify(report, null, 2));
-      } catch { /* error-ok — the latest-report file is a convenience copy; the report is already returned */ }
+      writeLatestTrainerJson(latestFilename, report);
     })
     .catch((err) => {
       warnOnce(`fatal: ${err && err.message}`);

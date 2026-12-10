@@ -121,20 +121,20 @@ function identStopMatch(line) {
 }
 const TIMER_CLEAR_RE = /\b(?:clearInterval|clearTimeout)\s*\(/;
 /** Same-file functions whose body releases a claim. */
-function releasingFunctions(masked) {
+function releasingFunctions(masked, methodBodies = bodies(masked, { methods: true, fragment: false })) {
   const names = new Set();
-  for (const { start, end } of bodies(masked, { methods: true, fragment: false })) {
+  for (const { start, end } of methodBodies) {
     const name = bodyName(masked[start]);
     if (name && CLAIM_RELEASE_RE.test(masked.slice(start + 1, end + 1).join('\n'))) names.add(name);
   }
   return names;
 }
 
-function stopKeepsClaim(relPath, masked) {
+function stopKeepsClaim(relPath, masked, methodBodies = bodies(masked, { methods: true, fragment: false })) {
   const findings = [];
   const seen = new Set();
-  const releasers = releasingFunctions(masked);
-  for (const { start, end } of bodies(masked, { methods: true, fragment: false })) {
+  let releasers = null;
+  for (const { start, end } of methodBodies) {
     const body = masked.slice(start, end + 1);
     const raw = masked.raw.slice(start, end + 1);
     // A route literal (`"/undeploy"`) is read raw; a callee name on the masked line.
@@ -152,6 +152,7 @@ function stopKeepsClaim(relPath, masked) {
     // Clearing a timer excuses only a stop that is handed no tenant argument.
     if (CLAIM_RELEASE_RE.test(text) || (TIMER_CLEAR_RE.test(text) && !stop.args)) continue;
     // The handler hands the release to a same-file function that performs it.
+    if (!releasers) releasers = releasingFunctions(masked, methodBodies);
     if ([...calledNames(text)].some((n) => releasers.has(n))) continue;
     const line = start + at + 1;
     if (seen.has(line)) continue;
@@ -177,9 +178,9 @@ function performsEffect(names, text) {
   return [...names].some((n) => EFFECT_VERBS.has(identTokens(n)[0]));
 }
 /** Same-file functions that read the owner's state (the account-state call path). */
-function stateReadingFunctions(masked) {
+function stateReadingFunctions(masked, methodBodies = bodies(masked, { methods: true, fragment: false })) {
   const names = new Set();
-  for (const { start, end } of bodies(masked, { methods: true, fragment: false })) {
+  for (const { start, end } of methodBodies) {
     const name = bodyName(masked[start]);
     const text = masked.slice(start, end + 1).join('\n');
     if (name && (OWNER_STATE_RE.test(text) || hasOwnerStateTokens(text))) names.add(name);
@@ -187,12 +188,12 @@ function stateReadingFunctions(masked) {
   return names;
 }
 
-function jobIgnoresAccountState(relPath, masked) {
+function jobIgnoresAccountState(relPath, masked, methodBodies = bodies(masked, { methods: true, fragment: false })) {
   const findings = [];
   const pathIsJob = JOB_PATH_RE.test(relPath);
   const seen = new Set();
-  const stateReaders = stateReadingFunctions(masked);
-  for (const { start, end, head } of bodies(masked, { methods: true, fragment: false })) {
+  let stateReaders = null;
+  for (const { start, end, head } of methodBodies) {
     const fn = (head.match(JOB_FN_RE) || [])[1];
     if (!fn && !pathIsJob) continue;
     const name = bodyName(masked[start]);
@@ -207,6 +208,7 @@ function jobIgnoresAccountState(relPath, masked) {
     called.delete(name);
     if (!performsEffect(called, text)) continue;
     if (OWNER_STATE_RE.test(text) || hasOwnerStateTokens(text)) continue;
+    if (!stateReaders) stateReaders = stateReadingFunctions(masked, methodBodies);
     if ([...called].some((n) => stateReaders.has(n))) continue;
     const line = start + pick + 1;
     if (seen.has(line)) continue;
@@ -225,7 +227,12 @@ function jobIgnoresAccountState(relPath, masked) {
 function scanLifecycle(relPath, content) {
   const masked = maskSource(String(content), relPath).split(/\r?\n/);
   masked.raw = String(content).split(/\r?\n/);
-  return [...deleteWithoutTeardown(relPath, masked), ...stopKeepsClaim(relPath, masked), ...jobIgnoresAccountState(relPath, masked)];
+  const methodBodies = bodies(masked, { methods: true, fragment: false });
+  return [
+    ...deleteWithoutTeardown(relPath, masked),
+    ...stopKeepsClaim(relPath, masked, methodBodies),
+    ...jobIgnoresAccountState(relPath, masked, methodBodies),
+  ];
 }
 
 module.exports = { scanLifecycle, deleteWithoutTeardown, stopKeepsClaim, jobIgnoresAccountState };

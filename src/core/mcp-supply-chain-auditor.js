@@ -14,6 +14,7 @@ const zlib = require('node:zlib');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { verifyMcpLockfile, auditMcpServerConfig } = require('./mcp-schema-pin');
 const { auditIdeExtensionDir, HIGH_VALUE_EXTENSIONS } = require('./ide-extension-audit');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const IDE_NS = 'ide-ext';
 const MAX_JSON_BYTES = 1024 * 1024;
@@ -54,23 +55,17 @@ function levenshtein(a, b) {
 }
 
 function readRegularNoFollow(rootReal, fullPath, maxBytes, mode = 'utf8') {
-  const resolved = path.resolve(fullPath);
-  if (!isInside(rootReal, resolved)) return { error: 'path_escape_refused' };
-  let fd;
-  try {
-    fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { error: 'not_regular_file' };
-    if (mode !== 'check' && stat.size > maxBytes) return { error: `exceeds_${maxBytes}_bytes` };
-    if (!isInside(rootReal, fs.realpathSync(resolved))) return { error: 'symlink_refused' };
-    if (mode === 'check') return { ok: true };
-    return { data: mode ? fs.readFileSync(fd, mode) : fs.readFileSync(fd), size: stat.size };
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { error: 'symlink_refused' };
-    return { error: (err && (err.code || err.message)) || 'read_error' };
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+  if (!isInside(rootReal, path.resolve(fullPath))) return { error: 'path_escape_refused' };
+  const res = readRegularFileNoFollow(fullPath, mode === 'check' ? 0 : maxBytes, rootReal);
+  if (mode === 'check' && (res.ok || res.reason === 'file-too-large')) return { ok: true };
+  if (!res.ok) {
+    if (res.reason === 'symlink-refused') return { error: 'symlink_refused' };
+    if (res.reason === 'path-escape-refused') return { error: 'path_escape_refused' };
+    if (res.reason === 'not-regular-file') return { error: 'not_regular_file' };
+    if (res.reason === 'file-too-large') return { error: `exceeds_${maxBytes}_bytes` };
+    return { error: res.code || res.reason || 'read_error' };
   }
+  return { data: mode ? (mode === 'utf8' ? res.content : res.buffer.toString(mode)) : res.buffer, size: res.size };
 }
 
 function readJsonNoFollow(rootReal, item, engine, notChecked) {
@@ -310,7 +305,7 @@ function auditMcpTargets(rootReal, tree, findings, notChecked, mcpStats, opts) {
   const candidateSources = [];
   for (const src of tree.mcpSources) {
     const read = readRegularNoFollow(rootReal, src.full, MAX_JSON_BYTES, 'utf8');
-    if (read.error) { if (read.error === 'symlink_refused') tree.symlinksRefused += 1; notChecked.push({ path: src.rel, engine: 'mcp', reason: read.error }); continue; }
+    if (read.error) { if (read.error === 'symlink_refused' || read.error === 'path_escape_refused') tree.symlinksRefused += 1; notChecked.push({ path: src.rel, engine: 'mcp', reason: read.error }); continue; }
     if (opts.scanAllJsSources || /(?:^|\/|[-_.])mcp(?:[-_.]|\/|$)/i.test(src.rel) || MCP_SOURCE_HINT_RE.test(read.data)) candidateSources.push({ filePath: src.rel, code: read.data });
   }
   if (candidateSources.length > 0) {

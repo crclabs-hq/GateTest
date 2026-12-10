@@ -1,16 +1,19 @@
+'use strict';
 /**
- * Phase 6 launch hardening — gap 5 from the audit:
+ * Phase 6 launch hardening — gap 5 from the audit (wired in GT-S.0):
  *
- * Today every non-200 response from api.anthropic.com surfaces to the
- * customer as "Claude API error 402: <truncated json>". The customer has
- * no way to tell "the GateTest engine is broken" from "you ran out of
- * Anthropic credit." This helper classifies the status into a clear
- * actionable message before it bubbles up.
+ * Classifies non-200 responses from the Anthropic API into clear, actionable
+ * diagnostics distinguishing invalid API key (401), out of credit (402 or
+ * 400 credit_balance_too_low), rate limit (429), bad request (400),
+ * overloaded (529), and 5xx outage. Raw snippets are redacted via canonical
+ * `src/core/redact.js` so upstream error payloads can never leak credentials.
  *
  * Pure function. No side effects. Importable from .js and .ts call sites.
  *
  * @typedef {{ kind: string, status: number, message: string, action: string|null, raw: string }} ClassifiedError
  */
+
+const { redactForLog } = require('../../../src/core/redact.js');
 
 const KIND_KEY_INVALID = 'key-invalid';
 const KIND_OUT_OF_CREDIT = 'out-of-credit';
@@ -20,13 +23,37 @@ const KIND_OVERLOADED = 'overloaded';
 const KIND_DOWN = 'api-down';
 const KIND_UNKNOWN = 'unknown';
 
+const MAX_INPUT_CHARS = 4096;
+const MAX_RAW_CHARS = 200;
+
+/**
+ * Redact and bound any upstream error body before classification and `raw`.
+ * @param {unknown} body
+ * @returns {string}
+ */
+function sanitizeRawBody(body) {
+  if (body == null) return '';
+  let text;
+  if (typeof body === 'string') {
+    text = body;
+  } else if (body instanceof Error) {
+    text = String(body);
+  } else if (typeof body === 'object') {
+    try { text = JSON.stringify(body); } catch { text = String(body); } // error-ok — circular object fallback
+  } else {
+    text = String(body);
+  }
+  return redactForLog(text.slice(0, MAX_INPUT_CHARS), MAX_INPUT_CHARS);
+}
+
 /**
  * @param {number} status — HTTP status from Anthropic
- * @param {string} [body] — optional response body for context (max 200 chars used)
+ * @param {unknown} [body] — optional response body for context (redacted, max 200 chars in `raw`)
  * @returns {ClassifiedError}
  */
 function classifyAnthropicError(status, body = '') {
-  const snippet = String(body).slice(0, 200);
+  const redacted = sanitizeRawBody(body);
+  const snippet = redacted.slice(0, MAX_RAW_CHARS);
 
   if (status === 401) {
     return {
@@ -40,7 +67,7 @@ function classifyAnthropicError(status, body = '') {
 
   // Anthropic returns 402 for billing problems but the official error code
   // is also "credit_balance_too_low" inside a 400 body. Catch both shapes.
-  if (status === 402 || /credit[_ ]balance|insufficient[_ ]credit|out[_ ]of[_ ]credit/i.test(snippet)) {
+  if (status === 402 || /credit[_ ]balance|insufficient[_ ]credit|out[_ ]of[_ ]credit/i.test(redacted)) {
     return {
       kind: KIND_OUT_OF_CREDIT,
       status,

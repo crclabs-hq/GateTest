@@ -19,7 +19,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { BoundedLru } = require('./bounded-lru');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { extractEstreeFacts, extractTypeScriptFacts } = require('./parse-index-facts');
+const { TYPESCRIPT_MISSING_REASON, parseTypeScriptSource } = require('./typescript-parser');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_OR_JSX_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
@@ -32,30 +34,6 @@ const DEFAULT_MAX_WEIGHT = 64 * 1024 * 1024; // bytes of AST heap the cache may 
 // tree keeps parent pointers and is larger; its figure is a conservative estimate (typescript is not installed here).
 const AST_BYTES_PER_CHAR = 48;
 const TS_AST_BYTES_PER_CHAR = 100;
-
-let _acornCached;
-function loadAcorn() {
-  if (_acornCached !== undefined) return _acornCached;
-  try {
-    _acornCached = require('acorn');
-    return _acornCached;
-  } catch {
-    _acornCached = null;
-    return null;
-  }
-}
-
-let _tsCached;
-function loadTypeScript() {
-  if (_tsCached !== undefined) return _tsCached;
-  try {
-    _tsCached = require('typescript');
-    return _tsCached;
-  } catch {
-    _tsCached = null;
-    return null;
-  }
-}
 
 function sha256(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
@@ -111,16 +89,8 @@ function tsScriptKind(ts, ext) {
 
 function parseTypeScriptAst(content, filePath, ts) {
   const ext = path.extname(filePath).toLowerCase();
-  const sf = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, tsScriptKind(ts, ext));
-  const diagnostics = sf.parseDiagnostics || [];
-  if (diagnostics.length > 0) {
-    const first = diagnostics[0];
-    const msg = typeof first.messageText === 'string'
-      ? first.messageText
-      : (first.messageText && first.messageText.messageText) || 'syntax error';
-    return { ok: false, error: msg, ast: null };
-  }
-  return { ok: true, ast: sf };
+  const parsed = parseTypeScriptSource(ts, filePath, content, tsScriptKind(ts, ext));
+  return parsed.ok ? { ok: true, ast: parsed.ast } : { ok: false, error: parsed.error, ast: null };
 }
 
 class ParseIndex {
@@ -182,7 +152,7 @@ class ParseIndex {
       const acorn = this._acorn || loadAcorn();
       if (!acorn) {
         this._stats.unsupported += 1;
-        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable' };
+        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable', error: 'JavaScript files not analysed: acorn parser unavailable' };
       } else {
         try {
           const ast = parseEstree(text, absPath, acorn);
@@ -218,7 +188,7 @@ class ParseIndex {
       const ts = this._ts || loadTypeScript();
       if (!ts) {
         this._stats.unsupported += 1;
-        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable' };
+        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable', error: TYPESCRIPT_MISSING_REASON };
       } else {
         const res = parseTypeScriptAst(text, absPath, ts);
         if (res.ok) {

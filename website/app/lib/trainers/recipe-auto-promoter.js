@@ -38,17 +38,12 @@ const { execFileSync } = require('child_process');
 
 const RecipePromoter = require('./recipe-promoter.js');
 const { notCheckedLines, carryForward, createWarnOnce, runTrainerCli } = require('./not-checked.js');
+const { mdCell, mdTable } = require('./trainer-io.js');
 
 const MIN_SWAP_LENGTH = 5;        // skip swaps shorter than this (too generic)
 const MIN_SAMPLES_AGREEING = 2;   // need ≥ N commits sharing same swap
 const MAX_FILES_TO_WRITE = 20;
-const PENDING_DIR = path.join(
-  process.cwd(),
-  'website',
-  'app',
-  'lib',
-  'rule-based-fixer-pending',
-);
+const PENDING_DIR = path.join(process.cwd(), 'website', 'app', 'lib', 'rule-based-fixer-pending');
 
 // Tokens that should NEVER be auto-swapped — too generic, would cause
 // massive collateral damage. Comparison is exact-string against the
@@ -390,14 +385,11 @@ async function autoPromote(opts = {}) {
 }
 
 function renderMarkdown(report) {
-  const lines = [];
-  lines.push('# Recipe Auto-Promoter — Nightly Pending Rules');
-  lines.push('');
-  lines.push(`_Generated ${report.generatedAt}_`);
-  lines.push('');
-  lines.push(`Considered: **${report.proposalsConsidered}** — evaluated: ${report.candidatesEvaluated}, generated: **${report.rulesGenerated}**, skipped: ${report.rulesSkipped}`);
-  lines.push('');
-  lines.push(...notCheckedLines(report.notChecked));
+  const lines = [
+    '# Recipe Auto-Promoter — Nightly Pending Rules', '', `_Generated ${report.generatedAt}_`, '',
+    `Considered: **${report.proposalsConsidered}** — evaluated: ${report.candidatesEvaluated}, generated: **${report.rulesGenerated}**, skipped: ${report.rulesSkipped}`,
+    '', ...notCheckedLines(report.notChecked),
+  ];
   if (report.rules.length === 0 && (report.notChecked || []).length > 0) {
     lines.push('_NOT CHECKED: no proposals were evaluated, because the input listed above was not there._');
     return lines.join('\n');
@@ -406,15 +398,14 @@ function renderMarkdown(report) {
     lines.push('_No high-confidence token-swap proposals yet._');
     return lines.join('\n');
   }
-  lines.push('| Rule name | Status | Before → After | Source SHAs |');
-  lines.push('| --- | --- | --- | --- |');
-  for (const r of report.rules) {
-    const swap = r.beforeToken && r.afterToken
-      ? `\`${String(r.beforeToken).slice(0, 30).replace(/\|/g, '\\|')}\` → \`${String(r.afterToken).slice(0, 30).replace(/\|/g, '\\|')}\``
-      : '_(no swap detected)_';
-    const shas = (r.sourceShas || []).slice(0, 3).map((s) => s.slice(0, 8)).join(', ');
-    lines.push(`| ${r.ruleName || '?'} | ${r.status} | ${swap} | ${shas} |`);
-  }
+  lines.push(...mdTable(['Rule name', 'Status', 'Before → After', 'Source SHAs'], report.rules.map((r) => [
+    r.ruleName || '?',
+    r.status,
+    r.beforeToken && r.afterToken
+      ? `\`${mdCell(String(r.beforeToken).slice(0, 30))}\` → \`${mdCell(String(r.afterToken).slice(0, 30))}\``
+      : '_(no swap detected)_',
+    (r.sourceShas || []).slice(0, 3).map((s) => s.slice(0, 8)).join(', '),
+  ])));
   return lines.join('\n');
 }
 

@@ -41,7 +41,8 @@ const crypto = require('crypto');
 const { gitSync } = require('./hosted-mode');
 const persistentMemory = require('./persistent-memory');
 const { artifactsDisabled } = require('./report-paths');
-const { isUntrustedEnv } = require('./trust-context');
+const { TRUST, TRUST_ENV, scopedTrust } = require('./trust-context');
+const { HONESTY_STATUS, QUARANTINE_TRUST_REASONS, resolveEffectiveQuarantineTrust, filterQuarantineEntriesByTrust } = require('./quarantine-trust-sync');
 
 const DEFAULTS = Object.freeze({ flips: 2, window: 10, quarantineDays: 14, quarantine: true });
 const MAX_WINDOW = 50;
@@ -58,9 +59,74 @@ function _int(v, fallback, min, max) {
   return Math.min(n, max);
 }
 
+function _pickStrictest(vals, testFn, untrustedReason) {
+  if (vals.length <= 1) return vals[0];
+  let ambiguous;
+  for (const v of vals) {
+    const res = testFn(v);
+    if (!res.trusted && res.reason === untrustedReason) return v;
+    if (!res.trusted && ambiguous === undefined) ambiguous = v;
+  }
+  return ambiguous !== undefined ? ambiguous : vals[0];
+}
+
+function _extractHosted(sources) {
+  let invalid;
+  for (const src of sources) {
+    for (const v of [src.isHosted, src.hosted]) {
+      if (v === true) return true;
+      if (v !== undefined && typeof v !== 'boolean' && invalid === undefined) invalid = v;
+    }
+  }
+  return invalid !== undefined ? invalid : false;
+}
+
+/** Resolve canonical fail-closed trust for the flaky-test ledger (GT-F.105). */
+function resolveLedgerTrust(config, env = process.env, scan = null) {
+  const obj = (v) => (v && typeof v === 'object' ? v : null);
+  const scanObj = obj(scan);
+  const cfgObj = obj(config);
+  const scanCfgObj = obj(scanObj && scanObj.config);
+  const sources = [...new Set([
+    scanObj, obj(scanObj && scanObj._runnerOptions),
+    cfgObj, obj(cfgObj && cfgObj._runnerOptions),
+    scanCfgObj, obj(scanCfgObj && scanCfgObj._runnerOptions),
+  ].filter(Boolean))];
+  const rawEnv = (obj(env) || process.env)[TRUST_ENV];
+  const envTrust = rawEnv === undefined || rawEnv === '' ? undefined : rawEnv;
+  const scanSignals = [];
+  const repoSignals = [];
+  for (const src of sources) {
+    if (src.scanTrust !== undefined) scanSignals.push(src.scanTrust);
+    if (src.trust !== undefined) scanSignals.push(src.trust);
+    if (src.untrusted !== undefined) scanSignals.push(typeof src.untrusted === 'boolean' ? { untrusted: src.untrusted } : src.untrusted);
+    if (src.repoTrustLevel !== undefined) repoSignals.push(src.repoTrustLevel);
+  }
+  const scoped = scopedTrust();
+  if (scoped !== undefined) scanSignals.push(scoped);
+  const scanTrust = scanSignals.length === 0 ? TRUST.TRUSTED
+    : _pickStrictest(scanSignals, (s) => resolveEffectiveQuarantineTrust({ scanTrust: s, isHosted: false }), QUARANTINE_TRUST_REASONS.SCAN_TRUST_UNTRUSTED);
+  const repoTrustLevel = _pickStrictest(
+    repoSignals,
+    (r) => resolveEffectiveQuarantineTrust({ scanTrust: TRUST.TRUSTED, isHosted: false, repoTrustLevel: r }),
+    QUARANTINE_TRUST_REASONS.REPO_TRUST_UNTRUSTED,
+  );
+  const decision = resolveEffectiveQuarantineTrust({ scanTrust, envTrust, isHosted: _extractHosted(sources), repoTrustLevel });
+  if (!decision.trusted) return decision;
+  for (const s of sources) {
+    if (s.trustDecision === undefined) continue;
+    const d = obj(s.trustDecision);
+    if (!d || d.trusted !== true) {
+      const reason = d && typeof d.reason === 'string' && d.reason.trim() ? d.reason.trim() : QUARANTINE_TRUST_REASONS.TRUST_UNDETERMINED;
+      return { ...(d || {}), trusted: false, mode: TRUST.UNTRUSTED, status: HONESTY_STATUS.NOT_CHECKED, reason, source: (d && typeof d.source === 'string' && d.source) || 'prior_decision' };
+    }
+  }
+  return decision;
+}
+
 /**
- * Effective settings: `.gatetest.json` `flaky` block, then the CLI/env off
- * switch. `config` is a GateTestConfig (or any object with `get(path)`).
+ * Effective settings: `.gatetest.json` `flaky` block, CLI/env off switch, and
+ * canonical fail-closed quarantine trust decision.
  *
  * @returns {{ flips: number, window: number, quarantineDays: number, quarantine: boolean }}
  */
@@ -69,36 +135,32 @@ function resolveFlakyConfig(config, env = process.env) {
   const window = _int(read('window'), DEFAULTS.window, 2, MAX_WINDOW);
   const flips = _int(read('flips'), DEFAULTS.flips, 1, window);
   const quarantineDays = _int(read('quarantineDays'), DEFAULTS.quarantineDays, 1, 365);
-  const off = read('quarantine') === false
+  const trustDecision = resolveLedgerTrust(config, env);
+  const off = read('quarantine') === false || !trustDecision.trusted
     || (typeof env.GATETEST_NO_QUARANTINE === 'string' && env.GATETEST_NO_QUARANTINE !== '' && env.GATETEST_NO_QUARANTINE !== '0');
-  return { flips, window, quarantineDays, quarantine: !off };
+  const resolved = { flips, window, quarantineDays, quarantine: !off };
+  Object.defineProperty(resolved, 'trustDecision', { value: trustDecision, enumerable: false, configurable: true });
+  return resolved;
 }
 
 /**
  * May the ledger read and write at all? Same consent as telemetry, and nothing
  * is written under --no-artifacts. Says why not, so the report can (Doctrine 6).
  *
- * @returns {{ enabled: boolean, reason: string|null }}
+ * @returns {{ enabled: boolean, reason: string|null, trustDecision?: object }}
  */
 function ledgerGate(projectRoot, env = process.env, scan = {}) {
-  // GT-F.93: the ledger is read out of the COMMITTED memory.json, and a
-  // quarantine turns a failing test into a warning. An untrusted scan
-  // (GATETEST_TRUST=untrusted, src/core/trust-context.js) takes no verdict
-  // from it, and the run says so ("off", with the reason) like any other
-  // reason the ledger did not act.
-  // `scan.untrusted` is the running scan's own trust decision (runner `_trust`,
-  // which also honours options.trust and the runWithTrust scope), not just the env.
-  if ((scan && scan.untrusted === true) || isUntrustedEnv(env)) {
-    return { enabled: false, reason: 'repository-committed softening is not applied (untrusted scan): a committed flaky-test ledger cannot turn a failing test into a warning' };
+  const trustDecision = resolveLedgerTrust(scan && scan.config, env, scan);
+  if (!trustDecision.trusted) {
+    return { enabled: false, reason: `repository-committed softening is not applied (untrusted scan) [${trustDecision.reason}]: a committed flaky-test ledger cannot turn a failing test into a warning`, trustDecision };
   }
   let resolved = null;
   try { resolved = require('./scan-telemetry').resolveTelemetry(projectRoot, env); } catch { /* fall through */ } // error-ok
   if (!resolved || resolved.enabled !== true) {
-    const why = resolved ? `${resolved.detail}` : 'consent could not be read';
-    return { enabled: false, reason: `telemetry consent is off (${why})` };
+    return { enabled: false, reason: `telemetry consent is off (${resolved ? resolved.detail : 'consent could not be read'})`, trustDecision };
   }
-  if (artifactsDisabled()) return { enabled: false, reason: 'artifacts are off (--no-artifacts), so nothing can be recorded' };
-  return { enabled: true, reason: null };
+  if (artifactsDisabled()) return { enabled: false, reason: 'artifacts are off (--no-artifacts), so nothing can be recorded', trustDecision };
+  return { enabled: true, reason: null, trustDecision };
 }
 
 /** Hash of a test's name path. Never the name. */
@@ -162,9 +224,10 @@ function classify(entry, cfg, now) {
   const since = flaky ? ((entry && entry.since) || now) : null;
   const expiresAt = since === null ? null : since + cfg.quarantineDays * DAY_MS;
   const expired = flaky && now >= expiresAt;
+  const trustDecision = resolveLedgerTrust(cfg);
   return {
     flaky, flips, runs: toks.length, sameCommit, allFailed, since, expiresAt, expired,
-    quarantined: flaky && cfg.quarantine && !expired,
+    quarantined: flaky && cfg.quarantine && !expired && trustDecision.trusted === true,
   };
 }
 
@@ -184,6 +247,13 @@ function _emptyLedger() {
 function recordRun(projectRoot, parsed, opts) {
   const { cfg } = opts;
   const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  const trustDecision = resolveLedgerTrust(opts.config || null, opts.env, {
+    hosted: opts.hosted, isHosted: opts.isHosted, trust: opts.trust, scanTrust: opts.scanTrust,
+    untrusted: opts.untrusted, repoTrustLevel: opts.repoTrustLevel, trustDecision: cfg && cfg.trustDecision,
+  });
+  if (!trustDecision.trusted) {
+    return { verdicts: new Map(), ambiguous: new Set(), flake: flakeSummary(null, cfg, now), trustDecision };
+  }
   const commit = opts.commit === undefined ? currentCommit(projectRoot, opts.hosted === true) : opts.commit;
   const data = persistentMemory.load(projectRoot);
   const ledger = (data.flakyLedger && data.flakyLedger.version === LEDGER_VERSION && data.flakyLedger.tests)
@@ -225,6 +295,10 @@ function recordRun(projectRoot, parsed, opts) {
   for (const key of Object.keys(ledger.tests)) {
     const entry = ledger.tests[key];
     const v = classify(entry, cfg, now);
+    if (v.quarantined) {
+      const checked = filterQuarantineEntriesByTrust([{ key, expiresAt: v.expiresAt }], trustDecision, { now });
+      if (checked.status !== 'PASSED' || checked.applied.length !== 1) v.quarantined = false;
+    }
     entry.since = v.flaky ? v.since : null;
     const healthy = !v.flaky && _tokens(entry.h).slice(-cfg.window).every((t) => _outcome(t) === 'p');
     const gone = now - (entry.lastSeen || now) > FORGET_AFTER_MS;
@@ -246,7 +320,7 @@ function recordRun(projectRoot, parsed, opts) {
   data.flakyLedger = ledger;
   persistentMemory.save(projectRoot, data);
 
-  return { verdicts, ambiguous, flake: flakeSummary(ledger, cfg, now) };
+  return { verdicts, ambiguous, flake: flakeSummary(ledger, cfg, now), trustDecision };
 }
 
 /**
@@ -272,12 +346,15 @@ function flakeSummary(ledger, cfg, now) {
 
 /** Read-only view of the repo's ledger, for reports that run without a scan. */
 function readFlakeSummary(projectRoot, cfg, now = Date.now()) {
+  const resolvedCfg = cfg || resolveFlakyConfig(null);
+  const trustDecision = resolveLedgerTrust(resolvedCfg);
+  if (!trustDecision.trusted) return { ...flakeSummary(null, resolvedCfg, now), reason: trustDecision.reason };
   const data = persistentMemory.load(projectRoot);
-  return flakeSummary(data.flakyLedger, cfg || resolveFlakyConfig(null), now);
+  return flakeSummary(data.flakyLedger, resolvedCfg, now);
 }
 
 module.exports = {
   DEFAULTS, MAX_WINDOW, LEDGER_VERSION,
-  resolveFlakyConfig, ledgerGate, testKey, currentCommit,
+  resolveLedgerTrust, resolveFlakyConfig, ledgerGate, testKey, currentCommit,
   classify, recordRun, flakeSummary, readFlakeSummary,
 };

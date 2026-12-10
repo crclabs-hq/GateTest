@@ -53,7 +53,7 @@ const { SWIFT_SPEC } = require('./language-rules/swift');
 // Proofs for the raw-line specs below (ruby, php). The extracted languages
 // import theirs inside src/core/language-rules/.
 const idioms = require('./language-idioms');
-const { shellInterpDowngrade, isRubyEvalDecl, isShadowedRubyEval } = require('./language-rules/ruby-shell');
+const { shellInterpDowngrade, isRubyEvalDecl, isShadowedRubyEval, rubyEvalLoaderDowngrade } = require('./language-rules/ruby-shell');
 
 /**
  * Skip these files & directories entirely.
@@ -74,7 +74,11 @@ const LANGUAGE_SPECS = {
     name: 'ruby',
     displayName: 'Ruby',
     extensions: ['.rb'],
-    testFilePattern: /(^|\/)(spec|test)\/|_(spec|test)\.rb$/,
+    // `lib/<gem>/testing/` is a gem's test-support namespace (e.g. Rails'
+    // ActiveSupport::Testing in activesupport/lib/active_support/testing/):
+    // errors downgrade to warning like spec/ and test/. Requires >=1 gem
+    // namespace segment between `lib/` and exact `testing/`.
+    testFilePattern: /(^|\/)(spec|test)\/|_(spec|test)\.rb$|(^|\/)lib\/(?:[\w-]+\/)+testing\//,
     patterns: [
       // eval of a STRING LITERAL is the one safe form (nothing external
       // reaches it); the risk is eval of an expression/variable. The old
@@ -112,7 +116,8 @@ const LANGUAGE_SPECS = {
       // operator input, and is not this question. The ten review inputs
       // that broke the enumerated proof are pinned as blocking in
       // tests/precision-operator-cli-eval-blocks.test.js.
-      { name: 'eval', pattern: /(?<![.\w])(?<!(?<!:):)(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"]|&|(?:do|if|unless|while|until|end|and|or|then|rescue|else|elsif|when|in)\b)[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error', quietIf: isRubyEvalDecl, exempt: isShadowedRubyEval,
+      // `downgrade`: source-file loader idiom (`instance_eval(File.read(p), p.to_s)`).
+      { name: 'eval', pattern: /(?<![.\w])(?<!(?<!:):)(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"]|&|(?:do|if|unless|while|until|end|and|or|then|rescue|else|elsif|when|in)\b)[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error', quietIf: isRubyEvalDecl, exempt: isShadowedRubyEval, downgrade: rubyEvalLoaderDowngrade,
         message: 'eval() of a non-literal expression — arbitrary code execution risk',
         suggestion: 'Refactor to call the target method directly; never eval user-controlled strings.' },
       // `exec` only when bare or on Kernel — `pg_conn.exec("NOTIFY #{...}")`
@@ -181,7 +186,8 @@ const LANGUAGE_SPECS = {
         exempt: (...args) => idioms.isInsideStringLiteral(...args) || idioms.isVarExportRoundTrip(...args),
         message: 'eval() in PHP — arbitrary code execution',
         suggestion: 'Refactor. eval is almost never the right answer.' },
-      { name: 'mysql-legacy', pattern: /\bmysql_(query|connect|fetch_)/, severity: 'error',
+      { name: 'mysql-legacy', pattern: /(?<![\w$>:])(?<!function\s+)mysql_(?:query|connect|pconnect|fetch_(?:array|assoc|field|lengths|object|row))\s*\(/, severity: 'error',
+        exempt: idioms.isInsideStringLiteral,
         message: 'mysql_* functions removed in PHP 7',
         suggestion: 'Migrate to mysqli or PDO with prepared statements.' },
       // A request value anywhere in an echo / print / printf / `<?=` expression

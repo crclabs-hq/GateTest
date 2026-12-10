@@ -4,19 +4,18 @@
  * Maps SARIF 2.1.0, CycloneDX SBOM/AIBOM/VEX, and Ed25519 DSSE attestations
  * across SOC2, ISO27001, PCI-DSS-4.0, HIPAA, EU-CRA, EU-AI-ACT, and NIST-SSDF.
  */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { DSSE_PAYLOAD_TYPE, canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { writeFileAtomic: canonicalWriteFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const COMPLIANCE_MATRIX_SCHEMA = 'gatetest.compliance-evidence-matrix.v1';
 const COMPLIANCE_MATRIX_PREDICATE_TYPE = 'https://gatetest.io/schemas/compliance-evidence-matrix/v1';
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_WALK_DEPTH = 8;
 const MAX_WALK_FILES = 500;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const FORMULA_TRIGGER_RE = /^[\t\r=+\-@]|^\s+[=+\-@]/;
 const SUPPORTED_FRAMEWORKS = Object.freeze(['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT', 'NIST-SSDF']);
 
@@ -40,69 +39,28 @@ const CONTROL_CATALOG = Object.freeze([
   ['NIST-SSDF', 'RV.1', 'Vulnerability Identification & Component Triage', ['sarif', 'sbom'], ['cve', 'vuln', 'vex', 'dep', 'sbom', 'supply', 'outdated']],
 ].map(([framework, controlId, title, domains, keywords]) => Object.freeze({ framework, controlId, title, domains, keywords })));
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
+function validateEd25519PubKey(pem) {
+  const probe = verifyDsseStatement({ payloadType: DSSE_PAYLOAD_TYPE, payload: 'e30=', signatures: [{ keyid: '00', sig: '00' }] }, pem);
+  return /^(?:Expected ed25519|Invalid public key)/.test(probe.reason || '') ? { ok: false, reason: probe.reason } : { ok: true, pem };
 }
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a.toLowerCase(), 'utf8');
-  const bufB = Buffer.from(b.toLowerCase(), 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+function readRegularFileAtomic(targetPath, maxBytes = MAX_FILE_BYTES, ...rootArg) {
+  const hasRoot = rootArg.length > 0 && rootArg[0] !== undefined;
+  const res = readRegularFileNoFollow(targetPath, maxBytes, hasRoot ? (rootArg[0] === null ? '' : rootArg[0]) : null);
+  if (res.ok) return { ok: true, buffer: res.buffer, bytes: res.bytes };
+  const errMap = { 'symlink-refused': ['symlink-disallowed', `symlink-disallowed: ${targetPath}`], 'path-escape-refused': ['path-escape-refused', `Path escapes root: ${targetPath}`], 'not-found': ['file-not-found', `file-not-found: ${targetPath}`], 'not-regular-file': ['not-regular-file', `Not a regular file: ${targetPath}`], 'file-too-large': ['file-too-large', `File exceeds ${maxBytes} bytes: ${targetPath}`] };
+  const [code, reason] = errMap[res.reason] || ['file-unreadable', `Cannot read "${targetPath}": ${res.code || res.reason}`];
+  return { ok: false, code, reason };
 }
-function parseEd25519PubKey(pem) {
-  try {
-    const keyObj = crypto.createPublicKey(pem);
-    if (keyObj.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Unsupported key type "${keyObj.asymmetricKeyType}"` };
-    return { ok: true, keyObj, keyId: keyIdForPublicKey(keyObj) };
-  } catch (err) { return { ok: false, reason: `Invalid public key PEM: ${err.message}` }; }
-}
-function readRegularFileAtomic(targetPath, maxBytes = MAX_FILE_BYTES) {
-  let fd;
-  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const code = err && (err.code === 'ELOOP' || err.code === 'EMLINK') ? 'symlink-disallowed' : (err && err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable');
-    return { ok: false, code, reason: `${code}: ${targetPath}` };
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, code: 'not-regular-file', reason: `Not a regular file: ${targetPath}` };
-    if (stat.size > maxBytes) return { ok: false, code: 'file-too-large', reason: `File exceeds ${maxBytes} bytes: ${targetPath}` };
-    return { ok: true, buffer: fs.readFileSync(fd), bytes: stat.size };
-  } catch (err) { return { ok: false, code: 'file-unreadable', reason: `Cannot read "${targetPath}": ${err.code || err.message}` }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: descriptor cleanup */ } }
-}
-function writeFileAtomic(outPath, content, mode = 0o600) {
-  const abs = path.resolve(outPath);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let fd;
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), mode);
-    fs.writeFileSync(fd, content, 'utf8');
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(tmp, abs);
-  } catch (err) {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* error-ok: descriptor cleanup */ } }
-    try { fs.rmSync(tmp, { force: true }); } catch { /* error-ok: temp file cleanup */ }
-    throw err;
-  }
-  return abs;
-}
-function verifyRawDsse(envelope, pubKeyObj, expectedKeyId) {
-  if (!pubKeyObj) return { status: 'not-checked', reason: 'No trusted Ed25519 --pubkey provided' };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return { status: 'invalid', reason: 'Malformed DSSE payload or missing signatures' };
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (!matching.length) return { status: 'invalid', reason: `DSSE keyid mismatch (${expectedKeyId.slice(0, 12)})` };
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKeyObj, sigBuf)) return { status: 'verified', reason: `Ed25519 DSSE verified (${expectedKeyId.slice(0, 12)})` };
-  }
-  return { status: 'invalid', reason: 'DSSE Ed25519 signature verification failed' };
+const writeFileAtomic = (outPath, content, mode = 0o600) => canonicalWriteFileAtomic(
+  outPath,
+  content,
+  typeof mode === 'object' && mode !== null ? { ensureDir: true, ...mode } : { mode, ensureDir: true },
+);
+function verifyRawDsse(envelope, publicKeyPem) {
+  if (!publicKeyPem) return { status: 'not-checked', reason: 'No trusted Ed25519 --pubkey provided' };
+  const res = verifyDsseStatement(envelope, publicKeyPem);
+  if (res.ok) return { status: 'verified', reason: `Ed25519 DSSE verified (${res.keyId.slice(0, 12)})` };
+  return { status: res.status === 'not-checked' ? 'not-checked' : 'invalid', reason: res.reason };
 }
 function tokenize(...parts) {
   const tokens = new Set();
@@ -174,7 +132,7 @@ function ingestArtifacts(files, pub, maxFileBytes) {
         if (v && v.analysis && v.analysis.state === 'exploitable') findings.push({ source: item.relPath, ruleId: String(v.id || 'vex-exploitable'), level: 'error', message: `Exploitable VEX ${v.id || ''}`.trim(), tokens: tokenize('vex', 'cve', 'vuln', 'sbom', String(v.id || '')) });
       }
     } else if (typeof parsed.payloadType === 'string' && typeof parsed.payload === 'string' && Array.isArray(parsed.signatures)) {
-      const dsseRes = verifyRawDsse(parsed, pub.keyObj, pub.keyId);
+      const dsseRes = verifyRawDsse(parsed, pub.pem);
       const rec = { path: item.relPath, kind: 'dsse', sha256: digest, bytes: readRes.bytes, dsseStatus: dsseRes.status };
       artifacts.push(rec);
       if (dsseRes.status === 'verified') domainEvidence.dsse.push(rec);
@@ -195,7 +153,7 @@ function buildComplianceEvidenceMatrix(evidenceDir, opts = {}) {
   try { dirStat = fs.lstatSync(absDir); } catch (err) { return notCheckedMatrix(absDir, requested, `Evidence directory unreadable: ${err.code || err.message}`); }
   if (dirStat.isSymbolicLink()) return notCheckedMatrix(absDir, requested, `Symlink evidence directory refused: ${absDir}`, [absDir]);
   if (!dirStat.isDirectory()) return notCheckedMatrix(absDir, requested, `Not a directory: ${absDir}`);
-  const pub = opts.publicKeyPem ? parseEd25519PubKey(opts.publicKeyPem) : { ok: true, keyObj: null, keyId: null };
+  const pub = opts.publicKeyPem ? validateEd25519PubKey(opts.publicKeyPem) : { ok: true, pem: null };
   if (!pub.ok) return notCheckedMatrix(absDir, requested, pub.reason);
   const walked = walkJsonArtifacts(absDir);
   if (!walked.ok) return notCheckedMatrix(absDir, requested, walked.reason);
@@ -252,27 +210,19 @@ function renderMarkdown(matrix) {
   for (const c of (matrix && matrix.controls) || []) lines.push(`| ${esc(c.framework)} | ${esc(c.controlId)} | ${esc(c.title)} | ${esc(c.status)} | ${c.evidenceSha256.length ? c.evidenceSha256.map((h) => `\`${h.slice(0, 12)}\``).join(', ') : 'none'} | ${c.blockingCount} err / ${c.advisoryCount} warn | ${esc(c.notes)} |`);
   return `${lines.join('\n')}\n`;
 }
-function signComplianceMatrix(matrix, privateKeyPem) {
+function signComplianceMatrix(matrix, privateKeyPem, opts = {}) {
   if (!matrix || typeof matrix !== 'object' || Array.isArray(matrix)) throw new TypeError('Compliance matrix must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: 'compliance-evidence-matrix.json', digest: { sha256: sha256Hex(Buffer.from(canonicalJson(matrix), 'utf8')) } }], predicateType: COMPLIANCE_MATRIX_PREDICATE_TYPE, predicate: matrix }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(matrix, privateKeyPem, {
+    predicateType: COMPLIANCE_MATRIX_PREDICATE_TYPE,
+    keyId: opts.keyId,
+    buildSubjects: () => [{ name: 'compliance-evidence-matrix.json', digest: { sha256: sha256Hex(canonicalJson(matrix)) } }],
+  });
 }
 function verifyComplianceMatrixEnvelope(envelope, publicKeyPem) {
-  if (!publicKeyPem) return { ok: false, verified: false, status: 'not-checked', reason: 'Missing trusted Ed25519 public key' };
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, verified: false, status: 'invalid', reason: 'Invalid DSSE v1 compliance matrix envelope' };
-  const pub = parseEd25519PubKey(publicKeyPem);
-  if (!pub.ok) return { ok: false, verified: false, status: 'invalid', reason: pub.reason };
-  const sigCheck = verifyRawDsse(envelope, pub.keyObj, pub.keyId);
-  if (sigCheck.status !== 'verified') return { ok: false, verified: false, status: 'invalid', reason: sigCheck.reason };
-  let statement;
-  try { statement = JSON.parse(decodeStrictBase64(envelope.payload).toString('utf8')); } catch (err) { return { ok: false, verified: false, status: 'invalid', reason: `Invalid JSON payload: ${err.message}` }; }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== COMPLIANCE_MATRIX_PREDICATE_TYPE || !statement.predicate) return { ok: false, verified: false, status: 'invalid', reason: 'Unexpected in-toto statement or predicateType' };
-  const expectedDigest = statement.subject && statement.subject[0] && statement.subject[0].digest && statement.subject[0].digest.sha256;
-  if (!safeHexEqual(expectedDigest, sha256Hex(Buffer.from(canonicalJson(statement.predicate), 'utf8')))) return { ok: false, verified: false, status: 'invalid', reason: 'Subject SHA-256 digest mismatch' };
-  return { ok: true, verified: true, status: 'verified', reason: sigCheck.reason, keyId: pub.keyId, verdict: statement.predicate.verdict, matrix: statement.predicate };
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: COMPLIANCE_MATRIX_PREDICATE_TYPE });
+  if (!res.ok) return { ok: false, verified: false, status: res.status === 'not-checked' ? 'not-checked' : 'invalid', reason: res.reason };
+  const expectedDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
+  if (!safeHexEqual(expectedDigest, sha256Hex(canonicalJson(res.predicate)))) return { ok: false, verified: false, status: 'invalid', reason: 'Subject SHA-256 digest mismatch' };
+  return { ok: true, verified: true, status: 'verified', reason: `Ed25519 DSSE verified (${res.keyId.slice(0, 12)})`, keyId: res.keyId, verdict: res.predicate.verdict, matrix: res.predicate };
 }
 module.exports = { COMPLIANCE_MATRIX_SCHEMA, COMPLIANCE_MATRIX_PREDICATE_TYPE, SUPPORTED_FRAMEWORKS, CONTROL_CATALOG, readRegularFileAtomic, writeFileAtomic, buildComplianceEvidenceMatrix, neutralizeCsvCell, renderCsv, renderMarkdown, signComplianceMatrix, verifyComplianceMatrixEnvelope };

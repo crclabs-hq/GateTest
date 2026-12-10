@@ -14,6 +14,8 @@ const crypto = require('node:crypto');
 const { verifyMergeAttestation } = require('./merge-attestation');
 const { verifyWithTrustBundle } = require('./trust-bundle');
 const { loadComplianceEvidence, renderComplianceSectionHtml } = require('./sovereign-console-compliance');
+const { sanitizeColor } = require('./template-escape');
+const { canonicalJson } = require('./dsse-envelope');
 
 const LOOPBACK_HOSTS = Object.freeze(new Set(['127.0.0.1', '::1']));
 const ALLOWED_METHODS = Object.freeze(new Set(['GET', 'HEAD']));
@@ -48,14 +50,6 @@ function escapeHtml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
-  }
-  return JSON.stringify(value === undefined ? null : value);
 }
 
 function isContainedPath(realRoot, realTarget) {
@@ -312,7 +306,7 @@ function renderDashboardHtml(ev, compliance = null) {
 <style>
   :root{color-scheme:dark}body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;background:#0b1120;color:#e2e8f0}
   main{max-width:1120px;margin:0 auto;padding:32px 24px 56px}header{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid #1e293b;padding-bottom:16px;margin-bottom:24px;gap:16px;flex-wrap:wrap}
-  h1{margin:0;font-size:22px}.badge{display:inline-block;padding:6px 14px;border-radius:999px;font-weight:700;font-size:13px;background:#1e293b;border:1px solid ${tone};color:${tone}}
+  h1{margin:0;font-size:22px}.badge{display:inline-block;padding:6px 14px;border-radius:999px;font-weight:700;font-size:13px;background:#1e293b;border:1px solid ${sanitizeColor(tone)};color:${sanitizeColor(tone)}}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-bottom:24px}.card{background:#111827;border:1px solid #1f2937;border-radius:10px;padding:16px}
   .label{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#94a3b8;margin-bottom:8px}.val{font-size:20px;font-weight:700;margin-bottom:6px}.muted{color:#94a3b8;font-size:13px}
   .alert{background:#3f1218;border:1px solid #ef4444;color:#fecaca;padding:12px 16px;border-radius:8px;margin-bottom:20px;font-size:14px}
@@ -323,7 +317,7 @@ function renderDashboardHtml(ev, compliance = null) {
   <header><div><h1>GateTest Sovereign Audit Console</h1><div class="muted">Loopback-Only · Zero-Egress · Read-Only · Evidence: <code>${escapeHtml(ev.evidenceDir)}</code></div></div><span class="badge">${escapeHtml(ev.verdict)}</span></header>
   ${alertBanner}
   <section class="grid">
-    <article class="card"><div class="label">Four-State Verdict</div><div class="val" style="color:${tone}">${escapeHtml(ev.verdict)}</div><div class="muted">${ev.timestamp ? `Timestamp: ${escapeHtml(ev.timestamp)}` : 'Timestamp not recorded'}</div></article>
+    <article class="card"><div class="label">Four-State Verdict</div><div class="val" style="color:${sanitizeColor(tone)}">${escapeHtml(ev.verdict)}</div><div class="muted">${ev.timestamp ? `Timestamp: ${escapeHtml(ev.timestamp)}` : 'Timestamp not recorded'}</div></article>
     <article class="card"><div class="label">Ed25519 Attestation</div><div class="val">${escapeHtml(ev.attestation.status)}</div><div class="muted">${escapeHtml(ev.attestation.reason)}${ev.attestation.keyId ? ` · Key ${escapeHtml(ev.attestation.keyId)}` : ''}${ev.attestation.keyStatus ? ` · Status: ${escapeHtml(ev.attestation.keyStatus)}` : ''}</div></article>
     <article class="card"><div class="label">CycloneDX 1.6 SBOM / AIBOM</div><div class="val">${escapeHtml(ev.sbom.componentCount)} SBOM · ${escapeHtml(ev.aibom.componentCount)} AIBOM</div><div class="muted">SBOM: ${escapeHtml(ev.sbom.status)} (${escapeHtml(ev.sbom.specVersion || 'n/a')}) · AIBOM: ${escapeHtml(ev.aibom.status)} (${escapeHtml(ev.aibom.specVersion || 'n/a')})</div></article>
     <article class="card"><div class="label">Client Invariants</div><div class="val">${escapeHtml(ev.invariants.verifiedRules)} Verified</div><div class="muted">${escapeHtml(ev.invariants.status)}${ev.invariants.packName ? ` · ${escapeHtml(ev.invariants.packName)}` : ''} · ${escapeHtml(ev.invariants.findingCount)} findings</div></article>

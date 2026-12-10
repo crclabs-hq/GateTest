@@ -5,19 +5,18 @@
  * Zero-egress deterministic posture engine with four-state honesty and Ed25519 DSSE v1 signing.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { writeFileAtomicNoFollow: canonicalWriteFileAtomicNoFollow } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { buildSarifReport } = require('./sarif-builder');
 
 const BOOT_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/boot-kernel-integrity-audit/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const VALID_STATUSES = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const GRUB_DANGEROUS_PARAMS = new Set([
   'mitigations=off', 'nokaslr', 'selinux=0', 'apparmor=0', 'enforcing=0', 'lockdown=none', 'nosmep', 'nosmap',
 ]);
@@ -29,53 +28,24 @@ const MODPROBE_FILE_RE = /^(?:modprobe.*|.*blacklist.*)\.conf$/i;
 const TPM_FILE_RE = /^.*(?:tpm|secureboot).*\.json$/i;
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const codedError = (msg, code) => Object.assign(new Error(msg), { code });
-const isSymlinkErr = (err) => Boolean(err && (err.code === 'ELOOP' || err.code === 'EMLINK'));
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+const pickRoot = (a) => (a === null || a === undefined ? null : (typeof a === 'object' && !Array.isArray(a) ? ((k) => (k ? (a[k] === null ? '' : normDarwin(a[k])) : null))(['rootDir', 'rootReal', 'realRoot'].find((k) => Object.prototype.hasOwnProperty.call(a, k) && a[k] !== undefined)) : normDarwin(a)));
 
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeStrEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_FILE_BYTES) {
+function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_FILE_BYTES, rootDir = null) {
   const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (isSymlinkErr(err)) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw codedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
-    if (stat.size > maxBytes) throw codedError(`${label} exceeds size limit (${stat.size} > ${maxBytes} bytes)`, 'EFBIG');
-    return { path: resolved, content: fs.readFileSync(fd, 'utf8') };
-  } finally { fs.closeSync(fd); }
+  const r = readRegularFileNoFollow(normDarwin(typeof filePath === 'string' ? filePath : String(filePath)), maxBytes, pickRoot(rootDir));
+  if (r.ok) return { path: resolved, content: r.content };
+  const errs = { 'symlink-refused': [`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP'], 'not-regular-file': [`${label} must be a regular file: ${resolved}`, 'EINVAL'], 'file-too-large': [`${label} exceeds size limit (${r.size} > ${maxBytes} bytes)`, 'EFBIG'], 'path-escape-refused': [`${label} escapes allowed root directory: ${resolved}`, 'EACCES'] };
+  const [msg, code] = Object.prototype.hasOwnProperty.call(errs, r.reason) ? errs[r.reason] : [`Failed to read ${label}: ${r.reason || r.code || 'EIO'}`, r.code || 'EIO'];
+  throw codedError(msg, code);
 }
 
-function writeFileAtomicNoFollow(destPath, content, label = 'output') {
-  const resolved = path.resolve(String(destPath));
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW, 0o644); } catch (err) {
-    if (isSymlinkErr(err)) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    if (!fs.fstatSync(fd).isFile()) throw codedError(`${label} destination must be a regular file: ${resolved}`, 'EINVAL');
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-    return resolved;
-  } finally { fs.closeSync(fd); }
-}
+const writeFileAtomicNoFollow = (destPath, content, label = 'output') => canonicalWriteFileAtomicNoFollow(
+  destPath,
+  content,
+  typeof label === 'object' && label !== null ? { mode: 0o644, ensureDir: true, dirMode: 0o755, ...label } : { label, mode: 0o644, ensureDir: true, dirMode: 0o755 },
+);
 
 function classifyPolicyFile(filePath) {
   const base = path.basename(filePath);
@@ -105,7 +75,7 @@ function collectPolicyFiles(targetPath) {
         if (!isExcludedDirAt(ancestors, entry.name)) walk(full, [...ancestors, entry.name]);
       } else if (entry.isFile()) {
         const kind = classifyPolicyFile(full);
-        if (kind) results.push({ absPath: full, relPath: path.relative(resolved, full).split(path.sep).join('/'), kind });
+        if (kind) results.push({ absPath: full, relPath: path.relative(resolved, full).split(path.sep).join('/'), kind, rootDir: resolved });
       }
     }
   };
@@ -193,7 +163,7 @@ function auditBootKernelIntegrity(targetPath, opts = {}) {
   const summary = { filesAudited: files.length, grubFiles: 0, selinuxFiles: 0, modprobeFiles: 0, tpmPolicies: 0, blocking: 0, advisory: 0 };
   const findings = [];
   for (const item of files) {
-    const { content } = readFileNoFollow(item.absPath, item.relPath, MAX_FILE_BYTES);
+    const { content } = readFileNoFollow(item.absPath, item.relPath, MAX_FILE_BYTES, item.rootDir);
     if (item.kind === 'grub') { summary.grubFiles += 1; auditGrub(content, item.relPath, findings); }
     else if (item.kind === 'selinux') { summary.selinuxFiles += 1; auditSelinux(content, item.relPath, findings); }
     else if (item.kind === 'modprobe') { summary.modprobeFiles += 1; auditModprobe(content, item.relPath, findings); }
@@ -203,7 +173,7 @@ function auditBootKernelIntegrity(targetPath, opts = {}) {
   summary.blocking = findings.filter((f) => f.severity === 'BLOCKING').length;
   summary.advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
   const status = summary.filesAudited === 0 ? 'NOT CHECKED' : (summary.blocking > 0 ? 'BLOCKED' : (summary.advisory > 0 ? 'ADVISORY' : 'PASSED'));
-  const digestSha256 = sha256(canonicalJson({ status, summary, findings }));
+  const digestSha256 = sha256Hex(canonicalJson({ status, summary, findings }));
   const report = { status, target: resolved, digestSha256, summary, findings, dsse: null };
   if (opts.signKeyPem) report.dsse = signDsse(report, opts.signKeyPem, opts);
   return report;
@@ -225,68 +195,24 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const ruleIds = [...new Set(report.findings.map((f) => f.rule))].sort();
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0',
-    runs: [{
-      tool: { driver: { name: 'gatetest-boot-audit', rules: ruleIds.map((id) => ({ id })) } },
-      results: report.findings.map((f) => ({
-        ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: { text: f.message },
-        locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }],
-      })),
-      properties: { status: report.status, summary: report.summary, digestSha256: report.digestSha256, ...(report.dsse ? { dsse: report.dsse } : {}) },
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  name: 'gatetest-boot-audit', informationUri: null, items: report.findings, sortRules: 'codepoint',
+  runProperties: { status: report.status, summary: report.summary, digestSha256: report.digestSha256, ...(report.dsse ? { dsse: report.dsse } : {}) },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: f.message, uri: f.file, line: f.line, rule: { id: f.rule } }),
+});
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(opts.subjectName || path.basename(report.target || 'boot-audit')), digest: { sha256: report.digestSha256 } }],
-    predicateType: BOOT_AUDIT_PREDICATE_TYPE,
-    predicate: { timestamp: opts.issuedAt || new Date().toISOString(), status: report.status, summary: report.summary, findings: report.findings },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] };
-}
+const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: BOOT_AUDIT_PREDICATE_TYPE,
+  buildSubjects: (r) => [{ name: String(opts.subjectName || path.basename(r.target || 'boot-audit')), digest: { sha256: r.digestSha256 } }],
+  buildPredicate: (r) => ({ timestamp: opts.issuedAt || new Date().toISOString(), status: r.status, summary: r.summary, findings: r.findings }),
+});
 
-function verifyDsse(envelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, status: 'NOT CHECKED', keyId: null, statement: null, reason });
-  if (!isPlainObject(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${envelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Public key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => isPlainObject(s) && safeStrEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No DSSE signature matches trusted keyid "${expectedKeyId}"`);
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  let validSig = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { validSig = true; break; } } catch (err) { return fail(`Signature error: ${err.message}`); }
-  }
-  if (!validSig) return fail('DSSE Ed25519 cryptographic signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!isPlainObject(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== BOOT_AUDIT_PREDICATE_TYPE) return fail(`Unexpected predicateType "${statement.predicateType}"`);
-  if (!isPlainObject(statement.predicate) || !VALID_STATUSES.has(statement.predicate.status)) return fail('Invalid audit predicate or status');
-  return { verified: true, ok: true, status: statement.predicate.status, keyId: expectedKeyId, statement, reason: `Verified Ed25519 DSSE boot integrity audit (${statement.predicate.status})` };
-}
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: BOOT_AUDIT_PREDICATE_TYPE });
+  if (!res.ok) return { ...res, keyId: null, statement: null };
+  if (!VALID_STATUSES.has(res.predicate.status)) return { verified: false, ok: false, valid: false, status: 'tampered', keyId: null, statement: null, reason: 'Invalid audit predicate or status' };
+  return { ...res, status: res.predicate.status, reason: `Verified Ed25519 DSSE boot integrity audit (${res.predicate.status})` };
+};
 
 module.exports = {
   BOOT_AUDIT_PREDICATE_TYPE, MAX_KEY_BYTES,

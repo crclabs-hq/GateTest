@@ -9,6 +9,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { canonicalJson, decodeStrictBase64, dssePae, keyIdForPublicKey: canonicalKeyId } = require('./dsse-envelope');
 
 const LICENSE_PAYLOAD_TYPE = 'application/vnd.gatetest.license+json';
 const LICENSE_SCHEMA_VERSION = '1.0';
@@ -21,45 +22,9 @@ const OSS_CORE_PACK = 'core';
 const MS_PER_DAY = 86400000;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
-
-/** Deterministic canonical JSON with sorted keys at every level. */
-function canonicalJson(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(',')}]`;
-  }
-  if (value !== null && typeof value === 'object') {
-    const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
-  }
-  return JSON.stringify(value === undefined ? null : value);
-}
-
-/** Official DSSE v1 Pre-Authentication Encoding (PAE). */
-function dssePae(payloadType, payloadBuf) {
-  if (typeof payloadType !== 'string' || payloadType.length === 0) {
-    throw new TypeError('DSSE payloadType must be a non-empty string');
-  }
-  const ptBuf = Buffer.from(payloadType, 'utf8');
-  const bodyBuf = Buffer.isBuffer(payloadBuf)
-    ? payloadBuf
-    : (payloadBuf instanceof Uint8Array ? Buffer.from(payloadBuf) : Buffer.from(String(payloadBuf), 'utf8'));
-  return Buffer.concat([
-    Buffer.from(`DSSEv1 ${ptBuf.length} `, 'ascii'), ptBuf,
-    Buffer.from(` ${bodyBuf.length} `, 'ascii'), bodyBuf,
-  ]);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) {
-    return null;
-  }
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
 
 function safeStringEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -79,10 +44,7 @@ function toEd25519PublicKey(keyPemOrObj) {
 }
 
 /** Deterministic SHA-256 hex fingerprint of SPKI DER public key bytes. */
-function keyIdForPublicKey(publicKeyPemOrObj) {
-  const der = toEd25519PublicKey(publicKeyPemOrObj).export({ type: 'spki', format: 'der' });
-  return crypto.createHash('sha256').update(der).digest('hex');
-}
+const keyIdForPublicKey = (publicKeyPemOrObj) => canonicalKeyId(toEd25519PublicKey(publicKeyPemOrObj));
 
 function parseIsoTimestamp(val) {
   if (typeof val !== 'string' || !ISO_TS_RE.test(val)) return null;

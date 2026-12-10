@@ -3,15 +3,14 @@
  * Offline Multi-Cloud IAM Policy & Privilege-Escalation Auditor (AWS IAM JSON / GCP IAM / Azure RBAC).
  * Deterministic, zero-egress, four-state honesty (PASSED | BLOCKED | ADVISORY | NOT CHECKED).
  */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/cloud-iam-audit/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_POLICY_BYTES = 1024 * 1024;
 const MAX_FILES = 2000;
 const IGNORED_JSON = new Set(['package.json', 'package-lock.json', 'tsconfig.json', 'jsconfig.json', 'npm-shrinkwrap.json', 'composer.json', '.eslintrc.json', '.gatetest.json']);
@@ -21,30 +20,13 @@ const DIRECT_ESCALATION = new Set(['iam:createpolicyversion', 'iam:attachuserpol
 const PUBLIC_SCOPE_CONDITIONS = new Set(['aws:sourceaccount', 'aws:principalorgid', 'aws:sourcearn']);
 const GCP_PUBLIC = new Set(['allusers', 'allauthenticatedusers']);
 const GCP_PRIMITIVE = new Set(['roles/owner', 'roles/editor']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const asArray = (v) => (v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]));
 const asStrings = (v) => asArray(v).filter((x) => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim());
 const toPosixRel = (root, abs) => {
   const rel = path.relative(root, abs);
   return (rel && !rel.startsWith('..') ? rel : path.basename(abs)).split(path.sep).join('/');
 };
-
-function readRegularFileNoFollow(filePath, maxBytes = MAX_POLICY_BYTES) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: `exceeds-size-limit (${st.size} > ${maxBytes})` };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) {
-    return { ok: false, reason: err && err.code === 'ELOOP' ? 'symlink-refused' : (err.message || 'read-error') };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; } }
-  }
-}
 
 function collectJsonFiles(targetPath, opts = {}) {
   const absTarget = path.resolve(targetPath);
@@ -234,59 +216,23 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const rulesMap = new Map();
-  const results = report.findings.map((f) => {
-    const level = f.severity === 'blocking' ? 'error' : 'warning';
-    if (!rulesMap.has(f.rule)) rulesMap.set(f.rule, { id: f.rule, shortDescription: { text: f.message }, defaultConfiguration: { level }, help: { text: f.remediation } });
-    return {
-      ruleId: f.rule, level, message: { text: `${f.message} (${f.statement})` },
-      locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: 1 } } }],
-      properties: { cloud: f.cloud, statement: f.statement },
-    };
-  });
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0',
-    runs: [{ tool: { driver: { name: 'GateTest Cloud IAM Auditor', informationUri: 'https://gatetest.io', rules: [...rulesMap.values()].sort((a, b) => a.id.localeCompare(b.id)) } }, results, properties: { status: report.status, summary: report.summary } }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest Cloud IAM Auditor', items: report.findings, sortRules: 'locale',
+  runProperties: { status: report.status, summary: report.summary },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'blocking' ? 'error' : 'warning', message: `${f.message} (${f.statement})`, uri: f.file, line: 1, properties: { cloud: f.cloud, statement: f.statement }, ruleText: f.message, ruleDefaultLevel: true, ruleHelp: f.remediation }),
+});
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got "${privKey.asymmetricKeyType}"`);
-  const core = { status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked || [] };
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(report.target || 'iam-audit'), digest: { sha256: sha256(canonicalJson(core)) } }],
+const signDsse = (report, privateKeyPem, opts = {}) => {
+  const core = report && typeof report === 'object' ? { status: report.status, summary: report.summary, findings: report.findings, notChecked: report.notChecked || [] } : report;
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: PREDICATE_TYPE,
-    predicate: { ...core, timestamp: opts.issuedAt || new Date().toISOString() },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, verified: false, reason: 'Invalid DSSE envelope' };
-  if (typeof envelope.payload !== 'string' || !STRICT_B64_RE.test(envelope.payload) || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return { ok: false, verified: false, reason: 'Malformed DSSE payload or signatures' };
-  const pubKey = crypto.createPublicKey(publicKeyPem);
-  if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, verified: false, reason: 'Expected ed25519 public key' };
-  const expectedKeyId = keyIdForPublicKey(pubKey);
-  const payloadBuf = Buffer.from(envelope.payload, 'base64');
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.some((entry) => {
-    if (!entry || typeof entry.keyid !== 'string' || typeof entry.sig !== 'string' || !STRICT_B64_RE.test(entry.sig)) return false;
-    const a = Buffer.from(entry.keyid, 'utf8');
-    const b = Buffer.from(expectedKeyId, 'utf8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-    const sigBuf = Buffer.from(entry.sig, 'base64');
-    return sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf);
+    buildSubjects: (r) => [{ name: path.basename(r.target || 'iam-audit'), digest: { sha256: sha256Hex(canonicalJson(core)) } }],
+    buildPredicate: () => ({ ...core, timestamp: opts.issuedAt || new Date().toISOString() }),
   });
-  if (!matched) return { ok: false, verified: false, reason: 'DSSE Ed25519 signature verification failed' };
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return { ok: false, verified: false, reason: `Invalid statement JSON: ${err.message}` }; }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== PREDICATE_TYPE) return { ok: false, verified: false, reason: 'Unexpected in-toto statement type' };
-  return { ok: true, verified: true, keyid: expectedKeyId, status: statement.predicate && statement.predicate.status, statement };
-}
+};
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: PREDICATE_TYPE });
+  return res.ok ? { ...res, status: res.predicate.status } : res;
+};
 
 module.exports = { PREDICATE_TYPE, auditCloudIamPolicies, formatMarkdown, formatSarif, signDsse, verifyDsse, readRegularFileNoFollow };

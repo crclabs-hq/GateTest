@@ -14,6 +14,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -31,6 +32,8 @@ const _notifyLimiter = dbLimiter({ namespace: "notify", preset: "notify", failMo
 
 export const runtime = "nodejs";
 
+const MAX_BODY_BYTES = 16 * 1024;
+
 // auth-public — "email me when it launches" signup, rendered by the public
 // components/NotifySignup.tsx. Requiring an account to ask for an announcement
 // is the funnel it exists to open.
@@ -46,12 +49,14 @@ export async function POST(req: NextRequest) {
   // A public form that stores an address: only this site's pages may drive it.
   if (!csrfOk(req)) return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
 
-  let body: { email?: unknown; topic?: unknown };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ ok: false, error: "invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    return NextResponse.json(
+      { ok: false, error: read.status === 413 ? "Request body too large" : "invalid JSON body" },
+      { status: read.status },
+    );
   }
+  const body = read.body as { email?: unknown; topic?: unknown };
 
   const email = typeof body.email === "string" ? body.email.trim() : "";
   const topic = typeof body.topic === "string" ? body.topic : "";

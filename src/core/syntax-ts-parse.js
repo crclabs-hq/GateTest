@@ -1,19 +1,9 @@
 'use strict';
 // GT-F.263 / KI 200: detect unterminated string literals in .ts/.tsx/.jsx without tsc/node_modules.
 const path = require('path');
+const { loadTs } = require('./js-parser-loader');
 const { repoRelative } = require('./repo-path');
 const { safeReadTextFile } = require('./module-file-guard');
-
-let cachedTs;
-function loadTs() {
-  if (cachedTs !== undefined) return cachedTs;
-  try {
-    return (cachedTs = require('typescript'));
-  } catch (err) {
-    if (err && err.code !== 'MODULE_NOT_FOUND') return (cachedTs = null);
-    return (cachedTs = null);
-  }
-}
 
 const STRING_DIAGS = new Set([1002, 1160]);
 const REGEX_PRE_CH = /[=(,;:!&|?{}[\n+\-*<>%^~]/;
@@ -27,9 +17,10 @@ function scanTsStringsFallback(s, isJsx = false) {
   let line = 1;
   let lastSig = '\n';
   let lastWord = '';
-  let jsxDepth = 0;
   const holeDepths = [];
-  const jsxExprDepths = [];
+  const frames = []; // nested stack of 'jsx' | { kind: 'expr', depth: number }
+  const topFrame = () => (frames.length > 0 ? frames[frames.length - 1] : null);
+  const popJsx = () => { if (topFrame() === 'jsx') frames.pop(); };
 
   const scanTplBody = (from) => {
     for (let j = from; j < s.length; j += 1) {
@@ -90,20 +81,20 @@ function scanTsStringsFallback(s, isJsx = false) {
     if (ch === '\n') { line += 1; continue; }
 
     // Inside JSX children text (not inside a `{...}` JS expression): skip prose until `<` or `{`.
-    if (isJsx && jsxDepth > 0 && jsxExprDepths.length === 0) {
-      if (ch === '{') { jsxExprDepths.push(1); lastSig = '{'; lastWord = ''; continue; }
+    if (isJsx && topFrame() === 'jsx') {
+      if (ch === '{') { frames.push({ kind: 'expr', depth: 1 }); lastSig = '{'; lastWord = ''; continue; }
       if (ch === '<') {
         if (s[i + 1] === '/') {
           const closeGt = s.indexOf('>', i + 2);
           if (closeGt >= 0) {
             for (let k = i; k < closeGt; k += 1) if (s[k] === '\n') line += 1;
-            i = closeGt; jsxDepth = Math.max(0, jsxDepth - 1); lastSig = '>'; lastWord = ''; continue;
+            i = closeGt; popJsx(); lastSig = '>'; lastWord = ''; continue;
           }
         }
         if (JSX_TAG_OPEN_RE.test(s.slice(i, i + 64))) {
           const r = scanJsxOpenTagEnd(i + 1);
           if (r.err) return r.err;
-          i = r.end; if (!r.selfClose) jsxDepth += 1; lastSig = '>'; lastWord = ''; continue;
+          i = r.end; if (!r.selfClose) frames.push('jsx'); lastSig = '>'; lastWord = ''; continue;
         }
       }
       continue;
@@ -125,13 +116,13 @@ function scanTsStringsFallback(s, isJsx = false) {
         const closeGt = s.indexOf('>', i + 2);
         if (closeGt >= 0) {
           for (let k = i; k < closeGt; k += 1) if (s[k] === '\n') line += 1;
-          i = closeGt; jsxDepth = Math.max(0, jsxDepth - 1); lastSig = '>'; lastWord = ''; continue;
+          i = closeGt; popJsx(); lastSig = '>'; lastWord = ''; continue;
         }
       }
       if (JSX_TAG_OPEN_RE.test(s.slice(i, i + 64))) {
         const r = scanJsxOpenTagEnd(i + 1);
         if (r.err) return r.err;
-        i = r.end; if (!r.selfClose) jsxDepth += 1; lastSig = '>'; lastWord = ''; continue;
+        i = r.end; if (!r.selfClose) frames.push('jsx'); lastSig = '>'; lastWord = ''; continue;
       }
     }
     if (ch === "'" || ch === '"') {
@@ -162,11 +153,11 @@ function scanTsStringsFallback(s, isJsx = false) {
           i = r.at; lastSig = '`'; lastWord = ''; continue;
         }
       }
-    } else if (jsxExprDepths.length > 0) {
-      if (ch === '{') jsxExprDepths[jsxExprDepths.length - 1] += 1;
+    } else if (topFrame() && topFrame().kind === 'expr') {
+      if (ch === '{') topFrame().depth += 1;
       else if (ch === '}') {
-        jsxExprDepths[jsxExprDepths.length - 1] -= 1;
-        if (jsxExprDepths[jsxExprDepths.length - 1] === 0) { jsxExprDepths.pop(); lastSig = '}'; lastWord = ''; continue; }
+        topFrame().depth -= 1;
+        if (topFrame().depth === 0) { frames.pop(); lastSig = '}'; lastWord = ''; continue; }
       }
     }
     if (/[A-Za-z_$]/.test(ch)) {

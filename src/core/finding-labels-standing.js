@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { wilsonLowerBound, protectedFamilyFor, PROVEN_BOUND } = require('./rule-standing');
 const { knownMarker } = require('./finding-labels-contract');
 const { FINDING_ID_RE } = require('./finding-label-id');
+const { canonicalJson, safeHexEqual } = require('./dsse-envelope');
 
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -20,20 +21,6 @@ const MAX_SAMPLE_EVIDENCE = 3;
 
 const round4 = (n) => (n === null ? null : Math.round(n * 10000) / 10000);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-
-function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
-}
-
-function safeEqualString(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function signLabelBatch(payload, secret) {
   if (!isPlainObject(payload) || typeof secret !== 'string' || !secret) {
@@ -111,7 +98,7 @@ function checkSignature(canonicalPayload, signature, { secret, verifyHmac }) {
   const rawSig = signature.startsWith('sha256=') ? signature.slice(7) : signature;
   if (!HEX64_RE.test(rawSig)) return { ok: false, reason: 'malformed_signature' };
   const expected = crypto.createHmac('sha256', secret).update(canonicalPayload).digest('hex');
-  return safeEqualString(expected, rawSig.toLowerCase()) ? { ok: true, reason: null } : { ok: false, reason: 'invalid_signature' };
+  return safeHexEqual(expected, rawSig) ? { ok: true, reason: null } : { ok: false, reason: 'invalid_signature' };
 }
 
 function verifySignedLabelBatch(batch, opts = {}) {

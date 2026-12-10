@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "id": "gt-f272-f263-corpus-validation-2026-12-07",
+  "generatedAt": "2026-12-07",
+  "engineVersion": "1.64.1",
+  "baseCommit": "951a12b4934901c18706d4be66a0dd83a2b420a3",
+  "planItems": ["GT-F.272", "GT-F.263"],
+  "holdoutOverlapChecked": true,
+  "holdoutOverlapCount": 0,
+  "gtF272MoneyFloatOss": {
+    "distinctRepositories": 9,
+    "filesScanned": 1374,
+    "unparsedFiles": 0,
+    "blockingTotal": 24,
+    "truePositives": 24,
+    "falsePositives": 0,
+    "precision": 1,
+    "displayOnlyCentsDiv100Suppressed": 8,
+    "negativeControlCleanRepos": [
+      "vercel/nextjs-subscription-payments",
+      "vercel/commerce",
+      "stripe-samples/accept-a-payment",
+      "stripe-samples/checkout-single-subscription",
+      "bdcorps/stripe-subscriptions-nodejs",
+      "stripe/stripe-node"
+    ],
+    "suppressedDisplaySamples": [
+      { "repo": "vercel/nextjs-subscription-payments", "file": "components/ui/AccountForms/CustomerPortalForm.tsx", "line": 38, "shape": "Intl.NumberFormat.format((unit_amount || 0) / 100)" },
+      { "repo": "vercel/nextjs-subscription-payments", "file": "components/ui/Pricing/Pricing.tsx", "line": 156, "shape": "Intl.NumberFormat.format((unit_amount || 0) / 100)" },
+      { "repo": "stripe-samples/accept-a-payment", "file": "payment-element/server/nextjs/app/success/page.tsx", "line": 64, "shape": "Intl.NumberFormat.format((paymentIntent.amount || 0) / 100)" },
+      { "repo": "stripe-samples/accept-a-payment", "file": "prebuilt-checkout-page/server/nextjs/app/success/page.tsx", "line": 64, "shape": "Intl.NumberFormat.format((session.amount_total || 0) / 100)" },
+      { "repo": "stripe-samples/accept-a-payment", "file": "prebuilt-checkout-page/server/nextjs/app/page.tsx", "line": 14, "shape": "Intl.NumberFormat.format(amount / 100)" },
+      { "repo": "atareshawty/SpendingTracker", "file": "src/js/app.js", "line": 28, "shape": "numeral(value.cost / 100).format(moneyFormatString)" },
+      { "repo": "atareshawty/SpendingTracker", "file": "src/js/app.js", "line": 136, "shape": "numeral(purchase.cost / 100).format(moneyFormatString)" },
+      { "repo": "atareshawty/SpendingTracker", "file": "src/js/app.js", "line": 147, "shape": "numeral(income.cost / 100).format(moneyFormatString)" }
+    ],
+    "repositories": [
+      { "repo": "vercel/nextjs-subscription-payments", "url": "https://github.com/vercel/nextjs-subscription-payments", "sha": "bdd0813206e47e6b218d42f15a7976c8a0d3c3eb", "filesScanned": 57, "unparsedFiles": 0, "blockingTotal": 0, "truePositives": 0, "falsePositives": 0, "warnings": 0, "syntaxTsStringErrors": 0 },
+      { "repo": "vercel/commerce", "url": "https://github.com/vercel/commerce", "sha": "f7521d57d29f0eb3d23c1399cf9bb299d61fcd21", "filesScanned": 66, "unparsedFiles": 0, "blockingTotal": 0, "truePositives": 0, "falsePositives": 0, "warnings": 0, "syntaxTsStringErrors": 0 },
+      { "repo": "stripe-samples/accept-a-payment", "url": "https://github.com/stripe-samples/accept-a-payment", "sha": "a435916227b8faec2f9f6d5069844d03c4531852", "filesScanned": 149, "unparsedFiles": 0, "blockingTotal": 0, "truePositives": 0, "falsePositives": 0, "warnings": 0, "syntaxTsStringErrors": 0 },
+      { "repo": "stripe-samples/checkout-one-time-payments", "url": "https://github.com/stripe-samples/checkout-one-time-payments", "sha": "c834ba3ae155bd77a6aeb5879b58edd6a944af00", "filesScanned": 21, "unparsedFiles": 0, "blockingTotal": 2, "truePositives": 2, "falsePositives": 0, "warnings": 0, "syntaxTsStringErrors": 0 },
+      { "repo": "stripe-samples/checkout-single-subscription", "url": "https://github.com/stripe-samples/checkout-single-subscription", "sha": "19f81b6717c152cfa30911d16604fc7e6edfeefe", "filesScanned": 17, "unparsedFiles": 0, "blockingTotal": 0, "truePositives": 0, "falsePositives": 0, "warnings": 0, "syntaxTsStringErrors": 0 },
+      { "repo": "bdcorps/stripe-subscriptions-nodejs", "url": "https://github.com/bdcorps/stripe-subscriptions-nodejs", "sha": "d4d9a4ef1d02e15259e43b8aae2a4e37f4113f7e", "filesScanned": 9, "unparsedFiles": 0, "blockingTotal": 0, "truePositives": 0, "falsePositives": 0, "warnings": 0, "syntaxTsStringErrors": 0 },
+      { "repo": "atareshawty/SpendingTracker", "url": "https://github.com/atareshawty/SpendingTracker", "sha": "bbce73c83490b08fda27b9c31a6b076dbd919d44", "filesScanned": 26, "unparsedFiles": 0, "blockingTotal": 5, "truePositives": 5, "falsePositives": 0, "warnings": 0, "syntaxTsStringErrors": 0 },
+      { "repo": "stripe/stripe-node", "url": "https://github.com/stripe/stripe-node", "sha": "f4d501c787eeba28ce1646711147d6a2c891cddc", "filesScanned": 352, "unparsedFiles": 0, "blockingTotal": 0, "truePositives": 0, "falsePositives": 0, "warnings": 1, "syntaxTsStringErrors": 0 },
+      { "repo": "juice-shop/juice-shop", "url": "https://github.com/juice-shop/juice-shop", "sha": "bbcf269708853b5b0456566e66f812e9104117cc", "filesScanned": 677, "unparsedFiles": 0, "blockingTotal": 17, "truePositives": 17, "falsePositives": 0, "warnings": 0, "syntaxTsStringErrors": 0 }
+    ]
+  },
+  "gtF263RealWorldCorpus": {
+    "manifest": "reliability-corpus/real-world.json",
+    "totalRepos": 20,
+    "reposWithinBound": 19,
+    "changedRuleRegressions": 0,
+    "nodeGoatBlocking": 41,
+    "nodeGoatFloor": 41,
+    "nodeGoatPlantedFiring": 19,
+    "nodeGoatPlantedTotal": 19,
+    "unparsedTargetChecks": 2,
+    "unparsedTargetNote": "fastify and trpc each report 1 syntax info check typescript-strict:extends-not-checked (external tsconfig base not installed in shallow clone).",
+    "unrelatedOverCeilingNote": "express reports 1 pre-existing lint:eslint finding at lib/view.js:202 against ceiling 0; all GT-F.272 and GT-F.263 changed rules report 0 blocking findings on express.",
+    "changedRuleTotals": [
+      { "rule": "money-float:arithmetic", "module": "moneyFloat", "blocking": 0, "softError": 7, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "money-float:js-parse-float", "module": "moneyFloat", "blocking": 0, "softError": 0, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "money-float:js-parse-float-prop", "module": "moneyFloat", "blocking": 0, "softError": 0, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "money-float:py-float-cast", "module": "moneyFloat", "blocking": 0, "softError": 0, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "money-float:insufficient-precision", "module": "moneyFloat", "blocking": 0, "softError": 0, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "syntax", "module": "syntax", "blocking": 0, "softError": 5, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "dead-code:unused-preload-allowlist", "module": "deadCode", "blocking": 0, "softError": 0, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "deploy-contract:client-missing-route", "module": "deployContract", "blocking": 0, "softError": 0, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "a11y:reduced-motion-js", "module": "accessibility", "blocking": 0, "softError": 0, "warning": 0, "info": 0, "blockingRepos": [] },
+      { "rule": "quality:console.log/debug/info found", "module": "codeQuality", "blocking": 4, "softError": 0, "warning": 61, "info": 1004, "blockingRepos": ["hono"] },
+      { "rule": "n-plus-one:query-in-loop", "module": "nPlusOne", "blocking": 0, "softError": 0, "warning": 17, "info": 0, "blockingRepos": [] }
+    ],
+    "repos": [
+      { "repo": "express", "sha": "023767fe9872e029271df1418f73401bff20ff40", "blocking": 1, "ceiling": 0, "withinBound": false, "changedRulesBlocking": 0, "unparsedTargetChecks": 0, "unrelatedFinding": "lint:eslint@lib/view.js:202" },
+      { "repo": "flask", "sha": "d318b683471101618febed18996405ad26462110", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "fastify", "sha": "15ebc8e2fe6932d3e91afa84709523804f8a2537", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 1 },
+      { "repo": "got", "sha": "687eb7dcc100ea3e548ebba227173b886789e670", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "hono", "sha": "eebdf7be39abf0a872671835ccce0c4f03ea497a", "blocking": 6, "ceiling": 6, "withinBound": true, "changedRulesBlocking": 4, "unparsedTargetChecks": 0 },
+      { "repo": "zod", "sha": "7a00236683c79000dbab0d92f6faf0b7fba39f59", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "django", "sha": "b3f4d83aad7f589f165a6d8b020b7acba4936f35", "blocking": 18, "ceiling": 19, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "rails", "sha": "1ec64ce82451c52d7407fa665ea5f95291430c23", "blocking": 9, "ceiling": 9, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "spring-petclinic", "sha": "818c4136ea971c21674525f9053de0d9c7ad8cfe", "blocking": 7, "ceiling": 7, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "gin", "sha": "dcaa4296d111981ffb31ac3eba90bb63e1eb5ab9", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "axum", "sha": "8b30afbfeee457146d29c9c9db47f0ae621a22a8", "blocking": 4, "ceiling": 4, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "laravel", "sha": "cdbd17f7e3257e8ae4207d3c3bef6058452d5f72", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "cleanarchitecture", "sha": "3a06afb9258c1f5a9d8e7103bd1479246fa4166a", "blocking": 2, "ceiling": 2, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "ktor", "sha": "f92fad04353817c7eacf8599c8d69d517ba4882c", "blocking": 1, "ceiling": 1, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "vapor", "sha": "630763c5e0de50b2ac8c7e9a20d6c3ec5709a4c8", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "nest", "sha": "39fbddae51281ca56bf2fed9123d98e61509066c", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "trpc", "sha": "66d054454a3339dd8421da9dcf0648f92816f704", "blocking": 6, "ceiling": 6, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 1 },
+      { "repo": "apollo-server", "sha": "53ac3c13fcf36dd22fb0dbb757a270ae58e89227", "blocking": 0, "ceiling": 0, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "prisma", "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7", "blocking": 3, "ceiling": 5, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0 },
+      { "repo": "NodeGoat", "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8", "blocking": 41, "floor": 41, "withinBound": true, "changedRulesBlocking": 0, "unparsedTargetChecks": 0, "plantedFiring": 19, "plantedTotal": 19 }
+    ]
+  },
+  "realWorldRegressionsFixed": [
+    {
+      "planItem": "GT-F.263",
+      "file": "src/core/syntax-ts-parse.js",
+      "discoveredOn": "vercel/nextjs-subscription-payments@bdd0813206e47e6b218d42f15a7976c8a0d3c3eb (components/ui/AuthForms/EmailSignIn.tsx:72)",
+      "rootCause": "Flat jsxDepth and jsxExprDepths counters treated JSX prose inside {cond && (<>...</>)} as JS code, false-positiving on English apostrophes.",
+      "fix": "Replaced flat counters with a unified nested jsx/expr frame stack."
+    },
+    {
+      "planItem": "GT-F.272",
+      "file": "src/modules/money-float-minor-units.js",
+      "discoveredOn": "atareshawty/SpendingTracker@bbce73c83490b08fda27b9c31a6b076dbd919d44 (src/js/app.js:28,136,147)",
+      "rootCause": "FORMATTED_HUNDREDTH_RE accepted .toFixed(2) and .toLocaleString() but missed .format() chains such as numeral(value.cost / 100).format(...).",
+      "fix": "Added .format( to FORMATTED_HUNDREDTH_RE and extended O(n) isNumericCoercionWrap to reject outer Number()/parseFloat()/unary+ around formatter wrappers."
+    }
+  ]
+}

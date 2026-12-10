@@ -69,6 +69,9 @@ const ALLOWED = Object.freeze([
   // The sentence customerCoverageReason() builds; matched so routing it twice is harmless.
   { re: /^the git host answered HTTP (\d{3})$/, out: (m) => `the git host answered HTTP ${m[1]}` },
   { re: new RegExp(`^the (${GRADE_CHECKS}) check (did not finish|did not run|did not report a result|failed to run|was skipped)$`), out: (m) => `the ${m[1]} check ${m[2]}` },
+  // Continuous-tier MAX_DIFF_FILES circuit breaker (src/core/diff-size-breaker.js): counts only.
+  { re: /^Push touches (\d{1,7}) files, exceeding the Continuous-tier MAX_DIFF_FILES limit of (\d{1,7})\.$/, out: (m) => `Push touches ${m[1]} files, exceeding the Continuous-tier MAX_DIFF_FILES limit of ${m[2]}.` },
+  { re: /^Push file list exceeded traversal limits and was truncated before diff size could be verified against the Continuous-tier MAX_DIFF_FILES limit of (\d{1,7})\.$/, out: (m) => `Push file list exceeded traversal limits and was truncated before diff size could be verified against the Continuous-tier MAX_DIFF_FILES limit of ${m[1]}.` },
 ]);
 
 /**

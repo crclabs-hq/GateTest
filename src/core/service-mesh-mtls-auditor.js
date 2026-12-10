@@ -5,16 +5,14 @@
  * Deterministic AST audit over YAML via k8s-yaml-parse, four-state honesty, Markdown/SARIF 2.1.0, Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const MESH_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/service-mesh-mtls-audit/v1';
 const MAX_MANIFEST_BYTES = 1024 * 1024;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const WEAK_TLS = new Set(['TLS_AUTO', 'TLSV1_0', 'TLSV1_1']);
 const DOWNGRADED_MTLS = new Set(['PERMISSIVE', 'DISABLE']);
 const WILDCARD_EGRESS_RE = /^(?:\*|\*\.[a-z0-9-]+)$/i;
@@ -28,32 +26,21 @@ const RULE_META = Object.freeze({
   'security:mesh-unrestricted-egress': defRule('ADVISORY', 'ServiceEntry permits external mesh egress', 'Eliminate wildcard MESH_EXTERNAL hosts and restrict egress to approved internal or explicit endpoints.'),
 });
 
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const failVerify = (reason, status = 'invalid') => ({ ok: false, status, reason });
-const decodeStrictBase64 = (b64) => {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-};
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
 
-function readTextSafe(filePath, rootReal) {
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target is not a regular file' };
-    if (st.size > MAX_MANIFEST_BYTES) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${MAX_MANIFEST_BYTES} byte limit` };
-    if (rootReal) {
-      const real = fs.realpathSync(filePath);
-      if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
-    }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd close */ } }
+function readTextSafe(filePath, rootOrOpts) {
+  const isObj = Boolean(rootOrOpts) && typeof rootOrOpts === 'object' && !Array.isArray(rootOrOpts);
+  let root;
+  if (isObj) { for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(rootOrOpts, k) && rootOrOpts[k] !== undefined) { root = rootOrOpts[k]; break; } }
+  else if (arguments.length >= 2 && rootOrOpts !== undefined) root = rootOrOpts;
+  const maxBytes = isObj && rootOrOpts.maxBytes !== undefined ? rootOrOpts.maxBytes : MAX_MANIFEST_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, root === undefined ? null : (root === null ? '' : normDarwin(root)));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target is not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
+  return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
 
 const mGet = (node, ...keys) => {
@@ -195,7 +182,7 @@ function auditServiceMesh(targetPath, opts = {}) {
   const counts = { filesAudited: 0, manifestsAudited: 0, peerAuths: 0, authzPolicies: 0, gateways: 0, serviceEntries: 0 };
   const findings = [], notChecked = [...collected.notChecked], fileDigests = [];
   for (const item of collected.files) {
-    const read = readTextSafe(item.absPath, collected.rootReal);
+    const read = collected.rootReal !== null ? readTextSafe(item.absPath, collected.rootReal) : readTextSafe(item.absPath);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     counts.filesAudited += 1;
     fileDigests.push({ path: item.relPath, sha256: read.sha256 });
@@ -240,42 +227,16 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subjects = (report.fileDigests || []).length
-    ? report.fileDigests.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } }))
-    : [{ name: report.target || 'service-mesh', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: MESH_AUDIT_PREDICATE_TYPE, predicate: report };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return failVerify('Invalid DSSE envelope');
-  if (!publicKeyPem) return failVerify('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return failVerify(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return failVerify('Malformed base64 DSSE payload');
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return failVerify('Missing DSSE signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return failVerify(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); }
-  catch (err) { return failVerify(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((entry) => {
-    const sigBuf = entry && decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) return false;
-    try { return crypto.verify(null, pae, pubKey, sigBuf); } catch { return false; /* error-ok: reject bad sig */ }
-  });
-  if (!matched) return failVerify('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return failVerify(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== MESH_AUDIT_PREDICATE_TYPE) return failVerify('Statement type or predicateType mismatch');
-  const report = statement.predicate;
-  if (!report || typeof report.status !== 'string') return failVerify('Statement missing audit status');
-  return { ok: true, status: 'verified', keyId: matched.keyid || keyIdForPublicKey(pubKey), reportStatus: report.status, statement, report };
-}
+const signDsse = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: MESH_AUDIT_PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => ((r.fileDigests || []).length
+    ? r.fileDigests.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } }))
+    : [{ name: r.target || 'service-mesh', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: MESH_AUDIT_PREDICATE_TYPE, requireKeyIdMatch: false, requireStatus: true });
+  return res.ok ? { ...res, reportStatus: res.report.status } : res;
+};
 
 module.exports = { MESH_AUDIT_PREDICATE_TYPE, RULE_META, readTextSafe, auditServiceMesh, formatMarkdown, formatSarif, signDsse, verifyDsse };

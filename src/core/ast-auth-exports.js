@@ -2,50 +2,18 @@
 
 /**
  * AST parser & Next.js aliased/re-exported route collector for `src/core/ast-auth-bypass.js`.
- * Zero require-time dependencies (lazy-loads `acorn`, optional `typescript`, and Node built-in
- * `stripTypeScriptTypes` fallback).
+ * Zero require-time dependencies (lazy-loads `acorn`, optional `typescript`, and canonical
+ * `ts-strip-sourcemap` strip/transform + SourceMap remapping fallback).
  */
 
 const path = require('path');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { tsToEstree } = require('./ts-estree-adapter');
+const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
 const NEXT_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ALL']);
-
-let _acorn;
-function loadAcorn() {
-  if (_acorn !== undefined) return _acorn;
-  try {
-    _acorn = require('acorn');
-  } catch (err) {
-    _acorn = err ? null : null;
-  }
-  return _acorn;
-}
-
-let _ts;
-function loadTypeScript() {
-  if (_ts !== undefined) return _ts;
-  try {
-    _ts = require('typescript');
-  } catch (err) {
-    _ts = err ? null : null;
-  }
-  return _ts;
-}
-
-let _stripTs;
-function loadStripTypeScriptTypes() {
-  if (_stripTs !== undefined) return _stripTs;
-  try {
-    const mod = require('module');
-    _stripTs = typeof mod.stripTypeScriptTypes === 'function' ? mod.stripTypeScriptTypes : null;
-  } catch (err) {
-    _stripTs = err ? null : null;
-  }
-  return _stripTs;
-}
 
 function tryAcornParse(acorn, source, opts) {
   try {
@@ -94,17 +62,15 @@ function parseEstreeWithRanges(filePath, content, parseIndex) {
   }
 
   if (acorn && TS_STRIPPABLE_EXTS.has(ext)) {
-    const strip = loadStripTypeScriptTypes();
-    if (strip) {
-      let stripped = null;
-      try {
-        stripped = strip(content, { mode: 'strip' });
-      } catch (stripErr) {
-        stripped = stripErr ? null : null;
-      }
-      if (stripped !== null) {
-        const ast = tryAcornParse(acorn, stripped, baseOpts);
-        if (ast) return { ast, tsSf: null, ts: null };
+    const stripped = stripTypeScriptWithSourceMap(content);
+    if (stripped.ok) {
+      const ast = tryAcornParse(acorn, stripped.code, baseOpts);
+      if (ast) {
+        return {
+          ast: remapAstLocations(ast, stripped.sourceMap, content, { strippedCode: stripped.code, remapRanges: true }),
+          tsSf: null,
+          ts: null,
+        };
       }
     }
   }

@@ -1,6 +1,7 @@
 'use strict';
 const { judgeRecentQueue } = require('./queue-recency');
 const { SALES_PAUSED_LEAD } = require('./sales-pause');
+const { redactTextWithCount } = require('../../../src/core/redact');
 /**
  * Public status summary — the PURE mapper behind /status and
  * GET /api/status/public (Fifty move 22, Craig 2026-09-16: "best customer
@@ -81,12 +82,8 @@ const INCIDENT_WINDOW_DAYS = 14;
 /** The one sentence used whenever a component cannot be assessed. */
 const UNKNOWN_DETAIL = 'Could not be verified just now.';
 
-// ---------------------------------------------------------------------------
-// Leak guard — the shapes internal identifiers take. A detail matching any of
-// these is replaced wholesale. Kept deliberately broad: a false replacement
-// costs one sentence of nuance, a false pass costs a secret's NAME on a
-// public page.
-// ---------------------------------------------------------------------------
+// Leak guard — internal shapes plus canonical secret redactor (ADR-030).
+// Any detail matching either is replaced wholesale with UNKNOWN_DETAIL.
 const LEAKY_PATTERNS = [
   /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/,          // ENV_VAR_NAME
   /\b\d{1,3}(?:\.\d{1,3}){3}\b/,            // IPv4
@@ -100,7 +97,7 @@ const LEAKY_PATTERNS = [
 function redactIfLeaky(detail) {
   const text = typeof detail === 'string' ? detail : '';
   if (!text.trim()) return UNKNOWN_DETAIL;
-  return LEAKY_PATTERNS.some((re) => re.test(text)) ? UNKNOWN_DETAIL : text;
+  return LEAKY_PATTERNS.some((re) => re.test(text)) || redactTextWithCount(text).count > 0 ? UNKNOWN_DETAIL : text;
 }
 
 // ---------------------------------------------------------------------------

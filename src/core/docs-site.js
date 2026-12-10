@@ -52,12 +52,14 @@ function dirHoldsDocsSite(dir) {
  */
 function isDocsSiteMarkdown(projectRoot, fileAbs) {
   const root = path.resolve(projectRoot);
+  const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   let dir = path.dirname(path.resolve(fileAbs));
+  if (dir !== root && !dir.startsWith(rootPrefix)) return false;
   for (;;) {
     if (dirHoldsDocsSite(dir)) return true;
     if (dir === root) return false;
     const parent = path.dirname(dir);
-    if (parent === dir || !parent.startsWith(root)) return false;
+    if (parent === dir || (parent !== root && !parent.startsWith(rootPrefix))) return false;
     dir = parent;
   }
 }

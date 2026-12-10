@@ -33,7 +33,8 @@ const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
+const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 const { accessBlock, pageTitle } = require('./live-access');
 
 const HYDRATION_HINTS = [
@@ -71,34 +72,12 @@ class RuntimeErrorsModule extends BaseModule {
       return;
     }
 
-    let playwright;
-    try {
-      playwright = require('playwright');
-    } catch {
-      // Fallback: Playwright is installed in website/node_modules in
-      // this monorepo (workspace-scoped). Customers running the CLI
-      // from a project root that has Playwright installed via the
-      // website workspace need this fallback or runtime-errors will
-      // falsely report playwright-missing while the binary is actually
-      // available a directory level deeper.
-      const path = require('node:path');
-      const candidates = [
-        path.join(__dirname, '..', '..', 'website'),
-        path.join(process.cwd(), 'website'),
-      ];
-      for (const fromDir of candidates) {
-        try {
-          const resolved = require.resolve('playwright', { paths: [fromDir] });
-          playwright = require(resolved);
-          break;
-        } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-      }
-      if (!playwright) {
-        this._notChecked(result,
-          'Playwright not available in this environment — runtime checks skipped. ' +
-          'Install playwright + chromium to enable live error capture: npm install playwright && npx playwright install chromium');
-        return;
-      }
+    const playwright = resolvePlaywright();
+    if (!playwright) {
+      this._notChecked(result,
+        'Playwright not available in this environment — runtime checks skipped. ' +
+        'Install playwright + chromium to enable live error capture: npm install playwright && npx playwright install chromium');
+      return;
     }
 
     let browser;
@@ -127,6 +106,7 @@ class RuntimeErrorsModule extends BaseModule {
       userAgent: botUserAgent(),
     });
     const page = await ctx.newPage();
+    await installThirdPartyStubs(page, { targetUrl: url });
 
     /** @type {{pageErrors:Array, consoleErrors:Array, consoleWarnings:Array, requestFailures:Array, cspViolations:Array, mixedContent:Array, hydration:Array, deprecations:Array, navigationFailure:string|null, finalUrl:string|null, status:number|null}} */
     const captured = {
@@ -191,9 +171,28 @@ class RuntimeErrorsModule extends BaseModule {
     });
 
     const timeoutMs = typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : 25000;
+    const retries = Number.isFinite(cfg.retries) ? cfg.retries : 3;
+    const backoffMs = Number.isFinite(cfg.backoffMs) ? cfg.backoffMs : 500;
+    const resetCaptured = () => {
+      captured.pageErrors.length = 0;
+      captured.consoleErrors.length = 0;
+      captured.consoleWarnings.length = 0;
+      captured.requestFailures.length = 0;
+      captured.cspViolations.length = 0;
+      captured.mixedContent.length = 0;
+      captured.hydration.length = 0;
+      captured.deprecations.length = 0;
+    };
 
     try {
-      const resp = await page.goto(url, { timeout: timeoutMs, waitUntil: 'networkidle' });
+      const resp = await stableGoto(page, url, {
+        timeout: timeoutMs,
+        budgetMs: timeoutMs,
+        retries,
+        backoffMs,
+        waitUntil: 'networkidle',
+        onRetry: resetCaptured,
+      });
       captured.finalUrl = page.url();
       captured.status = resp ? resp.status() : null;
       captured.headers = resp && typeof resp.headers === 'function' ? resp.headers() : {};
@@ -227,12 +226,19 @@ class RuntimeErrorsModule extends BaseModule {
    * `undefined` on other engines or when precise memory info isn't
    * exposed, in which case this is a silent no-op (not a finding).
    */
-  async _checkIdleMemoryGrowth(page, cfg) {
+  async _checkIdleMemoryGrowth(page, cfg = {}) {
     const idleMs = typeof cfg.memoryCheckMs === 'number' ? cfg.memoryCheckMs : 4000;
     const growthThresholdPct = typeof cfg.memoryGrowthThresholdPct === 'number' ? cfg.memoryGrowthThresholdPct : 15;
     const growthMinBytes = typeof cfg.memoryGrowthMinBytes === 'number' ? cfg.memoryGrowthMinBytes : 2 * 1024 * 1024;
+    const evalTimeout = typeof cfg.timeoutMs === 'number' && Number.isFinite(cfg.timeoutMs) && cfg.timeoutMs > 0
+      ? Math.min(cfg.timeoutMs, DEFAULT_PAGE_CALL_TIMEOUT_MS)
+      : DEFAULT_PAGE_CALL_TIMEOUT_MS;
 
-    const readHeap = () => page.evaluate(() => (performance.memory ? performance.memory.usedJSHeapSize : null)).catch(() => null); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
+    const readHeap = () => withPageTimeout(
+      () => page.evaluate(() => (performance.memory ? performance.memory.usedJSHeapSize : null)),
+      evalTimeout,
+      'runtime-errors.read-heap',
+    ).catch(() => null); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
 
     const initialBytes = await readHeap();
     if (typeof initialBytes !== 'number') return null; // performance.memory unavailable in this browser

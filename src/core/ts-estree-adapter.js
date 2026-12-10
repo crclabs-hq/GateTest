@@ -7,10 +7,14 @@
  */
 
 function tsLoc(sf, node) {
-  const start = node.getStart(sf);
-  const end = node.getEnd();
-  const lc = sf.getLineAndCharacterOfPosition(start);
-  return { loc: { start: { line: lc.line + 1, column: lc.character } }, start, end };
+  const prefix = sf.__gtPrefixLen || 0;
+  const rawStart = node.getStart(sf);
+  const rawEnd = node.getEnd();
+  const lc = sf.getLineAndCharacterOfPosition(rawStart);
+  const start = Math.max(0, rawStart - prefix);
+  const end = Math.max(start, rawEnd - prefix);
+  const column = lc.line === 0 ? Math.max(0, lc.character - prefix) : lc.character;
+  return { loc: { start: { line: lc.line + 1, column } }, start, end };
 }
 
 /**
@@ -37,6 +41,16 @@ function withLoopHead(loop, node, sf, ts) {
 function withCatchParam(clause, node, sf, ts) {
   const name = node.variableDeclaration && node.variableDeclaration.name;
   return Object.defineProperty(clause, 'param', { value: name ? tsToEstree(name, sf, ts) : null });
+}
+
+function adaptParams(params, sf, ts) {
+  return (params || []).map((p) => {
+    const pSpan = tsLoc(sf, p);
+    const name = tsToEstree(p.name, sf, ts);
+    if (p.dotDotDotToken) return { type: 'RestElement', argument: name, ...pSpan };
+    if (p.initializer) return { type: 'AssignmentPattern', left: name, right: tsToEstree(p.initializer, sf, ts), ...pSpan };
+    return name;
+  });
 }
 
 function tsToEstree(node, sf, ts) {
@@ -95,15 +109,19 @@ function tsToEstree(node, sf, ts) {
       ...span,
       id: node.name ? tsToEstree(node.name, sf, ts) : null,
       generator: Boolean(node.asteriskToken),
-      params: (node.parameters || []).map((p) => {
-        const pSpan = tsLoc(sf, p);
-        const name = tsToEstree(p.name, sf, ts);
-        if (p.dotDotDotToken) return { type: 'RestElement', argument: name, ...pSpan };
-        if (p.initializer) return { type: 'AssignmentPattern', left: name, right: tsToEstree(p.initializer, sf, ts), ...pSpan };
-        return name;
-      }),
+      params: adaptParams(node.parameters, sf, ts),
       body: node.body ? tsToEstree(node.body, sf, ts) : null,
     };
+  }
+  if (ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) {
+    const methodKind = ts.isConstructorDeclaration(node) ? 'constructor' : ts.isGetAccessorDeclaration(node) ? 'get' : 'set';
+    const computed = Boolean(node.name && ts.isComputedPropertyName(node.name));
+    const key = ts.isConstructorDeclaration(node)
+      ? { type: 'Identifier', ...span, name: methodKind }
+      : (computed ? tsToEstree(node.name.expression, sf, ts) : tsToEstree(node.name, sf, ts));
+    const isStatic = Boolean((node.modifiers || []).some((m) => m.kind === K.StaticKeyword));
+    const value = { type: 'FunctionExpression', ...span, id: null, generator: false, params: adaptParams(node.parameters, sf, ts), body: node.body ? tsToEstree(node.body, sf, ts) : null };
+    return { type: 'MethodDefinition', ...span, kind: methodKind, key, computed, static: isStatic, value };
   }
   if (ts.isExpressionStatement(node)) return { type: 'ExpressionStatement', ...span, expression: tsToEstree(node.expression, sf, ts) };
   if (ts.isReturnStatement(node)) return { type: 'ReturnStatement', ...span, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null };

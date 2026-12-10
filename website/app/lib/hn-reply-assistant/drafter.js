@@ -18,9 +18,8 @@
 
 "use strict";
 
-// Endpoint + API version come from anthropic-config so ANTHROPIC_BASE_URL /
-// ANTHROPIC_VERSION reach this path too (KI #78).
-const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("../anthropic-config");
+// All model calls route through canonical src/core/ai-gateway.js (ADR-030 / GT-S.17).
+const { callModel, untrusted, scrubError } = require("../../../../src/core/ai-gateway");
 const { CHEAP_MODEL } = require("../engine-models");
 // Every field fetched from Hacker News is third-party text: it is wrapped by the
 // one guard (prompt-injection-guard.js), never interpolated bare.
@@ -128,6 +127,8 @@ async function draftReply({
   voiceExamples = [],
   productContext = {},
   _anthropicCall,
+  _fetchImpl,
+  _timeoutMs,
 }) {
   if (!comment || !comment.id || !comment.text) {
     throw new TypeError("draftReply: comment.id + comment.text required");
@@ -135,7 +136,7 @@ async function draftReply({
   const systemPrompt = composeSystemPrompt({ voiceExamples, productContext });
   const userPrompt = composeUserPrompt({ comment });
 
-  const caller = _anthropicCall || defaultAnthropicCall;
+  const caller = _anthropicCall || ((args) => defaultAnthropicCall({ ...args, fetchImpl: _fetchImpl, timeoutMs: _timeoutMs }));
   const { text, model } = await caller({ systemPrompt, userPrompt });
 
   // ALWAYS prefix with the review banner. No exception. No override.
@@ -156,71 +157,68 @@ async function draftReply({
 }
 
 /**
- * Default Anthropic caller — direct HTTPS call to api.anthropic.com.
- *
- * Uses the same pattern as the rest of the codebase (try-fix.js,
- * fix-context-enricher.js) — direct fetch, no SDK dependency. Keeps
- * the bundle small and avoids requiring an npm install in the
- * production deploy.
- *
+ * Default model caller — routes through canonical `src/core/ai-gateway.js`
+ * with server-key spend reservation and secret redaction.
  * Throws if no API key set so tests don't accidentally hit the API.
  */
-async function defaultAnthropicCall({ systemPrompt, userPrompt }) {
+async function defaultAnthropicCall({ systemPrompt, userPrompt, fetchImpl, timeoutMs }) {
   const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) {
+  if (!key || !key.trim()) {
     throw new Error("ANTHROPIC_API_KEY not set — pass _anthropicCall in tests or set the env var");
   }
-  const fetchFn = typeof globalThis.fetch === "function" ? globalThis.fetch : null;
-  if (!fetchFn) throw new Error("no fetch available in runtime");
+  if (typeof fetchImpl !== "function" && typeof globalThis.fetch !== "function") {
+    throw new Error("no fetch available in runtime");
+  }
   const model = CHEAP_MODEL;
 
   // At the ceiling the draft is NOT produced; both HN routes catch a throw
   // and show it as this comment's error, so the reason reaches the operator.
   const estimatedInputTokens = Math.max(1, Math.ceil((String(systemPrompt || "").length + String(userPrompt || "").length) / 4));
-  const reservation = await reserveServerSpend({
-    route: "hn-reply-drafter",
-    model,
-    estimatedInputTokens,
-    estimatedOutputTokens: 800,
-  });
-  if (!reservation.allowed) {
-    throw new Error(`HN reply drafting ${describeNotChecked(reservation).message}`);
-  }
-
-  let data;
-  try {
-    const res = await fetchFn(anthropicApiUrl(), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "anthropic-version": anthropicVersion(),
-        "x-api-key": key,
-      },
-      body: JSON.stringify({
+  let reservation = null;
+  const meter = {
+    check: async () => {
+      reservation = await reserveServerSpend({
+        route: "hn-reply-drafter",
         model,
-        max_tokens: 800,
-        system: systemPrompt,
-        messages: [{ role: "user", content: userPrompt }],
-      }),
-    });
+        estimatedInputTokens,
+        estimatedOutputTokens: 800,
+      });
+      if (!reservation.allowed) {
+        return { allowed: false, reason: `HN reply drafting ${describeNotChecked(reservation).message}` };
+      }
+      return { allowed: true };
+    },
+  };
 
-    if (!res.ok) {
-      let errBody = "";
-      try { errBody = await res.text(); } catch { /* error-ok — error body unreadable — the status alone is thrown */ }
-      throw new Error(`Anthropic API ${res.status}: ${errBody.slice(0, 200)}`);
-    }
+  const gw = await callModel({
+    model,
+    maxTokens: 800,
+    system: systemPrompt,
+    messages: [{ role: "user", content: untrusted("hn_comment_prompt", userPrompt) }],
+    apiKey: key,
+    keySource: "server",
+    meter,
+    fetchImpl: typeof fetchImpl === "function" ? fetchImpl : undefined,
+    ...(typeof timeoutMs === "number" ? { timeoutMs } : {}),
+  });
 
-    try {
-      data = await res.json();
-    } catch {
-      throw new Error("Anthropic API returned unparseable JSON");
+  if (!gw.ok) {
+    if (reservation && reservation.allowed) await releaseServerSpend(reservation, { reason: "call-failed" });
+    if (gw.code === "PROVIDER_ERROR") {
+      throw new Error(`Anthropic API ${gw.httpStatus}: ${scrubError(gw.reason, key)}`);
     }
-    if (!data || !Array.isArray(data.content)) {
-      throw new Error("Anthropic API response missing content array");
-    }
-  } catch (err) {
-    await releaseServerSpend(reservation, { reason: "call-failed" });
-    throw err;
+    if (gw.code === "INVALID_RESPONSE") throw new Error("Anthropic API returned unparseable JSON");
+    throw new Error(scrubError(gw.reason || gw.code, key));
+  }
+  if (gw.data && gw.data.error) {
+    if (reservation && reservation.allowed) await releaseServerSpend(reservation, { reason: "call-failed" });
+    const msg = typeof gw.data.error === "string" ? gw.data.error : (gw.data.error.message || gw.data.error.type || "unknown");
+    throw new Error(`Anthropic API error: ${scrubError(msg, key)}`);
+  }
+  const data = gw.data;
+  if (!data || !Array.isArray(data.content)) {
+    if (reservation && reservation.allowed) await releaseServerSpend(reservation, { reason: "call-failed" });
+    throw new Error("Anthropic API response missing content array");
   }
 
   if (data.usage) {

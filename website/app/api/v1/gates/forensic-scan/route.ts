@@ -18,6 +18,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { readJsonBody } from "@/app/lib/json-body";
 import crypto from "crypto";
 import { authenticateApiKey, checkRateLimit, recordApiCall } from "@/app/lib/api-key";
 import { getDb } from "@/app/lib/db";
@@ -27,6 +28,7 @@ const { placeholderSha } = require("@/app/lib/placeholder-sha") as { placeholder
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30; // Quick handoff; the scan runs in the worker.
+const MAX_BODY_BYTES = 16 * 1024;
 
 const NO_STORE = { "Cache-Control": "no-store", "X-GateTest-API-Version": "v1" };
 
@@ -53,13 +55,14 @@ export async function POST(req: NextRequest) {
     return fail(rl.status, rl.error, "RATE_LIMITED", { "Retry-After": "300" });
   }
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    await audit(String(key.id), undefined, 400);
-    return fail(400, "Invalid JSON body", "BAD_REQUEST");
+  const read = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
+  if (!read.ok) {
+    await audit(String(key.id), undefined, read.status);
+    return read.status === 413
+      ? fail(413, "Request body too large", "PAYLOAD_TOO_LARGE")
+      : fail(400, "Invalid JSON body", "BAD_REQUEST");
   }
+  const body = read.body;
   const parsed = parseForensicRequest(body);
   if (!parsed.ok) {
     await audit(String(key.id), undefined, 400);

@@ -11,10 +11,13 @@ import { chromium, devices } from 'playwright';
 import { writeFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { withCallTimeout } from './lib/playwright-call-timeout.js';
 
 const TARGET_URL   = process.env.TARGET_URL   || 'https://gatetest.io';
 const BASELINE_DIR = process.env.BASELINE_DIR || '/opt/jarvis/visual-baselines/gatetest';
 const DIFF_ONLY    = process.argv.includes('--diff-only');
+const NAV_TIMEOUT_MS = 30000;
+const ACTION_TIMEOUT_MS = 15000;
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 900, device: null },
@@ -33,7 +36,7 @@ async function captureRoute(page, route, viewportName) {
   const url = TARGET_URL + route.path;
   console.log(`  → navigating to ${url} (${viewportName})`);
 
-  await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
+  await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS });
 
   // Wait for animations to settle
   await page.waitForTimeout(2000);
@@ -47,7 +50,7 @@ async function captureRoute(page, route, viewportName) {
   });
 
   // Collect page title and key text
-  const pageInfo = await page.evaluate(() => ({
+  const pageInfo = await withCallTimeout(page.evaluate(() => ({
     title: document.title,
     h1: document.querySelector('h1')?.innerText?.trim(),
     navLinks: Array.from(document.querySelectorAll('nav a')).map(a => ({
@@ -67,16 +70,16 @@ async function captureRoute(page, route, viewportName) {
     formInputs: Array.from(document.querySelectorAll('input[type="text"], input[type="url"], input[placeholder]'))
       .map(el => ({ type: el.type, placeholder: el.placeholder }))
       .slice(0, 5),
-  }));
+  })), ACTION_TIMEOUT_MS, `evaluate pageInfo on ${route.slug} (${viewportName})`);
 
   // Full-page screenshot
   const screenshotPath = join(BASELINE_DIR, viewportName, `${route.slug}.png`);
-  await page.screenshot({ path: screenshotPath, fullPage: true });
+  await page.screenshot({ path: screenshotPath, fullPage: true, timeout: ACTION_TIMEOUT_MS });
   console.log(`  ✓ saved ${screenshotPath}`);
 
   // Also get viewport-only (above-the-fold)
   const aboveFoldPath = join(BASELINE_DIR, viewportName, `${route.slug}-above-fold.png`);
-  await page.screenshot({ path: aboveFoldPath, fullPage: false });
+  await page.screenshot({ path: aboveFoldPath, fullPage: false, timeout: ACTION_TIMEOUT_MS });
   console.log(`  ✓ saved ${aboveFoldPath} (above fold)`);
 
   return { route, viewportName, pageInfo, screenshotPath, consoleErrors: consoleMessages };
@@ -94,38 +97,43 @@ async function main() {
   const browser = await chromium.launch({ headless: true });
   const results = [];
 
-  for (const vp of VIEWPORTS) {
-    console.log(`\n[${vp.name.toUpperCase()}] ${vp.width}×${vp.height}`);
+  try {
+    for (const vp of VIEWPORTS) {
+      console.log(`\n[${vp.name.toUpperCase()}] ${vp.width}×${vp.height}`);
 
-    let context;
-    if (vp.device) {
-      const deviceConfig = devices[vp.device] || {};
-      context = await browser.newContext({
-        ...deviceConfig,
-        viewport: { width: vp.width, height: vp.height },
-      });
-    } else {
-      context = await browser.newContext({
-        viewport: { width: vp.width, height: vp.height },
-      });
-    }
+      let context;
+      if (vp.device) {
+        const deviceConfig = devices[vp.device] || {};
+        context = await browser.newContext({
+          ...deviceConfig,
+          viewport: { width: vp.width, height: vp.height },
+        });
+      } else {
+        context = await browser.newContext({
+          viewport: { width: vp.width, height: vp.height },
+        });
+      }
 
-    const page = await context.newPage();
-
-    for (const route of ROUTES) {
       try {
-        const result = await captureRoute(page, route, vp.name);
-        results.push(result);
-      } catch (err) {
-        console.error(`  ✗ failed: ${err.message}`);
-        results.push({ route, viewportName: vp.name, error: err.message });
+        const page = await context.newPage();
+        page.setDefaultTimeout(ACTION_TIMEOUT_MS);
+
+        for (const route of ROUTES) {
+          try {
+            const result = await captureRoute(page, route, vp.name);
+            results.push(result);
+          } catch (err) {
+            console.error(`  ✗ failed: ${err.message}`);
+            results.push({ route, viewportName: vp.name, error: err.message });
+          }
+        }
+      } finally {
+        await context.close();
       }
     }
-
-    await context.close();
+  } finally {
+    await browser.close();
   }
-
-  await browser.close();
 
   // ─── REPORT ───────────────────────────────────────────────────────────────
   console.log('\n\n═══════════════════════════════════════════════════════════');

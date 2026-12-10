@@ -5,19 +5,18 @@
  * Zero-egress deterministic engine with four-state honesty and Ed25519 DSSE v1 signing.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
+const { buildSarifReport } = require('./sarif-builder');
 
 const VPN_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/vpn-bastion-posture/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const VALID_STATUSES = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const PLACEHOLDER_RE = /^(?:<[^>]+>|\$\{?[\w.-]+\}?|file:|\/|REPLACE|CHANGE|REDACTED|EXAMPLE)/i;
 const OVPN_WEAK_CIPHERS = new Set(['BF-CBC', 'DES-EDE3-CBC', 'DES-CBC', 'AES-128-CBC', 'RC2-CBC', 'CAST5-CBC', 'NONE']);
 const OVPN_WEAK_AUTH = new Set(['MD5', 'SHA1', 'SHA', 'NONE']);
@@ -31,53 +30,29 @@ const RULE_META = Object.freeze({
   'security:vpn-missing-preshared-or-mfa': Object.freeze({ severity: 'ADVISORY', cwe: 'CWE-308', title: 'Missing VPN preshared key or TLS control-channel authentication' }),
 });
 
-const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const codedError = (msg, code) => Object.assign(new Error(msg), { code });
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
 
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
+const readFileNoFollow = (filePath, label = 'file', maxBytes = MAX_CONFIG_BYTES, rootPrefix = null) => {
+  const resolved = typeof filePath === 'string' && filePath.trim() && !filePath.includes('\0') ? path.resolve(filePath) : String(filePath);
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, rootPrefix === undefined || rootPrefix === null ? null : normDarwin(rootPrefix));
+  if (r.ok) return { path: resolved, content: r.content };
+  if (r.reason === 'symlink-refused') throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
+  if (r.reason === 'not-regular-file') throw codedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
+  if (r.reason === 'file-too-large') throw codedError(`${label} exceeds size limit (${r.size} > ${maxBytes} bytes)`, 'EFBIG');
+  if (r.reason === 'path-escape-refused') throw codedError(`${label} escapes root directory: ${resolved}`, 'EACCES');
+  throw codedError(`Failed to read ${label} (${r.code || 'EIO'}): ${resolved}`, r.code || 'EIO');
+};
 
-function safeStrEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_CONFIG_BYTES) {
-  const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw codedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
-    if (stat.size > maxBytes) throw codedError(`${label} exceeds size limit (${stat.size} > ${maxBytes} bytes)`, 'EFBIG');
-    return { path: resolved, content: fs.readFileSync(fd, 'utf8') };
-  } finally { fs.closeSync(fd); }
-}
-
-function writeFileAtomicNoFollow(destPath, content, label = 'output') {
-  const resolved = path.resolve(String(destPath));
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW, 0o644); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    if (!fs.fstatSync(fd).isFile()) throw codedError(`${label} destination must be a regular file: ${resolved}`, 'EINVAL');
-    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
-    fs.fsyncSync(fd);
-    return resolved;
-  } finally { fs.closeSync(fd); }
-}
+const writeFileAtomicNoFollow = (destPath, content, labelOrOpts = 'output') => {
+  const o = labelOrOpts && typeof labelOrOpts === 'object' ? labelOrOpts : { label: typeof labelOrOpts === 'string' && labelOrOpts.trim() ? labelOrOpts : 'output' };
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, content, {
+    mode: o.mode !== undefined ? o.mode : 0o644, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'output', ...rootOpt,
+  });
+};
 
 function classifyVpnConfig(baseName, content) {
   if (/^wg[^/]*\.conf$/i.test(baseName)) return /^\s*\[(?:Interface|Peer)\]\s*$/im.test(content) ? 'wireguard' : null;
@@ -106,7 +81,7 @@ function collectVpnConfigs(targetPath) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) { if (!isExcludedDirAt(ancestors, entry.name)) walk(full, [...ancestors, entry.name]); continue; }
       if (!entry.isFile() || !CANDIDATE_FILE_RE.test(entry.name)) continue;
-      const { content } = readFileNoFollow(full, 'VPN config');
+      const { content } = readFileNoFollow(full, 'VPN config', MAX_CONFIG_BYTES, resolved);
       const kind = classifyVpnConfig(entry.name, content);
       if (kind) results.push({ relPath: [...ancestors, entry.name].join('/'), kind, content });
     }
@@ -221,64 +196,30 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const usedRules = [...new Set((report.findings || []).map((f) => f.rule))];
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0',
-    runs: [{
-      tool: { driver: { name: 'GateTest VPN Bastion Auditor', informationUri: 'https://gatetest.io', rules: usedRules.map((rule) => ({ id: rule, shortDescription: { text: (RULE_META[rule] && RULE_META[rule].title) || rule }, properties: { cwe: RULE_META[rule] ? RULE_META[rule].cwe : null } })) } },
-      results: (report.findings || []).map((f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: { text: `${f.message} [${f.evidence}]` }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line } } }] })),
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest VPN Bastion Auditor', items: report.findings, sortRules: false,
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: `${f.message} [${f.evidence}]`, uri: f.file, line: f.line, ruleText: (RULE_META[f.rule] && RULE_META[f.rule].title) || f.rule, ruleProperties: { cwe: RULE_META[f.rule] ? RULE_META[f.rule].cwe : null } }),
+});
 
-function signDsse(report, privateKeyPem, opts = {}) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const digest = report.targetDigestSha256 || sha256(canonicalJson({ status: report.status, summary: report.summary, findings: report.findings }));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: String(opts.subjectName || path.basename(report.target || 'vpn-posture')), digest: { sha256: digest } }],
+const signDsse = (report, privateKeyPem, opts = {}) => {
+  const digest = report && typeof report === 'object'
+    ? (report.targetDigestSha256 || sha256Hex(canonicalJson({ status: report.status, summary: report.summary, findings: report.findings })))
+    : '';
+  return signDsseStatement(report, privateKeyPem, {
     predicateType: VPN_AUDIT_PREDICATE_TYPE,
-    predicate: { timestamp: opts.issuedAt || new Date().toISOString(), status: report.status, targetDigestSha256: digest, summary: report.summary, findings: report.findings },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+    buildSubjects: (r) => [{ name: String(opts.subjectName || path.basename(r.target || 'vpn-posture')), digest: { sha256: digest } }],
+    buildPredicate: (r) => ({ timestamp: opts.issuedAt || new Date().toISOString(), status: r.status, targetDigestSha256: digest, summary: r.summary, findings: r.findings }),
+  });
+};
 
-function verifyDsse(dsseEnvelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, status: 'NOT CHECKED', keyId: null, targetDigestSha256: null, statement: null, reason });
-  if (!isPlainObject(dsseEnvelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(dsseEnvelope.signatures) || dsseEnvelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Public key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && safeStrEqual(s.keyid, expectedKeyId));
-  if (matching.length === 0) return fail(`No DSSE signature matches trusted keyid "${expectedKeyId}"`);
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  let validSig = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { validSig = true; break; } } catch (err) { return fail(`Signature error: ${err.message}`); }
+const verifyDsse = (dsseEnvelope, publicKeyPem) => {
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: VPN_AUDIT_PREDICATE_TYPE });
+  if (!res.ok) return { ...res, keyId: null, targetDigestSha256: null, statement: null };
+  if (!VALID_STATUSES.has(res.predicate.status)) {
+    return { verified: false, ok: false, valid: false, status: 'tampered', keyId: null, targetDigestSha256: null, statement: null, reason: 'Invalid audit predicate or status' };
   }
-  if (!validSig) return fail('DSSE Ed25519 cryptographic signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!isPlainObject(statement) || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto Statement v1 _type');
-  if (statement.predicateType !== VPN_AUDIT_PREDICATE_TYPE) return fail(`Unexpected predicateType "${statement.predicateType}"`);
-  if (!isPlainObject(statement.predicate) || !VALID_STATUSES.has(statement.predicate.status)) return fail('Invalid audit predicate or status');
-  return { verified: true, ok: true, status: statement.predicate.status, keyId: expectedKeyId, targetDigestSha256: statement.predicate.targetDigestSha256 || null, statement, reason: `Verified Ed25519 DSSE VPN bastion audit (${statement.predicate.status})` };
-}
+  return { ...res, status: res.predicate.status, targetDigestSha256: res.predicate.targetDigestSha256 || null, reason: `Verified Ed25519 DSSE VPN bastion audit (${res.predicate.status})` };
+};
 
 function auditVpnPosture(targetPath, opts = {}) {
   const resolved = path.resolve(String(targetPath || '.'));
@@ -295,7 +236,7 @@ function auditVpnPosture(targetPath, opts = {}) {
   let ipsecConfigs = 0;
   const digests = [];
   for (const cfg of configs) {
-    digests.push({ file: cfg.relPath, kind: cfg.kind, sha256: sha256(cfg.content) });
+    digests.push({ file: cfg.relPath, kind: cfg.kind, sha256: sha256Hex(cfg.content) });
     if (cfg.kind === 'wireguard') { wireguardConfigs += 1; auditWireGuard(cfg.relPath, cfg.content, emit); }
     else if (cfg.kind === 'openvpn') { openvpnConfigs += 1; auditOpenVpn(cfg.relPath, cfg.content, emit); }
     else if (cfg.kind === 'ipsec') { ipsecConfigs += 1; auditIpsec(cfg.relPath, cfg.content, emit); }
@@ -303,7 +244,7 @@ function auditVpnPosture(targetPath, opts = {}) {
   const blocking = findings.filter((f) => f.severity === 'BLOCKING').length;
   const advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
   const status = blocking > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED');
-  const report = { status, target: resolved, targetDigestSha256: sha256(canonicalJson(digests)), error: null, errorCode: null, summary: { filesAudited: configs.length, wireguardConfigs, openvpnConfigs, ipsecConfigs, blocking, advisory }, findings, dsse: null };
+  const report = { status, target: resolved, targetDigestSha256: sha256Hex(canonicalJson(digests)), error: null, errorCode: null, summary: { filesAudited: configs.length, wireguardConfigs, openvpnConfigs, ipsecConfigs, blocking, advisory }, findings, dsse: null };
   const signKeyPem = opts.signKeyPem || opts.privateKeyPem || null;
   if (signKeyPem) report.dsse = signDsse(report, signKeyPem, opts);
   return report;

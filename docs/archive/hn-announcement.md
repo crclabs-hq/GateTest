@@ -53,7 +53,7 @@ Three things AI coding agents can't do natively:
 2. Hear what's failing in production right now
 3. Prove a fix actually worked without assuming
 
-GateTest MCP (open source, 24 tools) closes all three:
+GateTest MCP (free local CLI, proprietary — not open source, 24 tools) closes all three:
 - capture_screenshot → real image of any URL including localhost
 - get_production_errors → Sentry/Datadog/Rollbar with file:line
 - verify_fix → hard ✅/❌ on exactly the files you edited

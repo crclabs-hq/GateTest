@@ -5,11 +5,11 @@
  * repository: a base commit, then the added lines.
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const { makeTempDir, tempDirEnv } = require('./helpers/tmp-dir');
 
 const NoSlopModule = require('../src/modules/no-slop');
@@ -24,6 +24,18 @@ function write(root, rel, content) {
   fs.writeFileSync(full, content);
 }
 
+// One pre-seeded real git repo (with `seed.txt` committed and tagged `base`),
+// copied per test case via fs.cpSync to avoid repeating `git init` + base commit.
+let tplBase = null;
+before(() => {
+  tplBase = makeTempDir('gt-noslop-tpl-');
+  git(tplBase, 'init', '-q', '-b', 'trunk');
+  write(tplBase, 'seed.txt', 'seed\n');
+  git(tplBase, 'add', '-A');
+  git(tplBase, 'commit', '-q', '-m', 'base');
+  git(tplBase, 'tag', 'base');
+});
+after(() => { if (tplBase) fs.rmSync(tplBase, { recursive: true, force: true }); });
 
 /** Run the module and return { banned: [check], summary }. */
 async function scan(root, config = {}) {
@@ -40,112 +52,151 @@ async function scan(root, config = {}) {
  * A repo whose base commit holds `before`, then `after` is written on top
  * (committed unless `commit` is false). Returns the scan against the base.
  */
-async function change(before, after, { commit = true } = {}) {
+async function change(beforeFiles, afterFiles, { commit = true } = {}) {
   const root = makeTempDir('gt-noslop-diff-');
-  git(root, 'init', '-q', '-b', 'trunk');
-  write(root, 'seed.txt', 'seed\n');
-  for (const [rel, text] of Object.entries(before)) write(root, rel, text);
-  git(root, 'add', '-A');
-  git(root, 'commit', '-q', '-m', 'base');
-  git(root, 'tag', 'base');
-  for (const [rel, text] of Object.entries(after)) write(root, rel, text);
+  if (Object.keys(beforeFiles).length === 0 && tplBase) {
+    fs.cpSync(tplBase, root, { recursive: true });
+  } else {
+    git(root, 'init', '-q', '-b', 'trunk');
+    write(root, 'seed.txt', 'seed\n');
+    for (const [rel, text] of Object.entries(beforeFiles)) write(root, rel, text);
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'base');
+    git(root, 'tag', 'base');
+  }
+  for (const [rel, text] of Object.entries(afterFiles)) write(root, rel, text);
   if (commit) { git(root, 'add', '-A'); git(root, 'commit', '-q', '--allow-empty', '-m', 'change'); }
   return scan(root, { _runnerOptions: { against: 'base' } });
 }
+
+function assertFires(findings, text, what) {
+  assert.ok(findings.length >= 1, `expected a finding for ${JSON.stringify(text)}`);
+  if (what) assert.ok(findings.some((c) => c.message.includes(what)), `message names ${what}: ${findings.map((c) => c.message)}`);
+  assert.ok(findings.every((c) => c.severity === 'error' && !c.passed));
+  return findings;
+}
+function assertQuiet(findings, text) {
+  assert.deepStrictEqual(findings.map((c) => `${c.line}: ${c.message}`), [], `quiet for ${JSON.stringify(text)}`);
+}
+
+/** Check a batch of distinct added files in one real git commit + scan. */
+async function checkBatch(cases) {
+  const files = {};
+  for (const c of cases) files[c.rel] = c.text;
+  const r = await change({}, files);
+  const byFile = {};
+  for (const c of cases) {
+    const f = r.banned.filter((x) => x.file === c.rel);
+    if (c.kind === 'fires') byFile[c.rel] = assertFires(f, c.text, c.what);
+    else assertQuiet(f, c.text);
+  }
+  return byFile;
+}
+const F = (rel, text, what) => ({ kind: 'fires', rel, text, what });
+const Q = (rel, text) => ({ kind: 'quiet', rel, text });
 
 /** Findings for one added file `rel` holding `text`. */
 async function added(rel, text) {
   const r = await change({}, { [rel]: text });
   return r.banned.filter((c) => c.file === rel);
 }
-const fires = async (rel, text, what) => {
-  const f = await added(rel, text);
-  assert.ok(f.length >= 1, `expected a finding for ${JSON.stringify(text)}`);
-  if (what) assert.ok(f.some((c) => c.message.includes(what)), `message names ${what}: ${f.map((c) => c.message)}`);
-  assert.ok(f.every((c) => c.severity === 'error' && !c.passed));
-  return f;
-};
-const quiet = async (rel, text) => {
-  const f = await added(rel, text);
-  assert.deepStrictEqual(f.map((c) => `${c.line}: ${c.message}`), [], `quiet for ${JSON.stringify(text)}`);
-};
+const fires = async (rel, text, what) => assertFires(await added(rel, text), text, what);
+const quiet = async (rel, text) => assertQuiet(await added(rel, text), text);
 
 describe('noSlop:banned-line - words', () => {
   it('fires on the four markers in a comment, a string and code, any case', async () => {
-    await fires('src/a.js', '// TODO: wire this\n', 'TODO');
-    await fires('src/b.js', 'const s = "FIXME later";\n', 'FIXME');
-    await fires('src/c.js', '// a quick hack\n', 'hack');
-    await fires('src/d.js', '/** process.env.XXX goes here */\nexport const x = 1;\n', 'XXX');
+    await checkBatch([
+      F('src/a.js', '// TODO: wire this\n', 'TODO'),
+      F('src/b.js', 'const s = "FIXME later";\n', 'FIXME'),
+      F('src/c.js', '// a quick hack\n', 'hack'),
+      F('src/d.js', '/** process.env.XXX goes here */\nexport const x = 1;\n', 'XXX'),
+    ]);
   });
   it('fires on the phrases', async () => {
-    await fires('src/a.js', 'throw new Error("not implemented");\n', 'not implemented');
-    await fires('src/b.js', '// implement later\n', 'implement later');
-    await fires('src/c.js', 'export const t = "Lorem Ipsum dolor";\n', 'Lorem Ipsum');
+    await checkBatch([
+      F('src/a.js', 'throw new Error("not implemented");\n', 'not implemented'),
+      F('src/b.js', '// implement later\n', 'implement later'),
+      F('src/c.js', 'export const t = "Lorem Ipsum dolor";\n', 'Lorem Ipsum'),
+    ]);
   });
   it('is quiet on longer tokens, regex literals and the word inside an identifier', async () => {
-    await quiet('src/a.js', 'export const todoList = [];\nexport const TodoItem = 1;\n');
-    await quiet('src/b.js', 'export const mask = "XXXX-XXXX";\nexport const n = 0xXXXX;\n'.replace('0xXXXX', '0xFF'));
-    await quiet('src/c.js', 'export const re = /TODO|FIXME|XXX/;\n');
-    await quiet('src/d.js', 'export const a = { "0xXXXX": 1, XXXX: 2 };\n');
-    await quiet('src/e.js', "export const rule = { id: 'todo-marker', cls: 'no-hack-here' };\n");
-    await fires('src/f.js', '// TODO-fix this before release\n', 'TODO');
+    await checkBatch([
+      Q('src/a.js', 'export const todoList = [];\nexport const TodoItem = 1;\n'),
+      Q('src/b.js', 'export const mask = "XXXX-XXXX";\nexport const n = 0xXXXX;\n'.replace('0xXXXX', '0xFF')),
+      Q('src/c.js', 'export const re = /TODO|FIXME|XXX/;\n'),
+      Q('src/d.js', 'export const a = { "0xXXXX": 1, XXXX: 2 };\n'),
+      Q('src/e.js', "export const rule = { id: 'todo-marker', cls: 'no-hack-here' };\n"),
+      F('src/f.js', '// TODO-fix this before release\n', 'TODO'),
+    ]);
   });
   it('fires on the stand-in word in a comment and text, quiet as a name', async () => {
-    await fires('src/a.js', '// this is a placeholder for the real call\n', 'placeholder');
-    await fires('src/b.js', 'export const s = "placeholder text";\n', 'placeholder');
-    await quiet('src/c.jsx', 'export const A = () => <input placeholder="Search" />;\n');
-    await quiet('src/d.js', 'export const o = { placeholder: "x" };\nexport const c = "placeholder-gray";\n');
-    await quiet('src/e.js', 'export const css = "input::placeholder { color: red }";\n');
-    await quiet('src/f.js', 'export const f = (el) => el.placeholder;\nexport const g = placeholderSha(1);\n');
-    await quiet('src/g.js', 'export const h = ({ placeholder, value }) => [placeholder, value];\n');
-    await quiet('src/h.js', 'export const u = "/api/placeholder/1";\n');
-    // a quoted identifier-like VALUE is quiet; prose, text nodes and comments still fire
-    await quiet('src/i.jsx', 'export const A = () => <Row variant="placeholder" />;\n');
-    await quiet('src/j.js', "export const k = { kind: 'placeholder' };\nexport const t = (x) => x.type === \"placeholder\";\n");
-    await fires('src/k.js', 'export const rows = "placeholder rows";\n', 'placeholder');
-    await fires('src/l.js', 'export const m = "TODO: real placeholder";\n', 'placeholder');
-    await fires('src/m.jsx', 'export const A = () => <p>placeholder</p>;\n', 'placeholder');
-    await fires('src/n.js', "// kind: 'placeholder'\nexport const z = 1;\n", 'placeholder');
-    await fires('src/o.html', '<p>placeholder</p>\n', 'placeholder');
-    await quiet('src/p.html', '<div data-variant="placeholder"></div>\n');
+    await checkBatch([
+      F('src/a.js', '// this is a placeholder for the real call\n', 'placeholder'),
+      F('src/b.js', 'export const s = "placeholder text";\n', 'placeholder'),
+      Q('src/c.jsx', 'export const A = () => <input placeholder="Search" />;\n'),
+      Q('src/d.js', 'export const o = { placeholder: "x" };\nexport const c = "placeholder-gray";\n'),
+      Q('src/e.js', 'export const css = "input::placeholder { color: red }";\n'),
+      Q('src/f.js', 'export const f = (el) => el.placeholder;\nexport const g = placeholderSha(1);\n'),
+      Q('src/g.js', 'export const h = ({ placeholder, value }) => [placeholder, value];\n'),
+      Q('src/h.js', 'export const u = "/api/placeholder/1";\n'),
+      // a quoted identifier-like VALUE is quiet; prose, text nodes and comments still fire
+      Q('src/i.jsx', 'export const A = () => <Row variant="placeholder" />;\n'),
+      Q('src/j.js', "export const k = { kind: 'placeholder' };\nexport const t = (x) => x.type === \"placeholder\";\n"),
+      F('src/k.js', 'export const rows = "placeholder rows";\n', 'placeholder'),
+      F('src/l.js', 'export const m = "TODO: real placeholder";\n', 'placeholder'),
+      F('src/m.jsx', 'export const A = () => <p>placeholder</p>;\n', 'placeholder'),
+      F('src/n.js', "// kind: 'placeholder'\nexport const z = 1;\n", 'placeholder'),
+      F('src/o.html', '<p>placeholder</p>\n', 'placeholder'),
+      Q('src/p.html', '<div data-variant="placeholder"></div>\n'),
+    ]);
   });
 });
 
 describe('noSlop:banned-line - directives, any, catch, console', () => {
   it('fires on the TypeScript suppression directives in a comment, quiet on expect-error with a reason', async () => {
-    await fires('src/a.ts', '// @ts-ignore\nexport const x: number = 1;\n', '@ts-ignore');
-    await fires('src/b.ts', '/* @ts-nocheck */\nexport const y = 2;\n', '@ts-ignore');
-    await quiet('src/c.ts', '// @ts-expect-error: the vendor typing is wrong until v3\nexport const z: number = "a" as never;\n');
+    await checkBatch([
+      F('src/a.ts', '// @ts-ignore\nexport const x: number = 1;\n', '@ts-ignore'),
+      F('src/b.ts', '/* @ts-nocheck */\nexport const y = 2;\n', '@ts-ignore'),
+      Q('src/c.ts', '// @ts-expect-error: the vendor typing is wrong until v3\nexport const z: number = "a" as never;\n'),
+    ]);
   });
   it('fires on an `any` annotation in TypeScript only', async () => {
-    const f = await fires('src/a.ts', 'export function f(a: any) { return a; }\n', ': any');
-    assert.strictEqual(f[0].line, 1);
-    await fires('src/b.tsx', 'export const g = (a: any[]) => a;\n', ': any');
-    await quiet('src/c.ts', 'export const a: anything = 1;\nexport const b: AnyRecord = {};\n');
-    await quiet('src/d.ts', 'export const s = "key: any";\n// : any in a comment\n');
-    await quiet('src/e.js', 'export const o = { a: any };\nvar any = 1;\n');
+    const res = await checkBatch([
+      F('src/a.ts', 'export function f(a: any) { return a; }\n', ': any'),
+      F('src/b.tsx', 'export const g = (a: any[]) => a;\n', ': any'),
+      Q('src/c.ts', 'export const a: anything = 1;\nexport const b: AnyRecord = {};\n'),
+      Q('src/d.ts', 'export const s = "key: any";\n// : any in a comment\n'),
+      Q('src/e.js', 'export const o = { a: any };\nvar any = 1;\n'),
+    ]);
+    assert.strictEqual(res['src/a.ts'][0].line, 1);
   });
   it('fires on an empty catch, including braces on two added lines', async () => {
-    await fires('src/a.js', 'export function f() {\n  try { g(); } catch (e) {}\n}\n', 'empty catch');
-    await fires('src/b.js', 'export function f() {\n  try { g(); } catch {}\n}\n', 'empty catch');
-    const two = await fires('src/c.js', 'export function f() {\n  try {\n    g();\n  } catch (e) {\n  }\n}\n', 'empty catch');
-    assert.strictEqual(two[0].line, 4, 'reported on the catch line');
-    await fires('src/d.js', 'export function f() {\n  try { g(); } catch (e) { /* ignore */ }\n}\n', 'empty catch');
+    const res = await checkBatch([
+      F('src/a.js', 'export function f() {\n  try { g(); } catch (e) {}\n}\n', 'empty catch'),
+      F('src/b.js', 'export function f() {\n  try { g(); } catch {}\n}\n', 'empty catch'),
+      F('src/c.js', 'export function f() {\n  try {\n    g();\n  } catch (e) {\n  }\n}\n', 'empty catch'),
+      F('src/d.js', 'export function f() {\n  try { g(); } catch (e) { /* ignore */ }\n}\n', 'empty catch'),
+    ]);
+    assert.strictEqual(res['src/c.js'][0].line, 4, 'reported on the catch line');
   });
   it('is quiet on a catch with a statement, a reasoned comment, or inside a string', async () => {
-    await quiet('src/a.js', 'export function f() {\n  try { g(); } catch (e) { return null; }\n}\n');
-    await quiet('src/b.js', 'export function f() {\n  try { g(); } catch { /* best effort: the cache is optional */ }\n}\n');
-    await quiet('src/c.js', 'export const s = "try { x } catch (e) {}";\n');
-    await quiet('src/d.js', 'export function f() {\n  try { g(); } catch (e) {\n    // best effort: the probe may be offline\n  }\n}\n');
+    await checkBatch([
+      Q('src/a.js', 'export function f() {\n  try { g(); } catch (e) { return null; }\n}\n'),
+      Q('src/b.js', 'export function f() {\n  try { g(); } catch { /* best effort: the cache is optional */ }\n}\n'),
+      Q('src/c.js', 'export const s = "try { x } catch (e) {}";\n'),
+      Q('src/d.js', 'export function f() {\n  try { g(); } catch (e) {\n    // best effort: the probe may be offline\n  }\n}\n'),
+    ]);
   });
   it('fires on console.log, quiet on other console calls, strings, excluded paths and the marker', async () => {
-    await fires('src/a.js', 'export function f() { console.log("x"); }\n', 'console.log');
-    await fires('src/b.ts', 'export const g = () => console.log(1);\n', 'console.log');
-    await quiet('src/c.js', 'export function f() { console.error("x"); console.warn("y"); console.info("z"); }\n');
-    await quiet('src/d.js', 'export const s = "console.log(1)";\n// console.log(2)\n');
-    await quiet('bin/tool.js', 'console.log("the product");\n');
-    await quiet('src/reporters/r.js', 'console.log("the product");\n');
-    await quiet('src/e.js', 'export function f() { console.log("x"); } // no-slop-ok: the CLI prints this\n');
+    await checkBatch([
+      F('src/a.js', 'export function f() { console.log("x"); }\n', 'console.log'),
+      F('src/b.ts', 'export const g = () => console.log(1);\n', 'console.log'),
+      Q('src/c.js', 'export function f() { console.error("x"); console.warn("y"); console.info("z"); }\n'),
+      Q('src/d.js', 'export const s = "console.log(1)";\n// console.log(2)\n'),
+      Q('bin/tool.js', 'console.log("the product");\n'),
+      Q('src/reporters/r.js', 'console.log("the product");\n'),
+      Q('src/e.js', 'export function f() { console.log("x"); } // no-slop-ok: the CLI prints this\n'),
+    ]);
   });
   it('a path that only contains an excluded name is not excluded (segments, not substrings)', async () => {
     await fires('src/binary/x.js', 'export function f() { console.log("x"); }\n', 'console.log');
@@ -215,29 +266,32 @@ describe('noSlop:banned-line - not checked', () => {
   });
 });
 
-describe('noSlop:banned-line - the gate blocks (CLI exit code, the CI step)', () => {
-  const cli = (root) => {
-    try {
-      execFileSync('node', [path.join(__dirname, '..', 'scripts', 'lib', 'first-party-cli.js'), '--module', 'noSlop', '--since', 'base'], { cwd: root, encoding: 'utf-8', stdio: 'pipe', env: { ...process.env, GATETEST_NO_TELEMETRY: '1', ...tempDirEnv(makeTempDir('gt-noslop-cli-')) } });
-      return 0;
-    } catch (e) { return e.status; }
-  };
+describe('noSlop:banned-line - the gate blocks (CLI exit code, the CI step)', { concurrency: 2 }, () => {
+  const cli = (root) => new Promise((resolve, reject) => {
+    execFile(process.execPath, [path.join(__dirname, '..', 'scripts', 'lib', 'first-party-cli.js'), '--module', 'noSlop', '--since', 'base'], { cwd: root, encoding: 'utf-8', env: { ...process.env, GATETEST_NO_TELEMETRY: '1', ...tempDirEnv(makeTempDir('gt-noslop-cli-')) } }, (err) => {
+      if (!err) return resolve(0);
+      if (typeof err.code === 'number') return resolve(err.code);
+      reject(err);
+    });
+  });
   const repo = (text) => {
     const root = makeTempDir('gt-noslop-ci-');
-    git(root, 'init', '-q', '-b', 'trunk');
-    write(root, 'seed.txt', 'seed\n');
+    fs.cpSync(tplBase, root, { recursive: true });
     write(root, '.gatetest.json', '{"owner":"crclabs-hq"}\n'); // a marker only; the entitlement comes from first-party-cli.js, as in our CI (ADR-011)
-    git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'base'); git(root, 'tag', 'base');
     write(root, 'src/a.js', text);
     git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'change');
     return root;
   };
-  it('exits non-zero for an added to-do COMMENT alone (the scorer must not soften it) and for console.log', () => {
-    assert.notStrictEqual(cli(repo('// TODO: wire this up\nexport const a = 1;\n')), 0);
-    assert.notStrictEqual(cli(repo('export function f() { console.log(1); }\n')), 0);
+  it('exits non-zero for an added to-do COMMENT alone (the scorer must not soften it) and for console.log', async () => {
+    const [rcTodo, rcLog] = await Promise.all([
+      cli(repo('// TODO: wire this up\nexport const a = 1;\n')),
+      cli(repo('export function f() { console.log(1); }\n')),
+    ]);
+    assert.notStrictEqual(rcTodo, 0);
+    assert.notStrictEqual(rcLog, 0);
   });
-  it('exits 0 for a clean change', () => {
-    assert.strictEqual(cli(repo('export const a = 1;\n')), 0);
+  it('exits 0 for a clean change', async () => {
+    assert.strictEqual(await cli(repo('export const a = 1;\n')), 0);
   });
 });
 

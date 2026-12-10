@@ -132,7 +132,7 @@ const { diagnoseFinding } = require('../lib/nuclear-diagnoser.js');
 const { resolveStackTrace } = require('../src/core/source-map-resolver.js');
 const { blameLine, blameRange, showCommit, findLikelyRegressionCommit } = require('../src/core/regression-bisector.js');
 const { resolveModelChoice, allowedModelIds, ALLOWED_FIX_MODELS, CHEAP_MODEL } = require('../src/core/engine-models.js');
-const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('../src/core/anthropic-config');
+const { callModel, untrusted, scrubError } = require('../src/core/ai-gateway.js');
 const {
   dispatchSovereignTool,
   handleSovereignAibom,
@@ -1296,41 +1296,32 @@ async function handleCheckHealth() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Shared Anthropic call wrapper used by fix_issue / explain_finding. Same
-// shape as website/app/api/scan/fix/route.ts's askClaude wrapper but minimal —
-// no streaming, no retry, just one call. Returns the assistant text or
-// throws.
-// ---------------------------------------------------------------------------
-async function callClaude(prompt, { maxTokens = 4096, model = CHEAP_MODEL } = {}) {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
+// Shared gateway call wrapper used by explain_finding.
+async function callClaude(prompt, { maxTokens = 4096, model = CHEAP_MODEL, apiKey: keyArg, fetchImpl, timeoutMs = 45_000 } = {}) {
+  const apiKey = keyArg !== undefined ? keyArg : process.env.ANTHROPIC_API_KEY;
+  if (!apiKey || !String(apiKey).trim()) {
     const err = new Error('ANTHROPIC_API_KEY not set');
     err.code = 'NO_API_KEY';
     throw err;
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45_000);
-  try {
-    const res = await fetch(anthropicApiUrl(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'anthropic-version': anthropicVersion(),
-        'x-api-key': apiKey,
-      },
-      body: JSON.stringify({ model, max_tokens: maxTokens, system: ANTI_INJECTION_PREAMBLE, messages: [{ role: 'user', content: prompt }] }),
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    let data;
-    try { data = JSON.parse(text); } catch { data = { raw: text }; }
-    if (res.status !== 200) throw new Error(`AI provider API error ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
-    const out = data?.content?.[0]?.text || '';
-    const sc = scanOutputForLeaks(out);
-    if (!sc.safe) throw new Error(`output blocked by security screen: credential leak detected (${sc.leaks.filter((l) => l.severity === 'critical').map((l) => l.id).join(', ')})`);
-    return out;
-  } finally { clearTimeout(timer); }
+  const res = await callModel({
+    model, apiKey, keySource: 'cli', system: ANTI_INJECTION_PREAMBLE,
+    messages: [{ role: 'user', content: untrusted('mcp_prompt', prompt) }],
+    maxTokens, timeoutMs, ...(fetchImpl ? { fetchImpl } : {}),
+  });
+  if (!res.ok) {
+    const err = new Error(res.httpStatus ? `AI provider API error ${res.httpStatus}: ${res.reason}` : scrubError(res.reason || 'AI provider call failed', apiKey));
+    err.code = res.code;
+    throw err;
+  }
+  if (res.data && res.data.error) {
+    const rawMsg = typeof res.data.error === 'string' ? res.data.error : res.data.error.message;
+    throw new Error(`AI provider API error: ${scrubError(rawMsg || 'provider error', apiKey)}`);
+  }
+  const out = res.text || '';
+  const sc = scanOutputForLeaks(out);
+  if (!sc.safe) throw new Error(`output blocked by security screen: credential leak detected (${sc.leaks.filter((l) => l.severity === 'critical').map((l) => l.id).join(', ')})`);
+  return out;
 }
 
 async function handleFixIssue(args, deps = {}) {
@@ -1397,22 +1388,26 @@ async function handleExplainFinding(args, deps = {}) {
   const requested = resolveRequestedModel(args);
   if (requested.errorResult) return requested.errorResult;
   const apiKey = deps.apiKey !== undefined ? deps.apiKey : process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
+  if (!apiKey || !String(apiKey).trim()) {
     return { content: [{ type: 'text', text: 'explain_finding requires ANTHROPIC_API_KEY in the environment. Set it and retry — this tool calls the AI provider directly for Nuclear-tier diagnosis.' }], isError: true };
   }
   const askModel = deps._callClaude || callClaude;
   try {
     const result = await diagnoseFinding({
       finding, hostname: hostname || 'your-domain.com', scanContext: scanContext || {},
-      askClaudeForDiagnosis: (p) => askModel(p, { maxTokens: 1024, model: requested.model }),
+      askClaudeForDiagnosis: (p) => askModel(p, {
+        maxTokens: 1024, model: requested.model, apiKey,
+        ...(deps._fetchImpl ? { fetchImpl: deps._fetchImpl } : {}),
+        ...(deps._timeoutMs ? { timeoutMs: deps._timeoutMs } : {}),
+      }),
     });
-    if (!result.ok) return { content: [{ type: 'text', text: `Diagnosis skipped: ${result.reason}` }], isError: true };
+    if (!result.ok) return { content: [{ type: 'text', text: `Diagnosis skipped: ${scrubError(result.reason, apiKey)}` }], isError: true };
     const d = result.diagnosis;
     const text = `## Diagnosis\n\n**Module:** ${finding.module || 'unknown'}  |  **Severity:** ${finding.severity || 'unknown'}\n\n### Explanation\n${d.explanation || '(none)'}\n\n### Root cause\n${d.rootCause || '(none)'}\n\n### Recommendation\n${d.recommendation || '(none)'}\n\n${d.platformNotes ? `### Platform notes\n${d.platformNotes}\n` : ''}`;
     if (!scanOutputForLeaks(text).safe) return { content: [{ type: 'text', text: 'Diagnosis skipped: output blocked by security screen' }], isError: true };
     return { content: [{ type: 'text', text }] };
   } catch (err) {
-    return { content: [{ type: 'text', text: `explain_finding failed: ${err && err.message ? err.message : String(err)}` }], isError: true };
+    return { content: [{ type: 'text', text: `explain_finding failed: ${scrubError(err && err.message ? err.message : String(err), apiKey)}` }], isError: true };
   }
 }
 
@@ -2846,5 +2841,5 @@ export {
   handleResolveStackTrace, handleBlameRegression, handleReportDefect,
   handleSovereignAibom, handleSovereignPhpAudit, handleSovereignIdeAudit,
   handleSovereignCiTemplate, handleSovereignTrustVerify, handleSovereignCalibrate,
-  normalizeRelPath, pathsTailMatch, collectFlaggedChecks, formatScanResult,
+  normalizeRelPath, pathsTailMatch, collectFlaggedChecks, formatScanResult, callClaude,
 };

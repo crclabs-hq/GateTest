@@ -713,22 +713,6 @@ const DEFAULT_CONFIG = {
     noArtifacts: false,
   },
 
-  // Scanning (continuous monitoring)
-  scanning: {
-    enabled: false,
-    intervals: {
-      dependencyAudit: '0 0 * * *',     // daily at midnight
-      brokenLinks: '0 2 * * *',          // daily at 2am
-      lighthouseAudit: '0 4 * * *',      // daily at 4am
-      securityScan: '0 0 * * 0',         // weekly on Sunday
-      loadTest: '0 6 * * 0',             // weekly on Sunday at 6am
-      complianceScan: '0 0 1 * *',       // monthly on 1st
-    },
-    uptimeCheckInterval: 60,   // seconds
-    errorRateWindow: 300,      // seconds (5 minutes)
-    errorRateThreshold: 0.001, // 0.1%
-  },
-
   // Gate enforcement
   gate: {
     blockOnFailure: true,

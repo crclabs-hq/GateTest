@@ -2,22 +2,20 @@
 
 /**
  * Offline OCI / Dockerfile / Docker Compose Hardening & Provenance Attestor.
- * Reuses `k8s-iac-prover`, `ast-dockerfile`, `walk-excludes`, `report-provenance`,
- * and `merge-attestation` for deterministic four-state verdicts and Ed25519 DSSE v1.
+ * Reuses `k8s-iac-prover`, `ast-dockerfile`, `walk-excludes`, and
+ * `dsse-envelope` for deterministic four-state verdicts and Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { readRegularFileNoFollow } = require('./safe-fs');
 const { parseDockerfileAst } = require('./ast-dockerfile');
 const { scanDockerfile, scanK8sManifest } = require('./k8s-iac-prover');
 const { classifyOciFileName, perDockerfileIgnoreName, testOnlyDockerfiles } = require('./oci-image-role');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 
 const OCI_ATTESTATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/oci-hardening-provenance/v1';
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const OCI_RULES = Object.freeze({
   'oci:unpinned-base-image': { standing: 'BLOCKED', severity: 'error', cwe: 'CWE-829', cis: 'CIS-DOCKER-4.1' },
@@ -26,26 +24,8 @@ const OCI_RULES = Object.freeze({
   'oci:remote-pipe-to-shell': { standing: 'BLOCKED', severity: 'error', cwe: 'CWE-829', cis: 'CIS-DOCKER-4.7' },
   'oci:missing-dockerignore': { standing: 'ADVISORY', severity: 'warning', cwe: 'CWE-200', cis: 'CIS-DOCKER-4.9' },
 });
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const byAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const isContainedInRoot = (root, target) => { const r = path.relative(root, target); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); };
-
-function readRegularFileNoFollow(filePath, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: 'file-too-large' };
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: st.size, sha256: sha256(buf) };
-  } catch (err) {
-    const code = err && err.code ? err.code : 'read-error';
-    return { ok: false, reason: code === 'ELOOP' ? 'symlink-rejected' : code };
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } }
-  }
-}
 
 const classifyOciFile = classifyOciFileName;
 
@@ -124,15 +104,6 @@ function renderMarkdownReport({ targetDir, verdict, inventoryDigest, inventory, 
   return `${lines.join('\n')}\n`;
 }
 
-function signOciStatement(statement, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { keyId: keyid, envelope: { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] } };
-}
-
 function auditOciBuildDir(targetDir, opts = {}) {
   const maxFileBytes = typeof opts.maxFileBytes === 'number' ? opts.maxFileBytes : 2 * 1024 * 1024;
   const maxFiles = typeof opts.maxFiles === 'number' ? opts.maxFiles : 5000;
@@ -140,7 +111,7 @@ function auditOciBuildDir(targetDir, opts = {}) {
   const notChecked = [];
   const buildEmpty = (reason) => {
     const summary = { filesInspected: 0, dockerfiles: 0, composeFiles: 0, dockerignores: 0, blocked: 0, advisory: 0, notChecked: notChecked.length };
-    const inventoryDigest = sha256(canonicalJson([]));
+    const inventoryDigest = sha256Hex(canonicalJson([]));
     const dirLabel = String(targetDir || '');
     return {
       verdict: 'NOT CHECKED', exitCode: 2, reason, targetDir: dirLabel, inventoryDigest, files: [], findings: [], notChecked, summary, dsse: null,
@@ -185,10 +156,10 @@ function auditOciBuildDir(targetDir, opts = {}) {
       } else if (entry.isFile()) {
         const kind = classifyOciFile(entry.name);
         if (!kind) continue;
-        const read = readRegularFileNoFollow(full, maxFileBytes);
-        if (!read.ok) { notChecked.push({ path: rel, reason: read.reason }); continue; }
+        const read = readRegularFileNoFollow(full, maxFileBytes, realRoot);
+        if (!read.ok) { notChecked.push({ path: rel, reason: read.reason === 'symlink-refused' ? 'symlink-rejected' : read.reason }); continue; }
         if (kind === 'dockerignore') dockerignoreDirs.add(`${relDir}/${entry.name.toLowerCase()}`);
-        collected.push({ path: rel, dir: relDir, kind, bytes: read.bytes, sha256: read.sha256, content: read.content });
+        collected.push({ path: rel, dir: relDir, kind, bytes: read.bytes, sha256: sha256Hex(read.buffer), content: read.content });
       }
     }
   }
@@ -212,19 +183,22 @@ function auditOciBuildDir(targetDir, opts = {}) {
   const advisory = findings.filter((f) => f.standing === 'ADVISORY').length;
   const verdict = blocked > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED');
   const inventory = collected.map(({ path: p, kind, bytes, sha256: h }) => ({ path: p, kind, bytes, sha256: h }));
-  const inventoryDigest = sha256(canonicalJson(inventory));
+  const inventoryDigest = sha256Hex(canonicalJson(inventory));
   const summary = { filesInspected, dockerfiles: dockerfiles.length, composeFiles: composeFiles.length, dockerignores: dockerignoreDirs.size, blocked, advisory, notChecked: notChecked.length, nonProductionImages: nonProduction.length };
 
   let dsse = null; let keyId = null;
   const signingKey = opts.privateKeyPem || opts.signingKeyPem || null;
   if (signingKey) {
-    const signed = signOciStatement({
-      _type: IN_TOTO_STATEMENT_TYPE,
-      subject: [{ name: opts.subjectName || path.basename(realRoot) || 'oci-build', digest: { sha256: inventoryDigest } }],
-      predicateType: OCI_ATTESTATION_PREDICATE_TYPE,
-      predicate: { timestamp: opts.issuedAt || new Date().toISOString(), verdict, inventoryDigest, files: inventory, summary, findings, notChecked },
-    }, signingKey);
-    dsse = signed.envelope; keyId = signed.keyId;
+    dsse = signDsseStatement(
+      { timestamp: opts.issuedAt || new Date().toISOString(), verdict, inventoryDigest, files: inventory, summary, findings, notChecked },
+      signingKey,
+      {
+        predicateType: OCI_ATTESTATION_PREDICATE_TYPE,
+        subjects: [{ name: opts.subjectName || path.basename(realRoot) || 'oci-build', digest: { sha256: inventoryDigest } }],
+        keyId: opts.keyId,
+      },
+    );
+    keyId = dsse.signatures[0].keyid;
   }
   return {
     verdict, exitCode: verdict === 'BLOCKED' ? 1 : 0, targetDir: realRoot, inventoryDigest,
@@ -233,55 +207,12 @@ function auditOciBuildDir(targetDir, opts = {}) {
   };
 }
 
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || b64.length === 0 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function verifyOciAttestation(dsseEnvelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, status: 'invalid', reason });
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope)) return fail('DSSE envelope must be an object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or not canonical base64');
-  if (!Array.isArray(dsseEnvelope.signatures) || dsseEnvelope.signatures.length === 0) return fail('DSSE envelope missing signatures');
-
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-
-  const keyIdBuf = Buffer.from(expectedKeyId, 'utf8');
-  const matching = dsseEnvelope.signatures.filter((e) => {
-    if (!e || typeof e.keyid !== 'string') return false;
-    const b = Buffer.from(e.keyid, 'utf8');
-    return b.length === keyIdBuf.length && crypto.timingSafeEqual(b, keyIdBuf);
-  });
-  if (matching.length === 0) return fail(`No DSSE signature matches trusted keyId "${expectedKeyId}"`);
-
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  let sigValid = false;
-  for (const entry of matching) {
-    const sigBuf = decodeStrictBase64(entry.sig);
-    if (!sigBuf || sigBuf.length !== 64) continue;
-    try { if (crypto.verify(null, pae, pubKey, sigBuf)) { sigValid = true; break; } }
-    catch (err) { return fail(`Ed25519 verification error: ${err.message}`); }
-  }
-  if (!sigValid) return fail('Ed25519 DSSE signature verification failed');
-
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); }
-  catch (err) { return fail(`Decoded DSSE payload is not valid JSON: ${err.message}`); }
-  if (!statement || typeof statement !== 'object' || statement._type !== IN_TOTO_STATEMENT_TYPE) return fail('Invalid in-toto statement _type');
-  if (statement.predicateType !== OCI_ATTESTATION_PREDICATE_TYPE) return fail(`Unexpected predicateType "${statement.predicateType}"`);
-  if (!Array.isArray(statement.subject) || statement.subject.length === 0) return fail('Statement missing non-empty subject');
-  const pred = statement.predicate;
-  if (!pred || typeof pred !== 'object' || !VALID_VERDICTS.has(pred.verdict)) return fail('Statement missing valid predicate verdict');
-  if (pred.verdict === 'PASSED' && (!pred.summary || pred.summary.filesInspected < 1 || pred.summary.blocked > 0)) return fail('Honesty violation: PASSED verdict inconsistent with predicate summary');
-  return { verified: true, ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, predicateType: statement.predicateType, statement, reason: `Verified OCI attestation (keyid=${expectedKeyId}, verdict=${pred.verdict})` };
+function verifyOciAttestation(dsseEnvelope, publicKeyPem, opts = {}) {
+  const res = verifyDsseStatement(dsseEnvelope, publicKeyPem, { predicateType: OCI_ATTESTATION_PREDICATE_TYPE, requireKeyIdMatch: opts.requireKeyIdMatch });
+  if (!res.ok) return { verified: false, ok: false, status: res.status === 'not-checked' ? 'not-checked' : 'invalid', reason: res.reason };
+  const st = res.statement; const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return { verified: false, ok: false, status: 'invalid', reason: 'Statement missing valid predicate verdict' };
+  if (pred.verdict === 'PASSED' && (!pred.summary || pred.summary.filesInspected < 1 || pred.summary.blocked > 0)) return { verified: false, ok: false, status: 'invalid', reason: 'Honesty violation: PASSED verdict inconsistent with predicate summary' };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, predicateType: st.predicateType, statement: st, reason: `Verified OCI attestation (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 module.exports = { OCI_ATTESTATION_PREDICATE_TYPE, OCI_RULES, auditOciBuildDir, verifyOciAttestation };

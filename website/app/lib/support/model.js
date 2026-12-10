@@ -24,13 +24,14 @@
  *     fallback attempt is metered per attempt (budget.js
  *     attemptsFromResponse) and priced into the worst case before the call.
  *
- * Transport is raw HTTP through lib/anthropic-config.js on purpose: it is
- * the codebase's one definition of the API endpoint, version and gateway
- * override (KI #78), shared by every server-side model call; the website has
- * no SDK dependency, and adding one is outside this change (Forbidden #13).
+ * Transport routes through canonical `src/core/ai-gateway.js` (ADR-030 /
+ * GT-S.17), which enforces pre-flight secret redaction, untrusted boundaries,
+ * SSRF-guarded fetch, and error scrubbing without an SDK dependency.
  */
 
-const { apiUrl, headers } = require('../anthropic-config');
+const { callModel, untrusted, scrubError } = require('../../../../src/core/ai-gateway');
+const { checkServerSpend } = require('../server-spend-guard');
+const { classifyAnthropicError, formatAnthropicError } = require('../anthropic-error');
 // wrapUntrusted only: the guard's shared preamble tells a model never to
 // reveal prices, which is this agent's job, so RULES states the untrusted-
 // input rule itself.
@@ -156,30 +157,40 @@ function buildRequest(tierName, { history = [], question, runtimeFacts = [], own
 }
 
 /**
- * Send a built request. Returns a classified outcome; never throws.
- *
- * @param {{ tier: object, json: string }} req
- * @param {{ fetch: Function, apiKey: string }} deps
- * @returns {Promise<{ ok: true, response: object } | { ok: false, outcome: 'http_error'|'network_error'|'bad_body', status?: number, response?: object }>}
+ * Send a built request through canonical `ai-gateway`. Returns a classified outcome; never throws.
+ * @param {{ tier: object, body?: object, json: string }} req
+ * @param {{ fetch: Function, apiKey: string, meter?: object|null, timeoutMs?: number }} deps
  */
-async function send(req, { fetch: fetchImpl, apiKey }) {
-  const extra = req.tier.fallback ? { 'anthropic-beta': FALLBACK_BETA } : {};
-  let res;
-  try {
-    res = await fetchImpl(apiUrl('/v1/messages'), {
-      method: 'POST',
-      headers: headers(apiKey, extra),
-      body: req.json,
-      signal: AbortSignal.timeout(req.tier.timeoutMs),
-    });
-  } catch {
-    return { ok: false, outcome: 'network_error' }; // error-ok — classified and handled by the engine (escalate, then hand off)
+async function send(req, { fetch: fetchImpl, apiKey, meter, timeoutMs } = {}) {
+  const body = req && req.body ? req.body : JSON.parse(req.json);
+  const messages = (Array.isArray(body.messages) ? body.messages : []).map((m) => ({
+    role: m.role, content: m.role === 'user' ? untrusted('customer_message', m.content) : m.content,
+  }));
+  const gw = await callModel({
+    model: body.model, maxTokens: body.max_tokens, system: body.system, messages,
+    outputConfig: body.output_config, fallbacks: body.fallbacks,
+    extraHeaders: req.tier.fallback ? { 'anthropic-beta': FALLBACK_BETA } : undefined,
+    apiKey, keySource: 'server',
+    meter: meter === undefined ? { check: () => checkServerSpend({}) } : meter,
+    fetchImpl: typeof fetchImpl === 'function' ? fetchImpl : undefined,
+    timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : req.tier.timeoutMs,
+  });
+  if (!gw.ok) {
+    if (gw.code === 'PROVIDER_ERROR') {
+      let data = null;
+      try { data = JSON.parse(gw.reason); } catch { data = null; /* error-ok — non-JSON body still classifies */ }
+      const classified = classifyAnthropicError(gw.httpStatus, gw.reason || '');
+      return { ok: false, outcome: 'http_error', status: gw.httpStatus, errorKind: classified.kind, errorMessage: formatAnthropicError(classified), classified, response: data || undefined };
+    }
+    if (gw.code === 'INVALID_RESPONSE') return { ok: false, outcome: 'bad_body', status: gw.httpStatus };
+    return { ok: false, outcome: 'network_error', code: gw.code, errorMessage: scrubError(gw.reason || gw.code, apiKey) };
   }
-  let data = null;
-  try { data = await res.json(); } catch { data = null; } // error-ok — an unreadable body is reported as bad_body below
-  if (!res.ok) return { ok: false, outcome: 'http_error', status: res.status, response: data || undefined };
-  if (!data || typeof data !== 'object') return { ok: false, outcome: 'bad_body', status: res.status };
-  return { ok: true, response: data };
+  if (gw.data && gw.data.error) {
+    const errMsg = typeof gw.data.error === 'string' ? gw.data.error : (gw.data.error.message || gw.data.error.type || 'model error');
+    return { ok: false, outcome: 'http_error', status: 200, errorMessage: scrubError(errMsg, apiKey), response: gw.data };
+  }
+  if (!gw.data || typeof gw.data !== 'object') return { ok: false, outcome: 'bad_body', status: 200 };
+  return { ok: true, response: gw.data };
 }
 
 /**

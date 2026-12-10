@@ -96,7 +96,7 @@ Name, one-liner, tool count (22), transports (stdio + streamable-http), repo URL
 homepage, npm package `@gatetest/mcp-server`, icon URL.
 
 ### 1e. Docker MCP Catalog — GitHub PR on `docker/mcp-registry` (**wait — CI validates the remote endpoint**)
-`servers/gatetest/server.yaml`, MIT license OK. Their CI probes the remote URL —
+`servers/gatetest/server.yaml`, proprietary license (`UNLICENSED` / `Proprietary` — GateTest is NOT MIT or open source; confirm Docker MCP Catalog accepts proprietary remote servers before submitting). Their CI probes the remote URL —
 only submit after Gate 0 passes. Fast-follow, not day-one (per directory-listings.md).
 
 ## Wave 2 — Craig's web forms (~2 min each; copy blocks in `directory-listings.md`)
