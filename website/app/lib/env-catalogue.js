@@ -81,7 +81,7 @@ const IMPORTANT = [
 
 // Purely optional integrations.
 const OPTIONAL = [
-  "GATETEST_BYOK_API_KEY",
+  "GATETEST_BYOK_API_KEY", "GATETEST_EVIDENCE_HMAC_SECRET",
   "GATETEST_ENGINE_RESCAN", "GATETEST_ENGINE_FIX_RESCANS",
   "GATETEST_APP_TRUST", "GATETEST_APP_TRUSTED_REPOS", "GATETEST_APP_GIT_BASE",
   "GATETEST_CONSOLE",
@@ -144,6 +144,7 @@ const OPTIONAL = [
 // object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
 // secrets module (and to every other scanner a customer runs on this repo).
 const OPTIONAL_WHY_LIST = [
+  { name: "GATETEST_EVIDENCE_HMAC_SECRET", why: "keyed HMAC key (16+ chars) that hashes IP, e-mail and user-agent before they enter the refund evidence ledger; unset, evidence hashing fails closed" },
   { name: "GATETEST_BYOK_API_KEY", why: "customer BYOK API key read first by the demote-only AI referee (ADR-034 section 9); unset leaves findings labelled not_refereed" },
   { name: "GATETEST_ENGINE_RESCAN", why: "set to 1 to enable ADR-026 engine-fix rescans on open PR heads after a new engine release; defaults off (dark Stage 1)" },
   { name: "GATETEST_ENGINE_FIX_RESCANS", why: "compatibility flag alias for GATETEST_ENGINE_RESCAN (ADR-026 Stage 1 engine-fix rescans); defaults off" },
