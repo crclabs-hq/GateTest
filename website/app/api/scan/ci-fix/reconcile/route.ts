@@ -37,7 +37,8 @@ export async function POST(req: NextRequest) {
     sourceEventId: createHash("sha256").update(`ci-fix-reconcile:${runId}:${headSha}`).digest("hex").slice(0, 32),
   });
   if (out.status !== "reconciled") {
-    return NextResponse.json({ ok: false, status: "not_checked", reason: describeNotChecked({ reason: out.reason }).code }, { status: 422 });
+    const why = describeNotChecked({ reason: out.reason }).code;
+    return NextResponse.json({ ok: false, status: "not_checked", reason: why }, { status: 422 });
   }
   return NextResponse.json({ ok: true, status: "reconciled", bookedUsd: out.bookedUsd, overEstimateUsd: out.overEstimateUsd });
 }
