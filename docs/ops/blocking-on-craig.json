@@ -6,7 +6,7 @@
       "title": "Create DNS records for gatestest.ai, gatetest.dev and gatetest.app so the 301 to the canonical host goes live",
       "since": "2026-12-10",
       "unblocks": "GT-F.74 (KI 93). infra/caddy/Caddyfile already answers gatestest.ai, gatetest.dev, gatetest.app and their www. names with a permanent 301 to the canonical host, path and query kept (pinned by tests/caddy-domain-redirects.test.js). Caddy obtains certificates only once these names resolve to gatetest-1. Production DNS is Boss Rule 2.",
-      "step": "At the registrar for each of the three domains, create for the apex and for www: an A record to the public IPv4 of gatetest-1, and an AAAA record to its public IPv6 if it has one (or a CNAME of www to the apex). The public IP of gatetest-1 is NOT recorded in the repo (the box moved to Hetzner on 2026-12-05); read it with `ssh gatetest-1-new 'curl -4 -s https://ifconfig.me'` and do not guess it. Then `curl -sI https://gatetest.dev/x?y=1` must show `301` and `location` on the canonical host with /x?y=1.",
+      "step": "At the registrar for each of the three domains, create for the apex and for www: an A record to the public IPv4 of gatetest-1, and an AAAA record to its public IPv6 if it has one (or a CNAME of www to the apex). The public IP of gatetest-1 is NOT recorded in the repo (the box was rebuilt on 2026-12-05); read it with `ssh gatetest-1-new 'curl -4 -s https://ifconfig.me'` and do not guess it. Then `curl -sI https://gatetest.dev/x?y=1` must show `301` and `location` on the canonical host with /x?y=1.",
       "where": "the registrar DNS panels for gatestest.ai, gatetest.dev, gatetest.app",
       "priority": 2,
       "done": false
