@@ -2,25 +2,24 @@
 
 ### One gate. 125 modules. Self-healing CI.
 
-**AI-powered code quality. Pay per scan via Stripe.**
-
 [![npm](https://img.shields.io/npm/v/@gatetest/cli.svg)](https://www.npmjs.com/package/@gatetest/cli)
 [![License: Proprietary](https://img.shields.io/badge/license-Proprietary-blue.svg)](LICENSE)
 [![Modules](https://img.shields.io/badge/modules-125-purple.svg)](#what-it-replaces)
 [![Tests](https://img.shields.io/badge/tests-6000%2B-brightgreen.svg)](#real-repo-proofs)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-339933.svg)](https://nodejs.org/)
 
----
+## Lead with this: the fake-fix detector
 
-## The 30-second pitch
+**An AI assistant told "fix this bug" often hides it: it skips the failing test, weakens the assertion, or wraps the error in an empty catch. The fake-fix detector reads the diff and says so.** Its pattern engine is deterministic and needs no API key. Rules include `fake-fix:pattern:test-skip-added`, `assertion-removed`, `empty-catch`, `return-true-stub`, `threshold-lowered` and `ts-ignore-added` (`src/modules/fake-fix-detector.js`), plus the test-integrity rules in `src/core/test-integrity-catalog.js`. Output captured by running the command on a fixture commit that skips a failing test and swallows the parser's error (line numbers are the fixture's):
 
-**GateTest is a single CLI that runs 125 static-analysis modules against any codebase, then uses an AI fix engine to repair the findings it can.** It replaces SonarQube, Snyk, ESLint, Cypress, Lighthouse, axe, pa11y, and twenty-plus other tools with one config, one gate decision, and one report.
+```text
+$ gatetest --module fakeFixDetector --project . --json
+src/price.js:4          fake-fix:pattern:empty-catch        Empty catch block added
+tests/price.test.js:4   fake-fix:pattern:test-skip-added    Test was skipped instead of fixed
+tests/price.test.js:8   fake-fix:pattern:assertion-removed  Assertion removed or weakened in a test (weakened)
+```
 
-**It is different because the cost trends to zero.** Deterministic AST and rule-based layers run first — these are free and ship the fix in milliseconds. The AI layer only runs on patterns nothing else has seen. Every AI win is distilled into a reusable recipe, so the next time the same pattern appears anywhere in the network it is handled for free. The longer you run GateTest, the less of it is paid work.
-
-**What you get depends on the tier.** A pull request with the fixes, regression tests pinned to each fix, an architecture-shape critique, a cross-finding attack-chain analysis, and a CTO-readable executive summary — in whichever combination the tier you bought includes. The scan tiers are one-time payments via Stripe at checkout, with no auto-renew; Continuous, MCP and the No-Slop Gate are monthly subscriptions (see [Tiers and pricing](#tiers-and-pricing)).
-
----
+Honest standing: these rules are advisory until their measured precision clears the blocking bar, so each finding is a warning (`"blocking": false`) and the gate prints `GATE: PASSED` with all three listed. **GateTest is a single CLI that runs 125 static-analysis modules against any codebase, then uses an AI fix engine to repair the findings it can.** It replaces SonarQube, Snyk, ESLint, Cypress, Lighthouse, axe, pa11y, and twenty-plus other tools with one config, one gate decision, and one report..
 
 ## Install &amp; Usage — 30 seconds
 
