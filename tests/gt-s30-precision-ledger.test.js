@@ -88,10 +88,18 @@ describe('GT-S.30 unproven rule is ADVISORY, proven rule blocks (control pair)',
     });
   }
 
-  it('MCP scan_local: constructs the engine with CLI-default standing enforcement', { todo: 'GT-S.30 gap: bin/gatetest-mcp.mjs handleScanLocal builds GateTest without `cli: true`, so an unproven rule BLOCKS over MCP (measured). One-line fix in a file outside this brief.' }, () => {
-    const src = fs.readFileSync(path.join(ROOT, 'bin', 'gatetest-mcp.mjs'), 'utf8');
-    const m = /async function handleScanLocal[\s\S]*?new GateTest\([^)]*\{([^}]*)\}/.exec(src);
-    assert.ok(m, 'handleScanLocal constructs GateTest');
-    assert.match(m[1], /\bcli:\s*true\b/);
+  it('MCP scan_local (behavioural): unproven stays advisory, proven blocks', async () => {
+    const mcp = await import(path.join(ROOT, 'bin', 'gatetest-mcp.mjs'));
+    const run = async (files, mod) => {
+      const r = await mcp.handleScanLocal({ path: project(files), modules: [mod], format: 'full' });
+      const body = r.content.map((c) => c.text).join('\n');
+      const m = /```json\n([\s\S]*?)\n```/.exec(body);
+      assert.ok(m, `full JSON present: ${body.slice(0, 200)}`);
+      return JSON.parse(m[1]);
+    };
+    const unproven = await run(UNPROVEN, 'hardcodedUrl');
+    assert.notEqual(unproven.gateStatus, 'BLOCKED', 'unproven rule must not block over MCP');
+    const proven = await run(PROVEN, 'python');
+    assert.equal(proven.gateStatus, 'BLOCKED', 'proven rule still blocks over MCP');
   });
 });
