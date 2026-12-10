@@ -52,6 +52,7 @@ import { runMaintenanceTick } from "@/app/lib/maintenance-tick";
 // CommonJS interop.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanWorker = require("@/app/lib/scan-worker");
+const { withComputeDispatch } = require("@/app/lib/compute-dispatch") as { withComputeDispatch: <T>(run: T) => T };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { guardSweepCallbacks } = require("@/app/lib/estate-sweep") as { guardSweepCallbacks: (a: { queueStore: unknown; sendCallback: (args: CallbackArgs) => Promise<Delivery | void> }) => { queueStore: unknown; sendCallback: (args: CallbackArgs) => Promise<Delivery | void> } };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -346,7 +347,8 @@ export async function POST(req: NextRequest) {
     const result = await scanWorker.runWorkerTick({
       sql,
       queueStore: guarded.queueStore,
-      runScan,
+      // GT-3.2: broker dispatch; unset broker or snapshot => local run labelled NOT CHECKED.
+      runScan: withComputeDispatch(runScan),
       sendCallback: guarded.sendCallback,
       continuousStore,
       usageStore,
