@@ -210,13 +210,11 @@ async function readEstateFreshness({ sql, expectedRepos, now, maxAgeMs = ESTATE_
 }
 
 module.exports = {
-  INTAKE_SOURCE,
   ESTATE_FRESH_HOURS,
   ESTATE_FRESHNESS_MAX_AGE_MS,
   MAX_REPORT_BYTES,
   authenticateIntakeToken,
   recordAcceptedEstateReport,
-  readLatestEstateReports,
   readEstateFreshness,
   verifyEstateReportSubmission,
   evaluateEstateFreshness,

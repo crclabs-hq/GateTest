@@ -205,5 +205,4 @@ module.exports = {
   clusterByFile,
   rankClusters,
   clusterAndRank,
-  ROOT_CAUSE_PATTERNS,
 };

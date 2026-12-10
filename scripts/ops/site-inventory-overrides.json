@@ -158,6 +158,7 @@
   "/api/dashboard/usage": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/db/init": {"probe":"mount","expect":[405]},
   "/api/digest": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
+  "/api/digests/tick": {"probe":"mount","expect":[405]},
   "/api/dissent": {"probe":"mount","expect":[405]},
   "/api/estate/intake": {"probe":"mount","expect":[405]},
   "/api/estate/sweep": {"probe":"mount","expect":[405]},
