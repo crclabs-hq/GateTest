@@ -1,0 +1,8 @@
+{
+  "command": "gatetest --module fakeFixDetector --project . --json",
+  "findings": [
+    { "ruleId": "fake-fix:pattern:empty-catch", "file": "src/price.js", "line": 3, "message": "Empty catch block added" },
+    { "ruleId": "fake-fix:pattern:test-skip-added", "file": "tests/price.test.js", "line": 4, "message": "Test was skipped instead of fixed" },
+    { "ruleId": "fake-fix:pattern:assertion-removed", "file": "tests/price.test.js", "line": 4, "message": "Assertion removed or weakened in a test (removed)" }
+  ]
+}

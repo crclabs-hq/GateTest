@@ -13,9 +13,9 @@
 **An AI assistant told "fix this bug" often hides it: it skips the failing test, weakens the assertion, or wraps the error in an empty catch. The fake-fix detector reads the diff and says so.** Its pattern engine is deterministic and needs no API key. Rules include `fake-fix:pattern:test-skip-added`, `assertion-removed`, `empty-catch`, `return-true-stub`, `threshold-lowered` and `ts-ignore-added` (`src/modules/fake-fix-detector.js`), plus the test-integrity rules in `src/core/test-integrity-catalog.js`. Output captured by running the command on a fixture commit that skips a failing test and swallows the parser's error (line numbers are the fixture's):
 ```text
 $ gatetest --module fakeFixDetector --project . --json
-src/price.js:4          fake-fix:pattern:empty-catch        Empty catch block added
+src/price.js:3          fake-fix:pattern:empty-catch        Empty catch block added
 tests/price.test.js:4   fake-fix:pattern:test-skip-added    Test was skipped instead of fixed
-tests/price.test.js:8   fake-fix:pattern:assertion-removed  Assertion removed or weakened in a test (weakened)
+tests/price.test.js:4   fake-fix:pattern:assertion-removed  Assertion removed or weakened in a test (removed)
 ```
 
 Honest standing: these rules are advisory until their measured precision clears the blocking bar, so each finding is a warning (`"blocking": false`) and the gate prints `GATE: PASSED` with all three listed.

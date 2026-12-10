@@ -6,20 +6,17 @@
  *   gatetest --module fakeFixDetector --project <fixture> --json
  *
  * The fixture commit weakens one test (`test.skip`, a weakened assertion) and
- * swallows an error in an empty catch block instead of fixing `parsePrice`. Rule ids
- * and messages are the `ruleId` and `message` fields of that JSON report, line
- * numbers are the fixture's. The rules are the pattern engine in
+ * swallows an error in an empty catch block instead of fixing `parsePrice`. Rule ids,
+ * files, lines and messages live in HeroFakeFixSample.json and are checked
+ * against a live run by tests/fake-fix-hero-sample.test.js. The rules are the pattern engine in
  * src/modules/fake-fix-detector.js and their standing is "unproven", so the
  * module reports warnings and the gate says PASSED: shown as it ran, not as a
  * blocking claim. No model is called by the pattern engine.
  */
-const COMMAND = "gatetest --module fakeFixDetector --project . --json";
+import sample from "./HeroFakeFixSample.json";
 
-const SAMPLE = [
-  { rule: "fake-fix:pattern:empty-catch", at: "src/price.js:4", msg: "Empty catch block added" },
-  { rule: "fake-fix:pattern:test-skip-added", at: "tests/price.test.js:4", msg: "Test was skipped instead of fixed" },
-  { rule: "fake-fix:pattern:assertion-removed", at: "tests/price.test.js:8", msg: "Assertion removed or weakened in a test (weakened)" },
-] as const;
+const COMMAND = sample.command;
+const SAMPLE = sample.findings;
 
 export function HeroFakeFix() {
   return (
@@ -36,8 +33,8 @@ export function HeroFakeFix() {
             <code>
               <span>$ {COMMAND}</span>{"\n"}
               {SAMPLE.map((f) => (
-                <span key={f.rule} data-finding>
-                  {f.at}  {f.rule}{"\n"}  {f.msg}{"\n"}
+                <span key={f.ruleId + f.line} data-finding>
+                  {f.file}:{f.line}  {f.ruleId}{"\n"}  {f.message}{"\n"}
                 </span>
               ))}
             </code>
