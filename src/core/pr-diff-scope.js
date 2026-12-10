@@ -224,6 +224,54 @@ function filterFindingsToPrScope(findings, scope) {
   return { inScope, outOfScope, scopeStatus: 'scoped' };
 }
 
+const DIFF_ONLY_OPT_OUT_ENV = 'GATETEST_BLOCK_ON_ALL';
+
+function diffOnlyBlockingEnabled({ env = process.env, blockOnAll = false } = {}) {
+  if (blockOnAll === true) return false;
+  const v = String((env && env[DIFF_ONLY_OPT_OUT_ENV]) || '').trim().toLowerCase();
+  return !(v === '1' || v === 'true' || v === 'yes' || v === 'on');
+}
+
+function findingLine(finding) {
+  const n = finding && (finding.line ?? (finding.location && finding.location.line));
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function isIntroducedByDiff(finding, scope) {
+  const file = findingFilePath(finding);
+  if (!file || !scope.files.includes(file)) return false;
+  const added = scope.addedLinesByFile && scope.addedLinesByFile[file];
+  const line = findingLine(finding);
+  if (!line || !Array.isArray(added) || added.length === 0) return true;
+  return added.includes(line);
+}
+
+/**
+ * GT-C.14: split findings into those that block (introduced by the diff) and
+ * the legacy backlog (pre-existing; reported, never blocking, never dropped).
+ * Unresolved scope or explicit opt-out: everything blocks, with a note.
+ */
+function partitionDiffOnlyFindings(findings, scope, opts = {}) {
+  const list = Array.isArray(findings) ? findings : [];
+  if (!diffOnlyBlockingEnabled(opts)) {
+    return { mode: 'block-all', scopeStatus: 'disabled', blocking: [...list], legacyBacklog: [], legacyBacklogCount: 0, note: 'Diff-only blocking disabled (opt-out): every finding blocks.' };
+  }
+  if (!scope || scope.status !== 'scoped' || !Array.isArray(scope.files)) {
+    const why = (scope && scope.reason) || 'diff base could not be resolved';
+    return { mode: 'block-all', scopeStatus: 'not_checked', blocking: [...list], legacyBacklog: [], legacyBacklogCount: 0, note: `NOT CHECKED: diff scoping (${why}); falling back to full blocking.` };
+  }
+  const blocking = [];
+  const legacyBacklog = [];
+  for (const f of list) (isIntroducedByDiff(f, scope) ? blocking : legacyBacklog).push(f);
+  return { mode: 'diff-only', scopeStatus: 'scoped', blocking, legacyBacklog, legacyBacklogCount: legacyBacklog.length, note: null };
+}
+
+function evaluateDiffOnlyGate(findings, scope, opts = {}) {
+  const part = partitionDiffOnlyFindings(findings, scope, opts);
+  const blockers = part.blocking.filter((f) => !f || f.severity === undefined || f.severity === 'error');
+  return { ...part, blockingCount: blockers.length, gate: blockers.length > 0 ? 'BLOCKED' : 'PASSED' };
+}
+
 const COMPARE_API_FILE_CAP = 300;
 const HEX_SHA_RE = /^[0-9a-f]{40}$/i;
 
@@ -342,6 +390,7 @@ function summarizePrDiffScope(prScope) {
 
 module.exports = {
   resolvePrDiffScope, resolvePrDiffFromGit, filterFindingsToPrScope,
+  partitionDiffOnlyFindings, evaluateDiffOnlyGate, diffOnlyBlockingEnabled, DIFF_ONLY_OPT_OUT_ENV,
   parsePatchAddedLines, normalizeRepoPath,
   COMPARE_API_FILE_CAP, parseCompareApiResponse, selectCompareBase, applyComparePrDiffScope, summarizePrDiffScope,
 };
