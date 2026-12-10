@@ -94,28 +94,15 @@ function stepFailed(step) {
   return conclusion === 'failure' || (Number.isInteger(exitCode) && exitCode !== 0);
 }
 
-/**
- * The live Merjax shape: no `jobs`, flat `failedSteps` / `testFailures` /
- * `tail` (also snake_case). Anything with none of them is not a logs answer.
- */
+/** Live Merjax shape: no `jobs`; flat failedSteps / testFailures / tail (or snake_case). */
 function liveLogsFromAnswer(data) {
-  const list = (v) => (Array.isArray(v) ? v.map(str).filter(Boolean) : null);
-  const failedSteps = list(data.failedSteps) || list(data.failed_steps);
-  const testFailures = list(data.testFailures) || list(data.test_failures);
+  const list = (...vs) => { const v = vs.find(Array.isArray); return v ? v.map(str).filter(Boolean) : null; };
+  const failedSteps = list(data.failedSteps, data.failed_steps);
+  const testFailures = list(data.testFailures, data.test_failures);
   const tail = list(data.tail);
-  if (!failedSteps && !testFailures && !tail) {
-    return { ok: false, reason: 'run logs answer carries no jobs array and no failedSteps/testFailures/tail (not a logs shape)' };
-  }
-  const log = [...(testFailures || []), ...(tail || [])].join('\n');
+  if (!failedSteps && !testFailures && !tail) return { ok: false, reason: 'run logs answer carries no jobs array and no failedSteps/testFailures/tail (not a logs shape)' };
   const n = Number(data.runNumber ?? data.run_number);
-  return {
-    ok: true,
-    runNumber: Number.isInteger(n) ? n : null,
-    workflow: str(data.workflow) || null,
-    failedSteps: failedSteps || [],
-    failedJobs: [],
-    log,
-  };
+  return { ok: true, runNumber: Number.isInteger(n) ? n : null, workflow: str(data.workflow) || null, failedSteps: failedSteps || [], failedJobs: [], log: [...(testFailures || []), ...(tail || [])].join('\n') };
 }
 
 /**
