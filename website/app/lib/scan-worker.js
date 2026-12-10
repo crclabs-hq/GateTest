@@ -1,34 +1,15 @@
 /**
- * Pure helpers for the Signal Bus E1 worker tick at
- * `website/app/api/scan/worker/tick/route.ts`.
- *
- * The tick's authorisation check, reclaim-stuck call, claim-next loop,
- * scan execution, and callback fire live here so they can be unit-
- * tested from `tests/scan-worker-tick.test.js` with `node --test`.
- * Nothing in here performs I/O directly — every boundary (sql,
- * scan executor, gluecron callback) is injected.
- *
- * v1 design (per E1):
- *   - Tick runs ONE job per invocation. The 2-minute cron drains the queue;
- *     inline kicks absorb bursts. A scan may legitimately outlast a tick
- *     (scan-queue-store.js HOSTED_SCAN_BUDGET_MS), which is why the stuck
- *     threshold is derived from that budget and not from the tick interval.
- *   - Every call reclaims stuck rows first, so a previous tick that
- *     was killed mid-scan (Vercel cold-stop) can't permanently orphan
- *     a job. A row whose worker has been lost MAX_ATTEMPTS times is
- *     dead-lettered instead of requeued, and its host gets the error
- *     callback from this same tick (notifyReclaimDeadLetters).
- *   - On success: markDone + callback to Gluecron.
- *   - On failure: markFailed(willRetry = attempts < MAX_ATTEMPTS). If
- *     dead, send an error callback so Gluecron doesn't wait forever.
- *   - At most GATETEST_SCAN_CONCURRENCY scans run at once across every tick
- *     (scan-queue-store.js slots, claimed atomically with the job). A tick
- *     that finds work due but no free slot returns
- *     { ok: true, deferred: 'concurrency-cap', concurrency } — never "idle".
- *   - Never throws to the caller — callers get { ok, ran?, idle?, deferred?, error? }.
+ * Pure helpers for the Signal Bus E1 worker tick (`website/app/api/scan/worker/tick/route.ts`): authorisation, reclaim,
+ * claim-next, scan execution and callback, all with injected boundaries (tests/scan-worker-tick.test.js). No direct I/O.
+ *   - One job per tick; the 2-minute cron drains the queue. The stuck threshold derives from HOSTED_SCAN_BUDGET_MS
+ *     (scan-queue-store.js), not the tick interval. Every call reclaims stuck rows first; a row lost MAX_ATTEMPTS times is
+ *     dead-lettered and its host gets the error callback from this tick (notifyReclaimDeadLetters).
+ *   - Success: markDone + callback. Failure: markFailed(willRetry = attempts < MAX_ATTEMPTS); a dead row gets an error callback.
+ *   - At most GATETEST_SCAN_CONCURRENCY scans at once across every tick (slots claimed atomically with the job); no free
+ *     slot returns { ok: true, deferred: 'concurrency-cap', concurrency }, never "idle".
+ *   - Never throws: callers get { ok, ran?, idle?, deferred?, error? }.
  */
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
 const drain = require('./scan-drain'); const { withStopDetail } = require('./scan-stop-detail');
 const { handleMemoryDeferral } = require('./scan-memory-deferral');
@@ -51,6 +32,8 @@ const { isDataError } = require('../../../src/core/finding-text');
 const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
 const { DEFAULT_MAX_DIFF_FILES, applyDiffSizeBreaker } = require('../../../src/core/diff-size-breaker');
 const { loggedFailure } = require('./api-error');
+const { noCiSectionFor } = require('./no-ci-test-run-wiring');
+const { meterFieldsOf } = require('./scan-worker-meter');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -114,19 +97,8 @@ function safeEqual(a, b) {
 // Continuous-tier diff-size circuit breaker (GT-F.65 / KI #34); enforced in claimAndRunNextJob.
 const MAX_DIFF_FILES = DEFAULT_MAX_DIFF_FILES;
 
-/**
- * Git-hosting domains the worker treats as "fetchable via runScan" when they
- * appear in an `api`-host row's metadata.url (KI #113 Phase 2). Recognising
- * the URL is the worker's whole job here; whether scan-executor's runScan
- * actually knows how to fetch that particular host is its own concern — a
- * host it can't fetch fails and retries/dead-letters exactly like a bad
- * repo URL submitted through any other host.
- */
-const GIT_URL_RE = /^https?:\/\/(www\.)?(github\.com|gitlab\.com)\//i;
-
-function isGitRepoUrl(url) {
-  return typeof url === 'string' && GIT_URL_RE.test(url);
-}
+const { isGitRepoUrl } = require('./git-repo-url');
+const { requestTierOf, doorReadOf } = require('./scan-enqueue-poll');
 
 /** scan_queue.metadata comes back parsed (JSONB) from a real driver, but a
  *  test double or an older row may hand back a JSON string — accept both. */
@@ -240,6 +212,18 @@ function staleTickResult(job, reclaimed) {
   return { ok: true, stale: true, jobId: job.id, attempts: job.attempts, reclaimed };
 }
 
+/** Usage-event fields shared by the api-host and push rows: counts, AI totals, GT-4.6 compute meter (durationMs x assignedSize). */
+function scanUsageFields(usageStore, scanResult) {
+  const { aiCalls, tokensIn, tokensOut, usd: usdEstimated } = usageStore.aiTotalsFromModules(scanResult.modules);
+  return {
+    modulesRun: Array.isArray(scanResult.modules) ? scanResult.modules.length : 0,
+    findingsTotal: scanResult.totalIssues,
+    findingsBlocking: usageStore.countBlockingFindings(scanResult),
+    aiCalls, tokensIn, tokensOut, usdEstimated, keyOwner: 'gatetest',
+    ...meterFieldsOf(scanResult),
+  };
+}
+
 /**
  * Record a completed `api`-host scan on the API caller's usage ledger.
  * Identity: the API key id parsed out of `triggered_by` ("api_key:<id>",
@@ -253,7 +237,6 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
   const match = /^api_key:(.+)$/.exec(String(job.triggered_by || ''));
   const apiKeyId = match ? match[1] : null;
   try {
-    const ai = usageStore.aiTotalsFromModules(scanResult.modules);
     await usageStore.recordUsage(sql, {
       accountKey: usageStore.resolveAccountKey({
         apiKeyId,
@@ -263,14 +246,7 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
       repo,
       suite: null,
       scanId: job.event_id || null,
-      modulesRun: Array.isArray(scanResult.modules) ? scanResult.modules.length : 0,
-      findingsTotal: scanResult.totalIssues,
-      findingsBlocking: usageStore.countBlockingFindings(scanResult),
-      aiCalls: ai.aiCalls,
-      tokensIn: ai.tokensIn,
-      tokensOut: ai.tokensOut,
-      usdEstimated: ai.usd,
-      keyOwner: 'gatetest',
+      ...scanUsageFields(usageStore, scanResult),
     });
   } catch (err) { // error-ok — the ledger must never fail the tick; one warning, scan already done
     console.warn(
@@ -301,34 +277,16 @@ function scopedScanOptions(metadata, out) {
 }
 
 /**
- * Execute an `api`-host row (KI #113 Phase 2). Before this, EVERY `api` row
- * was marked terminal without running — a customer who submitted a scan
- * through the public API got "queued" then a silent, empty terminal state;
- * Doctrine #1's worst form, because /api/v1/scans/:id could not even say
- * WHY nothing happened.
- *
- * Two shapes, told apart by metadata.url:
- *
- *   - a git URL (github.com / gitlab.com)  → the SAME execution path as a
- *     repo-host job: runScan(url, tier, …), under the same budget/time
- *     guards, markDone, usage recorded. gitlab.com is public-repos-only
- *     (no credential); when runScan reports notChecked (private/missing/
- *     inaccessible project) the row is marked not_checked with the reason
- *     rather than retried — see the notChecked branch below.
- *   - a bare website URL                   → the headless-browser runtime
- *     pass is the advertised capability (web-runtime-gate.js, KI #111), and
- *     that gate is also the honest answer here: when it isn't configured
- *     the row is marked not-checked with the reason, NEVER 'done' with zero
- *     findings (which would read to the customer as "scanned clean"). Even
- *     when the platform prerequisites ARE present, this synchronous,
- *     one-job-per-tick worker has no way to drive that gate's own
- *     queued+polled dispatch (jobId/pollUrl, KI #111) to completion inside
- *     one tick — so it stays honestly not-checked rather than fabricating a
- *     result. TODO(host-parity/KI #111): a dedicated async lane for hosted
- *     browser scans of bare-URL API submissions.
- *
- * No callback is ever sent for `api` rows — there is no Gluecron/GitHub
- * consumer waiting on one; the caller polls GET /api/v1/scans/:id instead.
+ * Execute an `api`-host row (KI #113 Phase 2); before this every `api` row was marked terminal without running, a
+ * silent empty state (Doctrine #1's worst form). Two shapes, told apart by metadata.url:
+ *   - a git URL (github.com / gitlab.com): the same path as a repo-host job (runScan, same budget guards, markDone,
+ *     usage recorded). gitlab.com is public-only; a notChecked result (private/missing project) is marked not_checked
+ *     with its reason, not retried.
+ *   - a bare website URL: the headless-browser runtime pass is the advertised capability (web-runtime-gate.js, KI #111)
+ *     and that gate is the honest answer: unconfigured, the row is marked not-checked with the reason, NEVER 'done' with
+ *     zero findings. This one-job-per-tick worker cannot drive the gate's queued+polled dispatch to completion in one
+ *     tick, so it stays not-checked; a dedicated async lane for bare-URL browser scans is tracked as KI #111.
+ * No callback is sent for `api` rows; the caller polls GET /api/v1/scans/:id.
  */
 async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env = process.env, timers }) {
   const metadata = parseJobMetadata(job);
@@ -365,7 +323,8 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: 'api', error: errMsg };
   }
 
-  if (!isGitRepoUrl(targetUrl)) {
+  const door = doorReadOf(metadata, targetUrl); // a request-door row may also name a public Merjax repo (anonymous, behind the public gate)
+  if (!isGitRepoUrl(targetUrl) && !door.merjax) {
     // Bare website URL — no repository to clone. Ask the SAME gate
     // /api/web/scan uses rather than duplicating its prerequisite list here.
     let missing;
@@ -392,6 +351,8 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // job.sha is a digest of the URL (enqueueScan's placeholder for a
   // repository-shaped row), not a real commit — passing it as `ref` would
   // ask runScan to check out a ref that does not exist. Default to HEAD.
+  // A request-door row (GT-F.116) may ask for the free `quick` suite, honoured only as a downgrade; never wider than the tick's tier.
+  const runTier = requestTierOf(metadata, tier);
   let scanResult;
   try {
     // The engine stops at the hosted budget (always, GT-3.12): GET
@@ -399,7 +360,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
     const { withoutServerCredential } = require('./host-credential');
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, tier, scopedOpts) : runScan(targetUrl, tier))) });
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (door.merjax ? runScan(targetUrl, runTier, { ...door.opts, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }) : withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length + Object.keys(door.opts).length > 0 ? runScan(targetUrl, runTier, { ...scopedOpts, ...door.opts }) : runScan(targetUrl, runTier)))) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -440,7 +401,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
       }
       // An API-submitted scan has no signed host payload behind it (the URL and metadata are the caller's), so
       // it is never public: its visibility is not checked, and a public read never serves it.
-      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
+      await recordCompletedScan({ sql, repoUrl: targetUrl, tier: runTier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -684,35 +645,22 @@ async function notifyReclaimDeadLetters({ rows, sendCallback, queueStore, sql })
 }
 
 /**
- * Orchestrate one worker tick. Reclaims stuck rows, claims one job,
- * runs the scan, writes result + callback.
- *
+ * Orchestrate one worker tick: reclaim stuck rows, claim one job, run the scan, write result + callback.
  * @param {object} args
  * @param {Function} args.sql                             Neon tagged template
  * @param {Object}   args.queueStore                      scan-queue-store module (or test double)
  * @param {Function} args.runScan                         (repoUrl, tier, { ref }) → Promise<ScanResult>
  * @param {Function} args.sendCallback                    ({ repository, sha, ref, scanResult }) → Promise<any>
- * @param {Object}   [args.continuousStore]                continuous-subscription-store module (or test double).
- *                                                          When provided, a job whose repo has an active Continuous
- *                                                          ($49/mo) subscription with AI budget remaining runs the
- *                                                          'full' (AI-inclusive) tier instead of 'deterministic', and any
- *                                                          AI spend incurred is recorded against that month's ledger.
- *                                                          Omitted entirely → identical to pre-KI-34 behaviour.
- * @param {Object}   [args.usageStore]                     usage-ledger module (or test double). When provided, every
- *                                                          completed scan is appended to the customer's usage ledger
- *                                                          (surface 'push'; ai_calls 0 for deterministic scans).
- *                                                          Best-effort — a ledger failure is one warning, never a
- *                                                          failed tick. Omitted → no ledger write.
+ * @param {Object}   [args.continuousStore]  continuous-subscription-store (or double): a repo with an active Continuous
+ *   ($49/mo) subscription and AI budget left runs the 'full' tier instead of 'deterministic', and AI spend is ledgered.
+ * @param {Object}   [args.usageStore]       usage-ledger (or double): every completed scan is appended (surface 'push').
+ *   Best-effort: a ledger failure is one warning, never a failed tick.
  * @param {{setInterval:Function, clearInterval:Function}} [args.timers]  injected for tests (the slot heartbeat's interval)
- * @param {Function} [args.recordEstateTelemetry]            async ({repository, host, scanResult, suite}) => {state}; estate-flywheel.js makeEstateFeed.
- *                                                          Omitted → no first-party feed (customer scans are never fed).
- * @param {string}   [args.tier]                          defaults to 'deterministic' — the FULL engine with the
- *                                                          Anthropic-calling modules skipped. Until 2026-08-18 this
- *                                                          defaulted to 'quick' (4 in-memory modules on ≤50 files),
- *                                                          which made "N modules on every push" false in production.
- * @param {Record<string,string|undefined>} [args.env]     injected for tests (default process.env) — read only to
- *                                                          decide whether an `api`-host bare-URL row's browser-runtime
- *                                                          pass is configured (KI #111/#113 Phase 2).
+ * @param {Function} [args.recordEstateTelemetry]  async ({repository, host, scanResult, suite}) => {state}; estate-flywheel.js
+ *   makeEstateFeed. Omitted: no first-party feed (customer scans are never fed).
+ * @param {string}   [args.tier]   defaults to 'deterministic': the FULL engine with the Anthropic-calling modules skipped.
+ * @param {Record<string,string|undefined>} [args.env]  injected for tests (default process.env); read only to decide whether
+ *   an `api`-host bare-URL row's browser-runtime pass is configured (KI #111/#113 Phase 2).
  */
 async function runWorkerTick({
   sql,
@@ -726,7 +674,7 @@ async function runWorkerTick({
   tier = 'deterministic', maxDiffFiles = MAX_DIFF_FILES,
   env = process.env,
   timers,
-  githubApp,
+  githubApp, noCiTestRun,
 }) {
   if (!sql || typeof sql !== 'function') {
     return { ok: false, error: 'sql tagged-template is required' };
@@ -760,7 +708,7 @@ async function runWorkerTick({
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback, queueStore, sql });
 
   const result = await claimAndRunNextJob({
-    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles, env, reclaimed, timers, githubApp,
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles, env, reclaimed, timers, githubApp, noCiTestRun,
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
@@ -775,9 +723,8 @@ async function runWorkerTick({
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
 async function claimAndRunNextJob({
-  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles = MAX_DIFF_FILES, env, reclaimed, timers, githubApp,
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles = MAX_DIFF_FILES, env, reclaimed, timers, githubApp, noCiTestRun,
 }) {
-
   // The outcome form says WHY nothing was claimed: idle (nothing due) and
   // deferred (work is due but every capacity slot is taken, GT-3.13) are
   // different answers and must not both read "idle". A queue-store double
@@ -1032,7 +979,6 @@ async function claimAndRunNextJob({
     // Usage ledger (the customer's own meter): key = Continuous e-mail, else Stripe customer, else repo org. Best-effort.
     if (usageStore && typeof usageStore.recordUsage === 'function') {
       try {
-        const ai = usageStore.aiTotalsFromModules(scanResult.modules);
         const org = repository && repository.includes('/')
           ? `${hostDomain}/${repository.split('/')[0]}`
           : null;
@@ -1047,14 +993,7 @@ async function claimAndRunNextJob({
           suite: scanTier,
           tier: continuousSubscription ? 'continuous' : null,
           scanId: job.event_id || null,
-          modulesRun: Array.isArray(scanResult.modules) ? scanResult.modules.length : 0,
-          findingsTotal: scanResult.totalIssues,
-          findingsBlocking: usageStore.countBlockingFindings(scanResult),
-          aiCalls: ai.aiCalls,
-          tokensIn: ai.tokensIn,
-          tokensOut: ai.tokensOut,
-          usdEstimated: ai.usd,
-          keyOwner: 'gatetest',
+          ...scanUsageFields(usageStore, scanResult),
         });
       } catch (err) { // error-ok — the ledger must never fail the tick; one warning, scan already done
         console.warn(
@@ -1091,9 +1030,9 @@ async function claimAndRunNextJob({
     // Fire callback with the real result, retried through transient
     // failures — a lost callback makes a perfect scan look like it never
     // ran. Still never throws to the tick.
-    let callback;
-    const callbackStart = Date.now();
+    let callback; const callbackStart = Date.now();
     const target = chooseCallbackRow(job, twins) || job;
+    const noCiTestRunSection = await noCiSectionFor({ noCiTestRun, target, job, repository, env }); // GT-C.34
     try {
       if (sendCallback) {
         callback = await callWithRetry(() => sendCallback({
@@ -1105,7 +1044,7 @@ async function claimAndRunNextJob({
           repoVisibility: jobRepoVisibility(target),
           ...eventIdArgOf(target),
           ...installationIdArgOf(target),
-          scanResult,
+          scanResult, ...(noCiTestRunSection ? { noCiTestRunSection } : {}),
         }));
       }
     } catch (err) {

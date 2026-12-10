@@ -39,7 +39,11 @@ describe('P2.1av Wave 48 standing proof — php:mysql-legacy strengthening & hon
     assert.equal(webRaw, libRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json byte-for-byte');
     assert.ok(!webRaw.includes('(undefined)'), 'rule-standing.json must not contain (undefined) provenance');
     const ledger = JSON.parse(webRaw);
-    assert.ok(ledger.counts.proven >= 103, `expected >= 103 proven rules, got ${ledger.counts.proven}`);
+    // Floor is 102: GT-S.14 corpus verdicts measured 3 live ruby:eval false positives on rails (fixRef GT-S.14:fp-ruby-eval-cli-runner),
+    // so ruby:eval is honestly warning (WLB 0.9154 < 0.95). Same floor as p2-1aw. Control: that demotion is asserted below.
+    assert.ok(ledger.counts.proven >= 102, `expected >= 102 proven rules, got ${ledger.counts.proven}`);
+    const rubyEval = ledger.rules.find((r) => r.ruleId === 'ruby:eval');
+    assert.ok(rubyEval && rubyEval.standing === 'warning' && rubyEval.fp >= 3 && rubyEval.lowerBound < 0.95, `ruby:eval demotion must be backed by measured FPs: ${JSON.stringify(rubyEval)}`);
     const byId = new Map(ledger.rules.map((r) => [r.ruleId, r]));
 
     for (const ruleId of STRENGTHENED_PROVEN_RULES) {

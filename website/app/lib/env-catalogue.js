@@ -26,6 +26,10 @@
 
 const { inspectEnvValue } = require('./env-placeholder');
 const { aiModeByok, AI_BYOK_REASON } = require('./health-composite');
+const { salesPaused } = require('./sales-pause');
+const SALES_PAUSED_REASON = 'payments off by design: sales are paused';
+// A REQUIRED payment-flow entry (per its `why`) is optional while sales are paused (lib/sales-pause.js).
+const PAYMENT_FLOW_RE = /\bpayment\b/i;
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
 const REQUIRED = [
@@ -84,7 +88,7 @@ const OPTIONAL = [
   "GATETEST_BYOK_API_KEY", "GATETEST_EVIDENCE_HMAC_SECRET", "GATETEST_PR_BASE", "GATETEST_PR_HEAD",
   "GATETEST_ENGINE_RESCAN", "GATETEST_ENGINE_FIX_RESCANS",
   "GATETEST_APP_TRUST", "GATETEST_APP_TRUSTED_REPOS", "GATETEST_APP_GIT_BASE",
-  "GATETEST_CONSOLE",
+  "GATETEST_CONSOLE", "GATETEST_MAIL_CAPTURE_DIR",
   "SLACK_WEBHOOK_URL",
   "GATETEST_SHARE_SIGNING_KEY",
   "GITLAB_CLIENT_ID", "GITLAB_CLIENT_SECRET",
@@ -160,6 +164,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
+  { name: "GATETEST_MAIL_CAPTURE_DIR", why: "test-only directory for MAIL_PROVIDER=capture (GT-C.28 Sandbox proof): one JSON file per message, never sent; refused when NODE_ENV=production, unset reports NOT CHECKED" },
   { name: "MAIL_FROM", why: "From-address for outgoing mail — unset uses watchdog@ on the site domain" },
   { name: "GATETEST_HMAC_SECRET", why: "alternative to MERJAX_CALLBACK_SECRET: signs scan-result callbacks to Merjax with X-GateTest-Signature" },
   { name: "GATETEST_ADMIN_ORGS", why: "admin allowlist by GitHub org: members of these orgs pass the admin GitHub sign-in" },
@@ -443,8 +448,11 @@ function nameForCatalogueId(id) {
 function catalogueEntries(env = process.env) {
   const off = serverAiOff(env);
   return [
-    ...REQUIRED.map((v) => (off && v.name === 'ANTHROPIC_API_KEY'
-      ? { name: v.name, tier: 'optional', why: AI_BYOK_REASON } : { name: v.name, tier: 'required', why: v.why })),
+    ...REQUIRED.map((v) => {
+      if (off && v.name === 'ANTHROPIC_API_KEY') return { name: v.name, tier: 'optional', why: AI_BYOK_REASON };
+      if (PAYMENT_FLOW_RE.test(v.why) && salesPaused(env)) return { name: v.name, tier: 'optional', why: SALES_PAUSED_REASON };
+      return { name: v.name, tier: 'required', why: v.why };
+    }),
     ...IMPORTANT.map((v) => ({ name: v.name, tier: 'important', why: v.why })),
     ...OPTIONAL.map((n) => ({ name: n, tier: 'optional', why: OPTIONAL_WHY[n] || '' })),
   ];

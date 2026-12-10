@@ -39,6 +39,7 @@ Classes: **a** finished, turned on in this change; **b** escape hatch, policy or
 | `GATETEST_DAILY_API_BUDGET_USD` | `website/app/lib/server-spend-guard.js:83` | unset (no ceiling) -> unset | d | Money decision (proposed 10 USD/day, `decision-daily-ai-ceiling`). Craig sets it in the secrets panel. |
 | `GATETEST_SALES_PAUSED` | `website/app/lib/sales-pause.js:51` | paused -> paused | d | Prices and Stripe are Craig's. Paid checkout opens when the variable is exactly `0`. |
 | `MAIL_PROVIDER` | `website/app/lib/mail-transport.js:55` | resend -> resend | d | Flip to `tallrig` after `node scripts/ops/mail-test.js` proves the Tallrig transport on the box (Craig). |
+| `GATETEST_MAIL_CAPTURE_DIR` | `website/app/lib/mail-transport.js:91` | unset -> unset | d | GT-C.28 test-only mail capture provider (`MAIL_PROVIDER=capture`): writes one JSON file per message (dir 0700, files 0600) so the Sandbox proof can read the MCP and No-Slop key e-mails. Refused when `NODE_ENV=production`; unset dir reports NOT CHECKED. Never enable on the live box. |
 | `NEXT_PUBLIC_LAUNCH_HN` | `website/app/triage/page.tsx:210` | off -> off | d | Show HN and Product Hunt badges are a public claim, true only after the launch is posted (also in `for/[country]`, `pipeline-trace`, `regulation/[slug]`). Craig sets it at the launch. |
 
 ## Opt-outs (the feature is on by default; the switch only restricts)

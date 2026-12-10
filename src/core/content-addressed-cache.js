@@ -229,6 +229,6 @@ function planCacheEviction(entries, options = {}) {
 
 module.exports = {
   CACHE_KEY_VERSION, CACHE_KEY_PREFIX, DEFAULT_MAX_TTL_MS, EMPTY_SHA256,
-  deriveTenantHash, hashPayload, isCacheableResult,
+  deriveTenantHash, hashPayload, isCacheableResult, parseCacheKey,
   buildSnapshotCacheKey, buildResultCacheKey, verifyCachedEntryIntegrity, planCacheEviction,
 };
