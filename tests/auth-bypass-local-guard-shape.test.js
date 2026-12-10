@@ -81,6 +81,24 @@ describe('authBypass: a local helper is a guard by shape (GT-S.0)', () => {
     const f = await findings({ [ROUTE]: route(helper, ['  if ("refusal" in who) return who.refusal;']) });
     assert.equal(f.length, 1, dump(f));
   });
+  it('FIRES: `if (who)` returns the result itself, which is truthy for a refusal too', async () => {
+    const f = await findings({ [ROUTE]: [HELPER, 'export async function GET() {', '  const who = await owner();',
+      '  if (who) return Response.json(who);', '  return Response.json(await db.query("select 1"));', '}'].join('\n') });
+    assert.equal(f.length, 1, dump(f));
+  });
+  it('FIRES: a refusal answered with status 200 is not a gate', async () => {
+    const f = await findings({ [ROUTE]: route(HELPER, ['  if ("refusal" in who) return Response.json({}, { status: 200 });']) });
+    assert.equal(f.length, 1, dump(f));
+  });
+  it('FIRES: success-path polarity `!("refusal" in who)` returning a refusal-less value', async () => {
+    const f = await findings({ [ROUTE]: route(HELPER, ['  if (!("refusal" in who)) return who;']) });
+    assert.equal(f.length, 1, dump(f));
+  });
+  it('QUIET: `!who.ok` early-returning a 401 response', async () => {
+    const helper = HELPER.replace('return { email: a.email };', 'return { ok: true, email: a.email };').replace('{ refusal:', '{ ok: false, refusal:');
+    const f = await findings({ [ROUTE]: route(helper, ['  if (!who.ok) return json({}, 401);']) });
+    assert.equal(f.length, 0, dump(f));
+  });
   it('unit: non-handler methods and unparsable input are not protected', () => {
     assert.equal(localGuardProtects('a/route.ts', route(HELPER, ['  if ("refusal" in who) return who.refusal;']), 'GET', null), true);
     assert.equal(localGuardProtects('a/route.ts', route(HELPER, ['  if ("refusal" in who) return who.refusal;']), 'POST', null), false);

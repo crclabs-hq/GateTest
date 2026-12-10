@@ -86,33 +86,60 @@ const unwrap = (e) => (e && e.type === 'AwaitExpression' ? unwrap(e.argument) : 
 function guardCallOf(stmt, guards) {
   let expr = null;
   let bound = [];
+  let destructured = false;
   if (stmt.type === 'ExpressionStatement') expr = stmt.expression;
   if (stmt.type === 'VariableDeclaration' && stmt.declarations.length === 1) {
     expr = stmt.declarations[0].init;
     const id = stmt.declarations[0].id;
     if (id.type === 'Identifier') bound = [id.name];
-    else if (id.type === 'ObjectPattern') bound = id.properties.map((p) => p.value && p.value.type === 'Identifier' ? p.value.name : (p.argument && p.argument.name)).filter(Boolean);
+    else if (id.type === 'ObjectPattern') { destructured = true; bound = id.properties.map((p) => p.value && p.value.type === 'Identifier' ? p.value.name : (p.argument && p.argument.name)).filter(Boolean); }
   }
   const call = unwrap(expr);
   const name = call && call.type === 'CallExpression' && call.callee.type === 'Identifier' ? call.callee.name : null;
-  return name && guards.has(name) ? { name, bound } : null;
+  return name && guards.has(name) ? { name, bound, destructured } : null;
 }
 
-const exitsBlock = (c) => c && (c.type === 'ReturnStatement' || c.type === 'ThrowStatement'
-  || (c.type === 'BlockStatement' && c.body.some((s) => s.type === 'ReturnStatement' || s.type === 'ThrowStatement')));
+const OK_PROPS = new Set(['ok', 'authenticated', 'authorized', 'success', 'verified']);
 
-/** `!who`, `"refusal" in who`, `who instanceof Response`, `who.refusal`, `!who.ok`: a test ABOUT the guard's result. */
-function testsResult(test, names) {
-  const t = test.type === 'UnaryExpression' && test.operator === '!' ? test.argument : test;
-  const isName = (n) => n && n.type === 'Identifier' && names.includes(n.name);
-  if (isName(t)) return true;
-  if (t.type === 'MemberExpression') return isName(t.object);
-  if (t.type === 'BinaryExpression') {
+/**
+ * True when `test` is true exactly on the guard's REFUSAL path. `"refusal" in who`, `who instanceof Response`,
+ * `who.refusal`, `!who.ok` qualify; `if (who)`, `!("refusal" in who)` and `who.ok` are the success path.
+ * `!who` / `who === null` never qualify: a helper that refuses with a 401/403 value is never falsy.
+ */
+function refusalPolarity(test, g) {
+  const neg = test.type === 'UnaryExpression' && test.operator === '!';
+  const t = neg ? test.argument : test;
+  const isName = (n) => n && n.type === 'Identifier' && g.bound.includes(n.name);
+  if (isName(t)) return !neg && g.destructured;
+  if (t.type === 'MemberExpression') {
+    if (!isName(t.object)) return false;
+    const prop = !t.computed && t.property.type === 'Identifier' ? t.property.name : null;
+    return OK_PROPS.has(prop) ? neg : !neg;
+  }
+  if (t.type === 'BinaryExpression' && !neg) {
     if (t.operator === 'in') return isName(t.right);
     if (t.operator === 'instanceof') return isName(t.left);
-    return isName(t.left) && t.right.type === 'Literal' && (t.right.value === null || t.right.value === false);
   }
   return false;
+}
+
+/** The refusal itself: the bound result, a member of it, or a 401/403 response. */
+function isRefusalValue(arg, g) {
+  if (!arg) return false;
+  if (arg.type === 'Identifier') return g.bound.includes(arg.name);
+  if (arg.type === 'MemberExpression') {
+    let o = arg;
+    while (o.type === 'MemberExpression') o = o.object;
+    return o.type === 'Identifier' && g.bound.includes(o.name);
+  }
+  let refuses = false;
+  walkAst(arg, (m) => { if (isRefusalNode(m)) refuses = true; });
+  return refuses;
+}
+
+function exitsWithRefusal(c, g) {
+  const stmts = c && c.type === 'BlockStatement' ? c.body : [c];
+  return stmts.some((s) => s && (s.type === 'ReturnStatement' || s.type === 'ThrowStatement') && isRefusalValue(s.argument, g));
 }
 
 function handlerGated(fn, guards) {
@@ -124,7 +151,7 @@ function handlerGated(fn, guards) {
     const shape = guards.get(g.name);
     if (shape.throws && !shape.returns) return true;
     const next = stmts[i + 1];
-    if (g.bound.length > 0 && next && next.type === 'IfStatement' && exitsBlock(next.consequent) && testsResult(next.test, g.bound)) return true;
+    if (g.bound.length > 0 && next && next.type === 'IfStatement' && refusalPolarity(next.test, g) && exitsWithRefusal(next.consequent, g)) return true;
   }
   return false;
 }
