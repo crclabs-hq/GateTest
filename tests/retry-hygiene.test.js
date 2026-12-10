@@ -499,7 +499,7 @@ describe('retry-hygiene — prose about sleep() is not a call to sleep()', () =>
     return result.checks.filter((c) => !c.passed && /no-backoff|no-jitter/.test(c.name));
   }
 
-  // Real case: website/app/lib/pentest/probes.js:145 was reported as an
+  // Real case: a pentest probe file was reported as an
   // un-backed-off retry because the line above reads
   //   // Time-based: send sleep(5), expect response delay
   // The module matched sleep(5) in a sentence ABOUT sleep(5).
