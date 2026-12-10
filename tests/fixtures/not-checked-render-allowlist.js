@@ -31,6 +31,7 @@ module.exports = [
   { file: 'app/components/ForensicFindingsTable.tsx', label: '{error}', why: 'prop; its one caller (scan/status) passes customerReason(scanResult.error)' },
   { file: 'app/components/ForensicFindingsTable.tsx', label: 'r.message', why: FINDING },
   { file: 'app/components/FindingsPanel.tsx', label: 'f.message', why: FINDING },
+  { file: 'app/components/HeroFakeFix.tsx', label: 'f.message', why: 'the homepage sample: rows of the committed HeroFakeFixSample.json, captured from a shipped-module run on a fixture commit and re-verified against a live run by tests/fake-fix-hero-sample.test.js; never a customer scan result' },
   { file: 'app/components/FindingsPanel.tsx', label: '{local:markdown}', why: FINDING + ' (formatted by formatFindingsAsMarkdown for the Copy markdown button)' },
   { file: 'app/playground/page.tsx', label: 'f.message', why: FINDING },
   { file: 'app/scan/preview/PreviewResults.tsx', label: 'f.message', why: FINDING },
