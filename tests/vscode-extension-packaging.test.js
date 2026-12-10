@@ -65,4 +65,25 @@ describe('GT-F.62 vscode-extension packaging', () => {
     assert.ok(run(png(256, 128)).violations.some((v) => v.code === 'icon-not-square'));
     assert.ok(!run(png(128, 128)).violations.some((v) => /icon-/.test(v.code)));
   });
+
+  it('never claims PASSED without file access, and blocks an icon symlinked from outside', () => {
+    const none = auditIdeExtensionManifest({ ...manifest });
+    assert.strictEqual(none.status, 'NOT CHECKED');
+    assert.deepStrictEqual(none.violations, []);
+    const os = require('os');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-ext-'));
+    try {
+      const dir = path.join(tmp, 'extension');
+      fs.cpSync(EXT, dir, { recursive: true, filter: (src) => !src.includes('node_modules') });
+      assert.ok(!auditRepoIdeExtension(dir).violations.some((v) => /^icon-/.test(v.code)), 'control: the copied icon is accepted');
+      const outside = path.join(tmp, 'outside.png');
+      fs.copyFileSync(path.join(dir, manifest.icon), outside);
+      fs.rmSync(path.join(dir, manifest.icon));
+      fs.symlinkSync(outside, path.join(dir, manifest.icon));
+      const r = auditRepoIdeExtension(dir);
+      assert.ok(r.violations.some((v) => v.code === 'icon-missing'), JSON.stringify(r.violations));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
