@@ -11,6 +11,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual, createHash } from "crypto";
 import { readJsonBody } from "../../../../lib/json-body";
 
+const { describeNotChecked } = require("../../../../lib/server-spend-guard") as {
+  describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
+};
 const { CHEAP_MODEL } = require("../../../../lib/engine-models") as { CHEAP_MODEL: string };
 const { reconcileServerSpend } = require("../reconcile-spend") as {
   reconcileServerSpend: (opts: Record<string, unknown>) => Promise<{
@@ -56,7 +59,8 @@ export async function POST(req: NextRequest) {
     sourceEventId,
   });
   if (out.status !== "reconciled") {
-    return NextResponse.json({ ok: false, status: "not_checked", reason: out.reason }, { status: 422 });
+    const { code } = describeNotChecked({ reason: out.reason });
+    return NextResponse.json({ ok: false, status: "not_checked", reason: code }, { status: 422 });
   }
   return NextResponse.json({ ok: true, status: "reconciled", bookedUsd: out.bookedUsd, overEstimateUsd: out.overEstimateUsd });
 }

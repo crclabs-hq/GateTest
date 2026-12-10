@@ -157,6 +157,7 @@ const NOT_CHECKED = {
   'invalid-estimate': { code: 'budget_estimate_invalid', message: 'not checked: AI spend estimate is invalid' },
   'invalid-reservation-ttl': { code: 'budget_ttl_invalid', message: 'not checked: AI spend reservation TTL is invalid' },
   'request-id-conflict': { code: 'budget_reservation_conflict', message: 'not checked: AI spend reservation id conflicted' },
+  'actual-usage-missing': { code: 'actual-usage-missing', message: 'not checked: actual AI usage was not reported' },
   'reservation-already-settled': { code: 'budget_reservation_settled', message: 'not checked: AI spend reservation id already settled' },
 };
 
