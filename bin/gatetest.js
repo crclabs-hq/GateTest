@@ -104,6 +104,7 @@ const HELP = `
                                      subcommand). Useful for unambiguous
                                      scripts.
     gatetest verify-report <file>    Check a report's signature + findings digest
+    gatetest eu-readiness [dir]      EU CRA + AI Act readiness signals (not legal advice)
     gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
     gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
@@ -607,16 +608,12 @@ async function main() {
   // Subcommand routing (backwards-compatible).
   //   gatetest sweep [...]   → run the Bible's pre-merge sweep locally
   //   gatetest replay <url>  → reproduce a failing GitHub Actions run locally
-  //   gatetest scan  [...]   → alias for the default scan flow (current
-  //                            behavior; the word "scan" is consumed and the
-  //                            rest of the flags are parsed as usual)
-  //   gatetest <other>       → if the first arg is not a recognised
-  //                            subcommand, fall through to flag parsing so
-  //                            every existing invocation keeps working.
+  //   gatetest scan  [...]   → alias for the default scan flow ("scan" is consumed)
+  //   gatetest <other>       → not a subcommand: fall through to flag parsing
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'eu-readiness', 'verify-release', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
@@ -628,6 +625,7 @@ async function main() {
   if (first === 'pre-commit') {
     process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
   }
+  if (first === 'eu-readiness') process.exit(require('../src/core/eu-readiness').runEuReadinessCommand(rawArgs.slice(1))); // GT-C.19
   if (first === 'verify-report') {
     // gatetest verify-report <report.json> [--key <key>]
     // Checks the HMAC signature over the provenance block and that the
