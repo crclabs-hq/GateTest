@@ -1,0 +1,103 @@
+{
+  "title": "GateTest Launch Path — revenue + first impression",
+  "plan": "docs/plans/build-plan.json",
+  "goalFile": "docs/plans/LAUNCH-PATH.md",
+  "waves": [
+    {
+      "id": "W1",
+      "title": "Trust & safety floor",
+      "why": "A customer must never be hurt or misled.",
+      "items": [
+        "GT-3.1",
+        "GT-3.2",
+        "GT-F.116",
+        "GT-F.104",
+        "GT-F.50",
+        "GT-F.52",
+        "GT-F.30",
+        "GT-3.9"
+      ]
+    },
+    {
+      "id": "W2",
+      "title": "Money rails (Stripe Sandbox, end to end)",
+      "why": "Every sale is fulfilled, evidenced and refundable correctly.",
+      "items": [
+        "GT-C.2",
+        "GT-C.3",
+        "GT-C.4",
+        "GT-C.5",
+        "GT-C.6",
+        "GT-C.7",
+        "GT-F.118"
+      ]
+    },
+    {
+      "id": "W3",
+      "title": "First-impression experience (the wow)",
+      "why": "Blown-away customers tell 10-20 people.",
+      "items": [
+        "GT-C.33",
+        "GT-C.31",
+        "GT-C.9",
+        "GT-C.8",
+        "GT-C.14",
+        "GT-C.13",
+        "GT-C.16",
+        "GT-C.17",
+        "GT-C.12",
+        "GT-F.53",
+        "GT-C.10"
+      ]
+    },
+    {
+      "id": "W4",
+      "title": "Distribution (found and installed in 60 seconds)",
+      "why": "People can find it and start in a minute.",
+      "items": [
+        "GT-F.48",
+        "GT-F.33",
+        "GT-D.6",
+        "GT-F.62",
+        "GT-C.26",
+        "GT-F.74",
+        "GT-D.2"
+      ]
+    },
+    {
+      "id": "W5",
+      "title": "Launch gate (Craig decides)",
+      "why": "Live money only when 110% verified.",
+      "items": [
+        "GT-C.28",
+        "GT-C.1",
+        "GT-C.29"
+      ],
+      "decisions": [
+        "D-C3",
+        "D-C2"
+      ]
+    },
+    {
+      "id": "W6",
+      "title": "Keep smashing (after first revenue)",
+      "why": "Compound the lead.",
+      "items": [
+        "GT-C.34",
+        "GT-C.32",
+        "GT-C.11",
+        "GT-C.15",
+        "GT-C.18",
+        "GT-C.19",
+        "GT-C.20",
+        "GT-C.21",
+        "GT-C.22",
+        "GT-C.23",
+        "GT-C.24",
+        "GT-C.25",
+        "GT-C.27",
+        "GT-C.30"
+      ]
+    }
+  ]
+}
