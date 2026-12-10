@@ -5,7 +5,7 @@
  * Generate website/app/data/self-scan-fallback.json from the latest
  * self-scan report + current git HEAD.
  *
- * The homepage trust panel (<HomeSelfScan>) prefers LIVE data published
+ * The homepage trust panel prefers LIVE data published
  * by CI to /api/internal/self-scan-status. When no live publish has
  * arrived (fresh deploy, CI secret unset), it falls back to this file —
  * a dated, measured result — instead of rendering a dead "STANDBY /

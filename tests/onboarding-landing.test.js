@@ -134,7 +134,6 @@ describe('private-repository links read distribution.actionPublic', () => {
   // quickstart/page.tsx and github/setup/page.tsx (2026-10-11), so a curl or
   // Marketplace line coming back to either one now fails.
   const EXEMPT = {
-    'components/HomeSelfScan.tsx': 'dead component: nothing imports it (asserted below)',
     'lib/trainers/hacker-news-monitor.js': 'admin-only draft marked "DO NOT POST", reviewed by Craig; never rendered on the site',
   };
 
@@ -196,11 +195,6 @@ describe('private-repository links read distribution.actionPublic', () => {
     for (const r of PRIVATE_ROUTES) assert.ok(privateRoutesIn(r.example).includes(r.id), `${r.id} does not match its own example`);
     assert.deepEqual(privateRoutesIn('https://github.com/apps/gatetest-hq/installations/new'), [], 'the public App is not a private route');
     assert.deepEqual(privateRoutesIn('https://github.com/crclabs-hq/gatetest-arena'), [], 'a public sibling repository is not a private route');
-  });
-
-  it('the dead component exemption stays true: nothing imports HomeSelfScan', () => {
-    const importers = Object.entries(files).filter(([, src]) => /from\s+["'][^"']*HomeSelfScan["']/.test(src)).map(([rel]) => rel);
-    assert.deepEqual(importers, []);
   });
 });
 

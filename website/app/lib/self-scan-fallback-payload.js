@@ -10,7 +10,7 @@
  * 69 days old, wearing the live field name (Doctrine 1 and 6: a pass that is
  * not current is not checked). The committed result is still reported, but
  * under `lastMeasured`, with its age; `gateStatus` itself says NOT_CHECKED.
- * The home panel (components/HomeSelfScan.tsx) already dates this result and
+ * The home panel already dates this result and
  * never calls it live; this is the same rule on the wire.
  */
 
