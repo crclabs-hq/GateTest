@@ -188,7 +188,9 @@ describe('the two badge routes read the stored row, not just its number', () => 
     assert.match((await apiBadgeGet([])).body, /not scanned/);
   });
   it('/api/badge/:repo reads `results` (the judgment needs the modules, not only the score)', () => {
-    assert.match(readRepo('website/app/api/badge/[repo]/route.ts'), /SELECT repo_url, score, results FROM scans/);
+    // GT-C.26: the one badge query moved into lib/badge-verdict.js; the route reads through it.
+    assert.match(readRepo('website/app/lib/badge-verdict.js'), /SELECT repo_url, score, results, completed_at, created_at\s+FROM scans/);
+    assert.match(readRepo('website/app/api/badge/[repo]/route.ts'), /loadBadgeVerdict/);
   });
 });
 

@@ -373,11 +373,4 @@ function defaultDeps() {
 module.exports = {
   buildOpsSnapshot,
   defaultDeps,
-  STATE_RANK,
-  QUEUE_OLDEST_WARN_S,
-  QUEUE_OLDEST_FAIL_S,
-  P95_TOTAL_WARN_S,
-  P95_TOTAL_FAIL_S,
-  DEPLOY_SILENT_WARN_S,
-  SPEND_WARN_PCT,
 };

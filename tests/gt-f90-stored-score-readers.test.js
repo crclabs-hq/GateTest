@@ -310,9 +310,11 @@ describe('no reader of scans.score is left outside the rule', () => {
     'website/app/api/admin/pipeline-trace/stream/route.ts', 'website/app/api/admin/stats/route.ts', 'website/app/api/stats/public/route.ts',
     'website/app/lib/admin-overview.ts', 'website/app/lib/support/account.js',
     // GT-F.84
-    'website/app/api/badge/[repo]/route.ts', 'website/app/badge/[owner]/[repo]/route.ts', 'website/app/api/scan/status/route.ts', 'website/app/api/dashboard/route.ts',
+    'website/app/api/scan/status/route.ts', 'website/app/api/dashboard/route.ts',
     // ADR-015 A23: the triage job asks storedGradeWithheldOf before it uses a score
     'website/app/lib/control/jobs/scans-triage.ts',
+    // GT-C.26: the badge routes read through this one reader, so they no longer list here themselves; it is the one reader (storedGradeWithheldOf decides whether a stored score may be shown)
+    'website/app/lib/badge-verdict.js',
   ]);
   // Writers and non-readers that name `score` and `scans` together.
   const NOT_READERS = new Set(['website/app/lib/scan-claim.js', 'website/app/api/db/init/route.ts']);

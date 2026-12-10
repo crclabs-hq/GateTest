@@ -132,7 +132,6 @@ async function countsBySurface(sql, days) {
 }
 
 module.exports = {
-  FEEDBACK_WINDOW_MS,
   ensureFeedbackSchema,
   recordFeedback,
   markEscalated,
