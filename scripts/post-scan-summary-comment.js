@@ -169,7 +169,7 @@ function countListable(report) { return applyCommentBudget(rankedFindings(report
 function renderFindingLine(f) {
   const mark = findingMark(f);
   const where = f.file ? ` · \`${f.file}${f.line ? `:${f.line}` : ''}\`` : '';
-  return `- ${mark.glyph} **${mark.label}** \`${f.module}\`${modelJudgedTag(f)} — ${f.message}${where}`;
+  return `- ${mark.glyph} **${mark.label}** \`${f.module}\`${modelJudgedTag(f)} — ${f.message}${where}\n  _${require('../src/core/rule-standing-report').precisionOf(f).label}_`;
 }
 
 function renderFindingsSection(findings, total) {
