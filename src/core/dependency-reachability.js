@@ -179,7 +179,8 @@ function classifyAdvisories(audit, ctx) {
       cls = 'reachable';
       reason = `imported from production source${roots.length && roots[0] !== name ? ` via ${prodRoots.join(', ')}` : ''}`;
     }
-    out.push({ name, severity, class: cls, roots, reason, fixAvailable: v.fixAvailable !== false && v.fixAvailable !== undefined ? v.fixAvailable : false, direct: Boolean(v.isDirect), range: v.range || null });
+    const affectedSymbols = (Array.isArray(v.affectedSymbols) ? v.affectedSymbols : (ctx.affectedSymbols && ctx.affectedSymbols[name]) || []).filter((x) => typeof x === 'string' && x);
+    out.push({ name, severity, class: cls, affectedSymbols, roots, reason, fixAvailable: v.fixAvailable !== false && v.fixAvailable !== undefined ? v.fixAvailable : false, direct: Boolean(v.isDirect), range: v.range || null });
   }
   return out;
 }
@@ -187,18 +188,57 @@ function classifyAdvisories(audit, ctx) {
 /** Severity a gate should apply: only reachable critical/high blocks. */
 function gateSeverity(item) {
   const hi = item.severity === 'critical' || item.severity === 'high';
+  if (item.class === 'not-affected') return hi ? 'warning' : 'info';
   if (item.class === 'reachable') return hi ? 'error' : 'warning';
   if (item.class === 'installed-unused' || item.class === 'workspace') return hi ? 'warning' : 'info';
   return 'info';
 }
 
-function analyseProject(audit, projectRoot) {
+/**
+ * VEX reachability for one classified advisory (GT-C.21), on the one call-graph
+ * definition (sca-reachability.js). States: affected (a vulnerable symbol, or the
+ * package, is called from shipped source), not_affected (call-graph evidence of
+ * absence), not_checked (the call graph could not decide). Unknown is never
+ * not_affected: only never-imported, or imported with the advisory's named
+ * symbols provably uncalled, earns not_affected.
+ */
+function vexForItem(item, index) {
+  if (item.class === 'workspace') return { state: 'not_checked', evidence: 'advisory is against a package published from this repository' };
+  if (item.class === 'dev-only') return { state: 'not_affected', evidence: item.reason };
+  const direct = classifySymbolReachability(item.name, item.affectedSymbols, index);
+  if (direct.status === 'not_checked') return { state: 'not_checked', evidence: direct.reason };
+  if (direct.status === 'symbol_reachable' || direct.status === 'package_reachable') {
+    return { state: 'affected', evidence: direct.reason, callSites: direct.callSites.slice(0, 5) };
+  }
+  if (direct.status === 'imported_symbol_unused') return { state: 'not_affected', evidence: direct.reason };
+  if (direct.status === 'not_imported' && item.class === 'installed-unused') return { state: 'not_affected', evidence: direct.reason };
+  // not_imported but a root is imported (transitive), or imported with no named symbol: absence is unproven.
+  return { state: 'not_checked', evidence: `${direct.reason}; no vulnerable-symbol call-graph proof of absence` };
+}
+
+/** Attach `vex` to every item; a reachable critical/high item proven not_affected is demoted (class `not-affected`). */
+function applyVex(items, index) {
+  for (const item of items) {
+    item.vex = vexForItem(item, index);
+    if (item.vex.state === 'not_affected' && item.class === 'reachable') {
+      item.importClass = item.class;
+      item.class = 'not-affected';
+      item.reason = `${item.reason}; VEX not_affected, advisory only — ${item.vex.evidence}`;
+    }
+  }
+  return items;
+}
+
+function analyseProject(audit, projectRoot, opts = {}) {
   const manifest = readManifest(projectRoot);
   const imported = collectImportedPackages(projectRoot);
   const workspaces = workspacePackageNames(projectRoot);
-  const items = classifyAdvisories(audit, { manifest, imported, workspaces });
+  const items = classifyAdvisories(audit, { manifest, imported, workspaces, affectedSymbols: opts.affectedSymbols });
+  let index = null;
+  try { index = buildSymbolReachabilityIndex(projectRoot, opts); } catch { index = null; } // error-ok — index failure is reported as vex not_checked
+  applyVex(items, index);
   const counts = { reachable: 0, 'installed-unused': 0, 'dev-only': 0, workspace: 0 };
-  for (const i of items) counts[i.class]++;
+  for (const i of items) counts[i.class] = (counts[i.class] || 0) + 1; // `not-affected` appears only when VEX demoted something
   return { items, counts, imported, manifest };
 }
 
@@ -206,6 +246,8 @@ module.exports = {
   classifyAdvisories,
   gateSeverity,
   analyseProject,
+  applyVex,
+  vexForItem,
   collectImportedPackages,
   extractImports,
   buildSymbolReachabilityIndex,
