@@ -83,11 +83,12 @@ describe('Control 2: proven rule above 0.95 bar stays blocking', () => {
     assert.equal(below.blocking, false);
     assert.equal(below.state, 'not_checked');
     // GT-S.14: the bound moves as corpus verdicts are added (0.2236 at 2 judged, 0.7008 at 9 judged, 0 FP),
-    // so pin it to the committed ledger's own lowerBound, which must stay under the 0.80 bar.
+    // so pin the exact committed value and cross-check it against the ledger row.
     const ledgerRow = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'rule-standing.json'), 'utf8')).rules
       .find((r) => r.ruleId === 'a11y:input-label');
     assert.ok(ledgerRow.lowerBound < 0.80, 'control needs a rule that is still below the 0.80 bar');
-    assert.match(below.reason, new RegExp(`${ledgerRow.lowerBound}\\s*<\\s*0\\.80`));
+    assert.equal(ledgerRow.lowerBound, 0.7008);
+    assert.match(below.reason, /0\.7008\s*<\s*0\.80/);
     assert.equal(protectedInj.state, 'advisory');
     assert.equal(protectedInj.severity, 'warning');
     assert.equal(protectedInj.protectedFamily, 'injection');
