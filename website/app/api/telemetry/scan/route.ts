@@ -65,9 +65,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "records[] required" }, { status: 400 });
   }
 
-  // Attribution only from an authenticated key's account; anonymous uploads stay unattributed.
-  const presented = req.headers.get("authorization") || req.headers.get("x-api-key");
-  const auth = presented ? await _authenticate(req) : null;
+  // Org attribution only from an authenticated key (an unverifiable key is not used); anonymous stays null.
+  const presented = req.headers?.get("authorization") || req.headers?.get("x-api-key");
+  const auth: TelemetryAuth | null = presented ? await authenticateTelemetryKey(req).catch(() => ({ ok: false }) as TelemetryAuth) : null;
   const email = auth?.ok ? (auth.key as { customer_email?: unknown }).customer_email : null;
   const result = await recordScanBatch(records, { org: typeof email === "string" ? email : null });
 
@@ -103,17 +103,6 @@ export async function POST(req: NextRequest) {
 }
 
 type TelemetryAuth = Awaited<ReturnType<typeof authenticateTelemetryKey>>;
-
-/** One key lookup per upload (it names both the usage row and the org); a throw is an unverifiable key. */
-async function _authenticate(req: NextRequest): Promise<TelemetryAuth> {
-  try {
-    return await authenticateTelemetryKey(req);
-  } catch (err) { // error-ok — an unverifiable key is simply not used
-    console.warn("[telemetry/scan] key check skipped:", (err as Error)?.message);
-    return { ok: false } as TelemetryAuth;
-  }
-}
-
 /**
  * Best-effort usage rows for an upload that carries a valid API key. Returns
  * null when no key was presented (anonymous, the common case); otherwise the

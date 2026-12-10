@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const schemaLedger = require('./helpers/schema-ledger');
-const { orgHashFor } = require('../website/app/lib/org-hash');
+const { orgHashFor } = require('../src/core/scan-telemetry-org-hash');
 const { exportRuleNoiseSnapshot } = require('../scripts/ops/export-rule-noise-snapshot');
 
 const KEY = 'test-session-secret';
@@ -40,7 +40,7 @@ describe('recordScanBatch org attribution', () => {
   afterEach(() => { schemaLedger.reset(); delete process.env.SESSION_SECRET; });
 
   it('hosted ingest writes an opaque org_hash that never holds the raw owner', async () => {
-    schemaLedger.at(20);
+    schemaLedger.at(22);
     const inserts = [];
     const out = await loadStore(inserts).recordScanBatch([record], { org: 'Acme-Corp' });
     assert.equal(out.ok, true, out.reason);
@@ -50,8 +50,8 @@ describe('recordScanBatch org attribution', () => {
     assert.ok(!JSON.stringify(inserts[0].vals).toLowerCase().includes('acme'));
   });
 
-  it('control: no owner, no key, or a schema behind 0020 stores NULL / the legacy insert', async () => {
-    schemaLedger.at(20);
+  it('control: no owner, no key, or a schema behind 0022 stores NULL / the legacy insert', async () => {
+    schemaLedger.at(22);
     let ins = [];
     await loadStore(ins).recordScanBatch([record]);
     assert.equal(ins[0].vals[ins[0].vals.length - 1], null);
@@ -60,7 +60,7 @@ describe('recordScanBatch org attribution', () => {
     await loadStore(ins).recordScanBatch([record], { org: 'acme' });
     assert.equal(ins[0].vals[ins[0].vals.length - 1], null);
     process.env.SESSION_SECRET = KEY;
-    schemaLedger.at(19);
+    schemaLedger.at(21);
     ins = [];
     const out = await loadStore(ins).recordScanBatch([record], { org: 'acme' });
     assert.equal(out.ok, true);
@@ -78,8 +78,8 @@ describe('exporter and migration', () => {
     assert.equal(res.unattributedRows, 0);
   });
 
-  it('migration 0020 is idempotent and adds org_hash', () => {
-    const body = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0020_scan_findings_org_hash.sql'), 'utf8');
+  it('migration 0022 is idempotent and adds org_hash', () => {
+    const body = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0022_scan_findings_org_hash.sql'), 'utf8');
     assert.match(body, /ADD COLUMN IF NOT EXISTS org_hash TEXT/);
   });
 });

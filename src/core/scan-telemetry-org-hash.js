@@ -6,7 +6,7 @@
  */
 const crypto = require('node:crypto');
 
-const LABEL = 'gatetest:org-hash:v1';
+const LABEL = 'gatetest-org-hash-v1';
 
 function orgHashFor(identity, env = process.env) {
   const key = env && typeof env.SESSION_SECRET === 'string' ? env.SESSION_SECRET : '';
