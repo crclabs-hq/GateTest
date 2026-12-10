@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, test, expect, beforeEach, afterEach } = require('bun:test');
+const { describe, test, expect, beforeEach, afterEach } = require('./helpers/bun-compat');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -12,9 +12,9 @@ const {
   MANIFEST_FILE,
   SIGNATURE_FILE,
   canonicalJson,
-} = require('../core/evidence-bundle');
-const dsse = require('../core/dsse-envelope');
-const { getComplianceMapping } = require('../core/compliance-mappings');
+} = require('../src/core/evidence-bundle');
+const dsse = require('../src/core/dsse-envelope');
+const { getComplianceMapping } = require('../src/core/compliance-mappings');
 
 const ISSUED_AT = '2026-01-15T12:00:00.000Z';
 

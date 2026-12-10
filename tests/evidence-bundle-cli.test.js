@@ -1,15 +1,15 @@
 'use strict';
 
-const { describe, test, expect, beforeEach, afterEach, spyOn, mock } = require('bun:test');
+const { describe, test, expect, beforeEach, afterEach, spyOn, mock } = require('./helpers/bun-compat');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const attestation = require('../core/merge-attestation');
-const bundle = require('../core/evidence-bundle');
-const verifier = require('../core/evidence-bundle-verify');
+const attestation = require('../src/core/merge-attestation');
+const bundle = require('../src/core/evidence-bundle');
+const verifier = require('../src/core/evidence-bundle-verify');
 
-const CLI_PATH = require.resolve('../core/evidence-bundle-cli');
+const CLI_PATH = require.resolve('../src/core/evidence-bundle-cli');
 
 let tmp;
 let stdout;

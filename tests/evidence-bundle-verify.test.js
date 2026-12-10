@@ -1,13 +1,13 @@
 'use strict';
 
-const { describe, test, expect, beforeEach, afterEach } = require('bun:test');
+const { describe, test, expect, beforeEach, afterEach } = require('./helpers/bun-compat');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const dsse = require('../core/dsse-envelope');
-const { BUNDLE_PREDICATE_TYPE, MANIFEST_FILE, SIGNATURE_FILE } = require('../core/evidence-bundle');
+const dsse = require('../src/core/dsse-envelope');
+const { BUNDLE_PREDICATE_TYPE, MANIFEST_FILE, SIGNATURE_FILE } = require('../src/core/evidence-bundle');
 
 // These tests cover the verifier's own logic. DSSE signature verification is
 // stubbed: the stub is swapped in only while the verifier is loaded, so the
@@ -15,7 +15,7 @@ const { BUNDLE_PREDICATE_TYPE, MANIFEST_FILE, SIGNATURE_FILE } = require('../cor
 let sigCalls = [];
 let sigImpl;
 const realVerify = dsse.verifyDsseStatement;
-const verifierPath = require.resolve('../core/evidence-bundle-verify');
+const verifierPath = require.resolve('../src/core/evidence-bundle-verify');
 
 delete require.cache[verifierPath];
 dsse.verifyDsseStatement = (...args) => {
