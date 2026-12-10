@@ -9,7 +9,7 @@
  * local or push run still blocks on every finding. GATETEST_BLOCK_ON_ALL=1 opts out everywhere.
  */
 
-const { resolveDiffBase } = require('./diff-base');
+const { resolveDiffBase, isSafeRevision } = require('./diff-base');
 const { diffOnlyBlockingEnabled } = require('./pr-diff-scope');
 
 const PR_ENV_NAMES = ['GITHUB_BASE_REF', 'CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'BITBUCKET_PR_DESTINATION_BRANCH'];
@@ -27,7 +27,8 @@ function isPullRequestRun(env) {
  */
 function resolvePrBase({ projectRoot, env = process.env, force = false } = {}) {
   const explicit = String((env && env.GATETEST_PR_BASE) || '').trim();
-  if (explicit) return { ref: explicit, source: 'GATETEST_PR_BASE' };
+  // A ref from env that starts with `-` would be read by git as an option: refuse it, no git call (full blocking).
+  if (explicit) return isSafeRevision(explicit) ? { ref: explicit, source: 'GATETEST_PR_BASE' } : null;
   if (!diffOnlyBlockingEnabled({ env })) return null;
   if (!force && !isPullRequestRun(env)) return null;
   const base = resolveDiffBase({ projectRoot, env });
@@ -60,6 +61,7 @@ function projectIsRepoRoot(projectRoot) {
 function baseIsHead(projectRoot, ref) {
   const { gitSync } = require('./hosted-mode');
   const rev = (r) => {
+    if (!isSafeRevision(r)) return '';
     try {
       return String(gitSync(['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { hosted: false, cwd: projectRoot, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] })).trim();
     } catch { return ''; }
