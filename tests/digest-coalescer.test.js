@@ -19,6 +19,7 @@ function noisyDay() {
   ev.push({ type: 'verdict_flip', from: 'passed', to: 'blocked', repo: 'a/b', branch: 'main', ts });
   ev.push({ type: 'verdict_flip', from: 'blocked', to: 'passed', repo: 'a/b', branch: 'main', ts }); // low
   ev.push({ type: 'not_checked', repo: 'c/d', branch: 'main', ts });
+  for (let i = 0; i < 7; i++) ev.push({ type: 'scan_complete', repo: 'a/b', ts }); // low -> 200 in window
   ev.push({ type: 'finding', blocking: true, branch: 'main', repo: 'a/b', check: { name: 'late', file: 'z.js' }, ts: '2026-12-12T00:00:00Z' }); // outside window
   return ev;
 }
@@ -33,8 +34,8 @@ test('noisy day: one digest per destination, high-signal only, deduplicated', ()
   assert.strictEqual(d.events.find((e) => e.type === 'finding').count, 20);
   assert.strictEqual(d.counts.highSignal, 5);
   assert.strictEqual(d.counts.duplicates, 19 + 9 + 9);
-  assert.strictEqual(d.counts.total, 193);
-  assert.strictEqual(d.counts.lowSignal, 151);
+  assert.strictEqual(d.counts.total, 200);
+  assert.strictEqual(d.counts.lowSignal, 158);
   assert.strictEqual(out[1].digest, d);
 });
 
@@ -96,6 +97,7 @@ function fakeSql() {
       if (claimed.has(k)) return Promise.resolve([]);
       claimed.add(k); return Promise.resolve([{ destination_id: v[0] }]);
     }
+    if (/DELETE FROM digest_deliveries/.test(strings.join('?'))) { claimed.delete(v[0] + '|' + v[1]); return Promise.resolve([]); }
     return Promise.resolve([]);
   };
   return sql;
@@ -118,6 +120,22 @@ test('driver: 200-event noisy day -> exactly one post per destination, replay se
   assert.strictEqual(again.alreadySent, 2);
   assert.strictEqual(posts.length, 2);
   assert.strictEqual(r.sources.finding, false); // honest about what is not fed yet
+});
+
+test('driver: failed post releases the claim; next tick retries and delivers, then stays sent', async () => {
+  const sql = fakeSql();
+  let ok = false; const posts = [];
+  const post = async (u, p) => { posts.push(p); return ok ? { ok: true } : { ok: false, error: 'status 503' }; };
+  const deps = { now: NOW, post, destinations: [dest('s', 'https://hooks.slack.com/x')], events: async () => noisy() };
+  const r1 = await runDigestTick(sql, deps);
+  assert.strictEqual(r1.failed, 1);
+  ok = true;
+  const r2 = await runDigestTick(sql, deps);
+  assert.strictEqual(r2.sent, 1);
+  assert.strictEqual(r2.alreadySent, 0);
+  const r3 = await runDigestTick(sql, deps);
+  assert.strictEqual(r3.alreadySent, 1);
+  assert.strictEqual(posts.length, 2);
 });
 
 test('driver: quiet day sends nothing and claims nothing (control)', async () => {

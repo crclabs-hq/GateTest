@@ -208,30 +208,6 @@ function buildDigestBlocks(digest) {
   return blocks;
 }
 
-// ── Coalesced digest (GT-C.27) ────────────────────────────────────────────────
-
-/**
- * Block Kit for ONE coalesced digest: only the high-signal events, then counts for the rest.
- * The digest shape is digest-coalescer.js `coalesce()`; every string is mrkdwn-escaped.
- */
-function buildCoalescedDigestBlocks(digest) {
-  const esc = (t) => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const c = digest.counts;
-  const blocks = [
-    _header('GateTest digest'),
-    _section(`*${c.highSignal}* high-signal event(s) of ${c.total} in this window` +
-      (c.lowSignal ? ` — ${c.lowSignal} lower-signal event(s) not listed` : '')),
-    _divider(),
-  ];
-  for (const e of digest.events.slice(0, 20)) {
-    blocks.push(_section(`${_severityEmoji(e.type === 'secret_found' ? 'critical' : 'high')} *${esc(e.label)}* — ${esc(e.repo)}` +
-      (e.detail ? `\n${esc(e.detail)}` : '') + (e.count > 1 ? `\nseen ${e.count}x` : '')));
-  }
-  if (digest.events.length > 20) blocks.push(_section(`…and ${digest.events.length - 20} more high-signal event(s)`));
-  blocks.push(_context(['GateTest · gatetest.io · coalesced digest']));
-  return blocks;
-}
-
 // ── HTTP delivery ─────────────────────────────────────────────────────────────
 
 /**
@@ -372,7 +348,6 @@ module.exports = {
   buildScanCompleteBlocks,
   buildAlertBlocks,
   buildDigestBlocks,
-  buildCoalescedDigestBlocks,
   postToWebhook,
   notifyScanComplete,
   notifyDigest,

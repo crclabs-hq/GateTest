@@ -1,12 +1,9 @@
 'use strict';
 /**
- * Destination formatters for a coalesced digest (GT-C.27). Each returns the request to send:
- * { url, payload, headers }. Slack reuses slack-notifier's Block Kit. Linear and Jira create ONE
- * issue per digest, never one per finding. Tokens come from the destination's `secret`, go only
- * into a header, and are never echoed.
+ * Destination formatters for a coalesced digest (GT-C.27). Each returns { url, payload, headers }.
+ * Linear and Jira create ONE issue per digest, never one per finding. Tokens come from the
+ * destination's `secret`, go only into a header, and are never echoed.
  */
-
-const { buildCoalescedDigestBlocks } = require('./slack-notifier');
 
 function summary(digest) {
   const c = digest.counts;
@@ -21,18 +18,18 @@ function lines(digest) {
 }
 
 function formatSlack(dest, digest) {
-  return { url: dest.url, headers: {}, payload: { text: summary(digest), blocks: buildCoalescedDigestBlocks(digest) } };
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const section = (text) => ({ type: 'section', text: { type: 'mrkdwn', text } });
+  const blocks = [{ type: 'header', text: { type: 'plain_text', text: 'GateTest digest' } }, section(esc(summary(digest)))];
+  for (const l of lines(digest).slice(0, 20)) blocks.push(section(esc(l)));
+  return { url: dest.url, headers: {}, payload: { text: summary(digest), blocks } };
 }
 
 function formatTeams(dest, digest) {
   const body = [
     { type: 'TextBlock', size: 'Medium', weight: 'Bolder', text: 'GateTest digest', wrap: true },
     { type: 'TextBlock', text: summary(digest), wrap: true },
-    ...digest.events.slice(0, 20).map((e) => ({
-      type: 'TextBlock', wrap: true,
-      text: `**${e.label}** — ${e.repo}${e.rule ? ` (${e.rule})` : ''}${e.count > 1 ? ` x${e.count}` : ''}`,
-    })),
-    { type: 'TextBlock', isSubtle: true, wrap: true, text: `${digest.counts.lowSignal} lower-signal event(s) not listed.` },
+    ...lines(digest).slice(0, 20).map((text) => ({ type: 'TextBlock', wrap: true, text })),
   ];
   return {
     url: dest.url, headers: {},

@@ -1,22 +1,19 @@
 'use strict';
 /**
- * Digest delivery driver (GT-C.27). One run = one window: gather the window's events per
- * destination (tenant-scoped to that destination's repo), coalesce, claim the (destination,
- * window) row in Postgres, format and post. Nothing is held in memory between runs; a retried
- * tick claims nothing and sends nothing. Posts go through digest-coalescer `postJson`, which
- * uses guardedFetch (RFC 1918, loopback, link-local, 10.77.0.0/24 refused). Webhook URLs and
- * secrets are never logged or returned.
+ * Digest delivery driver (GT-C.27). One run = one window: gather each destination's events
+ * (tenant-scoped to its repo), coalesce, claim the (destination, window) row in Postgres, post.
+ * A failed post releases the claim so the next tick retries; a sent one stays claimed. Posts use
+ * digest-coalescer `postJson` (guardedFetch: RFC 1918, loopback, link-local, 10.77.0.0/24
+ * refused). Webhook URLs and secrets are never logged or returned.
  *
- * Sources (read, never invented): destinations are the active `continuous_subscriptions` rows
- * with a webhook (kind from the host: Slack or Teams); events are that repo's `scans` rows in
- * the window (status failed -> scan_failed, not_checked -> not_checked). Finding, secret and
- * verdict-flip events need a per-finding event feed that does not exist yet; this driver says
- * so in its result (`sources`) instead of implying coverage.
+ * Sources: active `continuous_subscriptions` webhooks (Slack or Teams by host) and that repo's
+ * `scans` rows (failed, not_checked). Finding, secret and verdict-flip events have no feed yet;
+ * the result's `sources` says so instead of implying coverage.
  */
 
 const { coalesce, postJson } = require('./digest-coalescer');
 const { formatDigest } = require('./digest-formatters');
-const { claimDigestWindow } = require('./notify-store');
+const { claimDigestWindow, releaseDigestWindow } = require('./notify-store');
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const SOURCES = { scan_failed: true, not_checked: true, finding: false, secret_found: false, verdict_flip: false };
@@ -71,7 +68,9 @@ async function runDigestTick(sql, deps = {}) {
     const claim = await claimDigestWindow(sql, { destinationId: dest.id, windowStart: window.start, eventCount: out[0].digest.counts.highSignal });
     if (!claim.claimed) { result.alreadySent += 1; continue; }
     const r = await post(req.url, req.payload, req.headers);
-    if (r.ok) result.sent += 1; else result.failed += 1;
+    if (r.ok) { result.sent += 1; continue; }
+    await releaseDigestWindow(sql, { destinationId: dest.id, windowStart: window.start }); // failed post: retry next tick
+    result.failed += 1;
   }
   return result;
 }
