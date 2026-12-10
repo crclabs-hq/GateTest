@@ -29,10 +29,24 @@ function install(root = path.resolve(__dirname, '..')) {
   }
 }
 
+// Lifecycle runs (`prepare`, flagged with --prepare) must never touch stdout: `npm pack --json` and
+// friends parse it. They also skip packing/publishing, CI and non-checkouts as a fast no-op.
+function skipLifecycle(env = process.env, root = path.resolve(__dirname, '..')) {
+  if (['pack', 'publish'].includes(env.npm_command)) return 'npm pack/publish';
+  if (env.CI) return 'CI';
+  if (!fs.existsSync(path.join(root, '.git'))) return 'not a git checkout';
+  return null;
+}
+
 if (require.main === module) {
-  const r = install(process.argv[2] ? path.resolve(process.argv[2]) : undefined);
-  process.stdout.write(`[GateTest] guardrail hooks: ${r.status}${r.reason ? ` (${r.reason})` : ''}\n`);
+  const args = process.argv.slice(2);
+  const lifecycle = args.includes('--prepare');
+  const rest = args.filter((a) => a !== '--prepare');
+  const why = lifecycle ? skipLifecycle() : null;
+  const r = why ? { status: 'skipped', reason: why } : install(rest[0] ? path.resolve(rest[0]) : undefined);
+  const line = `[GateTest] guardrail hooks: ${r.status}${r.reason ? ` (${r.reason})` : ''}\n`;
+  if (lifecycle) { if (!why) process.stderr.write(line); } else process.stdout.write(line);
   process.exit(0);
 }
 
-module.exports = { install };
+module.exports = { install, skipLifecycle };

@@ -67,7 +67,7 @@
     "gatetest:scan": "node bin/gatetest.js --mode scan",
     "gatetest:report": "node bin/gatetest.js --report",
     "sync-lib": "node scripts/sync-lib.js",
-    "prepare": "node scripts/install-hooks.js || exit 0",
+    "prepare": "node scripts/install-hooks.js --prepare || exit 0",
     "prepublishOnly": "node scripts/sync-lib.js --check",
     "precommit": "node src/hooks/pre-commit.js",
     "prepush": "node src/hooks/pre-push.js",
