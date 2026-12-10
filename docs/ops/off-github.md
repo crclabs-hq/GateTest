@@ -216,6 +216,18 @@ at once on any registry error other than 404, and fails when the budget runs
 out (run #6 gave up after about 2 minutes on a release that was live minutes
 later).
 
+**Release commands (GT-F.33).** The header of `publish.yml` now carries the
+exact release sequence, so the tag push is the only credential step:
+`git fetch merjax && git checkout main && git pull --ff-only merjax main`,
+`node scripts/release/npm-release.js preflight` (mode and tag check), then an
+annotated `v<package.json version>` tag pushed to `merjax`. Everything before
+the tag is verified on main without a token: `npm pack --dry-run` for both
+packages plus `tests/publish-readiness.test.js` (bins ship with a shebang, the
+tarballs carry README and LICENSE and exclude tests, the MCP server requires
+`@gatetest/cli` `^1.62.0` and never the version being released, and the header
+names these commands and never runs `npm publish` by hand). The workflow's
+steps did not change; only that comment block did.
+
 **What it does not do, and why**
 
 - **No provenance.** The GitHub workflow publishes with `--provenance` through

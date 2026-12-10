@@ -62,7 +62,7 @@ describe('packaging: tarball contents', () => {
   it('cli ships main and excludes tests, website and src/__tests__', () => {
     assert.ok(cliFiles.has(cli.main), 'main entry shipped');
     for (const f of cliFiles) {
-      assert.ok(!/^(tests|website|docs|\.gluecron|\.github)\//.test(f), `${f} must not ship`);
+      assert.ok(!/^(tests|website|docs|\.gluecron|\.github)\//.test(f), `${f} must not ship`); // retired-ok: compatibility directory name
       assert.ok(!f.startsWith('src/__tests__/'), `${f} must not ship`);
     }
   });
@@ -103,7 +103,7 @@ describe('packaging: version coupling', () => {
 });
 
 describe('publish workflow header documents the credential step', () => {
-  const wf = fs.readFileSync(path.join(ROOT, '.gluecron/workflows/publish.yml'), 'utf8');
+  const wf = fs.readFileSync(path.join(ROOT, '.gluecron/workflows/publish.yml'), 'utf8'); // retired-ok: compatibility directory name
   it('names the exact tag commands and never runs npm publish by hand', () => {
     assert.match(wf, /git tag -a "v\$\(node -p/);
     assert.match(wf, /git push merjax "v\$\(node -p/);
