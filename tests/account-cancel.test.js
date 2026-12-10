@@ -1,10 +1,15 @@
 'use strict';
-/** GT-C.12 self-serve cancel: cancel_at_period_end only, tenant-scoped, same-origin only. */
+/**
+ * GT-C.12 self-serve cancel: goes through the EXISTING billing-portal path only
+ * (POST /v1/billing_portal/sessions, via lib/billing-portal.js createPortalSession),
+ * tenant-scoped, same-origin only. Control pair: A reaches the portal for A's customer
+ * only; B's customer, an unknown tenant and complimentary rows reach nothing.
+ */
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { cancelAtPeriodEnd, findCancellable } = require('../website/app/api/account/cancel/cancel-core.js');
+const { openCancelPortal, findPortalCustomers } = require('../website/app/api/account/cancel/cancel-core.js');
 
 function fakeDb(tables) {
   const sql = () => { throw new Error('use transaction'); };
@@ -18,44 +23,51 @@ function fakeDb(tables) {
 }
 const tables = () => ({
   continuous_subscriptions: [
-    { customer_email: 'mine@example.com', stripe_subscription_id: 'sub_MINE123456', status: 'active' },
-    { customer_email: 'mine@example.com', stripe_subscription_id: 'sub_OLD1234567', status: 'canceled' },
-    { customer_email: 'theirs@example.com', stripe_subscription_id: 'sub_THEIRS12345', status: 'active' },
+    { customer_email: 'mine@example.com', stripe_customer_id: 'cus_MINE123456', status: 'active' },
+    { customer_email: 'mine@example.com', stripe_customer_id: 'cus_OLD1234567', status: 'canceled' },
+    { customer_email: 'theirs@example.com', stripe_customer_id: 'cus_THEIRS12345', status: 'active' },
   ],
-  mcp_subscriptions: [{ customer_email: 'mine@example.com', stripe_subscription_id: 'complimentary:abc', status: 'active' }],
+  mcp_subscriptions: [{ customer_email: 'mine@example.com', stripe_customer_id: 'complimentary:abc', status: 'active' }],
 });
 
-describe('account cancel', () => {
-  it('sets cancel_at_period_end on my active subscription only, via POST /v1/subscriptions/:id', async () => {
+describe('account cancel via the billing portal', () => {
+  it('opens a portal session for my active customer only, and calls only the portal-session endpoint', async () => {
     const calls = [];
-    const stripe = async (method, p, body) => { calls.push({ method, p, body }); return { cancel_at_period_end: true, current_period_end: 1800000000 }; };
-    const r = await cancelAtPeriodEnd(fakeDb(tables()), 'Mine@Example.com', stripe);
-    assert.strictEqual(r.state, 'cancelling');
-    assert.deepStrictEqual(calls, [{ method: 'POST', p: '/v1/subscriptions/sub_MINE123456', body: 'cancel_at_period_end=true' }]);
-    assert.ok(r.subscriptions[0].accessUntil.startsWith('2027-'));
-    assert.ok(!JSON.stringify(calls).includes('THEIRS') && !JSON.stringify(calls).includes('OLD'));
+    const stripe = async (method, p, body) => { calls.push({ method, p, body }); return { url: 'https://billing.stripe.test/p/abc' }; };
+    const r = await openCancelPortal(fakeDb(tables()), 'Mine@Example.com', stripe, 'https://gatetest.test/');
+    assert.strictEqual(r.state, 'portal');
+    assert.deepStrictEqual(r.portals, [{ product: 'continuous', url: 'https://billing.stripe.test/p/abc' }]);
+    assert.strictEqual(calls.length, 1);
+    assert.deepStrictEqual([calls[0].method, calls[0].p], ['POST', '/v1/billing_portal/sessions']);
+    const params = new URLSearchParams(calls[0].body);
+    assert.strictEqual(params.get('customer'), 'cus_MINE123456');
+    assert.strictEqual(params.get('return_url'), 'https://gatetest.test/account');
+    assert.ok(!/THEIRS|OLD1234|complimentary/.test(JSON.stringify(calls)));
   });
 
   it('control: another tenant is untouched; an account with no subscription says none, calling nothing', async () => {
     let n = 0;
-    const stripe = async () => { n += 1; return { cancel_at_period_end: true }; };
-    const r = await cancelAtPeriodEnd(fakeDb(tables()), 'nobody@example.com', stripe);
+    const stripe = async () => { n += 1; return { url: 'https://x.test' }; };
+    const r = await openCancelPortal(fakeDb(tables()), 'nobody@example.com', stripe, 'https://gatetest.test');
     assert.strictEqual(r.state, 'none');
     assert.strictEqual(n, 0);
-    assert.deepStrictEqual((await findCancellable(fakeDb(tables()), 'theirs@example.com')).map((s) => s.id), ['sub_THEIRS12345']);
+    assert.deepStrictEqual((await findPortalCustomers(fakeDb(tables()), 'theirs@example.com')).map((c) => c.customerId), ['cus_THEIRS12345']);
   });
 
-  it('never reports success when Stripe does not confirm or throws', async () => {
-    const unconfirmed = await cancelAtPeriodEnd(fakeDb(tables()), 'mine@example.com', async () => ({ cancel_at_period_end: false }));
-    assert.strictEqual(unconfirmed.state, 'failed');
-    const thrown = await cancelAtPeriodEnd(fakeDb(tables()), 'mine@example.com', async () => { throw new Error('sk_live_secret boom'); });
+  it('never reports success when Stripe fails or returns no url, and leaks no Stripe text', async () => {
+    const thrown = await openCancelPortal(fakeDb(tables()), 'mine@example.com', async () => { throw new Error('sk_live_secret boom'); }, 'https://gatetest.test');
     assert.strictEqual(thrown.state, 'failed');
     assert.ok(!JSON.stringify(thrown).includes('sk_live'));
+    const nourl = await openCancelPortal(fakeDb(tables()), 'mine@example.com', async () => ({}), 'https://gatetest.test');
+    assert.strictEqual(nourl.state, 'failed');
   });
 
-  it('local status is never changed and no price is sent (access runs to period end)', () => {
-    const core = fs.readFileSync(path.join(__dirname, '../website/app/api/account/cancel/cancel-core.js'), 'utf8');
-    assert.ok(!/UPDATE\s|DELETE\s|items\[|price/i.test(core.replace(/\/\*[\s\S]*?\*\//g, '')));
+  it('no new Stripe API: only the existing portal helper reaches Stripe; nothing local changes', () => {
+    const core = fs.readFileSync(path.join(__dirname, '../website/app/api/account/cancel/cancel-core.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.ok(!/UPDATE\s|DELETE\s|INSERT\s|\/v1\/|stripeRequestFn\(|https/.test(core.replace(/https?:\/\/\S+/g, '')));
+    assert.match(core, /createPortalSession/);
+    const route = fs.readFileSync(path.join(__dirname, '../website/app/api/account/cancel/route.ts'), 'utf8');
+    assert.ok(!/\/v1\/|cancel_at_period_end/.test(route));
   });
 
   it('route: same-origin check runs first, then session; reads no request body', () => {

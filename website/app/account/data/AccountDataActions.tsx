@@ -18,7 +18,7 @@ async function failureText(res: Response, fallback: string): Promise<string> {
 export function AccountDataActions() {
   const [exp, setExp] = useState<Status>(IDLE);
 
-  async function download(format: "json" | "sarif") {
+  async function download(format: "json" | "sarif" | "pdf") {
     setExp({ phase: "working", text: `Preparing your ${format.toUpperCase()} export` });
     try {
       const res = await fetch(`/api/account/export?format=${format}`, { credentials: "same-origin" });
@@ -27,7 +27,7 @@ export function AccountDataActions() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `gatetest-export.${format === "sarif" ? "sarif" : "json"}`;
+      a.download = `gatetest-export.${format}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -42,11 +42,11 @@ export function AccountDataActions() {
   return (
     <section className="glass-card rp-card cp-card" aria-labelledby="acct-export">
       <h2 id="acct-export">Export your data</h2>
-      <p className="d">Every scan and finding this account holds. JSON is the full record; SARIF opens in any code-scanning viewer.</p>
-      <p className="d">PDF export is not yet available. Download JSON or SARIF, or print a scan report to PDF from your browser.</p>
+      <p className="d">Every scan and finding this account holds. JSON is the full record; SARIF opens in any code-scanning viewer; PDF is a readable summary.</p>
       <div className="cp-acts">
         <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("json")}>Download JSON</button>
         <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("sarif")}>Download SARIF</button>
+        <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("pdf")}>Download PDF</button>
       </div>
       {exp.phase !== "idle" && <PanelMessage role={exp.phase === "error" ? "alert" : "status"}>{exp.text}</PanelMessage>}
     </section>

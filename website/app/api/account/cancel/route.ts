@@ -1,22 +1,20 @@
 /**
- * POST /api/account/cancel — self-serve cancel for the signed-in account.
- *
- * Sets cancel_at_period_end on every active paid subscription the VERIFIED session
- * e-mail owns (Stripe is the source of truth; access continues to the period end and
- * the store status follows via the lifecycle webhooks). The session cookie is the
- * credential, so the write is same-origin only (csrfOk, fail closed). The account
- * area has no step-up flow (that is admin-only, lib/secrets/step-up-flow.js), so a
- * cancel that keeps access to the period end, and is undone in Stripe, does not use one.
- * No body is read: the subscription ids come from the database, never the request.
+ * POST /api/account/cancel — self-serve cancel for the signed-in account, through the
+ * existing Stripe billing portal (no new Stripe call). Opens a portal session for each
+ * Stripe customer the VERIFIED session e-mail owns and returns the hosted-portal URL to
+ * that session; the customer cancels there and the lifecycle webhooks sync the store.
+ * The session cookie is the credential, so the write is same-origin only (csrfOk, fail
+ * closed). No body is read: customer ids come from the database, never the request.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 import { emailNotVerified, sessionAccount } from "@/app/lib/verified-account";
 import { publicError } from "@/app/lib/api-error";
+import { siteUrl } from "@/app/lib/site-url";
 
-const { cancelAtPeriodEnd } = require("./cancel-core.js") as {
-  cancelAtPeriodEnd: (sql: unknown, email: string, stripe: unknown) => Promise<{ state: string; subscriptions: unknown[] }>;
+const { openCancelPortal } = require("./cancel-core.js") as {
+  openCancelPortal: (sql: unknown, email: string, stripe: unknown, baseUrl: string) => Promise<{ state: string; portals: unknown[] }>;
 };
 const { defaultStripeRequest } = require("@/app/lib/billing-portal") as { defaultStripeRequest: unknown };
 
@@ -29,9 +27,9 @@ export async function POST(req: NextRequest) {
   if (account.state === "signed_out") return NextResponse.json({ error: "Sign in to manage your subscription" }, { status: 401, headers: NO_STORE });
   if (account.state === "unverified") return emailNotVerified();
   try {
-    const result = await cancelAtPeriodEnd(getDb(), account.email, defaultStripeRequest);
+    const result = await openCancelPortal(getDb(), account.email, defaultStripeRequest, siteUrl());
     const status = result.state === "failed" ? 502 : 200;
-    return NextResponse.json({ ok: result.state === "cancelling" || result.state === "none", ...result }, { status, headers: NO_STORE });
+    return NextResponse.json({ ok: result.state === "portal" || result.state === "none", ...result }, { status, headers: NO_STORE });
   } catch (err) {
     return NextResponse.json(publicError(err, "cancel_unavailable", "account/cancel"), { status: 503, headers: NO_STORE });
   }

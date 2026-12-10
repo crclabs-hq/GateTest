@@ -3,7 +3,7 @@
 /**
  * One-click account data export (GT-C.12): every scan and finding the signed-in
  * account holds, as JSON (the full record), SARIF 2.1.0 (the findings, through the
- * canonical src/core/sarif-builder.js). PDF is reported NOT CHECKED (below).
+ * canonical src/core/sarif-builder.js), PDF (a readable summary).
  *
  * Tenant scoping: every query runs inside withTenantTransaction (RLS tenant =
  * the verified e-mail) AND filters on LOWER(customer_email) = $email, so a second
@@ -11,18 +11,20 @@
  * never selected: subscription rows export status and ids only, never an API key
  * or key hash, and no Slack webhook URL.
  *
- * PDF: this repo has no PDF renderer (ciso-report-generator.js emits HTML for
- * print-to-PDF). Rather than hand back a fake file, the PDF format answers
- * NOT CHECKED with the reason (Doctrine #1).
+ * PDF: a real PDF 1.4 document from the same data (src/core/export-pdf.js), a
+ * human-readable summary of the account's scans and findings. The JSON export is the
+ * complete record; the PDF says so when it truncates its findings list.
+ *
+ * The tenant helper (website/app/lib/tenant-rls.js) is injected by the caller so this
+ * module ships in the npm package without the website tree.
  */
 
-const { buildSarifReport } = require('../../../src/core/sarif-builder.js');
-const { withTenantTransaction } = require('./tenant-rls.js');
+const { buildSarifReport } = require('./sarif-builder.js');
+const { renderTextPdf } = require('./export-pdf.js');
 
 const FORMATS = ['json', 'sarif', 'pdf'];
 const EXPORT_SCHEMA = 'gatetest.account-export/1';
-const PDF_NOT_CHECKED_REASON = 'PDF export is not available: this deployment has no PDF renderer. '
-  + 'Download the JSON or SARIF export, or print a scan report to PDF from the browser.';
+const PDF_MAX_FINDINGS = 1000;
 
 const LEVELS = { error: 'error', blocking: 'error', warning: 'warning', warn: 'warning', info: 'note', note: 'note' };
 const levelOf = (s) => LEVELS[String(s || '').toLowerCase()] || 'warning';
@@ -64,7 +66,8 @@ function findingsOfScan(scan) {
  * Everything the account holds, tenant-scoped. `sql` is the tagged-template client.
  * @returns {Promise<{customer:object|null, scans:object[], subscriptions:object[]}>}
  */
-async function gatherAccountData(sql, email) {
+async function gatherAccountData(sql, email, withTenantTransaction) {
+  if (typeof withTenantTransaction !== 'function') throw new Error('a tenant transaction helper is required');
   if (typeof email !== 'string' || !email.trim()) throw new Error('a verified account e-mail is required');
   const e = email.trim().toLowerCase();
   const [scans, customers, continuous, mcp] = await withTenantTransaction(sql, e, (tx) => [
@@ -99,6 +102,16 @@ function renderJson(data, now = new Date()) {
   };
 }
 
+/** A SARIF-valid relative artifact URI: no scheme, backslash, leading slash or dot-dot segment. */
+function safeUri(file, repoUrl) {
+  for (const raw of [file, repoUrl]) {
+    const segs = String(raw || '').replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/*/, '').replace(/\\/g, '/')
+      .split('/').filter((x) => x && x !== '.' && x !== '..').map((x) => x.replace(/[\x00-\x1f\x7f]/g, ''));
+    if (segs.length && segs.every(Boolean)) return segs.join('/');
+  }
+  return 'repository';
+}
+
 /** SARIF 2.1.0 via the canonical builder: one run, every finding the account holds. */
 function renderSarif(data, opts = {}) {
   const items = data.scans.flatMap(findingsOfScan);
@@ -112,44 +125,63 @@ function renderSarif(data, opts = {}) {
         ruleText: f.ruleId,
         level: f.severity === 'error' ? 'error' : f.severity === 'note' ? 'note' : 'warning',
         message: f.message || f.ruleId,
-        uri: f.file || f.repoUrl || 'unknown',
+        uri: safeUri(f.file, f.repoUrl),
         properties: { scanId: f.scanId, repoUrl: f.repoUrl, module: f.module },
       };
-      if (f.line !== null) m.line = f.line;
+      m.line = f.line !== null && f.line >= 1 ? f.line : 1; // the schema requires a region; 1 = file-level when no line is known
       return m;
     },
     runProperties: { exportedAt: (opts.now || new Date()).toISOString(), scans: data.scans.length },
   });
 }
 
-/** PDF is NOT CHECKED: no renderer exists here; never a fake file. */
-function renderPdf() {
-  return { state: 'not_checked', reason: PDF_NOT_CHECKED_REASON };
+/** A real PDF 1.4 summary of the account's data (Buffer). */
+function renderPdf(data, now = new Date()) {
+  const doc = renderJson(data, now);
+  const lines = [
+    'GateTest account data export', `Exported ${doc.exportedAt}`,
+    `Account: ${doc.account ? doc.account.email : 'no customer record'}`,
+    `Scans: ${doc.counts.scans}   Findings: ${doc.counts.findings}   Subscriptions: ${doc.counts.subscriptions}`, '',
+    'Scans',
+    ...data.scans.map((s) => `  ${s.id}  ${s.repo_url || ''}  tier ${s.tier || '-'}  ${s.status || '-'}  score ${s.score == null ? '-' : s.score}`),
+    '', 'Findings',
+  ];
+  for (const f of doc.findings.slice(0, PDF_MAX_FINDINGS)) {
+    lines.push(`  [${f.severity}] ${f.module}/${f.ruleId}  ${f.file || f.repoUrl || ''}${f.line === null ? '' : `:${f.line}`}`, `      ${f.message}`);
+  }
+  if (doc.findings.length > PDF_MAX_FINDINGS) {
+    lines.push('', `${doc.findings.length - PDF_MAX_FINDINGS} more findings not listed here; the JSON export holds the full record.`);
+  }
+  return renderTextPdf(lines);
 }
 
 /**
  * The route's whole decision, pure of Next so tests drive it: who may export, which
  * format, what status. `account` is the verified-session state ({state:'signed_out'|
  * 'unverified'|'verified', email}). Returns {status, body, contentType?, filename?};
- * body is an object (JSON-serialised by the caller). Database errors propagate.
+ * body is an object (JSON-serialised by the caller) or, for pdf, a Buffer. Database errors propagate.
  */
-async function planExport(account, format, sql, now = new Date()) {
+async function planExport(account, format, sql, deps = {}) {
+  const now = deps.now || new Date();
   if (!account || account.state === 'signed_out') return { status: 401, body: { error: 'Sign in to export your data' } };
   if (account.state !== 'verified') return { status: 403, body: { error: 'Verify your e-mail address to export your data' } };
   const fmt = String(format || 'json').toLowerCase();
   if (!FORMATS.includes(fmt)) return { status: 400, body: { error: 'format must be json, sarif or pdf' } };
-  if (fmt === 'pdf') return { status: 501, body: renderPdf() };
-  const data = await gatherAccountData(sql, account.email);
+  const data = await gatherAccountData(sql, account.email, deps.withTenantTransaction);
+  const day = now.toISOString().slice(0, 10);
+  if (fmt === 'pdf') {
+    return { status: 200, body: renderPdf(data, now), contentType: 'application/pdf', filename: `gatetest-export-${day}.pdf` };
+  }
   const sarif = fmt === 'sarif';
   return {
     status: 200,
     body: sarif ? renderSarif(data, { now }) : renderJson(data, now),
     contentType: sarif ? 'application/sarif+json; charset=utf-8' : 'application/json; charset=utf-8',
-    filename: `gatetest-export-${now.toISOString().slice(0, 10)}.${sarif ? 'sarif' : 'json'}`,
+    filename: `gatetest-export-${day}.${sarif ? 'sarif' : 'json'}`,
   };
 }
 
 module.exports = {
-  FORMATS, EXPORT_SCHEMA, PDF_NOT_CHECKED_REASON,
+  FORMATS, EXPORT_SCHEMA, PDF_MAX_FINDINGS, safeUri,
   findingsOfScan, gatherAccountData, renderJson, renderSarif, renderPdf, planExport,
 };

@@ -1,74 +1,70 @@
 'use strict';
 
 /**
- * Self-serve cancel (GT-C.12): set cancel_at_period_end on every active paid
- * subscription the verified account owns. Access continues to the period end;
- * nothing local is changed here: Stripe's customer.subscription.updated/deleted
- * webhooks sync the store status when the period actually ends. No price changes.
+ * Self-serve cancel (GT-C.12), through the EXISTING billing-portal path only.
  *
- * Tenant-scoped: subscriptions are found by the verified e-mail only (RLS tenant
- * plus an explicit LOWER(email) filter); the Stripe id is never taken from the request.
+ * The verified, signed-in account asks to cancel; we find the Stripe customer ids its
+ * e-mail owns (tenant-scoped) and open a Stripe-hosted billing-portal session with the
+ * existing lib/billing-portal.js createPortalSession (POST /v1/billing_portal/sessions,
+ * the call the emailed-link flow already makes). The customer cancels inside Stripe's
+ * portal; the store follows via the customer.subscription.updated/deleted webhooks.
+ * No new Stripe endpoint is called, nothing local is changed and no price is sent.
+ *
+ * The portal URL is returned to the session holder only (the session cookie is the
+ * credential), unlike the public e-mail form which must never return it.
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withTenantTransaction } = require('../../../lib/tenant-rls.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { createPortalSession, MAX_PORTAL_SESSIONS_PER_REQUEST } = require('../../../lib/billing-portal.js');
 
-const SUB_ID_RE = /^sub_[A-Za-z0-9]{6,120}$/;
-
-/** Active, Stripe-backed subscriptions this e-mail owns: [{ product, id }]. */
-async function findCancellable(sql, email) {
+/** Distinct Stripe customers of this e-mail with an active subscription: [{ product, customerId }]. */
+async function findPortalCustomers(sql, email) {
   const e = String(email || '').trim().toLowerCase();
   if (!e) throw new Error('a verified account e-mail is required');
   const [continuous, mcp] = await withTenantTransaction(sql, e, (tx) => [
-    tx`SELECT stripe_subscription_id FROM continuous_subscriptions
-       WHERE LOWER(customer_email) = ${e} AND status = 'active'`,
-    tx`SELECT stripe_subscription_id FROM mcp_subscriptions
-       WHERE LOWER(customer_email) = ${e} AND status = 'active'`,
+    tx`SELECT stripe_customer_id FROM continuous_subscriptions
+       WHERE LOWER(customer_email) = ${e} AND status = 'active' AND stripe_customer_id IS NOT NULL`,
+    tx`SELECT stripe_customer_id FROM mcp_subscriptions
+       WHERE LOWER(customer_email) = ${e} AND status = 'active' AND stripe_customer_id IS NOT NULL`,
   ]);
   const found = [
-    ...(continuous || []).map((r) => ({ product: 'continuous', id: r.stripe_subscription_id })),
-    ...(mcp || []).map((r) => ({ product: 'mcp', id: r.stripe_subscription_id })),
+    ...(continuous || []).map((r) => ({ product: 'continuous', customerId: r.stripe_customer_id })),
+    ...(mcp || []).map((r) => ({ product: 'mcp', customerId: r.stripe_customer_id })),
   ];
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const noSlop = require('../../../lib/no-slop-gate-store.js');
     for (const r of await noSlop.describeByEmail(sql, e)) {
-      if (r.status === 'active') found.push({ product: 'no-slop-gate', id: r.stripeSubscriptionId });
+      if (r.status === 'active' && r.stripeCustomerId) found.push({ product: 'no-slop-gate', customerId: r.stripeCustomerId });
     }
   } catch { /* error-ok — the store's table is absent or behind its migration: nothing to cancel there */ }
   const seen = new Set();
-  return found.filter((s) => {
-    if (!SUB_ID_RE.test(String(s.id || '')) || seen.has(s.id)) return false; // complimentary:<uuid> rows have no Stripe subscription
-    seen.add(s.id);
+  return found.filter((c) => {
+    if (!/^cus_[A-Za-z0-9]{6,120}$/.test(String(c.customerId || '')) || seen.has(c.customerId)) return false; // complimentary rows have no Stripe customer
+    seen.add(c.customerId);
     return true;
   });
 }
 
 /**
  * @param {Function} stripeRequestFn (method, path, formBody) => Promise<object>
- * @returns {Promise<{state:'none'|'cancelling'|'partial'|'failed', subscriptions:object[]}>}
+ * @returns {Promise<{state:'none'|'portal'|'partial'|'failed', portals:{product:string,url:string}[]}>}
  */
-async function cancelAtPeriodEnd(sql, email, stripeRequestFn) {
-  const subs = await findCancellable(sql, email);
-  if (subs.length === 0) return { state: 'none', subscriptions: [] };
-  const out = [];
-  for (const s of subs) {
+async function openCancelPortal(sql, email, stripeRequestFn, baseUrl) {
+  const customers = (await findPortalCustomers(sql, email)).slice(0, MAX_PORTAL_SESSIONS_PER_REQUEST);
+  if (customers.length === 0) return { state: 'none', portals: [] };
+  const returnUrl = `${String(baseUrl).replace(/\/$/, '')}/account`;
+  const portals = [];
+  for (const c of customers) {
     try {
-      const body = new URLSearchParams({ cancel_at_period_end: 'true' }).toString();
-      const res = await stripeRequestFn('POST', `/v1/subscriptions/${encodeURIComponent(s.id)}`, body);
-      const ok = Boolean(res && res.cancel_at_period_end === true);
-      out.push({
-        product: s.product, id: s.id, ok,
-        accessUntil: res && Number.isFinite(res.current_period_end) ? new Date(res.current_period_end * 1000).toISOString() : null,
-        error: ok ? undefined : 'Stripe did not confirm cancel_at_period_end',
-      });
-    } catch (err) {
-      out.push({ product: s.product, id: s.id, ok: false, accessUntil: null, error: 'Stripe request failed' });
-      void err;
-    }
+      const { url } = await createPortalSession(c.customerId, returnUrl, stripeRequestFn);
+      portals.push({ product: c.product, url });
+    } catch { /* error-ok — counted below; Stripe's error text is never sent to the customer */ }
   }
-  const okCount = out.filter((o) => o.ok).length;
-  return { state: okCount === out.length ? 'cancelling' : okCount === 0 ? 'failed' : 'partial', subscriptions: out };
+  const state = portals.length === customers.length ? 'portal' : portals.length === 0 ? 'failed' : 'partial';
+  return { state, portals };
 }
 
-module.exports = { SUB_ID_RE, findCancellable, cancelAtPeriodEnd };
+module.exports = { findPortalCustomers, openCancelPortal };
