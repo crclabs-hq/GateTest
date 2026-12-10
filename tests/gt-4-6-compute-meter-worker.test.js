@@ -43,7 +43,7 @@ const result = (extra = {}) => ({
 });
 
 const apiJob = { id: 1, event_id: 'e1', host: 'api', triggered_by: 'api_key:alice', attempts: 1, metadata: { url: 'https://github.com/alice/webapp' } };
-const pushJob = { id: 2, event_id: 'e2', host: 'gluecron', repository: 'bob/svc', sha: 'b'.repeat(40), ref: 'refs/heads/main', attempts: 1 };
+const pushJob = { id: 2, event_id: 'e2', repository: 'bob/svc', sha: 'b'.repeat(40), ref: 'refs/heads/main', attempts: 1 };
 
 async function tick(job, runScan) {
   const us = usageStore();
