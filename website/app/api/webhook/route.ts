@@ -63,30 +63,22 @@ export async function POST(req: NextRequest) {
 
   let result: { status: number; body: unknown };
   try {
+    const event = {
+      rawBody,
+      eventType,
+      delivery,
+      signatureHeader,
+      env: process.env,
+      sql,
+      queueStore,
+      fetchImpl: typeof fetch === "function" ? fetch : undefined,
+      baseUrl,
+    };
     // GT-C.31: installation.created / installation_repositories.added enqueue the first quick scan at top priority.
     // Any other event type returns null here and takes the ordinary path.
-    const installResult = await installScan.processInstallEvent({
-      rawBody,
-      eventType,
-      delivery,
-      signatureHeader,
-      env: process.env,
-      sql,
-      queueStore,
-      fetchImpl: typeof fetch === "function" ? fetch : undefined,
-      baseUrl,
-    });
-    result = installResult ?? await githubEvents.processGitHubEvent({
-      rawBody,
-      eventType,
-      delivery,
-      signatureHeader,
-      env: process.env,
-      sql,
-      queueStore,
-      fetchImpl: typeof fetch === "function" ? fetch : undefined,
-      baseUrl,
-    });
+    const installResult = await installScan.processInstallEvent(event);
+    if (installResult) result = installResult;
+    else result = await githubEvents.processGitHubEvent(event);
   } catch (err) { // error-ok — webhook handler must never crash the Vercel function
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[GateTest] GitHub webhook processing error:", msg);
