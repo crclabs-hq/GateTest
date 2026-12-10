@@ -75,5 +75,8 @@ test('the sample rule ids are real pattern rules, and the README and hero show t
 test('the homepage h1 leads with the fake-fix detector', () => {
   const hero = fs.readFileSync(path.join(ROOT, 'website/app/components/home/HomeHero.tsx'), 'utf8');
   const h1 = hero.match(/<h1[^>]*>([^<]*)<\/h1>/)[1];
-  assert.match(h1, /fix/i);
+  assert.strictEqual(h1.trim(), 'Did the fix fix it, or hide it?');
+  // Control: the README opens with the same question, so the surfaces cannot drift apart.
+  assert.ok(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').includes(`## ${h1.trim()}`));
+  assert.doesNotMatch('One gate. 125 modules.', /did the fix fix it/i);
 });
