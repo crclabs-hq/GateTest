@@ -19,9 +19,14 @@ function payloadSize(result) {
   return Buffer.byteLength(typeof p === 'string' ? p : JSON.stringify(p), 'utf8');
 }
 
+function failureDetail(err) {
+  return err && err.message ? err.message : String(err);
+}
+
 async function safeCall(fn, label) {
   try { return { ok: true, value: await fn() }; } catch (err) { // error-ok: every failure becomes a NOT CHECKED line, never a pass
-    return { ok: false, reason: `${label} failed: ${err && err.message ? err.message : String(err)}` };
+    const detail = failureDetail(err);
+    return { ok: false, reason: `${label} failed: ${detail}` };
   }
 }
 
