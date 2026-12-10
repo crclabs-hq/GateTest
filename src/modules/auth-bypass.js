@@ -62,6 +62,7 @@ const {
 } = require('../core/auth-bypass-stmt');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
+const { localGuardProtects } = require('../core/ast-local-guard');
 const { collectRouterAuthRules, isRouterAuthGuarded, isMountedSubAppSelfGuarded } = require('../core/hono-auth-guard');
 const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-idor-params');
 const { braceKind } = require('../core/js-brace-kind');
@@ -2132,6 +2133,8 @@ class AuthBypassDetector extends BaseModule {
         if (delegatedAuth(content, body, paramName, fnBodies, new Set([method]))) continue;
         // ... or in another file of the repo, reached through its import.
         if (importedCalleeAuth(kindOf, file, content, body)) continue;
+        // ... or in a same-file helper that is a guard by what it does (GT-S.0).
+        if (localGuardProtects(file, content, method, this._parseIndex)) continue;
 
         if (isPublicRoute(routePath)) continue;
 
