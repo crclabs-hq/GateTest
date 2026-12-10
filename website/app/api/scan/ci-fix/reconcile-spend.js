@@ -2,6 +2,7 @@
 
 // GT-F.104: settle a runner's real usage against its dispatch estimate, through
 // the one server spend guard (no second guard).
+/* eslint-disable @typescript-eslint/no-require-imports */
 const { recordServerSpend } = require('../../../lib/server-spend-guard');
 const { usdFor } = require('../../../../../src/core/budget-tracker');
 
@@ -12,6 +13,10 @@ const { usdFor } = require('../../../../../src/core/budget-tracker');
  * append-only and non-negative, so an over-estimate stays booked (the
  * conservative side) and is reported as `overEstimateUsd`, never netted.
  * Missing or non-numeric actuals are `not_checked`, never "reconciled".
+ * Ceiling decision: the shortfall is booked even when the daily ceiling is
+ * already reached. The runner has ALREADY spent it, so refusing the row would
+ * hide real spend and understate the ledger; the ceiling is enforced at dispatch
+ * (`checkServerSpend`), not at settlement. Pinned by a test.
  * `sourceEventId` makes a replayed report a no-op (ledger ON CONFLICT).
  * @returns {Promise<{ status: 'reconciled'|'not_checked', reason?: string, bookedUsd: number, overEstimateUsd: number, recorded?: boolean }>}
  */

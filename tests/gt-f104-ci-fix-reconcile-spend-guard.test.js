@@ -87,6 +87,17 @@ describe('/api/scan/ci-fix/reconcile: runner spend settles against the dispatch 
     assert.equal(sql.usageInserts().length, 0);
   });
 
+  it('at the ceiling the shortfall is still booked: the spend already happened (decision, not a gap)', async () => {
+    const sql = withLedger();
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '0.0001';
+    try {
+      const res = await POST(req({ runId: 9, headSha: SHA, inputTokens: EST_IN + 5000, outputTokens: EST_OUT }));
+      const body = await res.json();
+      assert.equal(body.status, 'reconciled');
+      assert.equal(sql.usageInserts().length, 1, 'real spend is never hidden from the ledger');
+    } finally { delete process.env.GATETEST_DAILY_API_BUDGET_USD; }
+  });
+
   it('missing usage is not_checked, never reconciled, and writes nothing', async () => {
     const sql = withLedger();
     const res = await POST(req({ runId: 9, headSha: SHA }));
