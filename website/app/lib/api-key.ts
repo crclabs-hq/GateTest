@@ -4,7 +4,7 @@
  * Contract:
  *   - Plaintext keys look like:  gt_live_<32 base62 chars>
  *   - Only the SHA-256 hash is stored in DB (we cannot recover the plaintext)
- *   - The `key_prefix` (first 8 chars) is stored for display ("gt_live_abcd1234…")
+ *   - The `key_prefix` (first 12 chars: `gt_live_` plus 4) is stored for display ("gt_live_abcd…")
  *   - Rate limit: rolling 1-hour window counted from api_calls
  *
  * Auth header: `Authorization: Bearer <key>` OR `X-API-Key: <key>`.

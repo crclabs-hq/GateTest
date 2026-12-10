@@ -33,13 +33,11 @@ const F = require(path.join(LEGAL, '_facts.js'));
 const P = require(path.join(LEGAL, '_pages.js'));
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-// Part 1 of 2 of GT-C.1: these four pages land in part 2 (stacked on this one), which restores the full list.
-const PART2_PAGES = ['dmca', 'do-not-sell', 'california-notice', 'accessibility'];
 const SEVENTEEN = [
   'terms', 'acceptable-use', 'sla', 'refunds', 'dmca',
   'privacy', 'cookies', 'dpa', 'sub-processors', 'do-not-sell', 'california-notice', 'children',
   'security', 'ai-transparency', 'accessibility', 'compliance', 'impressum',
-].filter((s) => !PART2_PAGES.includes(s));
+];
 const GATED = ['compliance', 'impressum'];
 const FULL_COMPANY = {
   registeredName: 'Example Registered Co', registrationNumber: '9429000000000', registeredOffice: '1 Example Street, Auckland 1010, New Zealand',
@@ -340,7 +338,7 @@ describe('facts the new policies state are the code\'s', () => {
     assert.equal(F.SECURITY_CONTACT, F.SUPPORT_EMAIL);
     assert.ok(read('website/public/.well-known/security.txt').includes(`mailto:${F.SECURITY_CONTACT}`));
     assert.ok(renderedText(docs.terms).includes(`at least ${F.ACCOUNT_MINIMUM_AGE} years old`));
-    assert.ok(renderedText(docs.privacy).includes(`under ${F.CHILD_AGE}`));
+    assert.ok(renderedText(docs.children).includes(`under ${F.CHILD_AGE}`));
   });
 
   it('AI transparency states standard retention, never zero retention, and names the providers from the list', () => {

@@ -32,15 +32,19 @@ const LEGAL_PAGES = [
   { slug: 'acceptable-use', label: 'Acceptable Use Policy', group: 'Terms' },
   { slug: 'sla', label: 'Service Level Agreement', group: 'Terms' },
   { slug: 'refunds', label: 'Refund Policy', group: 'Terms' },
+  { slug: 'dmca', label: 'DMCA / Copyright', group: 'Terms' },
 
   { slug: 'privacy', label: 'Privacy Policy', group: 'Privacy' },
   { slug: 'cookies', label: 'Cookie Policy', group: 'Privacy' },
   { slug: 'dpa', label: 'Data Processing Addendum', group: 'Privacy' },
   { slug: 'sub-processors', label: 'Sub-processors', group: 'Privacy' },
+  { slug: 'do-not-sell', label: 'Do Not Sell or Share', group: 'Privacy' },
+  { slug: 'california-notice', label: 'California Notice', group: 'Privacy' },
   { slug: 'children', label: "Children's Privacy", group: 'Privacy' },
 
   { slug: 'security', label: 'Security & Disclosure', group: 'Trust' },
   { slug: 'ai-transparency', label: 'AI Transparency', group: 'Trust' },
+  { slug: 'accessibility', label: 'Accessibility', group: 'Trust' },
   { slug: 'compliance', label: 'Corporate Compliance', group: 'Trust', requires: [...F.COMPANY_REQUIRED, 'complianceStatementApproved'] },
   { slug: 'impressum', label: 'Impressum / Legal Notice', group: 'Trust', requires: F.COMPANY_REQUIRED },
 ].map((p) => ({ ...p, href: `/legal/${p.slug}` }));
