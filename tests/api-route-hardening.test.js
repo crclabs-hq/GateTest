@@ -65,6 +65,7 @@ describe('events/push and webhook: a throw at the boundary is a fixed-shape erro
       'next/server': NEXT, '@/app/lib/db': { getDb },
       '@/app/lib/github-events': { processGitHubEvent: async () => ({ status: 200, body: { ok: 1 } }) },
       '@/app/lib/scan-queue-store': {},
+      '@/app/lib/github-app': {}, // TS module (GT-C.31 install path); the 503 and pass-through paths never call it
     });
     const rq = () => ({ text: async () => '{}', headers: new Headers() });
     let bad;
