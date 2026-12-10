@@ -1,6 +1,6 @@
 'use strict';
 // GT-C.26: the public badge / status verdict, four honest states plus not-public.
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const bv = require('../website/app/lib/badge-verdict.js');
 
@@ -75,5 +75,61 @@ describe('loadBadgeVerdict: visibility gate', () => {
   it('notPublicVerdict carries no score, findings or scan time', () => {
     const v = bv.notPublicVerdict();
     for (const k of ['score', 'issues', 'modules', 'failedModules', 'scannedAt']) assert.strictEqual(v[k], undefined);
+  });
+});
+
+// Privacy control pair: a private repository and an unscanned public one must be indistinguishable on the
+// public verdict endpoint (JSON and SVG), while a public repository with a real scan still shows its verdict.
+describe('/api/badge/verdict/:owner/:repo: private and unscanned public are byte-identical', () => {
+  const { loadTsRoute } = require('./helpers/load-ts-route');
+  const ledger = require('./helpers/schema-ledger');
+  // The visibility gate asks the migration ledger for 0009 (scan_history.visibility).
+  beforeEach(() => ledger.at(9));
+  afterEach(() => ledger.reset());
+  class FakeResponse {
+    constructor(body, init) { this.body = body; this.init = init; }
+    static json(body, init) { return new FakeResponse(JSON.stringify(body), init); }
+  }
+  const nextServer = { NextResponse: FakeResponse, NextRequest: class {} };
+  // The visibility query (scan_history) is told apart from the `scans` query by its text.
+  const dbWith = ({ visibility, scans }) => ({
+    getDb: () => async (strings) => {
+      const q = strings.join('?');
+      if (/FROM scans/.test(q)) return scans;
+      return visibility ? [{ visibility, repo_url: 'https://github.com/o/r' }] : [];
+    },
+  });
+  async function get(db, repoSeg) {
+    const route = loadTsRoute('app/api/badge/verdict/[owner]/[repo]/route.ts', {
+      'next/server': nextServer,
+      '@/app/lib/db': db,
+      '@/app/lib/badge-svg': loadTsRoute('app/lib/badge-svg.ts'),
+    });
+    const res = await route.GET({}, { params: Promise.resolve({ owner: 'o', repo: repoSeg }) });
+    return res.body;
+  }
+  const real = [{ repo_url: 'https://github.com/o/r', score: 100, results: [mod({})], completed_at: new Date().toISOString() }];
+  const privateRepo = dbWith({ visibility: 'private', scans: real });
+  const unscannedPublic = dbWith({ visibility: 'public', scans: [] });
+  const scannedPublic = dbWith({ visibility: 'public', scans: real });
+
+  it('JSON: identical bytes, state not_public, no detail', async () => {
+    const a = await get(privateRepo, 'r');
+    const b = await get(unscannedPublic, 'r');
+    assert.strictEqual(a, b);
+    assert.strictEqual(JSON.parse(a).state, 'not_public');
+    assert.doesNotMatch(a, /not scanned|no completed scan/);
+  });
+  it('SVG: identical bytes (label, colour, aria text)', async () => {
+    const a = await get(privateRepo, 'r.svg');
+    const b = await get(unscannedPublic, 'r.svg');
+    assert.match(a, /^<svg /);
+    assert.strictEqual(a, b);
+    assert.doesNotMatch(a, /not scanned|no completed scan/);
+  });
+  it('control: a public repo with a real scan still shows its verdict', async () => {
+    const json = JSON.parse(await get(scannedPublic, 'r'));
+    assert.strictEqual(json.state, 'passed');
+    assert.notStrictEqual(await get(scannedPublic, 'r.svg'), await get(privateRepo, 'r.svg'));
   });
 });

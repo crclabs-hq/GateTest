@@ -75,7 +75,8 @@ async function loadPublicScanRow(sql, owner, repo) {
 async function loadBadgeVerdict(sql, owner, repo, now = Date.now()) {
   try {
     const { isPublic, row } = await loadPublicScanRow(sql, owner, repo);
-    return isPublic ? verdictOfRow(row, now) : notPublicVerdict();
+    // Public with no qualifying scan answers byte-identically to private/unknown: a reader cannot tell them apart.
+    return isPublic && row ? verdictOfRow(row, now) : notPublicVerdict();
   } catch { // error-ok: an unreadable store gives no verdict (fail closed)
     return notPublicVerdict();
   }

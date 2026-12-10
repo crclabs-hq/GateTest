@@ -35,8 +35,9 @@ export const dynamic = "force-dynamic";
 const GREY = "#9ca3af";
 const SLATE = "#374151";
 
-const greyBadge = (text: string, ariaLabel: string): string =>
-  renderBadge([{ text: "GateTest", bg: "#555" }, { text, bg: GREY }], ariaLabel);
+function greyBadge(text: string, ariaLabel: string): string {
+  return renderBadge([{ text: "GateTest", bg: "#555" }, { text, bg: GREY }], ariaLabel);
+}
 
 function needsAccountScanBadge(owner: string, repo: string): string {
   return greyBadge(
