@@ -194,6 +194,17 @@ describe('stripe webhook pack dispatch (real route, real PostgreSQL)', () => {
     assert.deepEqual(await granted('unpaid-co'), []);
   });
 
+  it('an unpaid subscription pack session grants nothing; the paid one grants (control pair)', async (t) => {
+    if (skip(t)) return;
+    const meta = (account) => ({ product: 'pack', sku: 'agency-wp', account });
+    const unpaid = await send({ id: 'cs_sub_unpaid', mode: 'subscription', subscription: 'sub_pack_unpaid', payment_status: 'unpaid', metadata: meta('sub-unpaid-co') });
+    assert.equal(unpaid.body.note, 'awaiting_payment');
+    assert.deepEqual(await granted('sub-unpaid-co'), []);
+    const paid = await send({ id: 'cs_sub_paid', mode: 'subscription', subscription: 'sub_pack_paid', payment_status: 'paid', metadata: meta('sub-paid-co') });
+    assert.equal(paid.body.product, 'pack');
+    assert.deepEqual(await granted('sub-paid-co'), ['ai-app-rescue', 'wordpress-agency', 'wordpress-plugin-cert']);
+  });
+
   it('control: an ordinary one-time scan session is not routed to pack fulfilment', async (t) => {
     if (skip(t)) return;
     const res = await send({ id: 'cs_scan_1', mode: 'payment', payment_status: 'paid', metadata: { tier: 'quick', repo_url: 'https://github.com/acme/app', account: 'scanner-co' } });

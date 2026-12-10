@@ -366,7 +366,11 @@ async function processEvent(event: StripeEvent) {
 
     // GT-C.6: packs and bundles (metadata.product === "pack").
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const packed = await require("@/app/lib/account-entitlements-fulfilment").handlePackCheckout(session, getDb());
+    // Fulfilment (grant + licence) waits for the money: a delayed debit completes the session unpaid.
+    if (packFulfilment.isPackSession(session) && session.payment_status !== "paid" && session.payment_status !== "no_payment_required") {
+      return NextResponse.json({ received: true, note: "awaiting_payment" });
+    }
+    const packed = await packFulfilment.handlePackCheckout(session, getDb());
     if (packed) return NextResponse.json(packed.body, { status: packed.status });
 
     // ── MCP tier ────────────────────────────────────────────────────────────
