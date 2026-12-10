@@ -7,12 +7,13 @@ import StackBar from "./StackBar";
 import FooterStatus from "./FooterStatus";
 import { distribution, NPM_CLI_URL, SOURCE_REPO_URL } from "../lib/distribution";
 import { NAV_MENUS, NAV_ACTIONS, FOLLOW, type NavItem } from "./site-nav";
+import { LEGAL_GROUPS, publishedLegalPages } from "../legal/_pages";
 import "./mega-nav.css";
 
 /**
  * The site footer: a full sitemap whose columns mirror the header's groups
- * (generated from NAV_MENUS, so the two cannot drift), then the legal links,
- * the status indicator and the social links.
+ * (generated from NAV_MENUS, so the two cannot drift), then the published
+ * legal links from app/legal/_pages.js, the status indicator and social links.
  *
  * `stackBar` is false on onboarding routes (/login, /checkout): a visitor
  * part-way through signing in or paying is not shown the sister-product
@@ -20,19 +21,9 @@ import "./mega-nav.css";
  */
 const FOOT_LINK = "inline-flex items-center min-h-6 min-w-6 text-sm text-muted hover:text-foreground transition-colors";
 
-/** Every legal page, kept whole: a footer that drops one is a defect. */
-const LEGAL: ReadonlyArray<{ label: string; href: string }> = [
-  { label: "Privacy Policy", href: "/legal/privacy" },
-  { label: "Terms of Service", href: "/legal/terms" },
-  { label: "Data Processing Addendum", href: "/legal/dpa" },
-  { label: "Sub-processors", href: "/legal/sub-processors" },
-  { label: "Cookie Policy", href: "/legal/cookies" },
-  { label: "Refund Policy", href: "/legal/refunds" },
-  { label: "Acceptable Use", href: "/legal/acceptable-use" },
-];
-
 const COMPANY: ReadonlyArray<NavItem> = [
   { label: "About", href: "/how-it-works" },
+  { label: "Trust & Security", href: "/trust" },
   { label: "Pricing", href: "/pricing" },
   { label: "Manage Subscription", href: "/billing" },
   { label: "Contact", href: "mailto:support@gatetest.io" },
@@ -73,6 +64,7 @@ function Column({ title, items }: { title: string; items: ReadonlyArray<NavItem>
 }
 
 export default function Footer({ stackBar = true, salesState }: { stackBar?: boolean; salesState: ServerSalesState }) {
+  const legalPages = publishedLegalPages();
   return (
     <footer className="site-footer">
       <div className="footer-accent-bar absolute top-0 left-0 right-0" aria-hidden="true" />
@@ -106,10 +98,22 @@ export default function Footer({ stackBar = true, salesState }: { stackBar?: boo
           <Column title="Company" items={COMPANY} />
         </div>
 
+        {/* The policy set, from its one list (app/legal/_pages.js): a policy that
+            exists is linked here, and one still waiting for its facts is not. */}
+        <nav aria-label="Legal" className="border-t border-border pt-8 mb-8">
+          <h4 className="font-semibold text-sm mb-4 text-foreground">Legal</h4>
+          <div className="grid sm:grid-cols-3 gap-x-10 gap-y-6">
+            {LEGAL_GROUPS.map((group) => (
+              <ul key={group} className="space-y-2">
+                {legalPages.filter((p) => p.group === group).map((p) => (
+                  <li key={p.href}><Link href={p.href} className={FOOT_LINK}>{p.label}</Link></li>
+                ))}
+              </ul>
+            ))}
+          </div>
+        </nav>
+
         <div className="site-footer-base">
-          <ul className="site-footer-legal" aria-label="Legal">
-            {LEGAL.map((l) => <li key={l.href}><Link href={l.href} className={FOOT_LINK}>{l.label}</Link></li>)}
-          </ul>
           <div className="site-footer-row">
             <FooterStatus />
             {/* The source repository is private until distribution.actionPublic:

@@ -1,104 +1,128 @@
 import type { LegalDoc } from "../../components/legal/LegalDocument";
-import * as F from "../_facts";
+import { F, T, usd, SUBSCRIPTIONS, PAY, mailto } from "../terms/terms-facts";
 
 /**
- * Data for /legal/refunds, restyled onto the shared LegalDocument renderer
- * (issue #686 phase 2) the same way #696 did for the other five legal
- * pages. Every fact, list item and clause below is unchanged from the
- * page's pre-#686 prose — only the markup changed. The effective date
- * (May 18, 2026 — the day the hold-then-capture flow was replaced with the
- * upfront charge) is this document's own, per the "Refunds keeps its own
- * earlier date" note in _facts.js — it is NOT F.EFFECTIVE_DATE.
+ * Data for /legal/refunds.
+ *
+ * The section ids are an interface: the support assistant's fact sheet
+ * (scripts/generate-support-facts.js) cites each one as `refunds.<id>`, so
+ * they are kept across revisions. The effective date is the day the upfront
+ * charge replaced hold-then-capture; `updated` is the 2026-11-22 revision
+ * that put the consumer-law remedies first and made a re-run the first remedy
+ * for a scan we failed to deliver.
  */
+const CGA = "Consumer Guarantees Act 1993";
+
 export const DOC: LegalDoc = {
   title: "Refund & Cancellation Policy",
+  intro: "When we refund, when we put things right another way, and the rights the law gives you that this policy cannot take away. If you are a consumer, start with the first section: it overrides everything after it.",
   effective: "2026-05-18",
+  updated: F.POLICY_SET_DATE,
   sections: [
+    {
+      id: "your-legal-rights",
+      heading: "Your Rights Under Consumer Law Come First",
+      body: [
+        { p: `Nothing in this policy limits a right the law gives you that cannot be taken away by agreement. Where this policy and such a law differ, the law wins.` },
+        { p: `**New Zealand.** If you buy from us as a consumer, for personal, domestic, or household use, the ${CGA} guarantees that our service will be carried out with reasonable care and skill, will be reasonably fit for any particular purpose you made known to us before you bought, and will be completed within a reasonable time. If we fail to meet a guarantee:` },
+        { list: [
+          "you may require us to **remedy the failure** within a reasonable time, at no cost to you. For a scan that means we run it again, or fix what went wrong and then run it again;",
+          "if the failure **cannot be remedied**, if we do not remedy it within a reasonable time, or if it is **of a substantial character**, you may cancel the contract and obtain a **refund**; and",
+          "you may also claim for loss that was a reasonably foreseeable result of the failure.",
+        ] },
+        { p: "The Fair Trading Act 1986 also applies to everything we say about the service, including on this page." },
+        { p: "**Australia.** If the Australian Consumer Law applies to your purchase, our services come with guarantees that cannot be excluded under that law. For a major failure with the service you are entitled to cancel and to a refund for the unused portion, or to compensation for its reduced value, and to compensation for any other reasonably foreseeable loss or damage. If the failure does not amount to a major failure, you are entitled to have it rectified in a reasonable time and, if that is not done, to cancel and obtain a refund for the unused portion." },
+        { p: "**European Union and United Kingdom.** If you buy as a consumer in the EU or the UK you have, by law, 14 days to withdraw from a contract made online. That right is lost for a one-time scan once we have fully performed it, where you asked us to start within the 14 days and acknowledged that you would lose the right; completing checkout under this policy is that request and acknowledgement, because a scan starts as soon as you pay. If you withdraw from a subscription within 14 days after asking us to start it, you pay only for the service supplied up to the time you told us. Your statutory rights where a digital service is not as described or is not supplied with reasonable care and skill are unaffected." },
+        { p: `**Business customers.** If you are in trade and acquire the service for the purposes of a business, the [Terms of Service](/legal/terms#disclaimer-of-warranties) record our written agreement that both parties are in trade and contract out of the ${CGA} (section 43) and sections 9, 12A, 13, and 14(1) of the Fair Trading Act 1986 (section 5D). This policy then states your remedies in full, together with any right that still cannot be excluded.` },
+        { p: `To use any right in this section, e-mail ${mailto("Consumer rights")} and tell us what went wrong. You do not need to quote the law.` },
+      ],
+    },
     {
       id: "payment-model",
       heading: "Payment Model — Per-Scan Upfront Charge",
       body: [
-        { p: "GateTest uses a **per-scan upfront charge** payment model for per-scan purchases. Here is exactly how it works:" },
+        { p: `One-time purchases (${T.quick.name}, ${T.full.name}, ${T.fix.name}, ${T.forensic.name}, ${T.web.name} and ${T.wp.name}) use a **per-scan upfront charge**:` },
         { list: [
-          "**Step 1 — Charge.** When you purchase a scan, the full scan amount is charged to your payment method at checkout via Stripe. This is a one-time payment per scan.",
-          "**Step 2 — Run.** GateTest runs the scan you purchased and delivers the report via the web UI, email, PR comment, or API response.",
-          `**Step 3 — Service rendered.** Once the scan delivers a report, the Service is considered **rendered and fulfilled**. The payment is non-refundable. See "Scan Delivered = Service Rendered = No Refund" below for what "delivery" means.`,
+          `**Step 1 — Charge.** The full price is charged to your payment method at checkout, through ${PAY.name}. It is a one-time payment for one scan.`,
+          "**Step 2 — Run.** The scan starts at once and the report is delivered through the web page, by e-mail, as a pull-request comment, or as an API response.",
+          `**Step 3 — Service performed.** Once the report is delivered the service you bought has been performed, and the purchase is final in the sense set out under "Delivered Scans" below.`,
         ] },
-        { p: "There is no subscription, no auto-renew, no recurring charge from per-scan purchases. Each scan is a discrete one-time transaction. Continuous-plan subscriptions are covered separately below." },
+        { p: `A one-time purchase never renews and never becomes a subscription. The ${SUBSCRIPTIONS} subscriptions are covered under "Subscriptions" below.` },
       ],
     },
     {
       id: "scan-did-not-complete",
-      heading: "Scan Did Not Complete — Contact Support",
+      heading: "Scan Did Not Complete — We Put It Right",
       body: [
-        { p: `If a scan you paid for fails to start, crashes before any report is delivered, or produces no output for reasons attributable to us (see list below), contact [${F.SUPPORT_EMAIL}](mailto:${F.SUPPORT_EMAIL}) within **seven (7) days** of the scan attempt with your scan ID or Stripe receipt. We will, at our sole discretion, either:` },
+        { p: `If a scan you paid for fails to start, crashes before a report is delivered, or produces no output, because of a fault on our side, e-mail ${mailto("Scan did not complete")} within **seven (7) days** of the scan attempt with your scan ID or ${PAY.name} receipt. That time limit is for this policy only; it does not shorten any right in the first section.` },
         { list: [
-          "Re-run the scan at no additional cost; or",
-          "Issue a credit toward a future scan equal to the amount charged; or",
-          "In exceptional cases at our discretion, issue a cash refund.",
+          "**First, we run it again** at no cost to you, once the fault is fixed.",
+          "**If we cannot run it again** within a reasonable time, we refund what you paid for that scan.",
         ] },
-        { p: "Circumstances under which we will treat a scan as non-delivered:" },
+        { p: "Those are the remedies we offer under this policy for a scan that did not complete: the re-run, and the refund where a re-run cannot be provided. Any refund the law gives you is in addition." },
+        { p: "A fault on our side means, for example:" },
         { list: [
-          "The scan cannot access your repository (permissions error, private repo without access, authentication failure, GitHub App uninstalled mid-flight)",
-          "The scan fails due to a GateTest infrastructure or technical error",
-          "GitHub, or another upstream provider we depend on, is experiencing an outage that prevents repository access or scan completion",
-          "The scan does not complete within the expected timeframe and is timed out",
-          "A force-majeure event (see Terms of Service) prevents completion",
-          "Any other failure on our side that prevents delivery of a scan report",
+          "an error or outage in our own systems that stopped the scan;",
+          "a scan that we timed out before it finished;",
+          "a report that was produced but never made available to you.",
         ] },
-        { p: "We do not offer automatic refunds. The previous hold-then-capture flow was deprecated on 2026-05-18 because it created a structural opportunity for chargeback abuse. The discretionary support model above protects the long-term viability of the service for all customers." },
+        { p: "**Where the cause is outside our systems.** If a scan could not run because we were not given access to the repository or site (the App was not installed or was removed, a permission was missing, the address was wrong or the site was down), or because your git host or another provider was unavailable, we will run it again once the cause is cleared, at no extra cost, if you ask within the same period. That is a re-run, not a refund, unless the law gives you one." },
+        { p: "We decide these requests on the record of the scan, which we keep, and we answer every one." },
       ],
     },
     {
       id: "scan-delivered-no-refund",
-      heading: "Scan Delivered = Service Rendered = No Refund",
+      heading: "Delivered Scans — When a Purchase Is Final",
       body: [
-        { p: "Once a scan has completed successfully and a report has been delivered, the payment is the price of a digital service generated on demand and delivered instantly. **Delivered scans are non-refundable except as required by non-waivable consumer-protection law in your jurisdiction.**" },
-        { p: `**What counts as "delivered".** The Service is delivered when a scan run completes and a scan report is made available to you through any of the following channels: the web UI at ${F.siteHost()}, the dashboard or scan-status page, an email containing the report or a link to it, a pull-request comment or commit-status check on your repository, or an API response. The scan report, analysis results, and any auto-fix pull requests constitute the delivered service.` },
-        { p: `**What delivery does not mean.** Delivery means that the modules you purchased ran and produced output. Delivery does **NOT** mean: (a) that any minimum or maximum number of findings was produced; (b) that any finding is correct, actionable, or severe; (c) that your code is free of defects, secure, or compliant; (d) that the report matches your subjective expectations; or (e) that auto-fix pull requests, if any, are ready to merge without review. A "clean" scan report (zero findings) is a valid delivered service, as is a report with findings you disagree with.` },
-        { p: "**Consent.** By purchasing a scan, you expressly request that the Service begin immediately and acknowledge that, where permitted by applicable law, you will lose any statutory right of withdrawal or cancellation once performance has begun with your consent. Where your jurisdiction grants a non-waivable cooling-off period that applies notwithstanding this consent, that period applies and prevails." },
+        { p: "A scan is a digital service made to order and delivered at once. **When the scan you bought has run and its report has been delivered, the purchase is final: we do not refund it because you changed your mind or because the result was not the one you hoped for.** This does not affect a refund the law requires, or the remedy for a failure on our side described above." },
+        { p: `**What "delivered" means.** The service is delivered when the scan completes and its report is made available to you in any of these ways: on ${F.siteHost()} (the scan page or your dashboard), in an e-mail carrying the report or a link to it, as a pull-request comment or commit status on your repository, or in an API response. The report, and any fix pull requests your plan includes, are the service.` },
+        { p: "**What delivery does not promise.** Delivery means the modules you bought ran and produced their output. It does not mean that any number of findings was produced, that every finding is correct or matters to you, that your code is free of defects, secure, or compliant, or that a proposed fix can be merged without review. A report with no findings is a delivered report. So is one whose findings you disagree with." },
+        { p: "**Starting at once.** By buying a scan you ask us to begin immediately. Where a law gives you a period in which to change your mind, and allows that period to end when the service has been fully performed at your request, you acknowledge that it ends when the report is delivered. Where a law gives you a cooling-off right that cannot end that way, you keep it." },
       ],
     },
     {
       id: "billing-errors",
       heading: "Billing Errors — Always Corrected",
       body: [
-        { p: "We will always correct billing errors regardless of delivery status. These include:" },
+        { p: "We always correct a billing error, whether or not the scan was delivered:" },
         { list: [
-          "You were charged a different amount than the price displayed at the time of purchase",
-          "A duplicate charge occurred due to a technical error",
-          "You were charged for a scan you did not authorise",
+          "you were charged a different amount from the price shown when you bought;",
+          "you were charged twice for one purchase;",
+          "you were charged for something you did not authorise.",
         ] },
-        { p: `Billing-error corrections are a legal requirement under standard payment-processor and consumer-protection rules and are not exceptions to the "Scan Delivered = Service Rendered = No Refund" section above. Email [${F.SUPPORT_EMAIL}](mailto:${F.SUPPORT_EMAIL}) with your Stripe receipt and we will refund the disputed amount within 3 business days.` },
+        { p: `E-mail ${mailto("Billing error")} with your ${PAY.name} receipt. We refund the amount charged in error within 3 business days of confirming it.` },
       ],
     },
     {
       id: "not-grounds-for-refund",
-      heading: "What Is NOT Grounds for a Refund",
+      heading: "What Is Not a Reason for a Refund",
       body: [
-        { p: "We do not issue refunds in the following situations:" },
+        { p: "Outside the rights in the first section and the failures described above, we do not refund a purchase because:" },
         { list: [
-          "You disagree with the scan results or believe a finding is a false positive — scan results are automated analysis, not a guarantee (see Terms of Service)",
-          "The scan passed but bugs were later found in your code — a passing scan does not guarantee bug-free code",
-          "You did not review auto-fix changes before merging and they caused issues — review responsibility is yours (see Terms of Service)",
-          "You purchased a higher tier than needed — you received the service described for that tier",
-          `Your repository had no issues and the scan "didn't find anything" — a clean scan is a valid result`,
-          "You no longer want the scan after the report has been delivered — buyer's remorse is not a refund condition",
+          "you changed your mind, or no longer need the scan, after it was delivered;",
+          "you disagree with the results, or think a finding is a false positive. Tell us: a wrong finding is a defect we fix in the scanner, and we will, but it is not a refund;",
+          "the scan found nothing, or found less than you expected. A clean report is a valid result;",
+          "the scan passed and a defect was found in your code later. No automated tool finds everything (see the [Terms of Service](/legal/terms#no-guarantee-of-detection));",
+          "you merged a proposed fix without reviewing it and it caused a problem. Reviewing and testing a fix before you merge it is your responsibility;",
+          "you bought a higher plan than you needed, or bought a scan for the wrong repository or site;",
+          "access to your repository or site failed, or was withdrawn, after the report was delivered;",
+          "your account was suspended or closed for breaking the [Terms of Service](/legal/terms) or the [Acceptable Use Policy](/legal/acceptable-use).",
         ] },
       ],
     },
     {
       id: "continuous-cancellation",
-      heading: "Continuous Subscription — Cancellation Terms",
+      heading: "Subscriptions — Cancellation Terms",
       body: [
-        { p: "For the Continuous plan (currently US$49 per month per account, subject to change on notice):" },
+        { p: `For the ${SUBSCRIPTIONS} subscriptions. ${T.continuous.name} (${usd(T.continuous.priceInCents)} per month) and ${T.noSlop.name} (${usd(T.noSlop.priceInCents)} per month) are priced per organisation: one subscription covers every repository under one git-host owner or organisation. ${T.mcp.name} is ${usd(T.mcp.priceInCents)} per month. The price you pay is the one shown at checkout.` },
         { list: [
-          `**Cancel anytime.** You may cancel at any time, through your account settings or by emailing ${F.SUPPORT_EMAIL}. We intend to offer a cancellation flow at least as easy as the sign-up flow.`,
-          "**Effective at end of billing period.** Cancellation takes effect at the end of the current billing period. Your subscription will not renew for the next period.",
-          "**Access until end of paid period.** You retain access to the Continuous scanning features until the end of the billing period you have paid for, unless your account is suspended or terminated under the Terms of Service.",
-          "**No prorated refunds.** No refunds are issued for partial months or for unused portions of a billing period. No refunds are issued for prior billing periods.",
-          "**Failed payments.** If a recurring charge fails, we will attempt to charge your payment method up to three (3) times over seven (7) days (see Terms of Service). If all attempts fail, the subscription is paused. No data is deleted during the pause period.",
-          "**Non-waivable consumer rights.** Nothing in this section limits any non-waivable statutory right to a refund or to cancellation that applies in your jurisdiction (including under the NZ Consumer Guarantees Act 1993, the Australian Consumer Law, or EU / UK consumer-rights law).",
+          `**Cancel at any time** in the [billing portal](/billing), or by e-mailing ${F.SUPPORT_EMAIL}. Cancelling is no harder than signing up.`,
+          "**Cancellation takes effect at the end of the billing period** you have paid for. The subscription does not renew.",
+          "**You keep access until then**, unless the account is suspended or closed under the Terms of Service.",
+          "**No refund for a part-used period.** We do not refund the rest of a month you cancel part-way through, or earlier months, except where the law requires it.",
+          "**Outages** are dealt with by service credits under the [Service Level Agreement](/legal/sla): time added to your subscription, not cash.",
+          "**Failed payments.** If a renewal payment fails we may retry it and will tell you. While it stays unpaid the subscription may be paused. We do not delete your data because a payment failed.",
+          "**Your statutory rights** in the first section apply to subscriptions as they do to scans.",
         ] },
       ],
     },
@@ -111,26 +135,27 @@ export const DOC: LegalDoc = {
     },
     {
       id: "chargebacks",
-      heading: "Chargebacks and Payment Disputes",
+      heading: "Chargebacks and Misuse",
       body: [
-        { p: `**Contact us first.** If you believe a charge is incorrect, please contact [${F.SUPPORT_EMAIL}](mailto:${F.SUPPORT_EMAIL}) before filing a chargeback with your bank or card issuer. We resolve most billing issues within one (1) business day and we can typically issue a credit faster than the chargeback process.` },
-        { p: `**Waiver of chargeback for scans rendered.** To the maximum extent permitted by applicable law and your card-network rules, and without limiting any non-waivable statutory right, you agree **not to file a chargeback or payment dispute for any scan for which a report was delivered to you**, unless you have first contacted us with a good-faith refund request under "Scan Did Not Complete" or "Billing Errors" above and we have declined or failed to respond within ten (10) business days. This waiver does not apply to unauthorised transactions, clear billing errors (duplicate charges, wrong amount), or any dispute reserved to you by law.` },
-        { p: "**Defence of disputes.** Where a chargeback is filed, we will provide all relevant transaction evidence to your bank or the card network, including proof of account authentication, scan initiation, scan completion, report delivery, applicable terms accepted at purchase, and any correspondence with you." },
-        { p: `**Consequences.** Filing a chargeback in breach of the waiver above may result in (a) immediate suspension of your account pending resolution; (b) termination of your account if the chargeback is determined to be illegitimate; (c) recovery of reasonable costs incurred by us in responding to the chargeback, including bank fees, card-network fees, and reasonable administrative costs; and (d) our refusal to accept future payments from the payment method used.` },
+        { p: `**Talk to us first.** If you think a charge is wrong, e-mail ${mailto("Billing")} before disputing it with your bank or card issuer. We answer every billing question, and a correction from us reaches you sooner than a dispute does.` },
+        { p: "**Disputes on delivered scans.** A chargeback is for a payment you did not authorise or a billing error we have refused to correct. It is not a way to obtain a refund this policy and the law do not give. If a dispute is raised on a scan that was delivered, we send the bank our hash-chained server-side consent and delivery record: account authentication, checkout consent receipt, scan start and completion, verified report views, downloads, e-mail or Git Host delivery confirmations, and our correspondence with you (never raw keystrokes or source code; see [Transaction Proof & No-Keylogging Ledger](/legal-compendium#doc-evidence-ledger))." },
+        { p: "**What we may do.** Where a dispute is raised without first contacting us, or is decided in our favour, we may suspend the account while it is open, close the account, decline future purchases from the same customer or payment method, and recover the dispute fee our payment provider charges us where the law allows." },
+        { p: "**Repeated claims.** We keep a record of re-run and refund requests. Where the record shows a pattern of claims made to obtain scans without paying for them, such as repeated claims that delivered reports never arrived, we may decline further purchases." },
+        { p: "None of this limits your right to dispute a payment you did not authorise, or any right in the first section." },
       ],
     },
     {
       id: "how-refunds-are-processed",
       heading: "How Refunds Are Processed",
       body: [
-        { p: "When we issue a discretionary refund or correct a billing error under this policy, the refund is processed via Stripe to the original payment method. Refunds typically appear on your statement within 5-10 business days, depending on your bank. We will send email confirmation when a refund is initiated." },
+        { p: `A refund is paid through ${PAY.name} to the payment method you used, never in another form. It usually appears on your statement within 5 to 10 business days, depending on your bank. We e-mail you when it is sent.` },
       ],
     },
     {
       id: "contact",
       heading: "Contact",
       body: [
-        { p: `For billing questions, support requests, or payment disputes: [${F.SUPPORT_EMAIL}](mailto:${F.SUPPORT_EMAIL})` },
+        { p: `Billing questions, re-run requests, and refund requests: ${mailto()}.` },
       ],
     },
   ],

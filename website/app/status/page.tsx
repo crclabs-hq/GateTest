@@ -8,9 +8,12 @@ import type { ComponentState, OverallState, PublicStatus } from "../lib/public-s
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { recentIncidents, INCIDENT_WINDOW_DAYS } = require("../lib/public-status") as {
+const { recentIncidents, INCIDENT_WINDOW_DAYS, incidentDurationMs, formatDuration, majorOutageMs } = require("../lib/public-status") as {
   recentIncidents: (data: unknown, now?: number) => Incident[];
   INCIDENT_WINDOW_DAYS: number;
+  incidentDurationMs: (inc: Incident) => number | null;
+  formatDuration: (ms: number) => string;
+  majorOutageMs: (data: unknown, year: number, month: number, now?: number) => number;
 };
 
 // Every state on this page is derived from a probe that already runs —
@@ -37,7 +40,23 @@ type Incident = {
   impact: "none" | "minor" | "major";
   resolved: boolean;
   summary: string;
+  /** Full UTC timestamps; null when the time was not recorded. */
+  startedAt?: string | null;
+  endedAt?: string | null;
 };
+
+/** "2026-11-22 14:05 UTC" from a recorded timestamp. */
+function stamp(iso: string): string {
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+/** The times line of an incident: what is recorded, and plainly what is not. */
+function incidentTimes(inc: Incident): string {
+  const duration = incidentDurationMs(inc);
+  if (inc.startedAt && inc.endedAt && duration !== null) return `${stamp(inc.startedAt)} to ${stamp(inc.endedAt)} (${formatDuration(duration)})`;
+  if (inc.startedAt) return `Started ${stamp(inc.startedAt)}; ${inc.resolved ? "end time not recorded" : "ongoing"}`;
+  return "Start and end times not recorded";
+}
 
 // Semantic colours are the status vocabulary — deliberately NOT the accent,
 // so "operational" reads as a state, not as a brand highlight.
@@ -93,18 +112,25 @@ function formatWhen(iso: string | null): string {
 
 // The data step, kept out of the component body: it reads the clock once, so
 // "checked N s ago" and the incident window agree on what "now" is.
-async function loadStatusView(): Promise<{ status: PublicStatus; checkedAgo: number; incidents: Incident[] }> {
+async function loadStatusView(): Promise<{ status: PublicStatus; checkedAgo: number; incidents: Incident[]; outage: { label: string; ms: number }[] }> {
   const status = await getPublicStatus();
   const now = Date.now();
+  // This month and last: the two months a service credit can still be asked for (SLA).
+  const here = new Date(now);
+  const months = [0, -1].map((back) => new Date(Date.UTC(here.getUTCFullYear(), here.getUTCMonth() + back, 1)));
   return {
     status,
     checkedAgo: secondsSince(status.checkedAt, now),
     incidents: recentIncidents(incidentsData, now),
+    outage: months.map((m) => ({
+      label: m.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" }),
+      ms: majorOutageMs(incidentsData, m.getUTCFullYear(), m.getUTCMonth() + 1, now),
+    })),
   };
 }
 
 export default async function StatusPage() {
-  const { status, checkedAgo, incidents } = await loadStatusView();
+  const { status, checkedAgo, incidents, outage } = await loadStatusView();
   const overall = OVERALL_STYLE[status.overall] ?? OVERALL_STYLE.unknown;
   const unverified = status.components.filter((c) => c.state === "unknown" || c.state === "paused").length;
 
@@ -205,6 +231,10 @@ export default async function StatusPage() {
           <h2 id="incidents-heading" className="text-xs font-mono uppercase tracking-widest text-accent mb-4">
             Incidents — last {INCIDENT_WINDOW_DAYS} days
           </h2>
+          <p className="mb-4 text-sm text-foreground-secondary">
+            Recorded major outage: {outage.map((o) => `${o.label}, ${formatDuration(o.ms)}`).join("; ")}. The service credit in the{" "}
+            <Link href="/legal/sla" className="text-accent hover:underline">Service Level Agreement</Link> is counted from these totals.
+          </p>
           {incidents.length === 0 ? (
             <p className="text-sm text-foreground-secondary">No incidents in the last {INCIDENT_WINDOW_DAYS} days.</p>
           ) : (
@@ -222,6 +252,7 @@ export default async function StatusPage() {
                     <span>{inc.resolved ? "Resolved" : "Ongoing"}</span>
                     {inc.components.length > 0 && <span>Affected: {inc.components.join(", ")}</span>}
                   </p>
+                  <p className="mt-1 v2-mono text-xs text-[var(--v2-muted)] tabular-nums">{incidentTimes(inc)}</p>
                   <p className="mt-3 text-sm text-[var(--v2-muted)] leading-relaxed">{inc.summary}</p>
                 </Card>
               ))}

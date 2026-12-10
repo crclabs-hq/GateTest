@@ -8,6 +8,7 @@
  */
 import * as F from "../_facts";
 import { TIERS } from "../../lib/checkout-tiers";
+import { NO_SLOP_GATE_NAME, NO_SLOP_GATE_USD_PER_MONTH } from "../../lib/no-slop-gate-product";
 
 export { F };
 
@@ -26,9 +27,26 @@ export const T = {
   full: TIERS.full,
   fix: TIERS.scan_fix,
   forensic: TIERS.nuclear,
+  web: TIERS.web_scan,
+  wp: TIERS.wp_health,
   continuous: TIERS.continuous,
   mcp: TIERS.mcp,
+  /** Not a checkout tier: its price lives in lib/no-slop-gate-product.js, the one place it is typed. */
+  noSlop: { name: NO_SLOP_GATE_NAME, priceInCents: NO_SLOP_GATE_USD_PER_MONTH * 100 },
 };
+
+const ORG_FLAT = "Monthly subscription covering every repository under one Git Host owner or organisation; renews until cancelled";
+
+/** The price table, one row per thing we sell, every price read from the pricing data. */
+export const PRICE_ROWS: string[][] = [
+  ...[T.quick, T.full, T.fix, T.forensic, T.web, T.wp].map((t) => [`**${t.name}**`, usd(t.priceInCents), "One-time, charged in full at checkout"]),
+  [`**${T.continuous.name}**`, `${usd(T.continuous.priceInCents)} per month`, ORG_FLAT],
+  [`**${T.noSlop.name}**`, `${usd(T.noSlop.priceInCents)} per month`, ORG_FLAT],
+  [`**${T.mcp.name}**`, `${usd(T.mcp.priceInCents)} per month`, "Monthly subscription; renews until cancelled"],
+];
+
+/** "A, B and C" for the subscription Plans. */
+export const SUBSCRIPTIONS = `${T.continuous.name}, ${T.noSlop.name} and ${T.mcp.name}`;
 
 /** Look a sub-processor up by name; fail the build if the fact is gone. */
 function vendor(name: string) {

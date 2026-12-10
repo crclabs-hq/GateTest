@@ -36,9 +36,9 @@ const COUNTRY_SLUGS = [
   "singapore",
   "canada",
 ];
-// Kept in lockstep with LEGAL_NAV in components/legal/LegalDocument.tsx —
-// tests/legal-facts.test.js fails if a document is missing here.
-const LEGAL_SLUGS = ["terms", "privacy", "dpa", "sub-processors", "cookies", "refunds", "acceptable-use"];
+// The published policy set, from its one list (app/legal/_pages.js); a page
+// still waiting for its facts is not in it.
+const LEGAL_SLUGS = require("../../legal/_pages").publishedLegalPages().map((p) => p.slug);
 
 // Glossary slugs — kept in lockstep with
 // website/app/glossary/glossary-catalog.ts. Drift test asserts no skew.

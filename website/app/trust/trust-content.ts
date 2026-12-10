@@ -16,7 +16,6 @@ import { SECTIONS_2 } from "./trust-content-2";
 
 const vendor = (name: string) => F.SUB_PROCESSORS.find((s) => s.name === name);
 const HOST = vendor("Vultr");
-const DB = vendor("Neon");
 const DNS = vendor("Cloudflare");
 
 const SECTIONS_1: LegalSection[] = [
@@ -50,7 +49,7 @@ const SECTIONS_1: LegalSection[] = [
         headers: ["Layer", "Provider", "Location", "Notes"],
         rows: [
           ["Application servers", HOST ? HOST.name : "Production hosting provider", HOST ? HOST.location : "United States", "Dedicated virtual servers we administer. Scans run here; the temporary workspace for each scan lives on this disk for the duration of the scan only."],
-          ["Database", DB ? `${DB.name} (managed PostgreSQL)` : "Managed PostgreSQL", DB ? DB.location : "United States", "Accounts, scan findings, payment identifiers, API keys and the audit log. Encrypted at rest by the provider."],
+          ["Database", `PostgreSQL we run ourselves, on our own server at ${HOST ? HOST.name : "the hosting provider"}`, HOST ? HOST.location : "United States", "Accounts, scan findings, payment identifiers, API keys and the audit log. The database listens only on the server itself and is not reachable from the internet. A nightly backup is encrypted before it is copied to a second server at the same provider."],
           ["Registrar and DNS", DNS ? DNS.name : "DNS provider", DNS ? DNS.location : "United States", "Domain registration and DNS only. Traffic is **not** proxied through the DNS provider; requests terminate at our own edge."],
           ["TLS", "Let's Encrypt", "—", "Certificates are issued by Let's Encrypt and terminated at our edge, renewed automatically."],
         ],
@@ -124,10 +123,10 @@ const SECTIONS_1: LegalSection[] = [
       ] },
       { h3: "Sessions" },
       { p: `Your session cookie is encrypted with AES-256-GCM and authenticated with an HMAC, so it can be neither read nor forged without the server key. It is \`HttpOnly\`, \`SameSite=Lax\` and \`Secure\`, and expires after ${F.SESSION_DAYS} days. The full cookie inventory is in the [Cookie Policy](/legal/cookies).` },
-      { h3: "At rest" },
+      { h3: "Stored data" },
       { list: [
         "Git-host integration tokens you connect are encrypted with AES-256-GCM before they are written to the database, using a key that exists only in the server environment.",
-        "The database is encrypted at rest by the managed database provider; every table inherits it.",
+        "The database runs on our own server and accepts connections only from that server; it is not reachable from the internet. The nightly backup is encrypted before it leaves the server. We do not claim disk-level encryption of the database server: we have not verified it.",
         "Hosted MCP API keys are delivered once by e-mail after checkout. Only a SHA-256 hash and a short prefix are persisted in PostgreSQL for lookup (`mcp_subscriptions`); treat the issued key as you would any bearer credential.",
       ] },
     ],

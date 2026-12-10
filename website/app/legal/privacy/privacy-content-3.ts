@@ -7,6 +7,14 @@ const CONTACT_BLOCK: LegalBlock = ADDRESS
   ? { list: [`**${F.LEGAL_ENTITY}**`, ADDRESS, MAIL] }
   : { p: `**${F.LEGAL_ENTITY}** — ${MAIL}. Contact is by e-mail.` };
 
+/** The CCPA categories collected, their examples and purposes: one table, also rendered by /legal/california-notice. */
+export const CCPA_CATEGORIES: string[][] = [
+  ["Identifiers", "Name, e-mail address, git-host login, IP address", "Account, delivery, security"],
+  ["Commercial information", "Tier purchased, payment identifiers, repository URL on the receipt", "Payment, records"],
+  ["Internet or network activity", "Request logs, error reports, sampled session replays", "Security, error monitoring"],
+  ["Professional information", "Git-host organisation and repository names", "Delivering scans to the right place"],
+];
+
 export const SECTIONS_3: LegalSection[] = [
   {
     id: "your-rights",
@@ -34,12 +42,7 @@ export const SECTIONS_3: LegalSection[] = [
       { p: "This section is the notice at collection for California residents under the CCPA as amended by the CPRA. In the preceding 12 months we have collected these categories of personal information:" },
       { table: {
         headers: ["Category", "Examples", "Purpose"],
-        rows: [
-          ["Identifiers", "Name, e-mail address, git-host login, IP address", "Account, delivery, security"],
-          ["Commercial information", "Tier purchased, payment identifiers, repository URL on the receipt", "Payment, records"],
-          ["Internet or network activity", "Request logs, error reports", "Security, error monitoring"],
-          ["Professional information", "Git-host organisation and repository names", "Delivering scans to the right place"],
-        ],
+        rows: CCPA_CATEGORIES,
       } },
       { p: "Sources are you, your git host and your browser. We disclose these categories only to the service providers on the [sub-processor list](/legal/sub-processors) for the purposes above. **We do not sell or share personal information**, have not done so in the preceding 12 months, and do not use sensitive personal information for any purpose that would trigger a right to limit." },
       { list: [
@@ -54,7 +57,7 @@ export const SECTIONS_3: LegalSection[] = [
     id: "children",
     heading: "Children",
     body: [
-      { p: "GateTest is a developer tool for adults and organisations. It is not directed at anyone under 16, and we do not knowingly collect personal data from anyone under 16. If you believe a child has created an account, e-mail us and we will delete it." },
+      { p: `GateTest is a developer tool for adults and organisations. It is not directed at anyone under ${F.CHILD_AGE}, and we do not knowingly collect personal data from anyone under ${F.CHILD_AGE}. If you believe a child has created an account, e-mail us and we will delete it. More in [Children's Privacy](/legal/children).` },
     ],
   },
   {

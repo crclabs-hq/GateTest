@@ -79,9 +79,9 @@ const PAID_PLAN_RE = /pay per scan|subscription|\$\d|nuclear/i;
 // The legal routes are DISCOVERED from the page files under website/app/legal
 // (the site's one route definition, lib/seo/static-routes.js, which also feeds
 // the sitemap), never typed here: a new legal page is checked the day it exists.
-const { discoverStaticRoutes } = require('../website/app/lib/seo/static-routes.js');
+const { sitemapStaticRoutes } = require('../website/app/lib/seo/static-routes.js');
 function legalRoutes() {
-  return discoverStaticRoutes(path.join(ROOT, 'website', 'app')).filter((r) => r.startsWith('/legal/'));
+  return sitemapStaticRoutes(path.join(ROOT, 'website', 'app')).filter((r) => r.startsWith('/legal/'));
 }
 const FORBIDDEN_LEGAL = [/\bDRAFT\b/i, /requires attorney review/i, /\bTBD\b/, /to be confirmed at launch/i];
 

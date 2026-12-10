@@ -21,6 +21,7 @@ export const DOC: LegalDoc = {
   title: "Sub-processors",
   intro: `Every third party that processes customer data on GateTest's behalf, what each receives, where it is, and the terms that bind it. Providers that only run when you switch a feature on are listed separately.`,
   effective: F.EFFECTIVE_DATE,
+  updated: F.POLICY_SET_DATE,
   sections: [
     {
       id: "intro",

@@ -11,6 +11,7 @@ export const DOC: LegalDoc = {
   title: "Cookie Policy",
   intro: `Every cookie and browser-storage key that ${F.siteHost()} sets, what it is for, how long it lasts, and how to control it. There are no advertising or tracking cookies.`,
   effective: F.EFFECTIVE_DATE,
+  updated: F.POLICY_SET_DATE,
   sections: [
     {
       id: "what-cookies-are",
@@ -32,7 +33,7 @@ export const DOC: LegalDoc = {
       id: "browser-storage",
       heading: "Browser Storage",
       body: [
-        { p: "These keys live in your browser's local storage. Neither is required for the service to work." },
+        { p: "These keys live in your browser's own storage. None is required for the service to work, and none is set until you use the feature it belongs to." },
         { table: { headers: ["Name", "Purpose", "Duration", "Essential"], rows: BROWSER_STORAGE.map(row) } },
       ],
     },
@@ -65,7 +66,7 @@ export const DOC: LegalDoc = {
       id: "changes",
       heading: "Changes",
       body: [
-        { p: "The tables on this page are generated from the same list the application itself uses, so a new cookie cannot ship without appearing here. If we ever add a cookie that is not strictly necessary we will ask for your consent before setting it." },
+        { p: "The tables on this page are produced from one record kept beside the application's code, and our tests compare that record with the cookie names the code sets. If we ever add a cookie that is not strictly necessary we will ask for your consent before setting it." },
       ],
     },
     {

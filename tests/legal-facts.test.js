@@ -83,7 +83,10 @@ describe('legal facts match the code that enforces them', () => {
     const deps = JSON.parse(read('website/package.json')).dependencies || {};
     const names = facts.SUB_PROCESSORS.map((s) => s.name);
     if (deps['@sentry/nextjs']) assert.ok(names.includes('Sentry'), 'Sentry SDK installed but not listed');
-    if (deps['@neondatabase/serverless']) assert.ok(names.includes('Neon'));
+    // The Neon driver package stays installed (db-driver.js picks the driver
+    // from DATABASE_URL), so the package no longer says who hosts the
+    // database: tests/legal-policy-set.test.js holds the database rows.
+    if (deps.pg || deps['@neondatabase/serverless']) assert.ok(names.includes('Vultr'), 'the server host runs the database and must be listed');
     if (deps.stripe) assert.ok(names.includes('Stripe'));
     assert.ok(names.includes('Anthropic'));
     assert.ok(names.includes('GitHub'));
@@ -121,27 +124,33 @@ describe('legal documents carry no unfinished-legal markers and no dead links', 
     assert.deepStrictEqual(hits, []);
   });
 
-  it('every document in LEGAL_NAV has a page', () => {
-    const nav = read('website/app/components/legal/LegalDocument.tsx');
-    const hrefs = [...nav.matchAll(/href:\s*"(\/[^"]+)"/g)].map((m) => m[1]);
-    assert.ok(hrefs.length >= 6, 'LEGAL_NAV should list the full document set');
+  it('every document in the rail has a page', () => {
+    const { publishedLegalPages } = require(path.join(WEB, 'legal', '_pages.js'));
+    const hrefs = [...publishedLegalPages().map((p) => p.href), '/trust'];
+    assert.ok(hrefs.length >= 6, 'the rail should list the full document set');
+    assert.match(read('website/app/components/legal/LegalDocument.tsx'), /publishedLegalPages\(\)/, 'LEGAL_NAV must be built from the one list');
     for (const href of hrefs) {
       const page = path.join(WEB, href.replace(/^\//, ''), 'page.tsx');
       assert.ok(fs.existsSync(page), `${href} has no page.tsx`);
     }
   });
 
-  it('every /legal route is registered for SEO and the marketplace preflight', () => {
-    const nav = read('website/app/components/legal/LegalDocument.tsx');
-    const slugs = [...nav.matchAll(/href:\s*"\/legal\/([^"]+)"/g)].map((m) => m[1]);
-    const allUrls = read('website/app/lib/seo/all-urls.js');
+  it('every published /legal route is registered for SEO, and the marketplace preflight checks only pages that exist', () => {
+    const { publishedLegalPages } = require(path.join(WEB, 'legal', '_pages.js'));
+    const slugs = publishedLegalPages().map((p) => p.slug);
+    const { LEGAL_SLUGS } = require(path.join(WEB, 'lib', 'seo', 'all-urls.js'));
     const sitemapRoutes = require(path.join(__dirname, '..', 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.join(__dirname, '..', 'website', 'app'));
-    // The preflight discovers its legal URLs from the page files (no typed list).
+    assert.deepStrictEqual([...LEGAL_SLUGS], slugs, 'all-urls.js LEGAL_SLUGS is the published policy set');
+    // The preflight discovers every published legal route dynamically (excluding gated 404 routes).
     const preflightRoutes = require(path.join(__dirname, '..', 'scripts', 'marketplace-preflight.js')).legalRoutes();
     for (const s of slugs) {
-      assert.ok(allUrls.includes(`"${s}"`) || allUrls.includes(`'${s}'`), `all-urls.js LEGAL_SLUGS missing ${s}`);
+      assert.ok(LEGAL_SLUGS.includes(s), `all-urls.js LEGAL_SLUGS missing ${s}`);
       assert.ok(sitemapRoutes.includes(`/legal/${s}`), `sitemap missing /legal/${s} (static routes are discovered from the page files)`);
       assert.ok(preflightRoutes.includes(`/legal/${s}`), `marketplace-preflight legalRoutes() missing /legal/${s}`);
+    }
+    for (const route of preflightRoutes) {
+      const slug = route.replace(/^\/legal\//, '');
+      assert.ok(slugs.includes(slug), `marketplace-preflight checks ${route}, which is not a published policy`);
     }
   });
 
