@@ -25,7 +25,7 @@ function runCli(args) {
   // environment cannot change the outcome or cause an outbound call.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
-      ([key]) => !/^(GATETEST_|ANTHROPIC_|GITHUB_|GH_|GLUECRON_|MERJAX_)/.test(key)
+      ([key]) => !/^(GATETEST_|ANTHROPIC_|GITHUB_|GH_|GLUECRON_|MERJAX_)/.test(key) // retired-ok: compatibility env prefix
     )
   );
   const result = spawnSync('node', [CLI, ...args], {
