@@ -1,0 +1,31 @@
+# Smithery reads this file from the repository root (or the server's base directory).
+# Local stdio server, published as @gatetest/mcp-server. No key is needed: the local
+# server is free; keys below are optional and only enable extra tools.
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      anthropicApiKey:
+        type: string
+        description: Optional. Your own AI provider key; enables the fix_issue and explain_finding tools.
+      sentryAuthToken:
+        type: string
+        description: Optional. Enables get_production_errors against Sentry (pair with sentryOrg and sentryProject).
+      sentryOrg:
+        type: string
+        description: Optional. Sentry organisation slug.
+      sentryProject:
+        type: string
+        description: Optional. Sentry project slug.
+  commandFunction: |-
+    (config) => ({
+      command: 'npx',
+      args: ['-y', '@gatetest/mcp-server'],
+      env: Object.fromEntries(Object.entries({
+        ANTHROPIC_API_KEY: config.anthropicApiKey,
+        SENTRY_AUTH_TOKEN: config.sentryAuthToken,
+        SENTRY_ORG: config.sentryOrg,
+        SENTRY_PROJECT: config.sentryProject
+      }).filter(([, v]) => typeof v === 'string' && v.length > 0))
+    })
