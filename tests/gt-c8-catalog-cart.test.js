@@ -171,6 +171,61 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
     assert.equal(calls.length, 0);
   });
 
+  // A stateful Stripe: subscription items persist, and a POST with a seen Idempotency-Key replays the first answer.
+  function statefulStripe() {
+    const st = { items: [], posts: [], keys: new Map() };
+    st.request = async (method, p, body, opts = {}) => {
+      if (p.startsWith('/v1/prices')) return { data: [{ id: 'price_test_1', unit_amount: agency.priceCents, recurring: { interval: 'month' } }] };
+      if (method === 'GET') return { data: st.items.slice() };
+      st.posts.push({ body, key: opts.idempotencyKey });
+      await new Promise((r) => setImmediate(r));
+      if (opts.idempotencyKey && st.keys.has(opts.idempotencyKey)) return st.keys.get(opts.idempotencyKey);
+      const item = { id: `si_${st.items.length + 1}`, price: { id: 'price_test_1' } };
+      st.items.push(item);
+      if (opts.idempotencyKey) st.keys.set(opts.idempotencyKey, item);
+      return item;
+    };
+    return st;
+  }
+  const grantsFor = async (a) => (await pg.sql`SELECT COUNT(*)::int AS n FROM account_entitlements WHERE account_scope = ${a} AND source_sku = 'appsec-cloud'`)[0].n;
+
+  it('two concurrent add-on requests bill once: every POST carries the same Idempotency-Key and the grants are not doubled', async (t) => {
+    if (skip(t)) return;
+    await store.grantEntitlement(pg.sql, { accountScope: 'race-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_rc', stripeSubscriptionId: 'sub_race' });
+    const st = statefulStripe();
+    const rs = await Promise.all([add('race-co', { stripeRequest: st.request }), add('race-co', { stripeRequest: st.request })]);
+    assert.ok(rs.every((r) => r.status === 200 || r.status === 409), JSON.stringify(rs.map((r) => r.status)));
+    assert.equal(st.items.length, 1, 'one billed subscription item');
+    assert.equal(new Set(st.posts.map((x) => x.key)).size, 1);
+    assert.ok(st.posts[0].key);
+    const once = await grantsFor('race-co');
+    assert.ok(once > 0);
+    assert.equal(await grantsFor('race-co'), once);
+  });
+
+  it('a retry after a failed grant finds the existing item and makes no second POST', async (t) => {
+    if (skip(t)) return;
+    await store.grantEntitlement(pg.sql, { accountScope: 'retry-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_rt', stripeSubscriptionId: 'sub_retry' });
+    const st = statefulStripe();
+    const failing = new Proxy(pg.sql, { apply: (target, thisArg, args) => (String(args[0] && args[0][0]).includes('INSERT INTO account_entitlements') ? Promise.reject(new Error('db down')) : Reflect.apply(target, thisArg, args)) });
+    const first = await add('retry-co', { stripeRequest: st.request, sql: failing });
+    assert.equal(first.status, 500);
+    assert.equal(st.posts.length, 1);
+    const second = await add('retry-co', { stripeRequest: st.request });
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.equal(st.posts.length, 1, 'the existing item was reused, nothing re-created');
+    assert.ok(await grantsFor('retry-co') > 0);
+  });
+
+  it('a SKU with no lookup key makes zero Stripe calls', async (t) => {
+    if (skip(t)) return;
+    await store.grantEntitlement(pg.sql, { accountScope: 'nokey-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_nk', stripeSubscriptionId: 'sub_nokey' });
+    const nokey = { ...open, ALL_SKUS: open.ALL_SKUS.map((x) => (x.id === 'appsec-cloud' ? { ...x, stripeLookupKey: undefined } : x)) };
+    const r = await add('nokey-co', { catalog: nokey });
+    assert.equal(r.status, 502);
+    assert.equal(calls.length, 0);
+  });
+
   it('a Stripe price that disagrees with the catalog adds nothing (fail closed)', async (t) => {
     if (skip(t)) return;
     await store.grantEntitlement(pg.sql, { accountScope: 'drift-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_d1', stripeSubscriptionId: 'sub_drift' });

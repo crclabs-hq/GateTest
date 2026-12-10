@@ -86,7 +86,7 @@ async function findStripeCustomersByEmail(sql, email) {
 }
 
 /** Default Stripe transport — form-encoded POST, same shape as checkout's. */
-function defaultStripeRequest(method, path, body) {
+function defaultStripeRequest(method, path, body, { idempotencyKey } = {}) {
   const key = process.env.STRIPE_SECRET_KEY;
   return new Promise((resolve, reject) => {
     if (!key) { reject(new Error('STRIPE_SECRET_KEY not set')); return; }
@@ -99,6 +99,7 @@ function defaultStripeRequest(method, path, body) {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/x-www-form-urlencoded',
         ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}),
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
     }, (res) => {
       const chunks = [];

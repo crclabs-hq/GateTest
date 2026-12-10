@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { PanelMessage } from "@/app/components/panel/PanelParts";
+import { customerHostedFailure } from "@/app/lib/api-error";
 
 export interface CatalogItem {
   id: string; name: string; priceLine: string; interval: "month" | "year" | null;
@@ -14,6 +15,10 @@ export interface CatalogGroup { id: string; title: string; items: CatalogItem[] 
  * re-derives every price from the catalog. With an active pack subscription a monthly pack is added
  * to it (prorated); everything else goes through one checkout session.
  */
+/** A failed call, carrying only the authored sentence (never the server's error text). */
+class PostFailure extends Error { constructor(readonly text: string) { super("request failed"); } }
+const failureText = (e: unknown) => (e instanceof PostFailure ? e.text : "The request did not complete. Try again later.");
+
 export interface AuditCredit { sku: string; name: string; count: number }
 
 export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEmail, credits = [] }: {
@@ -31,7 +36,7 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
   async function post(url: string, body: unknown) {
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "The request failed.");
+    if (!res.ok) throw new PostFailure(customerHostedFailure(res.status, data));
     return data;
   }
 
@@ -42,16 +47,17 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
       setRan(sku);
       setTimeout(() => window.location.reload(), 1200);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "The request failed.");
+      setError(failureText(e));
       setBusy(false);
     }
   }
 
   async function checkout() {
     setBusy(true); setError(null);
+    const added: string[] = [];
     try {
       const addOns = hasSubscription ? picked.filter((i) => i.interval) : [];
-      for (const i of addOns) await post("/api/account/packs/add-on", { sku: i.id });
+      for (const i of addOns) { await post("/api/account/packs/add-on", { sku: i.id }); added.push(i.name); }
       const rest = picked.filter((i) => !addOns.includes(i)).map((i) => i.id);
       if (rest.length) {
         const data = await post("/api/checkout", { skus: rest });
@@ -60,7 +66,7 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
       }
       window.location.reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "The request failed.");
+      setError(`${added.length ? `Already added and billed (prorated): ${added.join(", ")}. ` : ""}${failureText(e)}${added.length ? " Reload to see your packs before retrying." : ""}`);
       setBusy(false);
     }
   }
