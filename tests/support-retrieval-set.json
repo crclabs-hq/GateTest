@@ -13,7 +13,7 @@
     {"q": "how much is the website scan full report", "route": "question", "facts": ["price.web_scan"], "accept": ["tier.web_scan"]},
     {"q": "WordPress health check price", "route": "question", "facts": ["price.wp_health"], "accept": ["tier.wp_health"]},
     {"q": "How much is Continuous per month?", "route": "question", "facts": ["price.continuous"], "accept": ["tier.continuous", "refunds.continuous-cancellation", "price.mcp"]},
-    {"q": "monthly plan price", "route": "question", "facts": ["price.continuous", "price.mcp"], "accept": ["tier.continuous", "tier.mcp", "refunds.continuous-cancellation"]},
+    {"q": "monthly plan price", "route": "question", "facts": ["price.continuous", "price.mcp", "price.no_slop"], "accept": ["tier.continuous", "tier.mcp", "refunds.continuous-cancellation"]},
     {"q": "What does the hosted MCP cost?", "route": "question", "facts": ["price.mcp"], "accept": ["tier.mcp"]},
     {"q": "MCP?", "route": "question", "facts": ["price.mcp", "tier.mcp"], "toPerson": "it names a thing sold (a tier) and matches no anchored answer-template, and the commerce is template-only (commerce.js): its facts are tier facts, so a person has it (round 4 of PR 7291)"},
     {"q": "free plan?", "route": "question", "facts": ["refunds.free-cli-tool"], "toPerson": "it names a thing sold and matches no anchored answer-template, and the commerce is template-only (commerce.js): a person has it (round 4 of PR 7291)"},
