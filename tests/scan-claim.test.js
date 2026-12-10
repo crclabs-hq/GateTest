@@ -179,11 +179,17 @@ describe('createClaimStore: three answers, never a thrown error', () => {
 });
 
 describe('a saved free scan never moves a badge or a public count', () => {
+  // GT-C.26: both badge routes read through lib/badge-verdict.js, the one query; it carries the free-tier filter.
+  it('lib/badge-verdict.js reads only account scans', () => {
+    const src = read('app/lib/badge-verdict.js');
+    assert.match(src, /require\(["'](?:@\/app\/lib\/|\.\/)scan-claim["']\)/, 'imports the one definition of the free tier');
+    assert.match(src, /AND tier <> \$\{FREE_TIER\}/);
+  });
   for (const rel of ['app/api/badge/[repo]/route.ts', 'app/badge/[owner]/[repo]/route.ts']) {
-    it(`${rel} reads only account scans`, () => {
+    it(`${rel} reads scans only through lib/badge-verdict.js`, () => {
       const src = read(rel);
-      assert.match(src, /require\("@\/app\/lib\/scan-claim"\)/, 'imports the one definition of the free tier');
-      assert.match(src, /AND tier <> \$\{FREE_TIER\}/);
+      assert.match(src, /require\("@\/app\/lib\/badge-verdict\.js"\)/);
+      assert.doesNotMatch(src, /FROM scans/);
     });
   }
   it('/api/stats/public reads no `scans` row, so a saved free scan can not move a public count', () => {
