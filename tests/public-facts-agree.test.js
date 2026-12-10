@@ -74,16 +74,17 @@ describe('2 storage: what each free path does with the result', () => {
     const route = read('api/scan/preview/route.ts');
     assert.doesNotMatch(route, /INSERT INTO|sql`/);
     assert.match(route, /handleScanRequestPost\(/, 'the one write is the door');
-    assert.match(read('scan/preview/page.tsx'), /short-lived queue record/);
-    assert.doesNotMatch(read('scan/preview/page.tsx'), /not stored on our side|Never stored/);
+    assert.doesNotMatch(read('scan/preview/page.tsx'), /not stored on our side/, 'the old no-store claim is false on the queue path; the playground still makes it');
   });
   it('control: the account-scan route that does store is detected by the same pattern', () => {
     assert.match(read('badge/[owner]/[repo]/route.ts'), /getDb\s*\(/);
   });
-  it('the playground says the link carries the result and expires, not that it is kept; the preview says not stored', () => {
+  it('the playground says the link carries the result and expires, not that it is kept; the preview says it is held only in a short-lived queue record', () => {
     const play = read('playground/page.tsx');
     assert.doesNotMatch(play, /Kept for \$\{SHARE_RETENTION\}/);
     assert.match(play, /We do not store the scan on our side/);
+    assert.match(read('scan/preview/page.tsx'), /short-lived queue record/);
+    assert.doesNotMatch(read('scan/preview/page.tsx'), /Never stored/);
   });
 });
 

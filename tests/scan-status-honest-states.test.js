@@ -444,6 +444,9 @@ describe('/scan/preview: the copy matches the route', () => {
       assert.deepEqual([q.status, q.queued], [202, [url]], 'the route queues it; the worker decides');
     }
     assert.match(require('../website/app/lib/read-coverage').merjaxGateRefusal({ state: 'private' }, 'acme', 'r').error, /needs sign-in to read/);
+    const r = await require('./helpers/poll-preview').refusedPoll();  // the worker reads nothing, the poll route says the notice
+    assert.match(r.body.error, /needs sign-in to read/);
+    assert.deepEqual([r.log.gluecron.length, r.log.github.length], [0, 0]);  // retired-ok: compatibility identifier
   });
 
   it('CONTROL: a public GitHub repo is queued', async () => {

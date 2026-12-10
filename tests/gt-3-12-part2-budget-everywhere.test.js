@@ -308,7 +308,7 @@ describe('GT-3.12 part 2 — the paid checkout job (runScanJob) keeps the cut', 
 // too, with the deadline moved into the past for the "cut" half of each pair,
 // so the budget cut is the engine's own, not a fixture's.
 // ---------------------------------------------------------------------------
-const { loadRoute, loadStreamPost, readSse, installTsRequire } = require('./helpers/route-harness');
+const { loadRoute, loadStreamPost, readSse, installTsRequire } = require('./helpers/route-harness'); const { pollPreview } = require('./helpers/poll-preview');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 
 installTsRequire();
@@ -368,9 +368,8 @@ const freeRequest = (ip, body) => ({
 });
 
 describe('GT-3.12 part 2 — the real preview shaper (GET /api/scan/request/:id), engine cut vs full', () => {
-  const { shapePreviewResult } = loadRoute('website/app/lib/preview-result-shape.ts', {}); const post = (mode) => async () => {
-    const r = await dispatchDouble(mode).runEngineForTier({ tier: 'quick', owner: 'o', repo: 'r', files: ['index.js', 'README.md'], fileContents: [{ path: 'index.js', content: 'module.exports = 1;\n' }, { path: 'README.md', content: '# p\n' }] });
-    const shaped = shapePreviewResult({ status: 'complete', ...r, duration: r.duration ?? 1 }, 'o/r'); return { status: shaped.status, json: async () => shaped.body };
+  const post = (mode) => async () => {  // the real poll route over the engine's answer
+    const r = await dispatchDouble(mode).runEngineForTier({ tier: 'quick', owner: 'o', repo: 'r', files: ['index.js', 'README.md'], fileContents: [{ path: 'index.js', content: 'module.exports = 1;\n' }, { path: 'README.md', content: '# p\n' }] }); return pollPreview({ status: 'complete', ...r, duration: r.duration ?? 1 });
   };
 
   it('cut after one module: partial, the engine sentence in partial and in the next step, no findings that read as a pass', async () => {
@@ -398,6 +397,7 @@ describe('GT-3.12 part 2 — the real preview shaper (GET /api/scan/request/:id)
     const res = await post('empty')(freeRequest('198.51.100.53', { repoUrl: 'https://github.com/o/r' }));
     const body = await res.json();
     assert.equal(res.status, 503);
+    assert.equal(res.headers.get('Retry-After'), '30');
     assert.equal(body.ok, false);
     assert.equal(body.code, 'not_checked');
     assert.equal(body.reason, 'busy');

@@ -215,6 +215,24 @@ describe('GET /api/scan/request/:id: a not_checked Merjax row keeps the free sca
   });
 });
 
+describe('GET /api/scan/request/:id: the poll answer for a Merjax row the worker refused', () => {
+  const poll = async (reason) => (await loadRoute('website/app/api/scan/request/[id]/route.ts', {
+    '@/app/lib/db': { getDb: () => () => null },
+    '@/app/lib/scan-request-handlers': { handleScanRequestGet: async () => ({ status: 200, headers: {}, body: { state: 'not_checked', repository: 'merjax.com/o/r', result: { reason } } }) },
+  }).GET({ headers: { get: () => '198.51.100.9' } }, { params: Promise.resolve({ id: 'req:preview:x' }) })).json();
+  it('a public repository with no commits: its own state, not a pass, no checked verdict', async () => {
+    const out = { body: await poll('git-host:merjax-empty') };
+    assert.equal(out.body.ok, false);
+    assert.match(out.body.error, /no commits yet/);
+    assert.equal(out.body.checked, undefined);
+  });
+  it('CONTROL: a private repository reads as the sign-in notice, still with no checked verdict', async () => {
+    const out = { body: await poll('git-host:merjax-private') };
+    assert.equal(out.body.code, 'private_repo_sign_in');
+    assert.equal(out.body.checked, undefined);
+  });
+});
+
 describe('POST /api/playground/scan: Merjax URLs', () => {
   function plainPost(route) {
     const { client: c, log } = loadRecordingClient({ glcAnswer: (p) => route(p).status, glcBody: (p) => route(p).body });
