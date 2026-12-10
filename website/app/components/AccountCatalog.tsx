@@ -1,0 +1,90 @@
+"use client";
+
+import { useState } from "react";
+import { PanelMessage } from "@/app/components/panel/PanelParts";
+
+export interface CatalogItem {
+  id: string; name: string; priceLine: string; interval: "month" | "year" | null;
+  includes: string[]; state: "cart" | "contact" | "waitlist" | "elsewhere"; owned: boolean;
+}
+export interface CatalogGroup { id: string; title: string; items: CatalogItem[] }
+
+/**
+ * The catalog and cart on /account (GT-C.8). The cart is client state of SKU ids only: the server
+ * re-derives every price from the catalog. With an active pack subscription a monthly pack is added
+ * to it (prorated); everything else goes through one checkout session.
+ */
+export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEmail }: {
+  groups: CatalogGroup[]; salesPaused: boolean; hasSubscription: boolean; supportEmail: string;
+}) {
+  const [cart, setCart] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const all = groups.flatMap((g) => g.items);
+  const picked = cart.map((id) => all.find((i) => i.id === id)).filter((i): i is CatalogItem => Boolean(i));
+  const toggle = (id: string) => setCart((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
+
+  async function post(url: string, body: unknown) {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "The request failed.");
+    return data;
+  }
+
+  async function checkout() {
+    setBusy(true); setError(null);
+    try {
+      const addOns = hasSubscription ? picked.filter((i) => i.interval) : [];
+      for (const i of addOns) await post("/api/account/packs/add-on", { sku: i.id });
+      const rest = picked.filter((i) => !addOns.includes(i)).map((i) => i.id);
+      if (rest.length) {
+        const data = await post("/api/checkout", { skus: rest });
+        window.location.assign(data.checkoutUrl);
+        return;
+      }
+      window.location.reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The request failed.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div>
+      {salesPaused && <PanelMessage>Purchases are paused right now. You can browse the catalog; nothing can be added to the cart.</PanelMessage>}
+      {groups.map((g) => (
+        <section key={g.id} className="glass-card rp-card cp-card" aria-label={g.title}>
+          <h2 className="cp-sub">{g.title}</h2>
+          <ul className="cp-links">
+            {g.items.map((i) => (
+              <li key={i.id} data-sku={i.id} data-state={i.state}>
+                <div>
+                  <b>{i.name}</b> <span className="cp-mono">{i.priceLine}</span>
+                  <span className="d">{i.includes.join(" · ")}</span>
+                </div>
+                {i.owned ? <span>Active on your account</span>
+                  : i.state === "cart" ? (
+                    <button type="button" className="rp-btn" disabled={salesPaused || busy} aria-pressed={cart.includes(i.id)} onClick={() => toggle(i.id)}>
+                      {cart.includes(i.id) ? "Remove" : "Add to cart"}
+                    </button>
+                  ) : i.state === "contact" ? <a href={`mailto:${supportEmail}?subject=${encodeURIComponent(i.name)}`}>Contact sales</a>
+                  : i.state === "waitlist" ? <span>Waitlist</span>
+                  : <a href="/pricing">Subscribe on the pricing page</a>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      <section className="glass-card rp-card cp-card" aria-label="Cart">
+        <h2 className="cp-sub">Cart</h2>
+        {picked.length === 0 ? <p className="cp-sub">Nothing in the cart yet.</p> : (
+          <ul className="cp-links">{picked.map((i) => <li key={i.id}><b>{i.name}</b> <span className="cp-mono">{i.priceLine}</span></li>)}</ul>
+        )}
+        {error && <PanelMessage role="alert" tone="found">{error}</PanelMessage>}
+        <button type="button" className="rp-btn" disabled={salesPaused || busy || picked.length === 0} onClick={checkout}>
+          {busy ? "Working" : hasSubscription ? "Add to subscription and check out" : "Check out"}
+        </button>
+      </section>
+    </div>
+  );
+}

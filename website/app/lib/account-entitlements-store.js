@@ -53,8 +53,19 @@ async function listActivePacks(sql, accountScope) {
   return rows.map((r) => r.pack_id);
 }
 
+/** Distinct live subscription ids behind this account's active entitlements (tenant-scoped). */
+async function listActiveSubscriptions(sql, accountScope) {
+  requireSql(sql);
+  const scope = normalizeAccountScope(accountScope);
+  if (!scope) return [];
+  const rows = await sql`SELECT DISTINCT stripe_subscription_id FROM account_entitlements
+    WHERE account_scope = ${scope} AND status = 'active' AND stripe_subscription_id IS NOT NULL
+    ORDER BY stripe_subscription_id`;
+  return rows.map((r) => r.stripe_subscription_id);
+}
+
 async function hasEntitlement(sql, accountScope, packId) {
   return (await listActivePacks(sql, accountScope)).includes(packId);
 }
 
-module.exports = { normalizeAccountScope, grantEntitlement, revokeBySubscription, listActivePacks, hasEntitlement };
+module.exports = { normalizeAccountScope, grantEntitlement, revokeBySubscription, listActivePacks, listActiveSubscriptions, hasEntitlement };

@@ -28,12 +28,24 @@ function packsForSku(skuId, catalog = loadCatalog()) {
   return null;
 }
 
+/** The SKU ids a session names: a cart's metadata.skus (comma list) or a single metadata.sku. */
+function skuIdsOf(meta) {
+  const list = typeof meta.skus === 'string' && meta.skus ? meta.skus.split(',') : [String(meta.sku || '')];
+  return list.map((x) => x.trim()).filter(Boolean);
+}
+
+/** Every pack the session's SKUs unlock (bundles expanded, deduplicated); null when none unlocks a pack. */
+function packsForSession(meta, catalog) {
+  const ids = [...new Set(skuIdsOf(meta).flatMap((id) => packsForSku(id, catalog) || []))];
+  return ids.length ? ids : null;
+}
+
 /** @param {{ session: Record<string, any>, sql: Function, env?: Record<string,string|undefined>, catalog?: object, log?: Pick<Console,'error'> }} a */
 async function fulfilPackCheckout({ session, sql, env = process.env, catalog, log = console }) {
   const meta = session.metadata || {};
   const account = store.normalizeAccountScope(String(meta.account || ''));
   if (!account) return { status: 200, body: { received: true, note: 'missing_account' } };
-  const packs = packsForSku(String(meta.sku || ''), catalog);
+  const packs = packsForSession(meta, catalog);
   if (!packs || !packs.length) return { status: 200, body: { received: true, note: 'unknown_pack_sku' } };
   const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
   const key = env[SIGNING_ENV];
@@ -41,7 +53,7 @@ async function fulfilPackCheckout({ session, sql, env = process.env, catalog, lo
   try {
     for (const packId of packs) {
       const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId }, key) : null;
-      await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: meta.sku, stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, licence });
+      await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: String(meta.sku || meta.skus || ''), stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, licence });
       granted.push(packId);
     }
   } catch (err) {
@@ -68,4 +80,4 @@ async function revokeOnCancel(subscriptionId, sql, log = console) {
   }
 }
 
-module.exports = { handlePackCheckout, revokeOnCancel, PACK_PRODUCT, SIGNING_ENV, isPackSession, packsForSku, fulfilPackCheckout, revokePackSubscription };
+module.exports = { handlePackCheckout, revokeOnCancel, PACK_PRODUCT, SIGNING_ENV, isPackSession, packsForSku, skuIdsOf, fulfilPackCheckout, revokePackSubscription };
