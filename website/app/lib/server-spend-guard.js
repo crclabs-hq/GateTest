@@ -96,7 +96,6 @@ function parseCeilingUsd() {
 function tryDefaultSql() {
   if (!process.env.DATABASE_URL) return null;
   try {
-    // eslint-disable-next-line global-require
     const { createSql } = require('./db-driver');
     return createSql(process.env.DATABASE_URL);
   } catch {

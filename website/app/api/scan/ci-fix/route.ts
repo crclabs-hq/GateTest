@@ -74,12 +74,12 @@ const {
 };
 
 // The runner's token use is not visible at dispatch, so each dispatch books its
-// WORST CASE (spend-estimate.js, the one home); /api/scan/ci-fix/reconcile
+// WORST CASE (src/core/ci-fix-spend.js, the one home); /api/scan/ci-fix/reconcile
 // settles the runner's real usage against it.
 const {
   CI_FIX_ESTIMATED_INPUT_TOKENS,
   CI_FIX_ESTIMATED_OUTPUT_TOKENS,
-} = require("./spend-estimate") as { CI_FIX_ESTIMATED_INPUT_TOKENS: number; CI_FIX_ESTIMATED_OUTPUT_TOKENS: number };
+} = require("../../../../../src/core/ci-fix-spend") as { CI_FIX_ESTIMATED_INPUT_TOKENS: number; CI_FIX_ESTIMATED_OUTPUT_TOKENS: number };
 const CI_FIX_MAX_ESTIMATED_CENTS = 250;
 const CI_FIX_DISPATCH_TIMEOUT_MS = 20_000;
 const CI_FIX_ALLOWED_PROVIDERS = ["anthropic"] as const;

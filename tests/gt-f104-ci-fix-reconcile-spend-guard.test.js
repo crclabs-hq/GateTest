@@ -53,7 +53,7 @@ function withLedger() {
 describe('/api/scan/ci-fix/reconcile: runner spend settles against the dispatch estimate', () => {
   const SHA = 'c'.repeat(40);
   const { CI_FIX_ESTIMATED_INPUT_TOKENS: EST_IN, CI_FIX_ESTIMATED_OUTPUT_TOKENS: EST_OUT } =
-    require('../website/app/api/scan/ci-fix/spend-estimate');
+    require('../src/core/ci-fix-spend');
   const req = (body, token = 'cron-secret') => ({
     headers: { get: (k) => (k.toLowerCase() === 'authorization' ? `Bearer ${token}` : null) },
     json: async () => body,
