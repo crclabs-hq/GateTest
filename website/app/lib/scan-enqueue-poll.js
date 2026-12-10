@@ -23,6 +23,8 @@ const { isGitRepoUrl } = require('./git-repo-url');
 
 /** The request-scan kinds that may use enqueue-and-poll. One home. */
 const REQUEST_SCAN_KINDS = Object.freeze(['playground', 'preview', 'scan-run', 'api-v1']);
+/** The kinds an anonymous caller may enqueue (free suite). The keyed kinds keep their own doors. */
+const FREE_SUITE_KINDS = Object.freeze(['playground', 'preview']);
 const EVENT_PREFIX = 'req';
 const POLL_RETRY_SECONDS = 2;
 const REPOSITORY_MAX = 300;
@@ -59,6 +61,8 @@ async function inflightFor(tag, sql) {
   try {
     const rows = await sql`SELECT count(*)::int AS n FROM scan_queue
       WHERE host = 'api' AND triggered_by = ${`req:${tag}`} AND status IN ('queued', 'running', 'failed')`;
+    // 'failed' is the legacy retrying status (PUBLIC_STATUS_MAP failed -> running); markFailed now requeues
+    // or dead-letters, and a terminal failure is 'dead', which is not counted: a failed scan frees its slot.
     const n = Number(rows && rows[0] && rows[0].n);
     return Number.isFinite(n) ? n : null;
   } catch { // error-ok: an unreadable count is reported as not_checked by the caller, never admitted
@@ -118,10 +122,19 @@ async function readRequestScan({ eventId, requesterKey, sql, store = defaultStor
   if (state === 'queued' || state === 'running') return { state, eventId, retryAfterSeconds: POLL_RETRY_SECONDS };
   if (state === 'completed' || state === 'not_checked') {
     if (!row.result_json) return { state: 'not_checked', eventId, reason: 'result-missing' };
-    return { state, eventId, result: row.result_json };
+    return { state, eventId, repository: row.repository, result: row.result_json };
   }
   // failed: a generic reason; the internal last_error stays server-side.
   return { state: 'failed', eventId, reason: 'scan-failed' };
 }
 
-module.exports = { REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };
+/**
+ * The tier a request-door row runs at. Only the free `quick` suite can be asked for, and only by a
+ * row whose metadata names a request kind: anything else keeps the worker's own tier.
+ */
+function requestTierOf(metadata, workerTier) {
+  const m = metadata && typeof metadata === 'object' ? metadata : {};
+  return REQUEST_SCAN_KINDS.includes(m.requestKind) && m.tier === 'quick' ? 'quick' : workerTier;
+}
+
+module.exports = { FREE_SUITE_KINDS, requestTierOf, REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };

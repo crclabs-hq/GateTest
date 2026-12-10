@@ -123,6 +123,7 @@ const MAX_DIFF_FILES = DEFAULT_MAX_DIFF_FILES;
  * repo URL submitted through any other host.
  */
 const { isGitRepoUrl } = require('./git-repo-url');
+const { requestTierOf } = require('./scan-enqueue-poll');
 
 /** scan_queue.metadata comes back parsed (JSONB) from a real driver, but a
  *  test double or an older row may hand back a JSON string — accept both. */
@@ -388,6 +389,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // job.sha is a digest of the URL (enqueueScan's placeholder for a
   // repository-shaped row), not a real commit — passing it as `ref` would
   // ask runScan to check out a ref that does not exist. Default to HEAD.
+  // A request-door row (GT-F.116) may ask for the free `quick` suite: honoured only as a downgrade.
+  // Any other tier request is ignored, so a caller can never widen a run beyond the tick's tier.
+  const runTier = requestTierOf(metadata, tier);
   let scanResult;
   try {
     // The engine stops at the hosted budget (always, GT-3.12): GET
@@ -395,7 +399,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
     const { withoutServerCredential } = require('./host-credential');
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, tier, scopedOpts) : runScan(targetUrl, tier))) });
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, runTier, scopedOpts) : runScan(targetUrl, runTier))) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -436,7 +440,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
       }
       // An API-submitted scan has no signed host payload behind it (the URL and metadata are the caller's), so
       // it is never public: its visibility is not checked, and a public read never serves it.
-      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
+      await recordCompletedScan({ sql, repoUrl: targetUrl, tier: runTier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
