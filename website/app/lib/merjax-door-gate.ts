@@ -5,7 +5,7 @@
  *   - freeSuiteReadOptions: a free-suite row reads the same files, under the same cap, as /playground.
  */
 
-import { gatePublicMerjaxRepo } from "./gluecron-client";
+import { gatePublicMerjaxRepo } from "./gluecron-client"; // retired-ok: compatibility identifier
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { FREE_SUITE_MAX_FILES, isFreeSuiteSource } = require("./free-suite") as { FREE_SUITE_MAX_FILES: number; isFreeSuiteSource: (p: string) => boolean };
 
