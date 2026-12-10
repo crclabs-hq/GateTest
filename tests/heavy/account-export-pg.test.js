@@ -1,0 +1,129 @@
+'use strict';
+
+/**
+ * GT-C.12 account export on real PostgreSQL 16: the export runs the REAL queries
+ * against a NOBYPASSRLS role with one pooled connection, so tenant scoping is the
+ * database's, not a fake's. Control pair: A's export holds A's findings (positive),
+ * B's export holds none of A's rows, ids or paths (negative).
+ */
+
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const { startLocalPg } = require('../helpers/pg-local');
+const { runMigrations } = require('../../website/app/lib/migrate/runner');
+const { fromUrl } = require('../../website/app/lib/migrate/adapter');
+const gate = require('../../website/app/lib/migrate/require-schema');
+const { createSql, closePools } = require('../../website/app/lib/db-driver');
+const X = require('../../src/core/export-account')
+const { withTenantTransaction } = require('../../website/app/lib/tenant-rls');
+const C = require('../../website/app/api/account/cancel/cancel-core');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const MIGRATIONS_DIR = path.join(ROOT, 'website', 'migrations', 'schema');
+const PG_ENV = { ...process.env, GATETEST_DB_DRIVER: 'pg' };
+const A = 'tenant-a@acme.test';
+const B = 'tenant-b@other.test';
+
+const pg = startLocalPg();
+const pgRequired = process.env.GATETEST_REQUIRE_PG === '1';
+const pgSuite = pg.available
+  ? describe
+  : (name) => describe(name, () => {
+    it(`NOT CHECKED when local PostgreSQL is absent (${pg.reason})`, () => {
+      if (pgRequired) assert.fail(`GATETEST_REQUIRE_PG=1 but NOT CHECKED: ${pg.reason}`);
+      assert.equal(pg.available, false);
+    });
+  });
+
+const results = (file) => JSON.stringify({ modules: [{ name: 'secrets', checks: [
+  { name: 'hardcoded-key', passed: false, severity: 'error', details: { message: `key in ${file}`, file, line: 3 } },
+] }] });
+
+pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1)', () => {
+  const DB_NAME = 'gt_account_export';
+  const roleUrl = (role) => pg.urlFor(DB_NAME).replace('//gt@', `//${role}@`);
+  let appSql;
+
+  before(async () => {
+    const setup = await pg.runScript(`
+      CREATE ROLE gatetest_migrator_ax LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+      CREATE ROLE gatetest_app_ax LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+      ALTER ROLE gatetest_app_ax SET app.rls_enforce = 'strict';
+      CREATE DATABASE ${DB_NAME} OWNER gatetest_migrator_ax;
+    `);
+    assert.equal(setup.code, 0, setup.err);
+    const harden = await pg.runScript(`
+      REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+      ALTER SCHEMA public OWNER TO gatetest_migrator_ax;
+      GRANT USAGE, CREATE ON SCHEMA public TO gatetest_migrator_ax;
+      GRANT CONNECT ON DATABASE ${DB_NAME} TO gatetest_app_ax;
+      GRANT USAGE ON SCHEMA public TO gatetest_app_ax;
+      REVOKE CREATE ON SCHEMA public FROM gatetest_app_ax;
+    `, ['-d', DB_NAME]);
+    assert.equal(harden.code, 0, harden.err);
+    const migratorAdapter = fromUrl(roleUrl('gatetest_migrator_ax'), PG_ENV);
+    const mig = await runMigrations(migratorAdapter, MIGRATIONS_DIR);
+    assert.equal(mig.status, 'applied', JSON.stringify(mig));
+    gate.useAdapterForTests(migratorAdapter);
+    const grant = await pg.runScript(`
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gatetest_app_ax;
+      GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO gatetest_app_ax;
+    `, ['-d', DB_NAME, '-U', 'gatetest_migrator_ax']);
+    assert.equal(grant.code, 0, grant.err);
+
+    const migratorSql = createSql(roleUrl('gatetest_migrator_ax'), {}, { ...PG_ENV, GATETEST_DB_POOL_MAX: '2' });
+    appSql = createSql(roleUrl('gatetest_app_ax'), {}, { ...PG_ENV, GATETEST_DB_POOL_MAX: '1' });
+    await migratorSql`INSERT INTO public.scans (id, session_id, customer_email, repo_url, tier, status, score, results) VALUES
+      ('scan-a1', 'sess-a1', ${A}, 'https://github.com/acme/alpha', 'full', 'completed', 92, ${results('a.js')}::jsonb),
+      ('scan-a2', 'sess-a2', ${A}, 'https://github.com/acme/gamma', 'full', 'completed', 90, ${results('c.js')}::jsonb),
+      ('scan-b1', 'sess-b1', ${B}, 'https://github.com/other/beta', 'full', 'completed', 84, ${results('SECRET-OTHER.js')}::jsonb)`;
+    await migratorSql`INSERT INTO public.customers (id, email, github_login) VALUES ('cust-a', ${A}, 'acme-a'), ('cust-b', ${B}, 'other-b')`;
+    await migratorSql`INSERT INTO public.continuous_subscriptions (stripe_subscription_id, stripe_customer_id, customer_email, repo_url, status, current_period_end) VALUES
+      ('sub_AAAA1111', 'cus_AAAA111111', ${A}, 'https://github.com/acme/alpha', 'active', now()), ('sub_BBBB2222', 'cus_BBBB222222', ${B}, 'https://github.com/other/beta', 'active', now())`;
+    await migratorSql.end?.();
+  });
+
+  after(async () => { gate.useAdapterForTests(null); await closePools(); pg.stop(); });
+
+  it('tenant A: export holds A findings (positive control) and nothing of B', async () => {
+    const plan = await X.planExport({ state: 'verified', email: ` ${A.toUpperCase()} ` }, 'json', appSql, { withTenantTransaction });
+    assert.equal(plan.status, 200);
+    assert.deepEqual(plan.body.scans.map((s) => s.id).sort(), ['scan-a1', 'scan-a2']);
+    assert.equal(plan.body.counts.findings, 2);
+    assert.deepEqual(plan.body.subscriptions.map((s) => s.stripe_subscription_id), ['sub_AAAA1111']);
+    const blob = JSON.stringify(plan.body);
+    for (const leak of ['SECRET-OTHER', 'scan-b1', 'sub_BBBB2222', B, 'other/beta']) assert.ok(!blob.includes(leak), `leaked ${leak}`);
+  });
+
+  it('tenant B (same pooled connection): none of A, and SARIF is B-only', async () => {
+    const json = await X.planExport({ state: 'verified', email: B }, 'json', appSql, { withTenantTransaction });
+    assert.deepEqual(json.body.scans.map((s) => s.id), ['scan-b1']);
+    const sarif = await X.planExport({ state: 'verified', email: B }, 'sarif', appSql, { withTenantTransaction });
+    assert.equal(sarif.status, 200);
+    const blob = JSON.stringify(sarif.body);
+    assert.ok(blob.includes('SECRET-OTHER.js'));
+    for (const leak of ['a.js', 'c.js', 'scan-a1', 'sub_AAAA1111', 'acme/alpha']) assert.ok(!blob.includes(leak), `leaked ${leak}`);
+  });
+
+  it('an unknown tenant exports nothing', async () => {
+    const plan = await X.planExport({ state: 'verified', email: 'nobody@nowhere.test' }, 'json', appSql, { withTenantTransaction });
+    assert.equal(plan.body.counts.scans, 0);
+  });
+
+  it('cancel: A reaches only A portal customer on the real DB; B and unknown tenants are untouched', async () => {
+    const calls = [];
+    const stripe = async (method, p, body) => { calls.push(`${method} ${p} ${new URLSearchParams(body).get('customer')}`); return { url: 'https://billing.stripe.test/p/x' }; };
+    const a = await C.openCancelPortal(appSql, ` ${A.toUpperCase()} `, stripe, 'https://gatetest.test');
+    assert.equal(a.state, 'portal');
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /^POST \/v1\/billing_portal\/sessions cus_/);
+    const b = await C.findPortalCustomers(appSql, B);
+    assert.equal(b.length, 1);
+    assert.ok(!calls[0].endsWith(b[0].customerId), 'B customer never reached');
+    const none = await C.openCancelPortal(appSql, 'nobody@nowhere.test', stripe, 'https://gatetest.test');
+    assert.equal(none.state, 'none');
+    assert.equal(calls.length, 1, 'no Stripe call for an unknown tenant');
+  });
+});
