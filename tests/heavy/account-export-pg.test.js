@@ -17,6 +17,7 @@ const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const gate = require('../../website/app/lib/migrate/require-schema');
 const { createSql, closePools } = require('../../website/app/lib/db-driver');
 const X = require('../../website/app/lib/account-export');
+const C = require('../../website/app/api/account/cancel/cancel-core');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const MIGRATIONS_DIR = path.join(ROOT, 'website', 'migrations', 'schema');
@@ -79,7 +80,7 @@ pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1
       ('scan-b1', 'sess-b1', ${B}, 'https://github.com/other/beta', 'full', 'completed', 84, ${results('SECRET-OTHER.js')}::jsonb)`;
     await migratorSql`INSERT INTO public.customers (id, email, github_login) VALUES ('cust-a', ${A}, 'acme-a'), ('cust-b', ${B}, 'other-b')`;
     await migratorSql`INSERT INTO public.continuous_subscriptions (stripe_subscription_id, customer_email, repo_url, status, current_period_end) VALUES
-      ('sub_A1', ${A}, 'https://github.com/acme/alpha', 'active', now()), ('sub_B1', ${B}, 'https://github.com/other/beta', 'active', now())`;
+      ('sub_AAAA1111', ${A}, 'https://github.com/acme/alpha', 'active', now()), ('sub_BBBB2222', ${B}, 'https://github.com/other/beta', 'active', now())`;
     await migratorSql.end?.();
   });
 
@@ -90,9 +91,9 @@ pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1
     assert.equal(plan.status, 200);
     assert.deepEqual(plan.body.scans.map((s) => s.id).sort(), ['scan-a1', 'scan-a2']);
     assert.equal(plan.body.counts.findings, 2);
-    assert.deepEqual(plan.body.subscriptions.map((s) => s.stripe_subscription_id), ['sub_A1']);
+    assert.deepEqual(plan.body.subscriptions.map((s) => s.stripe_subscription_id), ['sub_AAAA1111']);
     const blob = JSON.stringify(plan.body);
-    for (const leak of ['SECRET-OTHER', 'scan-b1', 'sub_B1', B, 'other/beta']) assert.ok(!blob.includes(leak), `leaked ${leak}`);
+    for (const leak of ['SECRET-OTHER', 'scan-b1', 'sub_BBBB2222', B, 'other/beta']) assert.ok(!blob.includes(leak), `leaked ${leak}`);
   });
 
   it('tenant B (same pooled connection): none of A, and SARIF is B-only', async () => {
@@ -102,11 +103,24 @@ pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1
     assert.equal(sarif.status, 200);
     const blob = JSON.stringify(sarif.body);
     assert.ok(blob.includes('SECRET-OTHER.js'));
-    for (const leak of ['a.js', 'c.js', 'scan-a1', 'sub_A1', 'acme/alpha']) assert.ok(!blob.includes(leak), `leaked ${leak}`);
+    for (const leak of ['a.js', 'c.js', 'scan-a1', 'sub_AAAA1111', 'acme/alpha']) assert.ok(!blob.includes(leak), `leaked ${leak}`);
   });
 
   it('an unknown tenant exports nothing', async () => {
     const plan = await X.planExport({ state: 'verified', email: 'nobody@nowhere.test' }, 'json', appSql);
     assert.equal(plan.body.counts.scans, 0);
+  });
+
+  it('cancel: A cancels only A subscription on the real DB; B and unknown tenants are untouched', async () => {
+    const calls = [];
+    const stripe = async (method, p) => { calls.push(`${method} ${p}`); return { cancel_at_period_end: true, current_period_end: 1900000000 }; };
+    const a = await C.cancelAtPeriodEnd(appSql, ` ${A.toUpperCase()} `, stripe);
+    assert.equal(a.state, 'cancelling');
+    assert.deepEqual(calls, ['POST /v1/subscriptions/sub_AAAA1111']);
+    const b = await C.findCancellable(appSql, B);
+    assert.deepEqual(b.map((s) => s.id), ['sub_BBBB2222']);
+    const none = await C.cancelAtPeriodEnd(appSql, 'nobody@nowhere.test', stripe);
+    assert.equal(none.state, 'none');
+    assert.equal(calls.length, 1, 'no Stripe call for an unknown tenant');
   });
 });
