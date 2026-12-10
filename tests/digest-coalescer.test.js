@@ -1,9 +1,10 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { coalesce, signalType, postJson } = require('../website/app/lib/digest-coalescer');
-const { formatDigest } = require('../website/app/lib/digest-formatters');
-const { claimDigestWindow } = require('../website/app/lib/notify-store');
+const { coalesce, signalType } = require('../src/core/digest-coalesce');
+const { postJson } = require('../src/core/digest-driver');
+const { formatDigest } = require('../src/core/digest-formatters');
+const { claimDigestWindow } = require('../src/core/digest-driver');
 
 const W = { start: '2026-12-10T00:00:00Z', end: '2026-12-11T00:00:00Z' };
 const DESTS = [{ id: 's', kind: 'slack', url: 'https://hooks.slack.com/x' }, { id: 't', kind: 'teams', url: 'https://x.webhook.office.com/y' }];
@@ -84,7 +85,7 @@ test('claimDigestWindow: first claim wins, replay does not re-send', async () =>
 // ── Driver (GT-C.27): gather -> coalesce -> claim -> format -> post ──────────────────────────
 const fs = require('node:fs');
 const path = require('node:path');
-const { runDigestTick, windowFor, kindOf } = require('../website/app/lib/digest-driver');
+const { runDigestTick, windowFor, kindOf } = require('../src/core/digest-driver');
 
 const NOW = new Date('2026-12-11T07:00:00Z'); // window = 2026-12-10 UTC
 function fakeSql() {

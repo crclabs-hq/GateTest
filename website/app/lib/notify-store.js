@@ -110,34 +110,7 @@ async function removeSignup(sql, opts) {
   return { ok: true, removed: Boolean(rows && rows[0]) };
 }
 
-/**
- * Digest delivery ledger (GT-C.27): one `digest_deliveries` row per (destination, window)
- * (website/migrations/schema, ADR-003). Claiming is the INSERT, so two workers or a retried
- * tick never send twice. Returns { claimed }; false means the window is already claimed.
- */
-async function claimDigestWindow(sql, opts) {
-  const { destinationId, windowStart, eventCount } = opts || {};
-  if (!sql || typeof sql !== 'function') throw new Error('sql is required');
-  if (!destinationId || typeof destinationId !== 'string') throw new Error('destinationId is required');
-  const when = new Date(windowStart);
-  if (Number.isNaN(when.getTime())) throw new Error('invalid windowStart');
-  const rows = await sql`INSERT INTO digest_deliveries (destination_id, window_start, event_count)
-    VALUES (${destinationId}, ${when.toISOString()}, ${Number(eventCount) || 0})
-    ON CONFLICT (destination_id, window_start) DO NOTHING
-    RETURNING destination_id`;
-  return { claimed: Boolean(rows && rows[0]) };
-}
-
-/** Release a claim after a failed post so the next tick retries the window. */
-async function releaseDigestWindow(sql, opts) {
-  const { destinationId, windowStart } = opts || {};
-  await sql`DELETE FROM digest_deliveries
-    WHERE destination_id = ${destinationId} AND window_start = ${new Date(windowStart).toISOString()}`;
-}
-
 module.exports = {
-  claimDigestWindow,
-  releaseDigestWindow,
   VALID_TOPICS,
   isValidEmail,
   normalizeEmail,
