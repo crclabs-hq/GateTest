@@ -10,7 +10,7 @@ const root = path.join(__dirname, "..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
 const prices = JSON.parse(read("website/app/data/competitor-prices.json"));
 const precision = JSON.parse(read("website/app/data/precision.json"));
-const calc = require("../website/app/compare/calculator/calc.js");
+const calc = require("../website/app/components/cost-calculator/calc.js");
 
 test("every incumbent entry has an https source and a valid asOf date", () => {
   assert.ok(prices.incumbents.length >= 4);
@@ -69,15 +69,15 @@ test("noise is derived from the generated corpus file, never typed", () => {
   assert.equal(n.repos, precision.repos.length);
   assert.equal(n.clean, precision.repos.filter((r) => r.blocking === 0).length);
   assert.equal(n.blocking, precision.repos.reduce((s, r) => s + r.blocking, 0));
-  const ui = read("website/app/compare/calculator/Calculator.tsx");
+  const ui = read("website/app/components/cost-calculator/Calculator.tsx");
   assert.match(ui, /precision\.json/);
   assert.match(ui, /corpusNoise\(precision\)/);
   // control: the count is interpolated, never written into the sentence.
   assert.match(ui, /On \{noise\.repos\} third-party/);
 });
 
-test("page is wired: sourced links, no buy or checkout import", () => {
-  const ui = read("website/app/compare/calculator/Calculator.tsx") + read("website/app/compare/calculator/page.tsx");
+test("calculator is mounted on /compare (no own route, no own nav item): sourced links, no buy or checkout import", () => {
+  const ui = read("website/app/components/cost-calculator/Calculator.tsx") + read("website/app/compare/page.tsx");
   assert.match(ui, /entry\.source\.url/);
   assert.ok(!/checkout|BuyLink|stripe/i.test(ui));
 });

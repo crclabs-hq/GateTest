@@ -183,6 +183,7 @@ module.exports = [
   { file: "app/lib/pr-composer.js", label: "{local:reason}", why: "gate and verification sentences authored by the fix libs (validateFix, symptom-patch check, scanner gate); an exception inside a step is replaced by stepFailure before it gets here" },
   { file: "app/lib/support/admin-report.js", label: "err.message", why: "the operator support report (admin only)" },
   { file: "app/lib/support/admin-report.js", label: "r.reason", why: "the operator support report (admin only)" },
+  { file: "app/components/cost-calculator/Calculator.tsx", label: "r.reason", why: "the pricing calculator's own refusal sentence authored in calc.js (\"the entry plan includes N people\"), a fact about a competitor's list price, not an engine reason" },
   { file: "lib/pr-composer.js", label: "syntaxGate.summary", why: "the synced copy of website/app/lib/pr-composer.js (scripts/sync-lib.js)" },
   { file: "lib/pr-composer.js", label: "scannerGate.summary", why: "the synced copy of website/app/lib/pr-composer.js (scripts/sync-lib.js)" },
   { file: "lib/pr-composer.js", label: "scannerGate.reason", why: "the synced copy of website/app/lib/pr-composer.js (scripts/sync-lib.js)" },

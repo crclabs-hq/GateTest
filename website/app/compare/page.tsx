@@ -5,6 +5,7 @@ import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { MarketingPage, Block } from "../components/marketing/MarketingPage";
 import { ListVisual } from "../components/marketing/visuals";
+import { Calculator } from "../components/cost-calculator/Calculator";
 
 export const metadata: Metadata = contentMetadata({
   title: "GateTest vs SonarQube, Snyk, ESLint & more — comparisons",
@@ -79,6 +80,12 @@ export default function CompareIndexPage() {
               </Link>
             ))}
           </div>
+        </Block>
+        <Block title="Cost and noise calculator" lede="Change the number of people who commit code. Nothing is sent anywhere; the sum runs in your browser.">
+          <Calculator />
+          <p className="mk-prose">
+            Prices are public list prices, not quotes, each with its source and date. A plan we could not price at your team size says so instead of guessing. GateTest prices are the approved plan and are not live yet. The noise figure comes from our nightly precision run on pinned third-party repositories, published at /precision.
+          </p>
         </Block>
       </MarketingPage>
     </>

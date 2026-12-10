@@ -48,7 +48,7 @@
       "includedSeats": 10,
       "source": { "label": "Third-party pricing review", "url": "https://www.codeant.ai/blogs/aikido-security-pricing" },
       "asOf": "2026-12-10",
-      "note": "$350 a month with 10 users included; higher plans are $700 and $1,050. Penetration tests are extra."
+      "note": "$350 a month with 10 users included; higher plans are $700 and $1,050."
     },
     {
       "id": "ai-review-only",
