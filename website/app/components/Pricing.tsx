@@ -92,7 +92,7 @@ export const continuousPlan = {
   features: [
     "All Repos In Your Org — One Flat Price",
     "Unlimited Deterministic Push Scans",
-    "AI Review Allowance ($10/mo, shared org-wide)",
+    "AI Review Allowance (shared org-wide, metered monthly)",
     "Continuous AI Ledger Protection",
     "Real-Time Pipeline Trace Feed"
   ],
