@@ -7,6 +7,7 @@
  */
 const store = require('./account-entitlements-store');
 const creditStore = require('./account-audit-credits-store');
+const { REPO_AUDIT_TIERS } = require('./audit-credit-tier');
 const { issuePackLicence } = require('../../../src/core/pack-licence');
 
 const PACK_PRODUCT = 'pack';
@@ -44,7 +45,7 @@ function packsForSession(meta, catalog) {
 /** One-time audit SKUs in the session (each becomes one audit credit, GT-C.8). */
 function auditSkusOf(meta, catalog = loadCatalog()) {
   if (typeof meta.skus !== 'string' || !meta.skus) return []; // only a cart (metadata.skus) sells audits
-  return [...new Set(skuIdsOf(meta))].filter((id) => (catalog.ALL_SKUS.find((x) => x.id === id) || {}).kind === 'audit');
+  return [...new Set(skuIdsOf(meta))].filter((id) => { const k = catalog.ALL_SKUS.find((x) => x.id === id) || {}; return k.kind === 'audit' && REPO_AUDIT_TIERS.includes(k.checkoutTier); });
 }
 
 /** @param {{ session: Record<string, any>, sql: Function, env?: Record<string,string|undefined>, catalog?: object, log?: Pick<Console,'error'> }} a */

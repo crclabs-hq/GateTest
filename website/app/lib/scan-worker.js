@@ -330,8 +330,8 @@ function scopedScanOptions(metadata, out) {
  * No callback is ever sent for `api` rows — there is no Gluecron/GitHub
  * consumer waiting on one; the caller polls GET /api/v1/scans/:id instead.
  */
-async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env = process.env, timers }) {
-  const metadata = parseJobMetadata(job);
+async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: workerTier, reclaimed, env = process.env, timers }) {
+  const metadata = parseJobMetadata(job); const tier = require('./audit-credit-tier').tierForApiRow(metadata, workerTier); // GT-C.8: a credit row runs at its own tier
   const targetUrl = metadata && typeof metadata.url === 'string' ? metadata.url : null;
 
   if (!targetUrl) {

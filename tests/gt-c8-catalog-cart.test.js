@@ -229,6 +229,8 @@ describe('stripe webhook: multi-SKU cart session (real route, real PostgreSQL)',
     const m = { product: 'pack', skus: 'quick,full', account: 'credit-paid' };
     const first = await send({ id: 'cs_cr_paid', mode: 'payment', payment_status: 'paid', metadata: m });
     assert.deepEqual(first.body.credited, ['quick', 'full']);
+    const live = await send({ id: 'cs_cr_live', mode: 'payment', payment_status: 'paid', metadata: { product: 'pack', skus: 'web_scan,wp_health', account: 'credit-live' } });
+    assert.equal(live.body.note, 'unknown_pack_sku', 'a live-site audit is never credited');
     await send({ id: 'cs_cr_paid', mode: 'payment', payment_status: 'paid', metadata: m });
     assert.deepEqual(await credits('credit-paid'), ['full', 'quick']);
     assert.deepEqual(await granted('credit-paid'), [], 'an audit-only cart grants no pack');
@@ -297,10 +299,51 @@ describe('redeemAuditCredit (real PostgreSQL)', () => {
     assert.equal(boom.status, 502);
     assert.equal((await unspent('refunder')).count, 1);
     assert.equal((await redeem('refunder', { target: 'not a url' })).status, 400);
-    assert.equal((await redeem('refunder', { sku: 'web_scan', target: 'https://example.com' })).status, 400);
+    const live = await redeem('refunder', { sku: 'web_scan', target: 'https://example.com' });
+    assert.equal(live.status, 400);
+    assert.match(live.body.error, /sold separately/);
     assert.equal((await unspent('refunder')).count, 1);
     assert.equal((await redeem('')).status, 401);
     assert.equal((await redeem('refunder')).status, 200, 'control: the same credit spends once the queue works');
+  });
+});
+
+describe('scan worker runs a credit row at its own tier (real runWorkerTick)', () => {
+  const { runWorkerTick } = require('../website/app/lib/scan-worker.js');
+  const SQLX = Object.assign(async () => [], { query: async () => [] });
+  async function tickWith(metadata) {
+    const runs = [];
+    const qs = { reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
+      claimNextJob: async () => ({ id: 9, event_id: 'e9', repository: 'a/b', sha: 'a'.repeat(40), ref: null, pull_request_number: null, attempts: 1, host: 'api', triggered_by: 'account:x', metadata }),
+      markDone: async () => ({ updated: true, stale: false }), markFailed: async () => ({ updated: true, stale: false }), markNotChecked: async () => ({ updated: true, stale: false }) };
+    await runWorkerTick({ sql: SQLX, queueStore: qs, sendCallback: async () => {},
+      usageStore: { resolveAccountKey: () => 'k', aiTotalsFromModules: () => ({ aiCalls: 0, tokensIn: 0, tokensOut: 0, usd: 0 }), countBlockingFindings: () => 0, recordUsage: async () => ({ id: 1 }) },
+      runScan: async (...a) => { runs.push(a); return { status: 'complete', modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 1 }; } });
+    return runs;
+  }
+  const url = 'https://github.com/a/b';
+  it('a credit row with tier=full runs the full tier; an ordinary api row runs the worker default', async () => {
+    const credit = await tickWith({ url, tier: 'full', suite: 'full', source: 'audit_credit' });
+    assert.equal(credit[0][1], 'full');
+    const ordinary = await tickWith({ url, tier: 'full', suite: 'full' });
+    assert.notEqual(ordinary[0][1], 'full', 'a row not marked as a credit never picks its own tier');
+    const def = await tickWith({ url });
+    assert.equal(ordinary[0][1], def[0][1]);
+  });
+  it('an unknown or non-repo tier on a credit row falls back to the worker tier', async () => {
+    const def = (await tickWith({ url }))[0][1];
+    for (const tier of ['web_scan', 'enterprise', '', null, 7]) assert.equal((await tickWith({ url, tier, source: 'audit_credit' }))[0][1], def, String(tier));
+  });
+});
+
+describe('live-site audits are not sold in a cart (no delivery path from a cart session)', () => {
+  it('web_scan and wp_health are refused with a 400 saying sold separately; a repo audit is accepted (control)', () => {
+    for (const id of ['web_scan', 'wp_health']) {
+      const r = build([id]);
+      assert.equal(r.status, 400, id);
+      assert.match(r.error, /sold separately/);
+    }
+    assert.equal(build(['quick']).ok, true);
   });
 });
 

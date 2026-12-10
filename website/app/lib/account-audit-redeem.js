@@ -14,7 +14,7 @@ const { parseHostedRepoUrl } = require('./repo-url');
 
 function loadCatalog() { return require('./product-catalog.ts'); }
 const out = (status, body) => ({ status, body });
-const REPO_TIERS = new Set(['quick', 'full', 'scan_fix', 'nuclear']);
+const { REPO_AUDIT_TIERS, CREDIT_SOURCE } = require('./audit-credit-tier');
 
 /** @param {{ sku: unknown, target: unknown, account: unknown, sql: Function, enqueue: Function, catalog?: object, log?: Pick<Console,'error'> }} a */
 async function redeemAuditCredit({ sku, target, account, sql, enqueue, catalog = loadCatalog(), log = console }) {
@@ -22,7 +22,7 @@ async function redeemAuditCredit({ sku, target, account, sql, enqueue, catalog =
   if (!scope) return out(401, { error: 'Sign in to run an audit.' });
   const s = catalog.ALL_SKUS.find((x) => x.id === sku);
   if (!s || s.kind !== 'audit') return out(400, { error: 'Unknown audit.' });
-  if (!REPO_TIERS.has(s.checkoutTier)) return out(400, { error: `${s.name} runs on a live site and cannot be started from here yet; your credit is kept.` });
+  if (!REPO_AUDIT_TIERS.includes(s.checkoutTier)) return out(400, { error: `${s.name} is a live-site audit sold separately and cannot be started from a credit.` });
   const repo = parseHostedRepoUrl(target);
   if (!repo) return out(400, { error: 'Enter the repository URL to audit.' });
   const url = typeof target === 'string' ? target.trim() : '';
@@ -34,7 +34,7 @@ async function redeemAuditCredit({ sku, target, account, sql, enqueue, catalog =
     const enq = await enqueue({
       eventId: credit.eventId, repository: `${repo.owner}/${repo.repo}`,
       sha: crypto.createHash('sha1').update(url).digest('hex'), host: 'api', triggeredBy: `account:${scope}`.slice(0, 120),
-      metadata: { url, suite: s.checkoutTier, tier: s.checkoutTier, scanId, creditId: credit.id, account: scope, paid: true }, sql,
+      metadata: { url, suite: s.checkoutTier, tier: s.checkoutTier, scanId, creditId: credit.id, account: scope, paid: true, source: CREDIT_SOURCE }, sql,
     });
     if (enq && enq.quota && enq.quota.allowed === false) {
       await credits.refundCredit(sql, scope, credit.id);

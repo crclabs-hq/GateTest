@@ -12,6 +12,7 @@
  */
 const { PACK_PRODUCT, packsForSku } = require('./account-entitlements-fulfilment');
 const { normalizeAccountScope } = require('./account-entitlements-store');
+const { REPO_AUDIT_TIERS } = require('./audit-credit-tier');
 
 function loadCatalog() { return require('./product-catalog.ts'); }
 
@@ -66,6 +67,7 @@ function resolveCart(skus, catalog) {
     seen.add(id);
     const s = catalog.ALL_SKUS.find((x) => x.id === id);
     if (!s || !CART_KINDS.has(s.kind)) return refuse(400, `Unknown or non-cart item: ${id}.`);
+    if (s.kind === 'audit' && !REPO_AUDIT_TIERS.includes(s.checkoutTier)) return refuse(400, `${s.name} is sold separately: buy it from its own page, not in the cart.`);
     if (s.sale !== 'checkout') return refuse(400, `${s.name} is not sold through self-serve checkout (sale mode: ${s.sale}).`);
     items.push(s);
   }
