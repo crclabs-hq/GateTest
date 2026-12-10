@@ -372,8 +372,8 @@ describe('the status page tells no invented story', () => {
     const preview = read('website/app/scan/preview/page.tsx');
     assert.match(preview, /Public GitHub repos only\. A private repo, or one on Merjax/);
     // CONTROL: the code behind the copy.
-    const route = read('website/app/api/scan/preview/route.ts');
-    assert.match(route, /if \(host === "gluecron"\) \{[\s\S]{0,200}merjaxGateRefusal\(gate, owner, repo\)/);  // retired-ok: compatibility identifier
+    const poll = read('website/app/api/scan/request/[id]/route.ts');
+    assert.match(poll, /merjaxGateRefusal\(\{ state: gate\[1\] \}, slug\[1\], slug\[2\]\)/);
   });
 
   it('the preview shows the real error text, not a raw parser message', () => {
@@ -422,38 +422,36 @@ describe('class strings: no two utilities joined without a space', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// What /scan/preview really accepts (route.ts:130-144): the parser reads github.com AND merjax.com / gluecron.com  // retired-ok: compatibility identifier
-// (repo-url.js:14-21), then the route refuses every Merjax-hosted URL with 403 before any fetch, because the free scan
-// reads anonymously and Merjax reads nothing without a credential. The page copy says exactly that.
+// What /scan/preview really accepts: the parser reads github.com AND merjax.com / gluecron.com (repo-url.js:14-21). The route  // retired-ok: compatibility identifier
+// queues either (GT-F.116); the worker reads a Merjax repo only when the host itself calls it public (scan-executor.ts
+// gatePublicMerjax) and otherwise records not_checked, which the poll route says as the sign-in notice (read-coverage.js).
+// The page copy says exactly that.
 describe('/scan/preview: the copy matches the route', () => {
   async function post(repoUrl) {
-    const restore = setHostEnv({ pat: false });
-    try {
-      const { client, log } = loadRecordingClient({ glcAnswer: () => 200 });
-      const { POST } = loadRoute('website/app/api/scan/preview/route.ts', {
-        // A Merjax repository is read only when the host itself calls it public (gatePublicMerjaxRepo); the host here says private.
-        '@/app/lib/gluecron-client': { ...fastClient(client), gatePublicMerjaxRepo: async () => ({ state: 'private' }) },  // retired-ok: compatibility identifier
-        '@/app/lib/scan-engine-dispatch': { hostedModulesForTier: () => [], runEngineForTier: async () => ({ engineUsed: 'cli', modules: [], findings: [] }) },
-        '@/app/lib/free-suite-limit': { createFreeSuiteGuard: () => async () => ({ allowed: true }), freeSuiteLimitWords: () => '', FREE_SUITE_RATE_LIMIT_MS: 0 },
-      });
-      const res = await POST({ json: async () => ({ repoUrl }) });
-      return { status: res.status, body: await res.json(), log };
-    } finally { restore(); }
+    const queued = [];
+    const { POST } = loadRoute('website/app/api/scan/preview/route.ts', {
+      '@/app/lib/scan-request-handlers': { handleScanRequestPost: async (a) => { queued.push(a.body.repoUrl); return { status: 202, body: { ok: true, state: 'queued', id: 'req:preview:x', pollUrl: '/p' }, headers: {} }; } },
+      '@/app/lib/free-suite-limit': { createFreeSuiteGuard: () => async () => ({ allowed: true }), freeSuiteLimitWords: () => '', FREE_SUITE_RATE_LIMIT_MS: 0 },
+      '@/app/lib/db': { getDb: () => () => null },
+    });
+    const res = await POST({ headers: { get: () => '198.51.100.8' }, json: async () => ({ repoUrl }) });
+    return { status: res.status, queued };
   }
 
-  it('a Merjax repo the host does not call public is refused with the sign-in notice and nothing is read', async () => {
+  it('a Merjax repo is queued; the worker\'s public gate (tests/merjax-public-free-scan.test.js) decides, and a refusal reads as the sign-in notice', async () => {
     for (const url of ['https://merjax.com/acme/public-repo', 'https://gluecron.com/acme/public-repo']) {  // retired-ok: compatibility identifier
-      const r = await post(url);
-      assert.equal(r.status, 403, url);
-      assert.match(r.body.error, /needs sign-in to read/);
-      assert.deepEqual([r.log.gluecron.length, r.log.github.length], [0, 0]);  // retired-ok: compatibility identifier
+      const q = await post(url);
+      assert.deepEqual([q.status, q.queued], [202, [url]], 'the route queues it; the worker decides');
     }
+    assert.match(require('../website/app/lib/read-coverage').merjaxGateRefusal({ state: 'private' }, 'acme', 'r').error, /needs sign-in to read/);
+    const r = await require('./helpers/poll-preview').refusedPoll();  // the worker reads nothing, the poll route says the notice
+    assert.match(r.body.error, /needs sign-in to read/);
+    assert.deepEqual([r.log.gluecron.length, r.log.github.length], [0, 0]);  // retired-ok: compatibility identifier
   });
 
-  it('CONTROL: a public GitHub repo is read and answered', async () => {
-    const r = await post('https://github.com/acme/app');
-    assert.equal(r.status, 200);
-    assert.equal(r.body.ok, true);
+  it('CONTROL: a public GitHub repo is queued', async () => {
+    const q = await post('https://github.com/acme/app');
+    assert.deepEqual([q.status, q.queued], [202, ['https://github.com/acme/app']]);
   });
 
   it('the page says public GitHub repos only, and where a Merjax or private repo goes', () => {

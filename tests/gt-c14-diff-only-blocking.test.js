@@ -116,16 +116,32 @@ test('e2e: unresolved base => NOT CHECKED note and full blocking; opt-out blocks
   assert.match(off.out, /GATE: BLOCKED/);
 });
 
-test('e2e control: a PR environment alone (GITHUB_BASE_REF, pull_request) does not change the gate; opt-in is GATETEST_PR_BASE', () => {
+test('e2e: a PR environment alone (GITHUB_BASE_REF, pull_request) makes diff-only the default; control: no PR env and opt-out block everything', () => {
   const dir = fixture('const a = 1;\n');
   git(dir, 'update-ref', 'refs/remotes/origin/main', 'main');
   const env = { GITHUB_BASE_REF: 'main', GITHUB_EVENT_NAME: 'pull_request' };
-  const full = gate(dir, env);
-  assert.match(full.out, /GATE: BLOCKED/);
-  assert.ok(!full.baseline, 'no diff-only baseline without GATETEST_PR_BASE');
+  const pr = gate(dir, env);
+  assert.match(pr.out, /GATE: PASSED/);
+  assert.strictEqual(pr.baseline.legacyBacklog, 3);
+  const push = gate(dir, {});
+  assert.match(push.out, /GATE: BLOCKED/);
+  assert.ok(!push.baseline, 'no diff-only baseline outside a PR run');
+  const off = gate(dir, { ...env, GATETEST_BLOCK_ON_ALL: '1' });
+  assert.match(off.out, /GATE: BLOCKED/);
+  assert.ok(!off.baseline, 'opt-out leaves no diff-only baseline');
   const optIn = gate(dir, { ...env, GATETEST_PR_BASE: 'main' });
   assert.match(optIn.out, /GATE: PASSED/);
   assert.strictEqual(optIn.baseline.legacyBacklog, 3);
+});
+
+test('e2e: an option-like base ref is refused (NOT CHECKED, full blocking), never passed to git', () => {
+  const dir = fixture('const a = 1;\n');
+  for (const ref of ['--upload-pack=x', '-oProxyCommand=x']) {
+    const r = gate(dir, { GATETEST_PR_BASE: ref });
+    assert.match(r.out, /GATE: BLOCKED/);
+    assert.match(r.baseline.note, /NOT CHECKED/);
+    assert.strictEqual(r.baseline.legacyBacklog, 0);
+  }
 });
 
 test('e2e: explicit unresolvable base is NOT CHECKED and blocks fully', () => {

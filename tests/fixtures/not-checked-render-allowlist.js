@@ -119,7 +119,7 @@ module.exports = [
   { file: 'app/api/memory/route.ts', label: 'read.error', why: CAT.AUTH },
   { file: 'app/api/memory/route.ts', label: 'value.error', why: CAT.AUTH },
   { file: 'app/api/noise/route.ts', label: 'read.reason', why: CAT.AUTH },
-  { file: 'app/api/scan/preview/route.ts', label: 'busy.error', why: 'the authored "Merjax is busy, try again in a minute" sentence from lib/read-coverage.js merjaxGateRefusal (a host rate limit, not an engine reason)' },
+  { file: 'app/api/scan/request/[id]/route.ts', label: 'refusal.error', why: 'the authored sign-in / no-commits sentence from lib/read-coverage.js merjaxGateRefusal (a host answer about the repository, not an engine reason)' },
   { file: 'app/api/recipes/route.ts', label: 'schema.reason', why: CAT.AUTH },
   { file: 'app/api/scan/ci-fix/route.ts', label: '{message}', why: CAT.LOCAL },
   { file: 'app/api/scan/fix/route.ts', label: 'mcpEntitlement.reason', why: CAT.AUTH },

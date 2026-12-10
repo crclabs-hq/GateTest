@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { sessionAccount } from "@/app/lib/verified-account";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { siteUrl } from "@/app/lib/site-url";
+import ClientsSection from "./ClientsSection";
 import { PanelHead, PanelShell } from "@/app/components/panel/PanelParts";
 import { panelRows } from "../../../src/core/eu-readiness";
 import { AccountDataActions } from "./data/AccountDataActions";
@@ -76,6 +77,7 @@ export default async function AccountIndexPage() {
       </div>
       <AccountDataActions />
       <AccountCancelAction />
+      <ClientsSection />
       <p className="cp-foot"><Link href="/dashboard">&larr; Back to your scans</Link></p>
     </PanelShell>
   );

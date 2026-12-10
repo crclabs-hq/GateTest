@@ -102,6 +102,7 @@ const HELP = `
                                      (same as running gatetest with no
                                      subcommand). Useful for unambiguous
                                      scripts.
+    gatetest wp-presubmit <dir|zip>  WordPress.org pre-submit check (PASSED/BLOCKED/ADVISORY/NOT CHECKED)
     gatetest verify-report <file>    Check a report's signature + findings digest
     gatetest eu-readiness [dir]      EU CRA + AI Act readiness signals (not legal advice)
     gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
@@ -191,6 +192,7 @@ const HELP = `
                        short ranked list of what matters plus a count of
                        what was not shown — 800 streamed warnings is not a
                        report, it is a wall.
+    --backlog          List legacy findings the diff did not introduce (ADVISORY)
     --noise            Show which modules are noisy for this repo (fire-rate +
                        dismissals, learned from scan history) and which have
                        been auto-softened. Silence noise via .gatetestignore.
@@ -612,15 +614,14 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'eu-readiness', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'import-suppressions', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'eu-readiness', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'wp-presubmit', 'import-suppressions', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
     process.exit(code);
   }
-  if (first === 'gitlab-mr-note') {
-    process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
-  }
+  if (first === 'gitlab-mr-note') process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
+  if (first === 'wp-presubmit') process.exit(require('../src/core/wp-presubmit').main(rawArgs.slice(1)));
   if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').run(process.cwd(), { dryRun: rawArgs.includes('--dry-run'), json: rawArgs.includes('--json') }); console.log(r.text); process.exit(r.code); } // GT-C.25
   if (first === 'pre-commit') {
     process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
@@ -695,6 +696,7 @@ async function main() {
   // else goes on to parseArgs exactly as before.
   const { parseAcceptRiskArgs } = require('../src/core/accept-risk');
   const acceptRiskParse = parseAcceptRiskArgs(effectiveArgv);
+  const backlogView = require('../src/core/pr-base').takeBacklogFlag(acceptRiskParse.remainingArgv); // GT-C.14
   const args = parseArgs(acceptRiskParse.remainingArgv);
   // Anything the parser could not use is reported before the scan starts.
   // Advisory on a developer's machine — a stray argument from a wrapper
@@ -1052,24 +1054,15 @@ async function main() {
     process.exit(0);
   }
 
-  if (args.report) {
-    showLatestReport(gatetest.config);
-    return;
-  }
+  if (args.report) { showLatestReport(gatetest.config); return; }
 
-  if (args.noise) {
-    showNoiseReport(projectRoot);
-    return;
-  }
+  if (args.noise) { showNoiseReport(projectRoot); return; }
 
   if (args.standing) {
     process.exit(require('../src/core/rule-standing-report').printStanding(console.log));
   }
 
-  if (args.feedback) {
-    showCrawlFeedback(projectRoot);
-    return;
-  }
+  if (args.feedback) { showCrawlFeedback(projectRoot); return; }
 
   // estate module: --hosts a,b joins modules.estate.hosts (config / hosts.txt still apply)
   if (args.hosts) {
@@ -1302,12 +1295,15 @@ async function main() {
     process.stdout.write(`${JSON.stringify(doc)}\n`, () => process.exit(exitCode));
   };
 
+  require('../src/core/pr-base').applyPrBase({ projectRoot, force: backlogView }); // GT-C.14: PR runs block on the diff only
   let summary;
   if (args.module) {
     summary = await runNamedModules(gatetest, args.modules);
   } else {
     summary = await gatetest.runSuite(args.suite || 'standard', { skipModules: args.skipModules });
   }
+
+  if (backlogView && args.format !== 'json') console.log(require('../src/core/diff-only-backlog').formatBacklog(summary).join('\n'));
 
   // --baseline: the run above executed with captureBaseline (old baseline
   // ignored, full failure surface visible) and the runner wrote the
