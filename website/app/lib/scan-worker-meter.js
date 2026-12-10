@@ -48,4 +48,33 @@ function withScanMeter(event, input) {
   return { event: { ...m.fields, ...event }, meter: m };
 }
 
-module.exports = { measureScan, withScanMeter };
+/** Total UTF-8 bytes of the files handed to the engine (the meter's size input). */
+function bytesOf(files) {
+  let n = 0;
+  for (const f of files) n += Buffer.byteLength(f.content, 'utf8');
+  return n;
+}
+
+/**
+ * Meter input from a finished ScanResult. The wall clock is the executor's own
+ * `duration` for the run; sizes are `filesAnalysed` / `bytesAnalysed`. A result
+ * carrying neither size is left undefined so measureScan reports `partial`
+ * (duration only) instead of guessing a size. A result with no numeric
+ * `duration` is not_checked (NULL columns, never a fake 0).
+ */
+function meterInputFromScan(scanResult) {
+  const r = scanResult && typeof scanResult === 'object' ? scanResult : {};
+  return {
+    startedAtMs: 0,
+    finishedAtMs: Number.isFinite(r.duration) ? r.duration : NaN,
+    fileCount: Number.isInteger(r.filesAnalysed) ? r.filesAnalysed : undefined,
+    totalBytes: Number.isFinite(r.bytesAnalysed) ? r.bytesAnalysed : undefined,
+  };
+}
+
+/** Ledger fields (`durationMs`, `assignedSize`) for a finished scan; {} when unmeasurable. */
+function meterFieldsOf(scanResult) {
+  return withScanMeter({}, meterInputFromScan(scanResult)).event;
+}
+
+module.exports = { measureScan, withScanMeter, meterInputFromScan, meterFieldsOf, bytesOf };
