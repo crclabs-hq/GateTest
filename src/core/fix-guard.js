@@ -228,8 +228,32 @@ function guardMcpFixArgs(args, lastScanResult) {
   return { ok: false, errorResult: { content: [{ type: 'text', text: `fix_issue refused: output blocked by security screen: ${check.reason}` }], isError: true } };
 }
 
+// GT-C.17: syntax gate for every changed file before a fix PR is opened.
+// JS/TS via the one ParseIndex; JSON via JSON.parse; other languages NOT_CHECKED.
+function checkPatchSyntax(files) {
+  const { ParseIndex } = require('./parse-index');
+  const index = new ParseIndex(process.cwd());
+  const results = [];
+  for (const f of Array.isArray(files) ? files : []) {
+    const file = String(f && f.file);
+    const content = f && f.content;
+    if (typeof content !== 'string') { results.push({ file, status: 'FAILED', reason: 'content is not a string' }); continue; }
+    if (path.extname(file).toLowerCase() === '.json') {
+      try { JSON.parse(content); results.push({ file, status: 'PASSED', reason: null }); } catch (err) { results.push({ file, status: 'FAILED', reason: `JSON parse error: ${err.message}` }); }
+      continue;
+    }
+    const parsed = index.parse(file, content);
+    if (parsed.ok) results.push({ file, status: 'PASSED', reason: null });
+    else if (parsed.reason === 'parse_error') results.push({ file, status: 'FAILED', reason: `Syntax error: ${parsed.error}` });
+    else results.push({ file, status: 'NOT_CHECKED', reason: `Parse not checked (${parsed.reason})` });
+  }
+  const failed = results.filter((r) => r.status === 'FAILED');
+  const status = failed.length ? 'FAILED' : (results.length && results.every((r) => r.status === 'PASSED') ? 'PASSED' : 'NOT_CHECKED');
+  return { status, files: results, reason: failed.length ? failed.map((r) => `${r.file}: ${r.reason}`).join('; ') : (status === 'NOT_CHECKED' ? 'Some changed files have no parser (not checked)' : null) };
+}
+
 module.exports = {
   ANTI_INJECTION_PREAMBLE, wrapUntrusted, scanOutputForLeaks,
   safePromptPath, withPreamble, isContainedTargetPath, validateTargetPath, screenFixOutput,
-  buildGuardedWholeFilePrompt, buildGuardedHypothesisPrompt, screenHypotheses, guardMcpFixArgs,
+  buildGuardedWholeFilePrompt, buildGuardedHypothesisPrompt, screenHypotheses, guardMcpFixArgs, checkPatchSyntax,
 };
