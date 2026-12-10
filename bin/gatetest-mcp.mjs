@@ -1136,7 +1136,7 @@ async function handleScanLocal(args) {
   }
 
   try {
-    const gt = new GateTest(scanPath, { silent: true }).init();
+    const gt = new GateTest(scanPath, { silent: true, cli: true }).init();
 
     let result;
     if (modules && Array.isArray(modules) && modules.length > 0) {
@@ -1198,7 +1198,7 @@ async function handleRunModule(args) {
   }
 
   try {
-    const gt = new GateTest(scanPath, { silent: true }).init();
+    const gt = new GateTest(scanPath, { silent: true, cli: true }).init();
     const result = await runPreservingExitCode(() => gt.runModule(moduleName));
     const text = formatScanResult(result);
     // #19550: a module that could not run is not a pass. The result carries the
