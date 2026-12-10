@@ -44,3 +44,30 @@ test('full PR comment: chains render before the finding list', () => {
 test('control: full PR comment without a chain has no chain block', () => {
   assert.ok(!render({ attackChains: [] }).includes('Attack chains'));
 });
+
+test('GT-C.16: a failing import graph reports NOT CHECKED instead of vanishing silently', () => {
+  const igPath = require.resolve('../src/core/import-graph');
+  const { buildAttackChains, chainLines } = require('../src/core/attack-chain');
+  const chk = (name, file) => ({ name, passed: false, severity: 'error', file, line: 1, message: name });
+  const results = [
+    { module: 'authBypass', checks: [chk('auth-bypass:a.js', 'a.js')] },
+    { module: 'security', checks: [chk('security:sql-injection', 'b.js')] },
+  ];
+  const real = require.cache[igPath];
+  require(igPath);
+  const saved = require.cache[igPath].exports;
+  require.cache[igPath].exports = { buildImportGraph() { throw new Error('boom'); } };
+  try {
+    const chains = buildAttackChains({ results, projectRoot: '/x' });
+    assert.strictEqual(chains.length, 0);
+    assert.match(chains.notChecked, /import graph unavailable \(boom\)/);
+    assert.ok(chainLines({ attackChains: chains }).join('\n').includes('NOT CHECKED'));
+  } finally {
+    require.cache[igPath].exports = saved;
+    if (!real) delete require.cache[igPath];
+  }
+  // control: working injected graph leaves notChecked unset
+  const ok = buildAttackChains({ results, graph: new Map([['a.js', new Set(['b.js'])]]) });
+  assert.strictEqual(ok.length, 1);
+  assert.strictEqual(ok.notChecked, undefined);
+});

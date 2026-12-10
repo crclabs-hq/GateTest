@@ -84,9 +84,15 @@ function buildAttackChains({ results, projectRoot, graph = null }) {
   if (nodes.entry.length === 0 || (nodes.sink.length === 0 && nodes.secret.length === 0)) return [];
 
   let rel = graph;
+  let notChecked = null;
   const reach = (file) => {
     if (!rel) {
-      try { rel = projectRoot ? loadRelGraph(projectRoot) : new Map(); } catch { rel = new Map(); }
+      try {
+        rel = projectRoot ? loadRelGraph(projectRoot) : new Map();
+      } catch (err) {
+        rel = new Map();
+        notChecked = `import graph unavailable (${err && err.message ? err.message : 'unknown error'}); cross-file links not evaluated`;
+      }
     }
     return reachableFrom(file, rel);
   };
@@ -104,14 +110,19 @@ function buildAttackChains({ results, projectRoot, graph = null }) {
     const parts = ['unauthenticated route', sinks.length && 'SQL injection', secrets.length && 'hard-coded secret'].filter(Boolean);
     chains.push({ id: `chain:${entry.file}`, score, title: `${parts.join(' -> ')} (${entry.file})`, steps });
   }
-  return chains.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, MAX_CHAINS);
+  const ranked = chains.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, MAX_CHAINS);
+  // Four-state honesty: a failed import graph must read NOT CHECKED, never "no chains".
+  if (notChecked) ranked.notChecked = notChecked;
+  return ranked;
 }
 
 /** Console lines for the ranked chains (empty when none). */
 function chainLines(rootCause, c = { bold: '', dim: '', red: '', reset: '' }) {
   const chains = rootCause && Array.isArray(rootCause.attackChains) ? rootCause.attackChains : [];
-  if (chains.length === 0) return [];
+  const notChecked = chains.notChecked;
+  if (chains.length === 0 && !notChecked) return [];
   const out = [`${c.bold}  Attack chains${c.reset} ${c.dim}(ranked first)${c.reset}`];
+  if (notChecked) out.push(`  ${c.dim}NOT CHECKED: ${notChecked}${c.reset}`);
   for (const ch of chains) {
     out.push(`  ${c.red}!${c.reset} ${c.bold}${ch.title}${c.reset}`);
     for (const st of ch.steps) out.push(`      ${st.kind}: ${st.file}${st.line ? `:${st.line}` : ''}`);
