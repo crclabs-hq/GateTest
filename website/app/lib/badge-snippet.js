@@ -1,16 +1,10 @@
 'use strict';
 
-/**
- * GT-C.26: embeddable status snippets for a public repo's verdict badge.
- * One generator for markdown, HTML and iframe so the docs and the UI never hand-write them.
- * The URLs point at the visibility-gated verdict endpoint, so a private or unknown repo
- * embeds as the neutral "not public" badge, never a score.
- */
+/** GT-C.26: the one generator of embed snippets (markdown, HTML, iframe) for the visibility-gated verdict badge. */
 
 const { siteUrl } = require('./site-url');
 
 const NAME = /^[A-Za-z0-9_.-]+$/;
-
 /** Endpoint URLs for owner/repo, or null when the name is not a plain owner/repo. */
 function badgeUrls(owner, repo, base = siteUrl()) {
   if (!NAME.test(owner || '') || !NAME.test(repo || '')) return null;
