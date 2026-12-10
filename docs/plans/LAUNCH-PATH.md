@@ -2,6 +2,8 @@
 
 Owner: Craig. This is the prose for `docs/plans/launch-path.json`, the order in which the one build plan (`docs/plans/build-plan.json`) is worked. There is no other plan. `node scripts/ops/build-plan-status.js --launch` shows where we are, per wave.
 
+The older `docs/MASTER_BUILD_PLAN.md` is superseded history (protected file, left unedited); the mapping from its milestones to GT rows is in `docs/plans/MASTER-PLAN-MAPPING.md`.
+
 Mandatory rule (Craig 2026-12-09): always be aggressively better than the competition. Think the 20 to 50 most aggressive moves that remove customer pain, give a better experience and smash Snyk, Semgrep, Aikido, GitHub Advanced Security, SonarQube, FOSSA and Black Duck. Rebuild anything that must be rebuilt to work in the customer's favour.
 
 ## Why the order matters (Craig 2026-12-09)
