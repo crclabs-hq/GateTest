@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400 });
   }
   const tier = typeof body.tier === "string" ? body.tier : "";
-  if (!TIERS[tier]) {
+  if (!TIERS[tier] && tier !== receipts.NO_SLOP_TIER) {
     return NextResponse.json({ error: "Invalid tier", code: "invalid_request" }, { status: 400 });
   }
   const verdict = receipts.validateConsentInput(body);

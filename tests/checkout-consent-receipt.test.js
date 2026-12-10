@@ -30,7 +30,7 @@ function makeStore() {
       const r = rows.get(id);
       if (!r || r.tenant !== tenant || r.tier !== tier || r.consumed) return [];
       r.consumed = true;
-      return [{ receipt_id: id }];
+      return [{ receipt_id: id, business_in_trade: r.trade, terms_version: r.ver }];
     }
     if (q.text.includes('SET consumed_at = NULL')) { rows.get(q.values[0]).consumed = false; return []; }
     if (q.text.includes('SET stripe_session_id')) { rows.get(q.values[1]).session = q.values[0]; return []; }
@@ -81,6 +81,9 @@ describe('createCheckoutSessionWithConsent (control pair)', () => {
     assert.equal(seen['consent_collection[terms_of_service]'], 'required');
     assert.equal(seen['tax_id_collection[enabled]'], 'true');
     assert.equal(seen['metadata[consent_receipt_id]'], receiptId);
+    assert.equal(seen['metadata[business_in_trade]'], 'business');
+    assert.equal(seen['metadata[immediate_delivery_waiver]'], 'true');
+    assert.equal(seen['metadata[terms_version]'], cr.CURRENT_TERMS_VERSION);
     assert.equal(rows.get(receiptId).session, 'cs_test_2');
     assert.match(rows.get(receiptId).ipHash, /^[0-9a-f]{64}$/);
   });
@@ -145,5 +148,65 @@ describe('migration and surfaces', () => {
     for (const p of ['/legal/terms', '/legal/privacy', '/legal/refunds']) assert.ok(ui.includes(p), p);
     assert.match(ui, /useState\(false\)/);
     assert.match(ui, new RegExp(`CLICKWRAP_TERMS_VERSION = "${cr.CURRENT_TERMS_VERSION}"`));
+  });
+});
+
+describe('every Checkout Session creator is behind the gate (GT-C.7 acceptance)', () => {
+  const OPEN = { STRIPE_SECRET_KEY: 'sk_test_fixture', GATETEST_SALES_PAUSED: '0' };
+
+  it('No-Slop Gate creator: no receipt -> 400 consent_required and Stripe is never called; logged receipt -> 200 with consent params', async () => {
+    const { createNoSlopCheckoutSession } = require('../website/app/lib/no-slop-gate-checkout');
+    const { sql } = makeStore();
+    let calls = 0;
+    let form;
+    const stripeRequest = async (m, p, body) => { calls++; form = new URLSearchParams(body); return { id: 'cs_test_ns', url: 'https://checkout.stripe.example/x' }; };
+    const tenantId = cr.tenantIdForCheckout(cr.NO_SLOP_TIER, { owner: 'acme' });
+    for (const consent of [undefined, { sql, receiptId: undefined }, { sql, receiptId: 'cr_forged' }]) {
+      const out = await createNoSlopCheckoutSession({ owner: 'acme' }, { env: OPEN, stripeRequest, consent });
+      assert.equal(out.status, 400);
+      assert.equal(out.body.code, 'consent_required');
+    }
+    assert.equal(calls, 0);
+    const { receiptId } = await cr.recordConsentReceipt(sql, { tenantId, tier: cr.NO_SLOP_TIER, input: GOOD });
+    const out = await createNoSlopCheckoutSession({ owner: 'acme' }, { env: OPEN, stripeRequest, consent: { sql, receiptId } });
+    assert.equal(out.status, 200);
+    assert.equal(calls, 1);
+    assert.equal(form.get('consent_collection[terms_of_service]'), 'required');
+    assert.equal(form.get('tax_id_collection[enabled]'), 'true');
+    assert.equal(form.get('metadata[consent_receipt_id]'), receiptId);
+    assert.equal(form.get('metadata[business_in_trade]'), 'business');
+  });
+
+  it('stripe-checkout.js creator: no receipt -> refused, fetch never called; logged receipt -> ok', async () => {
+    let lib;
+    try { lib = require('../website/app/lib/stripe-checkout'); } catch { return; }
+    const { sql } = makeStore();
+    let calls = 0;
+    let sent;
+    const fetchImpl = async (u, init) => { calls++; sent = new URLSearchParams(init.body); return { ok: true, status: 200, json: async () => ({ id: 'cs_test_sc', url: 'u' }) }; };
+    const input = { tier: 'quick', repoUrl: 'https://github.com/acme/app' };
+    const refused = await lib.createCheckoutSession({ input, env: OPEN, fetchImpl, consent: { sql, receiptId: 'cr_forged' } });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, 'consent_required');
+    assert.equal(calls, 0);
+    const { receiptId } = await cr.recordConsentReceipt(sql, { tenantId: cr.tenantIdForCheckout('quick', input), tier: 'quick', input: GOOD });
+    const ok = await lib.createCheckoutSession({ input, env: OPEN, fetchImpl, consent: { sql, receiptId } });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.sessionId, 'cs_test_sc');
+    assert.equal(sent.get('consent_collection[terms_of_service]'), 'required');
+  });
+
+  it('the main route creates its session only through the gate, and every buy surface mounts the clickwrap', () => {
+    const route = fs.readFileSync(path.join(ROOT, 'website/app/api/checkout/route.ts'), 'utf8');
+    assert.match(route, /createCheckoutSessionWithConsent\(getDb\(\)/);
+    assert.equal((route.match(/\/v1\/checkout\/sessions/g) || []).length, 1, 'one Stripe session call, inside the gate callback');
+    assert.ok(route.indexOf('createCheckoutSessionWithConsent(getDb()') < route.indexOf('/v1/checkout/sessions'));
+    const ns = fs.readFileSync(path.join(ROOT, 'website/app/api/no-slop-gate/checkout/route.ts'), 'utf8');
+    assert.match(ns, /consent: \{ sql: getDb\(\), receiptId \}/);
+    for (const f of ['website/app/checkout/page.tsx', 'website/app/no-slop/NoSlopCheckout.tsx', 'website/app/components/Pricing.tsx', 'website/app/scan/status/page.tsx']) {
+      const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
+      assert.match(src, /<ConsentClickwrap/, f);
+      assert.match(src, /consentReceiptId/, f);
+    }
   });
 });

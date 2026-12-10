@@ -17,6 +17,8 @@ const CURRENT_TERMS_VERSION = '2026-12-10';
 const RECEIPT_TTL_MINUTES = 60;
 const BUSINESS_IN_TRADE_VALUES = ['business', 'consumer'];
 const MAX_UA_LENGTH = 400;
+/** The No-Slop Gate subscription has no TIERS entry; it carries its own consent tier key. */
+const NO_SLOP_TIER = 'no_slop_gate';
 
 class ConsentRequiredError extends Error {
   constructor(reason) {
@@ -28,18 +30,42 @@ class ConsentRequiredError extends Error {
 }
 
 /** Stripe Checkout Session params every session must carry (consent_collection + tax ids). */
-function consentSessionParams(receiptId) {
-  return {
+function consentSessionParams(receiptId, receipt) {
+  const params = {
     'consent_collection[terms_of_service]': 'required',
     'tax_id_collection[enabled]': 'true',
     'metadata[consent_receipt_id]': receiptId,
   };
+  if (receipt) {
+    params['metadata[business_in_trade]'] = String(receipt.business_in_trade);
+    params['metadata[immediate_delivery_waiver]'] = 'true';
+    params['metadata[terms_version]'] = String(receipt.terms_version);
+  }
+  return params;
+}
+
+/** Add the consent params to a URLSearchParams body (Stripe form encoding); returns the same object. */
+function withConsentParams(params, extra) {
+  for (const [k, v] of Object.entries(extra || {})) params.set(k, v);
+  return params;
+}
+
+/** The 4xx body a route or creator returns for a refusal; null when `err` is not a consent refusal. */
+function consentRefusalBody(err) {
+  if (!err || err.code !== 'consent_required') return null;
+  return { error: 'Consent is required to continue', code: 'consent_required' };
 }
 
 /** The one tenant key a checkout is logged under: the repo owner, the site host, or the key tier. */
 function tenantIdForCheckout(tier, input) {
   const i = input || {};
   if (tier === 'mcp') return 'checkout:mcp';
+  if (tier === NO_SLOP_TIER) {
+    const { normalizeOwnerScope } = require('./no-slop-gate-store');
+    const scope = normalizeOwnerScope(typeof i.owner === 'string' && i.owner ? i.owner : i.repoUrl);
+    if (!scope) throw new ConsentRequiredError('no owner to attribute the consent to');
+    return `checkout:${scope}`;
+  }
   if (typeof i.repoUrl === 'string' && i.repoUrl.trim()) {
     try {
       const u = new URL(i.repoUrl.trim());
@@ -88,16 +114,20 @@ async function recordConsentReceipt(sql, { tenantId, tier, input, ip = null, use
 }
 
 /** Atomically claim a receipt (one session per receipt). Returns true only on a fresh, matching, unconsumed receipt. */
-async function claimConsentReceipt(sql, { tenantId, tier, receiptId } = {}) {
-  if (typeof receiptId !== 'string' || !receiptId) return false;
+async function claimConsentReceiptRow(sql, { tenantId, tier, receiptId } = {}) {
+  if (typeof receiptId !== 'string' || !receiptId) return null;
   const tenant = normalizeTenantId(tenantId);
   await assertSchema(CONSENT_SCHEMA_VERSION);
   const rows = await withTenantQuery(sql, tenant, (tx) => tx`UPDATE checkout_consent_receipts
     SET consumed_at = NOW()
     WHERE receipt_id = ${receiptId} AND LOWER(tenant_id) = ${tenant} AND tier = ${tier}
       AND consumed_at IS NULL AND created_at > NOW() - make_interval(mins => ${RECEIPT_TTL_MINUTES})
-    RETURNING receipt_id`);
-  return Array.isArray(rows) && rows.length === 1;
+    RETURNING receipt_id, business_in_trade, terms_version`);
+  return Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+}
+
+async function claimConsentReceipt(sql, args) {
+  return (await claimConsentReceiptRow(sql, args)) !== null;
 }
 
 async function releaseConsentReceipt(sql, { tenantId, receiptId }) {
@@ -121,14 +151,14 @@ async function createCheckoutSessionWithConsent(sql, { tenantId, tier, receiptId
   if (typeof createSession !== 'function') throw new TypeError('createSession callback required.');
   let claimed;
   try {
-    claimed = await claimConsentReceipt(sql, { tenantId, tier, receiptId });
+    claimed = await claimConsentReceiptRow(sql, { tenantId, tier, receiptId });
   } catch (err) {
     throw new ConsentRequiredError(`consent store unavailable (${err && err.code ? err.code : 'error'})`);
   }
   if (!claimed) throw new ConsentRequiredError('no valid logged consent receipt for this checkout');
   let session;
   try {
-    session = await createSession(consentSessionParams(receiptId));
+    session = await createSession(consentSessionParams(receiptId, claimed));
   } catch (err) {
     await releaseConsentReceipt(sql, { tenantId, receiptId }).catch(() => {});
     throw err;
@@ -146,6 +176,9 @@ module.exports = {
   CURRENT_TERMS_VERSION,
   RECEIPT_TTL_MINUTES,
   BUSINESS_IN_TRADE_VALUES,
+  NO_SLOP_TIER,
+  withConsentParams,
+  consentRefusalBody,
   ConsentRequiredError,
   consentSessionParams,
   tenantIdForCheckout,
