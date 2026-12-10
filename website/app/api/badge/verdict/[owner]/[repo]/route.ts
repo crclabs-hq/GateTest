@@ -15,6 +15,10 @@ import { getDb } from "@/app/lib/db";
 import { renderBadge } from "@/app/lib/badge-svg";
 import { siteUrl } from "@/app/lib/site-url";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { badgeSnippets } = require("@/app/lib/badge-snippet.js") as {
+  badgeSnippets: (owner: string, repo: string) => { markdown: string; html: string; iframe: string } | null;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { loadBadgeVerdict, notPublicVerdict, BADGE_STALE_DAYS, LABEL_BG } = require("@/app/lib/badge-verdict.js") as {
   loadBadgeVerdict: (sql: unknown, owner: string, repo: string) => Promise<Verdict>;
   notPublicVerdict: () => Verdict;
@@ -76,6 +80,7 @@ export async function GET(
     ...(isPublic
       ? {
           repo: `${owner}/${repo}`,
+          embed: badgeSnippets(owner, repo),
           scannedAt: verdict.scannedAt ?? null,
           ...(verdict.score !== undefined
             ? { score: verdict.score, modules: verdict.modules, failedModules: verdict.failedModules, issues: verdict.issues }

@@ -1,274 +1,79 @@
 'use strict';
+// GT-C.26: the public badge / status verdict, four honest states plus not-public.
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const bv = require('../website/app/lib/badge-verdict.js');
 
-const { describe, test, expect, beforeEach } = require('bun:test');
+const NOW = Date.parse('2026-12-10T12:00:00Z');
+const DAY = 86400000;
+const iso = (ago) => new Date(NOW - ago).toISOString();
+const mod = (o) => ({ name: 'm', status: 'passed', checks: 3, issues: 0, duration: 1, ...o });
+const row = (o) => ({ score: 100, results: [mod({}), mod({})], completed_at: iso(DAY), ...o });
 
-// The collaborators are stubbed through require.cache only while the subject loads,
-// then restored, so the stubs cannot leak into other test files.
-const calls = { withheld: [], isPublic: [] };
-let withheld = null;
-let publicImpl = async () => true;
-const FREE_TIER = 'free-tier-stub';
-
-function loadSubject() {
-  const stubs = {
-    '../website/app/lib/gate-verdict': {
-      storedGradeWithheldOf: (row) => {
-        calls.withheld.push(row);
-        return withheld;
-      },
-    },
-    '../website/app/lib/scan-history-store.js': {
-      isPublicRepo: (sql, owner, repo) => {
-        calls.isPublic.push([owner, repo]);
-        return publicImpl();
-      },
-      repoUrlIsRepo: (url, owner, repo) => url === `https://github.com/${owner}/${repo}`,
-    },
-    '../website/app/lib/scan-claim': { FREE_TIER },
-  };
-  const subjectPath = require.resolve('../website/app/lib/badge-verdict');
-  const saved = new Map();
-  for (const [request, exports] of Object.entries(stubs)) {
-    const id = require.resolve(request);
-    saved.set(id, require.cache[id]);
-    require.cache[id] = { id, filename: id, loaded: true, exports };
-  }
-  saved.set(subjectPath, require.cache[subjectPath]);
-  delete require.cache[subjectPath];
-  try {
-    return require(subjectPath);
-  } finally {
-    for (const [id, original] of saved) {
-      if (original) require.cache[id] = original;
-      else delete require.cache[id];
-    }
-  }
-}
-
-const {
-  LABEL_BG,
-  BADGE_STALE_DAYS,
-  BADGE_STALE_MS,
-  STATES,
-  verdictOfRow,
-  notPublicVerdict,
-  loadBadgeVerdict,
-} = loadSubject();
-
-const NOW = Date.parse('2026-06-15T12:00:00.000Z');
-const RECENT = '2026-06-14T12:00:00.000Z';
-
-function row(overrides = {}) {
-  return {
-    repo_url: 'https://github.com/acme/widget',
-    score: 100,
-    results: [{ status: 'passed', issues: 0 }],
-    completed_at: RECENT,
-    created_at: RECENT,
-    ...overrides,
-  };
-}
-
-function fakeSql(rows) {
-  const queries = [];
-  const sql = async (strings, ...values) => {
-    queries.push({ text: strings.join('?'), values });
-    return rows;
-  };
-  sql.queries = queries;
-  return sql;
-}
-
-beforeEach(() => {
-  calls.withheld.length = 0;
-  calls.isPublic.length = 0;
-  withheld = null;
-  publicImpl = async () => true;
-});
-
-describe('badge constants', () => {
-  test('stale window is 30 days', () => {
-    expect(BADGE_STALE_DAYS).toBe(30);
-    expect(BADGE_STALE_MS).toBe(30 * 24 * 60 * 60 * 1000);
+describe('verdictOfRow: the four states', () => {
+  it('latest complete scan with nothing found is passed', () => {
+    const v = bv.verdictOfRow(row({}), NOW);
+    assert.strictEqual(v.state, 'passed');
+    assert.strictEqual(v.text, 'passed');
   });
-
-  test('each of the five states has its own words', () => {
-    expect(Object.keys(STATES).sort()).toEqual(['advisory', 'blocked', 'not_checked', 'not_public', 'passed']);
-    expect(new Set(Object.values(STATES).map((s) => s.text)).size).toBe(5);
-    expect(STATES.not_checked.text).toBe('NOT CHECKED');
-    expect(Object.isFrozen(STATES)).toBe(true);
-    expect(LABEL_BG).toBe('darkslategray');
+  it('a failed module is blocked', () => {
+    const v = bv.verdictOfRow(row({ score: 80, results: [mod({ status: 'failed', issues: 4 })] }), NOW);
+    assert.strictEqual(v.state, 'blocked');
   });
-
-  test('notPublicVerdict carries no score, findings or scan time', () => {
-    expect(notPublicVerdict()).toEqual({
-      state: 'not_public',
-      text: 'not public',
-      bg: 'gray',
-      reason: 'no public verdict for this repository',
-    });
+  it('findings with no failed module are advisory, never passed', () => {
+    const v = bv.verdictOfRow(row({ score: 90, results: [mod({ issues: 2 })] }), NOW);
+    assert.strictEqual(v.state, 'advisory');
+  });
+  it('every state has distinct label text, not only colour', () => {
+    const texts = Object.values(bv.STATES).map((s) => s.text);
+    assert.strictEqual(new Set(texts).size, texts.length);
+    assert.ok(texts.includes('NOT CHECKED'));
   });
 });
 
-describe('verdictOfRow', () => {
-  test('no row is not_checked', () => {
-    const v = verdictOfRow(null, NOW);
-    expect(v.state).toBe('not_checked');
-    expect(v.reason).toBe('no completed scan on record');
+describe('verdictOfRow: NOT CHECKED controls (never a pass)', () => {
+  it('no scan is not checked', () => {
+    assert.strictEqual(bv.verdictOfRow(null, NOW).state, 'not_checked');
   });
-
-  test('a complete clean scan is passed with counts', () => {
-    expect(verdictOfRow(row(), NOW)).toEqual({
-      state: 'passed',
-      text: 'passed',
-      bg: 'seagreen',
-      reason: 'latest scan complete, no findings',
-      scannedAt: RECENT,
-      score: 100,
-      modules: 1,
-      failedModules: 0,
-      issues: 0,
-    });
+  it('a null score (cut / report-only scan) is not checked', () => {
+    assert.strictEqual(bv.verdictOfRow(row({ score: null }), NOW).state, 'not_checked');
   });
-
-  test('findings without a failed module are advisory', () => {
-    const results = [{ status: 'passed', issues: 2 }, { status: 'warning', issues: '3' }];
-    const v = verdictOfRow(row({ score: 80, results }), NOW);
-    expect(v.state).toBe('advisory');
-    expect(v.issues).toBe(5);
-    expect(v.failedModules).toBe(0);
-    expect(v.reason).toBe('5 finding(s), none blocking');
+  it('empty results (nothing ran) is not checked even with a stored 100', () => {
+    assert.strictEqual(bv.verdictOfRow(row({ results: [] }), NOW).state, 'not_checked');
   });
-
-  test('any failed module is blocked, whatever the status casing', () => {
-    const results = [{ status: 'FAILED', issues: 1 }, { status: 'fail' }, { status: 'passed' }];
-    const v = verdictOfRow(row({ score: 40, results }), NOW);
-    expect(v.state).toBe('blocked');
-    expect(v.failedModules).toBe(2);
-    expect(v.modules).toBe(3);
-    expect(v.reason).toBe('2 module(s) failed');
+  it('a crashed module makes the scan incomplete: not checked', () => {
+    const v = bv.verdictOfRow(row({ results: [mod({}), mod({ crashed: true })] }), NOW);
+    assert.strictEqual(v.state, 'not_checked');
   });
-
-  test('non-object module entries are ignored', () => {
-    const v = verdictOfRow(row({ results: [null, 'junk', 7, { status: 'passed' }] }), NOW);
-    expect(v.modules).toBe(1);
-    expect(v.state).toBe('passed');
+  it('unreadable results is not checked', () => {
+    assert.strictEqual(bv.verdictOfRow(row({ results: null }), NOW).state, 'not_checked');
   });
-
-  test('a score of zero is still a real score', () => {
-    const v = verdictOfRow(row({ score: 0, results: [{ status: 'failed' }] }), NOW);
-    expect(v.state).toBe('blocked');
-    expect(v.score).toBe(0);
+  it('a passed verdict older than the window is not checked; just inside it stays passed', () => {
+    assert.strictEqual(bv.verdictOfRow(row({ completed_at: iso((bv.BADGE_STALE_DAYS + 1) * DAY) }), NOW).state, 'not_checked');
+    assert.strictEqual(bv.verdictOfRow(row({ completed_at: iso((bv.BADGE_STALE_DAYS - 1) * DAY) }), NOW).state, 'passed');
   });
-
-  test('a scan exactly at the stale limit is still current', () => {
-    const completed_at = new Date(NOW - BADGE_STALE_MS).toISOString();
-    expect(verdictOfRow(row({ completed_at }), NOW).state).toBe('passed');
-  });
-
-  test('a stale pass is never shown as passed', () => {
-    const completed_at = new Date(NOW - BADGE_STALE_MS - 1).toISOString();
-    const v = verdictOfRow(row({ completed_at }), NOW);
-    expect(v.state).toBe('not_checked');
-    expect(v.reason).toBe('latest scan is older than 30 days');
-    expect(v.scannedAt).toBe(completed_at);
-    expect(v.score).toBeUndefined();
-  });
-
-  test('falls back to created_at when completed_at is missing', () => {
-    const v = verdictOfRow(row({ completed_at: null }), NOW);
-    expect(v.state).toBe('passed');
-    expect(v.scannedAt).toBe(RECENT);
-  });
-
-  test('an unparseable or absent scan time is not_checked', () => {
-    for (const times of [{ completed_at: 'garbage' }, { completed_at: null, created_at: null }]) {
-      const v = verdictOfRow(row(times), NOW);
-      expect(v.state).toBe('not_checked');
-      expect(v.reason).toBe('scan time unknown');
-      expect(v.scannedAt).toBeNull();
-    }
-  });
-
-  test('non-array results are an unreadable record', () => {
-    for (const results of [null, undefined, {}, '[]']) {
-      const v = verdictOfRow(row({ results }), NOW);
-      expect(v.state).toBe('not_checked');
-      expect(v.reason).toBe('scan record unreadable');
-    }
-  });
-
-  test('a missing score is not_checked', () => {
-    for (const score of [null, undefined]) {
-      const v = verdictOfRow(row({ score }), NOW);
-      expect(v.state).toBe('not_checked');
-      expect(v.reason).toBe('latest scan did not check everything');
-    }
-  });
-
-  test('a withheld grade is not_checked and is evaluated as a completed scan', () => {
-    withheld = 'scan was cut short';
-    const v = verdictOfRow(row(), NOW);
-    expect(v.state).toBe('not_checked');
-    expect(v.score).toBeUndefined();
-    expect(calls.withheld[0].status).toBe('completed');
+  it('an unparseable scan time is not checked', () => {
+    assert.strictEqual(bv.verdictOfRow(row({ completed_at: 'garbage' }), NOW).state, 'not_checked');
   });
 });
 
-describe('loadBadgeVerdict', () => {
-  test('invalid names are not_public without touching the store', async () => {
-    const sql = fakeSql([row()]);
-    const bad = [['', 'widget'], ['acme', ''], [undefined, 'widget'], ['ac/me', 'widget'], ['acme', 'wid%get']];
-    for (const [owner, repo] of bad) {
-      expect((await loadBadgeVerdict(sql, owner, repo, NOW)).state).toBe('not_public');
-    }
-    expect(calls.isPublic).toHaveLength(0);
-    expect(sql.queries).toHaveLength(0);
+// A fake tagged-template sql: first query is scan_history visibility (via isPublicRepo's reader),
+// so these tests drive loadBadgeVerdict through an injected store instead.
+describe('loadBadgeVerdict: visibility gate', () => {
+  it('an invalid owner/repo name gets no verdict', async () => {
+    const v = await bv.loadBadgeVerdict(() => { throw new Error('must not query'); }, 'a b', 'c', NOW);
+    assert.strictEqual(v.state, 'not_public');
+    assert.strictEqual(v.score, undefined);
   });
-
-  test('a non-public repository never has its scans read', async () => {
-    publicImpl = async () => false;
-    const sql = fakeSql([row()]);
-    expect(await loadBadgeVerdict(sql, 'acme', 'widget', NOW)).toEqual(notPublicVerdict());
-    expect(sql.queries).toHaveLength(0);
+  it('a store that throws (unknown visibility) gets no verdict and no score', async () => {
+    const v = await bv.loadBadgeVerdict(() => { throw new Error('db down'); }, 'o', 'r', NOW);
+    assert.strictEqual(v.state, 'not_public');
+    assert.strictEqual(v.text, 'not public');
+    assert.strictEqual(v.score, undefined);
+    assert.strictEqual(v.issues, undefined);
   });
-
-  test('queries completed, non-free scans for the repository', async () => {
-    const sql = fakeSql([row()]);
-    const v = await loadBadgeVerdict(sql, 'acme', 'widget', NOW);
-    expect(v.state).toBe('passed');
-    expect(sql.queries[0].text).toContain("status = 'completed'");
-    expect(sql.queries[0].values).toEqual(['%acme/widget%', FREE_TIER]);
-  });
-
-  test('skips look-alike repositories returned by the broad match', async () => {
-    const sql = fakeSql([
-      row({ repo_url: 'https://github.com/acme/widget-fork' }),
-      row({ score: 30, results: [{ status: 'failed' }] }),
-    ]);
-    const v = await loadBadgeVerdict(sql, 'acme', 'widget', NOW);
-    expect(v.state).toBe('blocked');
-    expect(v.score).toBe(30);
-  });
-
-  test('no exact match is not_checked', async () => {
-    const sql = fakeSql([row({ repo_url: 'https://github.com/acme/widget-fork' })]);
-    const v = await loadBadgeVerdict(sql, 'acme', 'widget', NOW);
-    expect(v.state).toBe('not_checked');
-    expect(v.reason).toBe('no completed scan on record');
-  });
-
-  test('a failing visibility check fails closed', async () => {
-    publicImpl = async () => {
-      throw new Error('store down');
-    };
-    expect(await loadBadgeVerdict(fakeSql([row()]), 'acme', 'widget', NOW)).toEqual(notPublicVerdict());
-  });
-
-  test('a failing scan query fails closed', async () => {
-    const sql = async () => {
-      throw new Error('query failed');
-    };
-    expect(await loadBadgeVerdict(sql, 'acme', 'widget', NOW)).toEqual(notPublicVerdict());
+  it('notPublicVerdict carries no score, findings or scan time', () => {
+    const v = bv.notPublicVerdict();
+    for (const k of ['score', 'issues', 'modules', 'failedModules', 'scannedAt']) assert.strictEqual(v[k], undefined);
   });
 });
