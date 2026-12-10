@@ -303,12 +303,23 @@ function resolvePrBaseRef(projectRoot, env) {
   return (resolved && resolved.ref) || (baseEnv ? `origin/${baseEnv}` : 'origin/main');
 }
 
+/** Uncommitted and untracked files are part of the change under scan (no line restriction). */
+function includeWorkingTree(scope, projectRoot) {
+  const { spawnSync } = require('child_process');
+  const run = (args) => spawnSync('git', args, { cwd: projectRoot, encoding: 'utf8', timeout: 15000 });
+  const tracked = run(['diff', '--name-only', 'HEAD']);
+  const untracked = run(['ls-files', '--others', '--exclude-standard']);
+  const extra = [tracked, untracked].filter((r) => r.status === 0).flatMap((r) => r.stdout.split('\n')).map((f) => f.trim()).filter(Boolean);
+  for (const f of extra) if (!scope.files.includes(f)) scope.files.push(f);
+}
+
 function loadDiffOnly(projectRoot, env = process.env) {
   const baseRef = resolvePrBaseRef(projectRoot, env);
   if (!baseRef) return null;
   const prScope = require('./pr-diff-scope');
   if (!prScope.diffOnlyBlockingEnabled({ env })) return null;
   const scope = prScope.resolvePrDiffFromGit({ repoDir: projectRoot, baseRef, headRef: String(env.GATETEST_PR_HEAD || 'HEAD') });
+  if (scope.status === 'scoped') includeWorkingTree(scope, projectRoot);
   const scoped = scope.status === 'scoped';
   const legacySeen = new Set();
   return {
