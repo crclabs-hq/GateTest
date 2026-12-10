@@ -39,7 +39,7 @@ describe('GT-C.34 tick wiring', () => {
   });
   it('non-GitHub host and missing token both say NOT CHECKED', async () => {
     const env = { GATETEST_NO_CI_COMPUTE_TIER: 'small' };
-    const a = await makeNoCiTestRun({ ...base, env, getHost: () => 'gluecron', fetchImpl: fetchPkg })(input);
+    const a = await makeNoCiTestRun({ ...base, env, getHost: () => 'gluecron', fetchImpl: fetchPkg })(input); // retired-ok: stored host value (compatibility name)
     assert.match(a.section, /NOT CHECKED: file list unavailable/);
     const b = await makeNoCiTestRun({ ...base, env, resolveToken: async () => null, fetchImpl: fetchPkg })(input);
     assert.match(b.section, /NOT CHECKED: file list unavailable/);
