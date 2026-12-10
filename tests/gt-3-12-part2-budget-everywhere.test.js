@@ -164,7 +164,7 @@ describe('GT-3.12 part 2 — /api/scan/preview', () => {
 
   it('the route returns checked + partial and leads the next step with the engine sentence only on a cut run', () => {
     const shape = read('website/app/lib/preview-result-shape.ts');
-    assert.match(shape, /const partial = gateVerdict\.partialSummaryOf\(result\);/);
+    assert.match(shape, /(?:const|,)\s+partial = gateVerdict\.partialSummaryOf\(result\);/);
     assert.match(shape, /checked: gateVerdict\.checkedOf\(result\),\s+partial,/);
     assert.match(shape, /nextStep: freeNextStep\(findings\.length, partial && partial\.sentence\),/);
     assert.match(shape, /cutSentence \? `\$\{cutSentence\} \$\{base\}` : base/, 'a full run keeps the unchanged message');
