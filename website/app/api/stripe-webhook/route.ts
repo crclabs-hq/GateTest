@@ -1,13 +1,23 @@
 /**
  * Stripe Webhook Handler — Acknowledges Stripe in <5s, runs scan async.
  *
- * PAYMENT MODEL (Craig 2026-05-18, per-scan upfront): the charge captures at checkout and this
- * webhook (checkout.session.completed) starts the scan; no capture or cancel call, and a crashed
- * scan is handled by support (the old auto-cancel path was a chargeback-abuse vector).
+ * PAYMENT MODEL (Craig 2026-05-18 — per-scan upfront):
+ * - Customer pays at checkout. Charge captures immediately.
+ * - This webhook fires on checkout.session.completed and kicks off the scan.
+ * - Scan result is stamped on the payment intent metadata for support /
+ *   chargeback-defence purposes. NO capture or cancel call — the money
+ *   already moved at checkout.
+ * - If a scan crashes, support handles the customer manually (re-run or
+ *   credit at discretion). The previous auto-cancel-on-failure path
+ *   created a chargeback-abuse vector.
  *
- * ARCHITECTURE (decoupled, historical 60s-timeout fix): verify the signature (fail closed), stamp
- * the payment intent with a scan_job_id (the idempotency lock), schedule the scan via `after()`,
- * and return 200 to Stripe within milliseconds.
+ * ARCHITECTURE (decoupled — historical 60s-timeout fix):
+ * - Webhook receives checkout.session.completed
+ * - Verifies signature (fail-closed per Bible Forbidden #15)
+ * - Stamps the payment intent with a scan_job_id (Stripe metadata acts as
+ *   the idempotency lock so retries don't double-run the scan)
+ * - Schedules the scan via `after()` so the response returns immediately
+ * - Returns 200 to Stripe within milliseconds
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -293,6 +303,18 @@ async function processEvent(event: StripeEvent) {
     typeof session.payment_intent === "string" ? session.payment_intent : "";
   const sessionMetadata =
     (session.metadata as Record<string, string> | undefined) || {};
+
+  // GT-C.6: one-time packs and bundles (M&A packs, ma-bundle) are mode=payment sessions carrying
+  // metadata.product === "pack". They are fulfilled here, once the money has arrived, and never
+  // fall through to the one-time scan path below. Subscription pack sessions are handled in the
+  // subscription branch.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const packFulfilment = require("@/app/lib/account-entitlements-fulfilment");
+  if (session.mode === "payment" && packFulfilment.isPackSession(session)) {
+    if (!sessionPaid) return NextResponse.json({ received: true, note: "awaiting_payment" });
+    const packedOnce = await packFulfilment.handlePackCheckout(session, getDb());
+    return NextResponse.json(packedOnce.body, { status: packedOnce.status });
+  }
 
   // Subscription session — two shapes:
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)

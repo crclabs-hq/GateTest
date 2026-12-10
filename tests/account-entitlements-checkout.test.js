@@ -1,0 +1,176 @@
+'use strict';
+
+// =============================================================================
+// GT-C.6 pack purchase contract, both ends, on the REAL routes:
+//   checkout: a pack SKU makes a Stripe session carrying metadata.product='pack', .sku and
+//             .account, the account from the signed session and never the body; no session fails
+//             closed (401, no Stripe call).
+//   webhook:  a mode=payment ma-bundle session grants both M&A packs; a plain one-time scan
+//             session is not routed to pack fulfilment (control).
+// =============================================================================
+
+const { describe, it, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const path = require('node:path');
+const { startLocalPg } = require('./helpers/pg-local');
+const { loadTsRoute } = require('./helpers/load-ts-route');
+const { runMigrations } = require('../website/app/lib/migrate/runner');
+const { fromUrl } = require('../website/app/lib/migrate/adapter');
+const gate = require('../website/app/lib/migrate/require-schema');
+const { buildPackCheckoutParams } = require('../website/app/lib/pack-checkout');
+
+const NextResponse = { json: (body, init = {}) => ({ body, status: init.status ?? 200, json: async () => body }) };
+const BASE = 'https://gatetest.example';
+
+describe('buildPackCheckoutParams (pure)', () => {
+  const build = (skuId, account) => buildPackCheckoutParams({ skuId, account, baseUrl: BASE });
+
+  it('a one-time bundle is mode=payment with product, sku and account on the session and the payment intent', () => {
+    const r = build('ma-bundle', 'Acme');
+    assert.equal(r.ok, true);
+    const p = new URLSearchParams(r.params);
+    assert.equal(p.get('mode'), 'payment');
+    for (const carrier of ['metadata', 'payment_intent_data[metadata]']) {
+      assert.equal(p.get(`${carrier}[product]`), 'pack');
+      assert.equal(p.get(`${carrier}[sku]`), 'ma-bundle');
+      assert.equal(p.get(`${carrier}[account]`), 'acme');
+    }
+    assert.equal(p.get('line_items[0][price_data][unit_amount]'), '790000');
+    assert.deepEqual(r.packs.sort(), ['mergers-dataroom', 'tech-dd-license']);
+  });
+
+  it('a monthly suite is mode=subscription and the metadata rides on subscription_data too', () => {
+    const p = new URLSearchParams(build('agency-wp', 'acme').params);
+    assert.equal(p.get('mode'), 'subscription');
+    assert.equal(p.get('subscription_data[metadata][sku]'), 'agency-wp');
+    assert.equal(p.get('line_items[0][price_data][recurring][interval]'), 'month');
+  });
+
+  it('fails closed: no account, a bad account, an unknown SKU and a non-pack SKU produce no session', () => {
+    assert.equal(build('ma-bundle', '').status, 401);
+    assert.equal(build('ma-bundle', undefined).status, 401);
+    assert.equal(build('ma-bundle', '../etc').status, 401);
+    assert.equal(build('no-such-sku', 'acme').status, 400);
+    assert.equal(build('continuous', 'acme').status, 400);
+    assert.equal(build('ma-bundle', 'acme').ok, true, 'control: the same SKU with an account is accepted');
+  });
+});
+
+describe('POST /api/checkout with a pack sku (real route)', () => {
+  let saved;
+  const stripeBodies = [];
+  const fakeHttps = {
+    request: (_opts, cb) => {
+      const handlers = {};
+      const req = {
+        on: (e, f) => { handlers[e] = f; return req; }, setTimeout: () => req, destroy: () => {},
+        write: (b) => stripeBodies.push(b),
+        end: () => {
+          const res = { on: (e, f) => { if (e === 'data') f(Buffer.from(JSON.stringify({ id: 'cs_test_pack', url: 'https://checkout.stripe.example/x' }))); if (e === 'end') f(); return res; } };
+          cb(res);
+        },
+      };
+      return req;
+    },
+  };
+  before(() => { saved = process.env.STRIPE_SECRET_KEY; process.env.STRIPE_SECRET_KEY = 'sk_test_' + 'x'.repeat(24); });
+  after(() => { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; });
+  beforeEach(() => { stripeBodies.length = 0; });
+
+  const post = (body, cookie) => {
+    const { POST } = loadTsRoute('app/api/checkout/route.ts', {
+      'next/server': { NextResponse },
+      https: fakeHttps,
+      '@/app/lib/adoption-track': { trackFunnel: async () => {} },
+      '@/app/lib/sales-pause': { salesPaused: () => false, salesPausedBody: () => ({}) },
+      '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+      '@/app/lib/checkout-tiers': { TIERS: {} },
+      '@/app/lib/format-price': { formatCents: () => '' },
+      '@/app/lib/site-url': { SITE_URL: BASE },
+      '@/app/lib/api-error': { publicError: () => ({}) },
+      '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gatetest_customer' },
+      '@/app/lib/verified-account': { accountFromToken: (tok) => (tok === 'signed' ? { state: 'verified', email: 'a@b.c', login: 'SessionOrg', accessToken: null } : { state: 'signed_out' }) },
+    });
+    const req = { json: async () => body, headers: new Map(), cookies: { get: () => (cookie ? { value: cookie } : undefined) } };
+    return POST(req);
+  };
+
+  it('a signed-in customer buys ma-bundle: metadata carries the SESSION account, the body account is ignored', async () => {
+    const res = await post({ sku: 'ma-bundle', account: 'attacker' }, 'signed');
+    assert.equal(res.status, 200);
+    assert.equal(stripeBodies.length, 1);
+    const p = new URLSearchParams(stripeBodies[0]);
+    assert.equal(p.get('metadata[product]'), 'pack');
+    assert.equal(p.get('metadata[sku]'), 'ma-bundle');
+    assert.equal(p.get('metadata[account]'), 'sessionorg');
+    assert.equal(p.get('mode'), 'payment');
+  });
+
+  it('no session: 401, a visible error, and Stripe is never called', async () => {
+    const res = await post({ sku: 'ma-bundle', account: 'attacker' }, '');
+    assert.equal(res.status, 401);
+    assert.match(res.body.error, /Sign in/);
+    assert.equal(stripeBodies.length, 0);
+  });
+});
+
+const SECRET = 'whsec_pack_fixture';
+const SCHEMA_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
+describe('stripe webhook pack dispatch (real route, real PostgreSQL)', () => {
+  let pg;
+  let webhook;
+  let scans;
+  before(async () => {
+    pg = startLocalPg();
+    if (!pg.available) return;
+    const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+    assert.equal((await runMigrations(adapter, SCHEMA_DIR)).status, 'applied');
+    gate.useAdapterForTests(adapter);
+    process.env.STRIPE_WEBHOOK_SECRET = SECRET;
+    scans = [];
+    webhook = loadTsRoute('app/api/stripe-webhook/route.ts', {
+      'next/server': { NextResponse, after: (fn) => { scans.push(fn); } },
+      '../../lib/scan-executor': { runScanJob: async () => {} },
+      '../../lib/server-spend-guard': { withPaidRun: async (_p, fn) => fn() },
+      '../../lib/db': { getDb: () => pg.sql },
+      '@/app/lib/db': { getDb: () => pg.sql },
+    });
+  });
+  after(() => {
+    gate.useAdapterForTests(null);
+    delete process.env.STRIPE_WEBHOOK_SECRET;
+    if (pg && pg.available) pg.stop();
+  });
+  const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
+  let seq = 0;
+  const send = (object) => {
+    const event = { id: `evt_pack_${process.pid}_${++seq}`, type: 'checkout.session.completed', created: Math.floor(Date.now() / 1000), data: { object } };
+    const t = Math.floor(Date.now() / 1000);
+    const sig = crypto.createHmac('sha256', SECRET).update(`${t}.${JSON.stringify(event)}`).digest('hex');
+    return webhook.POST({ text: async () => JSON.stringify(event), headers: new Headers({ 'stripe-signature': `t=${t},v1=${sig}` }) });
+  };
+  const granted = async (account) => (await pg.sql`SELECT pack_id FROM account_entitlements WHERE account_scope = ${account} AND status = 'active' ORDER BY pack_id`).map((r) => r.pack_id);
+
+  it('a paid mode=payment ma-bundle session grants tech-dd-license and mergers-dataroom', async (t) => {
+    if (skip(t)) return;
+    const res = await send({ id: 'cs_ma_bundle_1', mode: 'payment', payment_status: 'paid', metadata: { product: 'pack', sku: 'ma-bundle', account: 'acme' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.product, 'pack');
+    assert.deepEqual(await granted('acme'), ['mergers-dataroom', 'tech-dd-license']);
+  });
+
+  it('an unpaid mode=payment pack session grants nothing (the money has not arrived)', async (t) => {
+    if (skip(t)) return;
+    const res = await send({ id: 'cs_ma_unpaid', mode: 'payment', payment_status: 'unpaid', metadata: { product: 'pack', sku: 'ma-bundle', account: 'unpaid-co' } });
+    assert.equal(res.body.note, 'awaiting_payment');
+    assert.deepEqual(await granted('unpaid-co'), []);
+  });
+
+  it('control: an ordinary one-time scan session is not routed to pack fulfilment', async (t) => {
+    if (skip(t)) return;
+    const res = await send({ id: 'cs_scan_1', mode: 'payment', payment_status: 'paid', metadata: { tier: 'quick', repo_url: 'https://github.com/acme/app', account: 'scanner-co' } });
+    assert.notEqual(res.body.product, 'pack');
+    assert.deepEqual(await granted('scanner-co'), []);
+  });
+});

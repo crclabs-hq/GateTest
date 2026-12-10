@@ -61,9 +61,9 @@ async function handlePackCheckout(session, sql) {
 }
 
 /** Webhook entry: true when revocation succeeded (or had nothing to revoke), false after a logged failure. */
-async function revokeOnCancel(subscriptionId, sql) {
+async function revokeOnCancel(subscriptionId, sql, log = console) {
   try { await revokePackSubscription({ subscriptionId, sql }); return true; } catch (err) {
-    console.error('[account-entitlements] revoke failed', { error: err instanceof Error ? err.message : 'unknown' });
+    log.error('[account-entitlements] revoke failed', { error: err instanceof Error ? err.message : 'unknown' });
     return false;
   }
 }

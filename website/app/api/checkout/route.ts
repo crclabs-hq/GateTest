@@ -105,7 +105,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let input: { tier?: string; repoUrl?: string; url?: string };
+  let input: { tier?: string; repoUrl?: string; url?: string; sku?: string };
   try {
     input = await req.json();
   } catch {
@@ -119,6 +119,34 @@ export async function POST(req: NextRequest) {
       status: _rlCheckout.status ?? 429,
       headers: _rlCheckout.headers as Record<string, string>,
     });
+  }
+
+  // GT-C.6: a pack or bundle SKU. The account is the signed-in customer's login from the
+  // session cookie, never from the body; no session means a visible 401 and no Stripe call.
+  if (typeof input.sku === "string" && input.sku) {
+    // Loaded here, on the pack path only, so the scan-tier path imports nothing new.
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
+    const { accountFromToken } = require("@/app/lib/verified-account");
+    const { buildPackCheckoutParams } = require("@/app/lib/pack-checkout");
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const who = accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "");
+    const built = buildPackCheckoutParams({
+      skuId: input.sku,
+      account: who.state === "signed_out" ? "" : who.login || "",
+      baseUrl: BASE_URL,
+    });
+    if (!built.ok) return NextResponse.json({ error: built.error, code: "invalid_request" }, { status: built.status });
+    try {
+      const packSession = await stripeRequest("POST", "/v1/checkout/sessions", built.params);
+      if (packSession.error || !packSession.url) {
+        return NextResponse.json({ error: "Checkout failed. Please try again or contact support." }, { status: 502 });
+      }
+      return NextResponse.json({ checkoutUrl: packSession.url, sessionId: packSession.id });
+    } catch (err) {
+      console.error("[GateTest] Pack checkout failed:", err instanceof Error ? err.message : "unknown");
+      return NextResponse.json({ error: "Checkout failed. Please try again or contact support." }, { status: 500 });
+    }
   }
 
   const tier = TIERS[input.tier || ""];
