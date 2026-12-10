@@ -37,7 +37,13 @@ describe('MCP audit tools (GT-S.27)', () => {
       assert.equal(plan.ok, true);
       assert.ok(plan.script.endsWith(`${e.script}.js`), 'plan resolves the registry entry script');
       const res = await m.handleRunAudit({ kind: e.kind, path: dir });
-      assert.ok(!/^NOT CHECKED: unknown audit kind/.test(res.content[0].text));
+      // Positive control: the auditor really ran and its own report came back,
+      // matching what the CLI plan's script prints for the same input.
+      const direct = require('node:child_process').spawnSync(process.execPath, [plan.script, ...plan.args], { encoding: 'utf8' });
+      const got = JSON.parse(res.content[0].text);
+      assert.equal(typeof got.verdict, 'string');
+      assert.equal(got.verdict, JSON.parse(direct.stdout).verdict);
+      assert.equal(res.isError, direct.status !== 0);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
