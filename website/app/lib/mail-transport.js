@@ -114,7 +114,7 @@ function captureMessage(msg, env) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(record, null, 2), { mode: 0o600, flag: 'wx' });
   } catch (e) {
-    return { ok: false, error: `mail capture failed: ${e.message}`, provider };
+    return { ok: false, error: `mail capture failed: could not write the capture file (${(e && e.code) || 'write error'})`, provider };
   }
   return { ok: true, id, provider };
 }
