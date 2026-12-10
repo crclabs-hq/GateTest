@@ -48,3 +48,15 @@ describe('conditional REQUIRED', () => {
     assert.strictEqual(o.tier, 'required');
   });
 });
+
+describe('the admin payments probe', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const health = fs.readFileSync(path.join(__dirname, '..', 'website/app/api/admin/health/route.ts'), 'utf8');
+  it('checkPayments reports Paused (not fail) before it looks for a key while sales are paused', () => {
+    const body = health.slice(health.indexOf('async function checkPayments'));
+    const paused = body.indexOf('salesPaused(env())');
+    assert.ok(paused > 0 && paused < body.indexOf('is not set'), 'paused branch comes first');
+    assert.match(body, /"warn", "Paused:/);
+  });
+});
