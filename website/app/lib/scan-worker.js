@@ -52,6 +52,7 @@ const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, w
 const { DEFAULT_MAX_DIFF_FILES, applyDiffSizeBreaker } = require('../../../src/core/diff-size-breaker');
 const { loggedFailure } = require('./api-error');
 const { noCiSectionFor } = require('./no-ci-test-run-wiring');
+const { meterFieldsOf } = require('./scan-worker-meter');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -241,6 +242,18 @@ function staleTickResult(job, reclaimed) {
   return { ok: true, stale: true, jobId: job.id, attempts: job.attempts, reclaimed };
 }
 
+/** Usage-event fields shared by the api-host and push rows: counts, AI totals, GT-4.6 compute meter (durationMs x assignedSize). */
+function scanUsageFields(usageStore, scanResult) {
+  const { aiCalls, tokensIn, tokensOut, usd: usdEstimated } = usageStore.aiTotalsFromModules(scanResult.modules);
+  return {
+    modulesRun: Array.isArray(scanResult.modules) ? scanResult.modules.length : 0,
+    findingsTotal: scanResult.totalIssues,
+    findingsBlocking: usageStore.countBlockingFindings(scanResult),
+    aiCalls, tokensIn, tokensOut, usdEstimated, keyOwner: 'gatetest',
+    ...meterFieldsOf(scanResult),
+  };
+}
+
 /**
  * Record a completed `api`-host scan on the API caller's usage ledger.
  * Identity: the API key id parsed out of `triggered_by` ("api_key:<id>",
@@ -254,7 +267,6 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
   const match = /^api_key:(.+)$/.exec(String(job.triggered_by || ''));
   const apiKeyId = match ? match[1] : null;
   try {
-    const ai = usageStore.aiTotalsFromModules(scanResult.modules);
     await usageStore.recordUsage(sql, {
       accountKey: usageStore.resolveAccountKey({
         apiKeyId,
@@ -264,14 +276,7 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
       repo,
       suite: null,
       scanId: job.event_id || null,
-      modulesRun: Array.isArray(scanResult.modules) ? scanResult.modules.length : 0,
-      findingsTotal: scanResult.totalIssues,
-      findingsBlocking: usageStore.countBlockingFindings(scanResult),
-      aiCalls: ai.aiCalls,
-      tokensIn: ai.tokensIn,
-      tokensOut: ai.tokensOut,
-      usdEstimated: ai.usd,
-      keyOwner: 'gatetest',
+      ...scanUsageFields(usageStore, scanResult),
     });
   } catch (err) { // error-ok — the ledger must never fail the tick; one warning, scan already done
     console.warn(
@@ -1032,7 +1037,6 @@ async function claimAndRunNextJob({
     // Usage ledger (the customer's own meter): key = Continuous e-mail, else Stripe customer, else repo org. Best-effort.
     if (usageStore && typeof usageStore.recordUsage === 'function') {
       try {
-        const ai = usageStore.aiTotalsFromModules(scanResult.modules);
         const org = repository && repository.includes('/')
           ? `${hostDomain}/${repository.split('/')[0]}`
           : null;
@@ -1047,14 +1051,7 @@ async function claimAndRunNextJob({
           suite: scanTier,
           tier: continuousSubscription ? 'continuous' : null,
           scanId: job.event_id || null,
-          modulesRun: Array.isArray(scanResult.modules) ? scanResult.modules.length : 0,
-          findingsTotal: scanResult.totalIssues,
-          findingsBlocking: usageStore.countBlockingFindings(scanResult),
-          aiCalls: ai.aiCalls,
-          tokensIn: ai.tokensIn,
-          tokensOut: ai.tokensOut,
-          usdEstimated: ai.usd,
-          keyOwner: 'gatetest',
+          ...scanUsageFields(usageStore, scanResult),
         });
       } catch (err) { // error-ok — the ledger must never fail the tick; one warning, scan already done
         console.warn(
