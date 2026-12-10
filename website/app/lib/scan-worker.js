@@ -51,6 +51,7 @@ const { isDataError } = require('../../../src/core/finding-text');
 const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
 const { DEFAULT_MAX_DIFF_FILES, applyDiffSizeBreaker } = require('../../../src/core/diff-size-breaker');
 const { loggedFailure } = require('./api-error');
+const { noCiSectionFor } = require('./no-ci-test-run-wiring');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -726,7 +727,7 @@ async function runWorkerTick({
   tier = 'deterministic', maxDiffFiles = MAX_DIFF_FILES,
   env = process.env,
   timers,
-  githubApp,
+  githubApp, noCiTestRun,
 }) {
   if (!sql || typeof sql !== 'function') {
     return { ok: false, error: 'sql tagged-template is required' };
@@ -760,7 +761,7 @@ async function runWorkerTick({
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback, queueStore, sql });
 
   const result = await claimAndRunNextJob({
-    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles, env, reclaimed, timers, githubApp,
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles, env, reclaimed, timers, githubApp, noCiTestRun,
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
@@ -775,9 +776,8 @@ async function runWorkerTick({
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
 async function claimAndRunNextJob({
-  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles = MAX_DIFF_FILES, env, reclaimed, timers, githubApp,
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, maxDiffFiles = MAX_DIFF_FILES, env, reclaimed, timers, githubApp, noCiTestRun,
 }) {
-
   // The outcome form says WHY nothing was claimed: idle (nothing due) and
   // deferred (work is due but every capacity slot is taken, GT-3.13) are
   // different answers and must not both read "idle". A queue-store double
@@ -1091,9 +1091,9 @@ async function claimAndRunNextJob({
     // Fire callback with the real result, retried through transient
     // failures — a lost callback makes a perfect scan look like it never
     // ran. Still never throws to the tick.
-    let callback;
-    const callbackStart = Date.now();
+    let callback; const callbackStart = Date.now();
     const target = chooseCallbackRow(job, twins) || job;
+    const noCiTestRunSection = await noCiSectionFor({ noCiTestRun, target, job, repository, env }); // GT-C.34
     try {
       if (sendCallback) {
         callback = await callWithRetry(() => sendCallback({
@@ -1105,7 +1105,7 @@ async function claimAndRunNextJob({
           repoVisibility: jobRepoVisibility(target),
           ...eventIdArgOf(target),
           ...installationIdArgOf(target),
-          scanResult,
+          scanResult, ...(noCiTestRunSection ? { noCiTestRunSection } : {}),
         }));
       }
     } catch (err) {
