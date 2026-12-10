@@ -36,7 +36,7 @@
  *   node scripts/real-world-precision.js --repo express   # one repo
  *   node scripts/real-world-precision.js --update         # print measured counts
  *   node scripts/real-world-precision.js --triage         # print each blocking finding with no verdict, as paste-ready entries for reliability-corpus/verdicts.json
- *   node scripts/real-world-precision.js --require-verdicts  # fail any repo that verdicts.json does not cover (default: print it as not covered, ceiling gates)
+ *   node scripts/real-world-precision.js --no-require-verdicts  # opt out of default --require-verdicts gate (reports unjudged repos as NOT CHECKED)
  *   node scripts/real-world-precision.js --ratchet        # lower any ceiling to this run's count (never raise; floors untouched)
  *   node scripts/real-world-precision.js --shard 2/3 --write-json out.json --reports-dir reports/
  *                                                         # one shard of the manifest (see shardOf); never with --ratchet or --repo
@@ -65,7 +65,7 @@ const { spawnSync } = require('child_process');
 const { runFreshScan } = require('./lib/fresh-scan-report');
 const { startHeartbeat } = require('./lib/scan-heartbeat');
 const { resolveCliPlan, formatAffectedPlan, planPayload, buildAffectedJson } = require('./lib/precision-affected');
-const { resolvePrecisionVerdictMode, loadRuleStandingLedger, buildPrecisionOutput, buildShardPayload } = require('./lib/precision-output');
+const { resolvePrecisionVerdictMode, resolveDefaultPrecisionVerdictGate, formatPrecisionBannerSuffix, loadRuleStandingLedger, buildPrecisionOutput, buildShardPayload } = require('./lib/precision-output');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
@@ -647,10 +647,10 @@ function main() {
     console.error(`Cannot load reliability-corpus/verdicts.json - ${err.message}`);
     process.exit(2);
   }
-  const verdictGate = resolvePrecisionVerdictMode(manifest, verdictsDoc, opts);
+  const verdictGate = resolveDefaultPrecisionVerdictGate(manifest, verdictsDoc, opts);
   console.log(`Verdict coverage: ${verdictGate.coverage.judgedCount}/${verdictGate.coverage.totalCount} (${verdictGate.mode.status}; --require-verdicts ${verdictGate.mode.enabled ? 'ON' : 'OFF'} via ${verdictGate.mode.source})`);
-  const measured = [];
-  const allFindings = [];
+  failures.push(...verdictGate.failures);
+  const measured = []; const allFindings = [];
 
   // --shard with --write-json: rewritten after EVERY repo so a killed step still leaves measured repos on disk.
   const writeShard = () => {
@@ -814,7 +814,7 @@ function main() {
     console.log('');
     process.exit(1);
   }
-  const suffix = shard ? `, shard ${shard.index}/${shard.of}` : (affectedPlan && affectedPlan.skipped.length ? `; ${affectedPlan.skipped.length} unaffected repo(s) NOT CHECKED` : '');
+  const suffix = formatPrecisionBannerSuffix({ shard, affectedPlan, verdictGate });
   console.log(`REAL-WORLD PRECISION GATE: PASSED (${measured.length} repo(s)${suffix})\n`);
 }
 
@@ -835,5 +835,5 @@ module.exports = {
   scan, clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST, parseArgs,
   NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard, keepReport,
   verdictFindings, foldsOf, plantedPresence, loadPlanted, readFindings,
-  resolvePrecisionVerdictMode, buildPrecisionOutput,
+  resolvePrecisionVerdictMode, resolveDefaultPrecisionVerdictGate, buildPrecisionOutput,
 };
