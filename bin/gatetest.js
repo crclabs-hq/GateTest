@@ -622,9 +622,7 @@ async function main() {
     const code = await runActionStep(first, rawArgs.slice(1));
     process.exit(code);
   }
-  if (first === 'gitlab-mr-note') {
-    process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
-  }
+  if (first === 'gitlab-mr-note') process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
   if (first === 'wp-presubmit') process.exit(require('../src/core/wp-presubmit').main(rawArgs.slice(1)));
   if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').run(process.cwd(), { dryRun: rawArgs.includes('--dry-run'), json: rawArgs.includes('--json') }); console.log(r.text); process.exit(r.code); } // GT-C.25
   if (first === 'pre-commit') {
