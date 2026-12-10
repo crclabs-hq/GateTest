@@ -49,3 +49,97 @@ test('explicit opt-out blocks on everything', () => {
     assert.strictEqual(r.blocking.length, 12);
   }
 });
+
+// ---- End-to-end: the real CLI gate over a real git fixture (GT-C.14 wiring) ----
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+
+const CLI = path.join(__dirname, '..', 'bin', 'gatetest.js');
+const SECRET = "const k = 'AKIAIOSFODNN7EXAMPLQ'; const p = 'sk_live_4eC39HqLyjWDarjtT1zdp7dc';\n"; // merjax:allow-secret deliberate fake fixture
+
+function git(cwd, ...args) {
+  const r = spawnSync('git', ['-c', 'user.email=t@t.t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+}
+
+function fixture(prFile) {
+  const dir = makeTempDir('gt-c14-');
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"x","version":"1.0.0"}\n');
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.gatetest/\n');
+  fs.mkdirSync(path.join(dir, 'src'));
+  for (let i = 1; i <= 3; i++) fs.writeFileSync(path.join(dir, 'src', `old${i}.js`), SECRET);
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'base');
+  git(dir, 'checkout', '-qb', 'pr');
+  fs.writeFileSync(path.join(dir, 'src', 'new.js'), prFile);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'pr');
+  return dir;
+}
+
+function gate(dir, env) {
+  const reportDir = path.join(dir, 'out');
+  const e = { ...process.env, GATETEST_NO_TELEMETRY: '1' };
+  for (const k of ['GATETEST_PR_BASE', 'GATETEST_BLOCK_ON_ALL', 'GITHUB_BASE_REF', 'GITHUB_EVENT_NAME']) delete e[k];
+  const r = spawnSync(process.execPath, [CLI, '--module', 'secrets', '--report-dir', reportDir], { cwd: dir, encoding: 'utf8', env: { ...e, ...env }, timeout: 90000 });
+  const reports = fs.readdirSync(reportDir).filter((f) => f.endsWith('latest.json'));
+  const report = JSON.parse(fs.readFileSync(path.join(reportDir, reports[0]), 'utf8'));
+  return { out: r.stdout, report, baseline: report.provenance.scope.baseline };
+}
+
+test('e2e: legacy findings + clean diff => GATE PASSED, legacyBacklog reported', () => {
+  const dir = fixture('const a = 1;\n');
+  const r = gate(dir, { GATETEST_PR_BASE: 'main' });
+  assert.match(r.out, /GATE: PASSED/);
+  assert.strictEqual(r.baseline.legacyBacklog, 3);
+  assert.match(r.out, /Carried: 3/);
+});
+
+test('e2e control: one introduced finding blocks, legacy stays backlog', () => {
+  const dir = fixture(SECRET);
+  const r = gate(dir, { GATETEST_PR_BASE: 'main' });
+  assert.match(r.out, /GATE: BLOCKED/);
+  assert.strictEqual(r.baseline.legacyBacklog, 3);
+  assert.match(r.out, /src\/new\.js/);
+});
+
+test('e2e: unresolved base => NOT CHECKED note and full blocking; opt-out blocks everything', () => {
+  const dir = fixture('const a = 1;\n');
+  const bad = gate(dir, { GATETEST_PR_BASE: 'no-such-ref' });
+  assert.match(bad.out, /GATE: BLOCKED/);
+  assert.match(bad.baseline.note, /NOT CHECKED/);
+  assert.strictEqual(bad.baseline.legacyBacklog, 0);
+  const off = gate(dir, { GATETEST_PR_BASE: 'main', GATETEST_BLOCK_ON_ALL: '1' });
+  assert.match(off.out, /GATE: BLOCKED/);
+});
+
+test('e2e: the default PR path (GITHUB_BASE_REF, no GATETEST_PR_BASE) enables diff-only blocking', () => {
+  const dir = fixture('const a = 1;\n');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', 'main');
+  const clean = gate(dir, { GITHUB_BASE_REF: 'main' });
+  assert.match(clean.out, /GATE: PASSED/);
+  assert.strictEqual(clean.baseline.legacyBacklog, 3);
+  const dirtyDir = fixture(SECRET);
+  git(dirtyDir, 'update-ref', 'refs/remotes/origin/main', 'main');
+  const dirty = gate(dirtyDir, { GITHUB_BASE_REF: 'main' });
+  assert.match(dirty.out, /GATE: BLOCKED/);
+});
+
+test('e2e: PR context with an unresolvable base is NOT CHECKED and blocks fully', () => {
+  const dir = fixture('const a = 1;\n');
+  const r = gate(dir, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'gone' });
+  assert.match(r.out, /GATE: BLOCKED/);
+  assert.match(r.baseline.note, /NOT CHECKED/);
+});
+
+test('legacy backlog count is idempotent per finding', () => {
+  const { loadDiffOnly } = require('../src/core/baseline');
+  const dir = fixture('const a = 1;\n');
+  const m = loadDiffOnly(dir, { GATETEST_PR_BASE: 'main' });
+  const check = { name: 'x', file: 'src/old1.js', line: 1 };
+  for (let i = 0; i < 4; i++) assert.strictEqual(m.has('secrets', check, 'src/old1.js'), true);
+  assert.strictEqual(m.legacyBacklogCount(), 1);
+});
