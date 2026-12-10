@@ -18,8 +18,8 @@ async function main(args) {
       const dir = args[1]; const pub = opt(args, '--pubkey');
       if (!dir || dir.startsWith('--') || !pub) { console.error(USAGE); return 2; }
       const r = verifyEvidenceBundle(dir, fs.readFileSync(pub, 'utf8'));
-      console.log(`${r.ok ? 'VERIFIED' : (r.status === 'not-checked' ? 'NOT CHECKED' : 'NOT VERIFIED')}: ${r.reason}`);
-      for (const [k, v] of Object.entries(r.notChecked || {})) console.log(`  NOT CHECKED ${k}: ${v.reason}`);
+      process.stdout.write(`${r.ok ? 'VERIFIED' : (r.status === 'not-checked' ? 'NOT CHECKED' : 'NOT VERIFIED')}: ${r.reason}` + '\n');
+      for (const [k, v] of Object.entries(r.notChecked || {})) process.stdout.write(`  NOT CHECKED ${k}: ${v.reason}` + '\n');
       return r.ok ? 0 : 1;
     }
     const reportFile = opt(args, '--report'); const out = opt(args, '--out');
@@ -35,9 +35,9 @@ async function main(args) {
       advisories: adv ? JSON.parse(fs.readFileSync(adv, 'utf8')) : undefined,
     });
     if (publicKeyPem) fs.writeFileSync(`${out}.pub.pem`, publicKeyPem);
-    console.log(`evidence bundle written: ${out} (${manifest.artifacts.length} artifacts)`);
-    if (publicKeyPem) console.log(`ephemeral signing key used; public key: ${out}.pub.pem (kept outside the bundle)`);
-    for (const [k, v] of Object.entries(manifest.notChecked)) console.log(`  NOT CHECKED ${k}: ${v.reason}`);
+    process.stdout.write(`evidence bundle written: ${out} (${manifest.artifacts.length} artifacts)` + '\n');
+    if (publicKeyPem) process.stdout.write(`ephemeral signing key used; public key: ${out}.pub.pem (kept outside the bundle)` + '\n');
+    for (const [k, v] of Object.entries(manifest.notChecked)) process.stdout.write(`  NOT CHECKED ${k}: ${v.reason}` + '\n');
     return 0;
   } catch (err) {
     console.error(`evidence-bundle: ${err.message}`);
