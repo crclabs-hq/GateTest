@@ -34,6 +34,7 @@ export default async function AccountIndexPage() {
   // An address the provider did not verify is not shown as this account's e-mail.
 
   const rows: Row[] = [
+    { href: "/account/clients", title: "Clients", body: "Group repositories by client and export a branded monthly scan report for each." },
     { href: "/account/notifications", title: "Notification settings", body: "Choose whether GateTest e-mails you about new releases." },
     ...(PASSWORD_AUTH_ENABLED
       ? [{ href: "/account/password", title: "Change password", body: "Set a new password for e-mail sign-in." }]

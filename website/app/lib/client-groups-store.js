@@ -13,24 +13,24 @@ const MAX_REPOS = 200;
 const PERIOD_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** { name, logoUrl, repos } from untrusted input, or { error }. Logos must be https; repos normalise to host/owner/repo. */
+/** { name, logoUrl, repos } from untrusted input, or { invalid: the offending field name } (name 1-80 chars, https logo, at most MAX_REPOS repository URLs). Logos must be https; repos normalise to host/owner/repo. */
 function parseClientInput(body, { partial = false } = {}) {
   const b = body && typeof body === 'object' ? body : {};
   const out = {};
   if (b.name !== undefined || !partial) {
     const name = typeof b.name === 'string' ? b.name.trim() : '';
-    if (!name || name.length > 80) return { error: 'name must be 1-80 characters' };
+    if (!name || name.length > 80) return { invalid: 'name' };
     out.name = name;
   }
   if (b.logoUrl !== undefined) {
     const logo = b.logoUrl === null || b.logoUrl === '' ? null : String(b.logoUrl).trim();
-    if (logo !== null && (logo.length > 500 || !/^https:\/\/[^\s"'<>]+$/.test(logo))) return { error: 'logoUrl must be an https URL' };
+    if (logo !== null && (logo.length > 500 || !/^https:\/\/[^\s"'<>]+$/.test(logo))) return { invalid: 'logoUrl' };
     out.logoUrl = logo;
   }
   if (b.repos !== undefined) {
-    if (!Array.isArray(b.repos) || b.repos.length > MAX_REPOS) return { error: `repos must be a list of at most ${MAX_REPOS}` };
+    if (!Array.isArray(b.repos) || b.repos.length > MAX_REPOS) return { invalid: 'repos' };
     const repos = b.repos.map(normalizeRepoUrl);
-    if (repos.includes(null)) return { error: 'every repo must be a repository URL' };
+    if (repos.includes(null)) return { invalid: 'repos' };
     out.repos = [...new Set(repos)];
   }
   return out;
@@ -45,9 +45,12 @@ function periodRange(period, now = new Date()) {
   return { period: p, start: start.toISOString(), end: new Date(Date.UTC(+m[1], +m[2], 1)).toISOString() };
 }
 
+/** Owner e-mail as stored and compared: trimmed and lowercased, so `A@x.test` and `a@x.test` are one account. */
+const ownerKey = (email) => String(email || '').trim().toLowerCase();
 const need = () => assertSchema(20);
 /** Clients with repos and the period's scan count each: one tenant transaction, three reads. */
-async function listClients(sql, owner, range) {
+async function listClients(sql, rawOwner, range) {
+  const owner = ownerKey(rawOwner);
   await need();
   const [clients, repos, counts] = await withTenantTransaction(sql, owner, (tx) => [
     tx`SELECT id, name, logo_url, created_at FROM client_groups WHERE owner_email = ${owner} ORDER BY lower(name)`,
@@ -68,7 +71,8 @@ async function listClients(sql, owner, range) {
 }
 
 /** Create a client (null when the name is taken). Repos already in another client move here. */
-async function createClient(sql, owner, input) {
+async function createClient(sql, rawOwner, input) {
+  const owner = ownerKey(rawOwner);
   await need();
   const [rows] = await withTenantTransaction(sql, owner, (tx) => [
     tx`INSERT INTO client_groups (owner_email, name, logo_url) VALUES (${owner}, ${input.name}, ${input.logoUrl || null})
@@ -81,7 +85,8 @@ async function createClient(sql, owner, input) {
 }
 
 /** Replace a client's repos. False when the client is not this owner's. */
-async function setRepos(sql, owner, id, repos) {
+async function setRepos(sql, rawOwner, id, repos) {
+  const owner = ownerKey(rawOwner);
   const [mine] = await withTenantTransaction(sql, owner, (tx) => [
     tx`SELECT id FROM client_groups WHERE id = ${id} AND owner_email = ${owner}`,
   ]);
@@ -94,7 +99,8 @@ async function setRepos(sql, owner, id, repos) {
   return true;
 }
 
-async function updateClient(sql, owner, id, input) {
+async function updateClient(sql, rawOwner, id, input) {
+  const owner = ownerKey(rawOwner);
   await need();
   const [rows] = await withTenantTransaction(sql, owner, (tx) => [
     tx`UPDATE client_groups SET name = COALESCE(${input.name ?? null}, name),
@@ -104,7 +110,8 @@ async function updateClient(sql, owner, id, input) {
   if (!rows.length) return false;
   return input.repos ? setRepos(sql, owner, id, input.repos) : true;
 }
-async function deleteClient(sql, owner, id) {
+async function deleteClient(sql, rawOwner, id) {
+  const owner = ownerKey(rawOwner);
   await need();
   const [rows] = await withTenantTransaction(sql, owner, (tx) => [
     tx`DELETE FROM client_groups WHERE id = ${id} AND owner_email = ${owner} RETURNING id`,

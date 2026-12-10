@@ -62,14 +62,14 @@ async function mutate(req: NextRequest, run: (email: string, body: Record<string
 
 export const POST = (req: NextRequest) => mutate(req, async (email, body) => {
   const input = store.parseClientInput(body);
-  if (input.error) return json({ error: input.error }, 400);
+  if (input.invalid) return json({ error: "invalid_request", code: "invalid_request", field: input.invalid }, 400);
   const id = await store.createClient(getDb(), email, input);
   return id ? json({ id }, 201) : json({ error: "a client with that name exists" }, 409);
 });
 
 export const PUT = (req: NextRequest) => mutate(req, async (email, body) => {
   const input = store.parseClientInput(body, { partial: true });
-  if (input.error) return json({ error: input.error }, 400);
+  if (input.invalid) return json({ error: "invalid_request", code: "invalid_request", field: input.invalid }, 400);
   const ok = await store.updateClient(getDb(), email, String(body.id ?? ""), input);
   return ok ? json({ ok: true }) : json({ error: "client not found" }, 404);
 });

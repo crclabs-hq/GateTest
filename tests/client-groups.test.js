@@ -46,10 +46,10 @@ describe('input parsing (no database)', () => {
   it('accepts an https logo and normalises repos; refuses javascript:, http and a bad repo', () => {
     const ok = store.parseClientInput({ name: ' Acme ', logoUrl: 'https://cdn.example.test/a.png', repos: ['https://GitHub.com/Acme/Web.git', 'github.com/acme/web'] });
     assert.deepEqual(ok, { name: 'Acme', logoUrl: 'https://cdn.example.test/a.png', repos: ['github.com/acme/web'] });
-    assert.ok(store.parseClientInput({ name: 'x', logoUrl: 'javascript:alert(1)' }).error);
-    assert.ok(store.parseClientInput({ name: 'x', logoUrl: 'http://cdn.example.test/a.png' }).error);
-    assert.ok(store.parseClientInput({ name: 'x', repos: ['nonsense'] }).error);
-    assert.ok(store.parseClientInput({ name: '   ' }).error);
+    assert.ok(store.parseClientInput({ name: 'x', logoUrl: 'javascript:alert(1)' }).invalid, 'logoUrl');
+    assert.equal(store.parseClientInput({ name: 'x', logoUrl: 'http://cdn.example.test/a.png' }).invalid, 'logoUrl');
+    assert.ok(store.parseClientInput({ name: 'x', repos: ['nonsense'] }).invalid, 'repos');
+    assert.equal(store.parseClientInput({ name: '   ' }).invalid, 'name');
     assert.deepEqual(store.parseClientInput({ logoUrl: null }, { partial: true }), { logoUrl: null });
   });
 
@@ -71,6 +71,18 @@ describe('input parsing (no database)', () => {
 });
 
 describe('tenant scoping (real PostgreSQL)', () => {
+  it('owner e-mail case is one account: mixed-case writes and reads reach the same clients', async (t) => {
+    if (skipNoPg(t)) return;
+    const id = await store.createClient(sql, 'Case.Owner@Example.test ', store.parseClientInput({ name: 'CaseCo' }));
+    assert.ok(id);
+    // Control: the lowercase spelling sees it; the mixed spelling sees the same single client.
+    assert.deepEqual((await store.listClients(sql, 'case.owner@example.test', RANGE)).map((c) => c.name), ['CaseCo']);
+    assert.deepEqual((await store.listClients(sql, 'CASE.OWNER@EXAMPLE.TEST', RANGE)).map((c) => c.name), ['CaseCo']);
+    // A different owner still sees nothing.
+    assert.deepEqual(await store.listClients(sql, 'other.owner@example.test', RANGE), []);
+    assert.equal(await store.deleteClient(sql, 'CASE.owner@example.test', id), true);
+  });
+
   it('org A cannot read, update, delete or count against org B clients', async (t) => {
     if (skipNoPg(t)) return;
     const idA = await store.createClient(sql, A, store.parseClientInput({ name: 'Acme', repos: ['github.com/acme/web'] }));
