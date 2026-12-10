@@ -115,3 +115,36 @@ describe('preflight wiring', () => {
     assert.match(src, /if \(require\.main === module\)/);
   });
 });
+
+describe('preflight honesty: what could not be asked is NOT CHECKED, never a pass (GT-F.48)', () => {
+  const { spawnSync } = require('node:child_process');
+  const os = require('node:os');
+
+  it('no gh and an unreachable site: exit 2 with NOT CHECKED lines, never READY TO SUBMIT', () => {
+    const emptyBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f48-nogh-'));
+    try {
+      const r = spawnSync(process.execPath, [PREFLIGHT, '--base', 'http://127.0.0.1:1'], {
+        encoding: 'utf8', timeout: 50000, env: { ...process.env, PATH: emptyBin, NO_COLOR: '1' },
+      });
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stdout, /NOT CHECKED/);
+      assert.match(r.stdout, /app permissions not checked/);
+      assert.match(r.stdout, /app config not checked/);
+      assert.doesNotMatch(r.stdout, /READY TO SUBMIT/);
+      assert.doesNotMatch(r.stdout, /SKIP/);
+    } finally {
+      fs.rmSync(emptyBin, { recursive: true, force: true });
+    }
+  });
+
+  it('--urls prints Setup/Callback/Webhook from the one domain resolver', () => {
+    const { appUrls } = require('../scripts/marketplace-preflight.js');
+    const u = appUrls('https://example.test/');
+    assert.equal(u['Setup URL'], 'https://example.test/github/setup');
+    assert.equal(u['Callback URL'], 'https://example.test/api/github/callback');
+    assert.equal(u['Webhook URL'], 'https://example.test/api/webhook');
+    const r = spawnSync(process.execPath, [PREFLIGHT, '--urls'], { encoding: 'utf8', timeout: 20000 });
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /^Setup URL: https?:\/\/\S+\/github\/setup$/m);
+  });
+});
