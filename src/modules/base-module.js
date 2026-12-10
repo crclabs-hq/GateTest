@@ -573,8 +573,8 @@ class BaseModule {
    *
    * Modules that scan line-by-line for a code pattern need this: prose
    * describing the thing you detect looks exactly like the thing you detect.
-   * `retry-hygiene` flagged `no-backoff` and `no-jitter` at
-   * `website/app/lib/pentest/probes.js:145` because the line above reads
+   * `retry-hygiene` flagged `no-backoff` and `no-jitter` on a
+   * probe file because the line above a call read
    * `// Time-based: send sleep(5), expect response delay` — the module
    * matched `sleep(5)` in a sentence about sleep(5) (found 2026-07-28).
    *
