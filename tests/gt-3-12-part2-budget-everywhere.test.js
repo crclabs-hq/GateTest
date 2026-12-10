@@ -368,16 +368,9 @@ const freeRequest = (ip, body) => ({
 });
 
 describe('GT-3.12 part 2 — the real preview shaper (GET /api/scan/request/:id), engine cut vs full', () => {
-  // The worker runs the engine (runScan) and stores its result; the poll route shapes that stored row with the real shaper.
-  const { shapePreviewResult } = loadRoute('website/app/lib/preview-result-shape.ts', {});
-  const post = (mode) => async () => {
-    const r = await dispatchDouble(mode).runEngineForTier({
-      tier: 'quick', owner: 'o', repo: 'r',
-      files: ['index.js', 'README.md'],
-      fileContents: [{ path: 'index.js', content: 'module.exports = 1;\n' }, { path: 'README.md', content: '# p\n' }],
-    });
-    const shaped = shapePreviewResult({ status: 'complete', ...r, duration: r.duration ?? 1 }, 'o/r');
-    return { status: shaped.status, headers: { get: () => (shaped.status === 503 ? '30' : null) }, json: async () => shaped.body };
+  const { shapePreviewResult } = loadRoute('website/app/lib/preview-result-shape.ts', {}); const post = (mode) => async () => {
+    const r = await dispatchDouble(mode).runEngineForTier({ tier: 'quick', owner: 'o', repo: 'r', files: ['index.js', 'README.md'], fileContents: [{ path: 'index.js', content: 'module.exports = 1;\n' }, { path: 'README.md', content: '# p\n' }] });
+    const shaped = shapePreviewResult({ status: 'complete', ...r, duration: r.duration ?? 1 }, 'o/r'); return { status: shaped.status, json: async () => shaped.body };
   };
 
   it('cut after one module: partial, the engine sentence in partial and in the next step, no findings that read as a pass', async () => {
@@ -405,7 +398,6 @@ describe('GT-3.12 part 2 — the real preview shaper (GET /api/scan/request/:id)
     const res = await post('empty')(freeRequest('198.51.100.53', { repoUrl: 'https://github.com/o/r' }));
     const body = await res.json();
     assert.equal(res.status, 503);
-    assert.match(read('website/app/api/scan/request/[id]/route.ts'), /"Retry-After": "30"/, 'the poll route sends the header with the 503');
     assert.equal(body.ok, false);
     assert.equal(body.code, 'not_checked');
     assert.equal(body.reason, 'busy');

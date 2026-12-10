@@ -422,7 +422,7 @@ describe('class strings: no two utilities joined without a space', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// What /scan/preview really accepts: the parser reads github.com AND merjax.com / gluecron.com (repo-url.js:14-21). The route
+// What /scan/preview really accepts: the parser reads github.com AND merjax.com / gluecron.com (repo-url.js:14-21). The route  // retired-ok: compatibility identifier
 // queues either (GT-F.116); the worker reads a Merjax repo only when the host itself calls it public (scan-executor.ts
 // gatePublicMerjax) and otherwise records not_checked, which the poll route says as the sign-in notice (read-coverage.js).
 // The page copy says exactly that.
@@ -438,30 +438,10 @@ describe('/scan/preview: the copy matches the route', () => {
     return { status: res.status, queued };
   }
 
-  async function workerRead(repoUrl, gate) {
-    const restore = setHostEnv({ pat: false });
-    try {
-      const { client, log } = loadRecordingClient({ glcAnswer: () => 200 });
-      const { loadTsTree } = require('./helpers/load-ts-tree');
-      const { runScan } = loadTsTree('app/lib/scan-executor.ts', {
-        './db': { getDb: () => { throw new Error('no database'); } },
-        // A Merjax repository is read only when the host itself calls it public (gatePublicMerjaxRepo); the host here says private.
-        './gluecron-client': { ...fastClient(client), gatePublicMerjaxRepo: async () => gate },  // retired-ok: compatibility identifier
-        './scan-engine-dispatch': { CLI_ENGINE_TIERS: new Set(['quick']), runEngineForTier: async () => ({ engineUsed: 'cli', modules: [], findings: [] }) },
-      });
-      const result = await runScan(repoUrl, 'quick', { freeSuite: true, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true });
-      return { result, log };
-    } finally { restore(); }
-  }
-
-  it('a Merjax repo the host does not call public is not checked (the sign-in notice) and nothing is read', async () => {
+  it('a Merjax repo is queued; the worker\'s public gate (tests/merjax-public-free-scan.test.js) decides, and a refusal reads as the sign-in notice', async () => {
     for (const url of ['https://merjax.com/acme/public-repo', 'https://gluecron.com/acme/public-repo']) {  // retired-ok: compatibility identifier
       const q = await post(url);
       assert.deepEqual([q.status, q.queued], [202, [url]], 'the route queues it; the worker decides');
-      const r = await workerRead(url, { state: 'private' });
-      assert.equal(r.result.notChecked, true, url);
-      assert.equal(r.result.notCheckedReason, 'git-host:merjax-private');
-      assert.deepEqual([r.log.gluecron.length, r.log.github.length], [0, 0]);  // retired-ok: compatibility identifier
     }
     assert.match(require('../website/app/lib/read-coverage').merjaxGateRefusal({ state: 'private' }, 'acme', 'r').error, /needs sign-in to read/);
   });

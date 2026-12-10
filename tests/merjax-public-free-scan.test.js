@@ -194,7 +194,7 @@ describe('the free preview worker read (runScan, gatePublicMerjax): Merjax URLs'
   it('CONTROL: without gatePublicMerjax a GitHub URL never asks Merjax', async () => {
     const { client: c, log } = loadRecordingClient({ glcAnswer: (p) => healthy()(p).status, glcBody: (p) => healthy()(p).body });
     global.__GT_S__.fetchPublicRepoSnapshot = async () => ({ paths: ['src/a.js'], contents: new Map([['src/a.js', 'const a = 1;\n']]), truncated: false, warning: null, source: 'tarball' });
-    const { runScan } = loadTsTree('app/lib/scan-executor.ts', { './db': { getDb: () => { throw new Error('no database'); } }, './gluecron-client': fastClient(c), './scan-engine-dispatch': dispatch });
+    const { runScan } = loadTsTree('app/lib/scan-executor.ts', { './db': { getDb: () => { throw new Error('no database'); } }, './gluecron-client': fastClient(c), './scan-engine-dispatch': dispatch });  // retired-ok: compatibility identifier
     const result = await runScan('https://github.com/o/r', 'quick', { freeSuite: true, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true });
     assert.equal(result.status, 'complete');
     assert.deepEqual(log.gluecron, []);  // retired-ok: compatibility identifier

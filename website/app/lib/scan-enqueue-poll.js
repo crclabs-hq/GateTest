@@ -19,7 +19,7 @@
  */
 
 const crypto = require('node:crypto');
-const { isDoorRepoUrl } = require('./git-repo-url');
+const { isDoorRepoUrl, isMerjaxRepoUrl } = require('./git-repo-url');
 
 /** The request-scan kinds that may use enqueue-and-poll. One home. */
 const REQUEST_SCAN_KINDS = Object.freeze(['playground', 'preview', 'scan-run', 'api-v1']);
@@ -137,4 +137,13 @@ function requestTierOf(metadata, workerTier) {
   return REQUEST_SCAN_KINDS.includes(m.requestKind) && m.tier === 'quick' ? 'quick' : workerTier;
 }
 
-module.exports = { FREE_SUITE_KINDS, requestTierOf, REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };
+/**
+ * What the worker does differently for a request-door row: `merjax` (a public Merjax url, read anonymously behind
+ * scan-executor's public gate) and `opts` (a free-suite kind reads the free suite's files). A plain api row gets neither.
+ */
+function doorReadOf(metadata, url) {
+  const kind = metadata && metadata.requestKind;
+  return { merjax: REQUEST_SCAN_KINDS.includes(kind) && isMerjaxRepoUrl(url), opts: FREE_SUITE_KINDS.includes(kind) ? { freeSuite: true } : {} };
+}
+
+module.exports = { doorReadOf, FREE_SUITE_KINDS, requestTierOf, REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };

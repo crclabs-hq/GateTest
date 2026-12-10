@@ -13,13 +13,13 @@ const { isGitRepoUrl, isMerjaxRepoUrl, isDoorRepoUrl } = require('../website/app
 const ROOT = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 // What would put an engine run or a repo read back inside a request.
-const ENGINE_IMPORT = /runEngineForTier|loadRepoFiles|loadGitlabRepoFiles|runScan\b|scan-executor|cli-engine-runner|engine-thread|scan-modules|gluecron-client|withoutServerCredential/;
+const ENGINE_IMPORT = /runEngineForTier|loadRepoFiles|loadGitlabRepoFiles|runScan\b|scan-executor|cli-engine-runner|engine-thread|scan-modules|gluecron-client|withoutServerCredential/;  // retired-ok: compatibility identifier
 const hasEngineImport = (src) => src.split('\n').some((l) => /\b(import|require)\b/.test(l) && ENGINE_IMPORT.test(l));
 
 describe('GT-F.116: the preview route holds no engine', () => {
   it('POSITIVE CONTROL: the detector fires on the old in-request shape', () => {
     assert.equal(hasEngineImport('import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";'), true);
-    assert.equal(hasEngineImport('import { loadRepoFiles } from "@/app/lib/gluecron-client";'), true);
+    assert.equal(hasEngineImport('import { loadRepoFiles } from "@/app/lib/gluecron-client";'), true);  // retired-ok: compatibility identifier
     assert.equal(hasEngineImport('const x = require("@/app/lib/scan-executor");'), true);
     assert.equal(hasEngineImport('import { handleScanRequestPost } from "@/app/lib/scan-request-handlers";'), false);
   });
@@ -69,7 +69,7 @@ describe('GT-F.116: the preview route holds no engine', () => {
 
 describe('GT-F.116: which urls the worker may fetch', () => {
   it('Merjax (both names) is a door url, not a plain git url; hosts are exact, never substrings', () => {
-    for (const u of ['https://merjax.com/o/r', 'https://www.merjax.com/o/r', 'https://gluecron.com/o/r']) {
+    for (const u of ['https://merjax.com/o/r', 'https://www.merjax.com/o/r', 'https://gluecron.com/o/r']) {  // retired-ok: compatibility identifier
       assert.equal(isMerjaxRepoUrl(u), true, u);
       assert.equal(isDoorRepoUrl(u), true, u);
       assert.equal(isGitRepoUrl(u), false, `${u}: the plain worker classifier is unchanged`);

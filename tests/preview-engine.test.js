@@ -65,8 +65,10 @@ describe('POST /api/scan/preview dispatches through the one engine chooser', () 
 
   it('content-judged dotfiles reach the workspace so .npmrc / .env are judged by what they hold', () => {
     // The worker's read for a free-suite row carries the same file filter (scan-executor `freeSuite`).
-    assert.match(read('website/app/lib/scan-executor.ts'), /\.\.\.\(opts\.freeSuite \? \{ filter: isFreeSuiteSource \} : \{\}\)/);
-    assert.match(read('website/app/lib/scan-worker.js'), /FREE_SUITE_KINDS\.includes\(metadata\.requestKind\) \? \{ freeSuite: true \}/);
+    assert.match(read('website/app/lib/scan-executor.ts'), /\.\.\.\(opts\.freeSuite \? freeSuiteReadOptions\(\) : \{\}\)/);
+    assert.match(read('website/app/lib/merjax-door-gate.ts'), /filter: isFreeSuiteSource/);
+    assert.match(read('website/app/lib/scan-enqueue-poll.js'), /FREE_SUITE_KINDS\.includes\(kind\) \? \{ freeSuite: true \}/);
+    assert.match(read('website/app/lib/scan-worker.js'), /\.\.\.door\.opts/);
     const { isFreeSuiteSource } = require('../website/app/lib/free-suite');
     for (const f of ['.npmrc', '.gitignore', '.env', 'sub/.env.example']) assert.ok(isFreeSuiteSource(f), `${f} must be read`);
   });

@@ -132,7 +132,7 @@ describe('GT-F.116 request door -> real worker -> poll', () => {
 
   it('a public Merjax url is admitted and the worker reads it anonymously behind the public gate, at the free quick tier; a non-door api row naming Merjax is not run', async () => {
     const { store, sql } = fakeStore();
-    for (const repoUrl of ['https://merjax.com/o/r', 'https://gluecron.com/o/r']) {
+    for (const repoUrl of ['https://merjax.com/o/r', 'https://gluecron.com/o/r']) {  // retired-ok: compatibility identifier
       const post = await handleScanRequestPost({ kind: 'preview', body: { repoUrl, tier: 'quick' }, requesterKey: 'ip9', sql, store });
       assert.equal(post.status, 202, repoUrl);
       const seen = [];

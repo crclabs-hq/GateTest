@@ -32,13 +32,13 @@ const dispatch = {
 };
 
 // The free preview is enqueue-and-poll (GT-F.116): the worker's runScan reads the repo (anonymously, behind the Merjax
-// public gate) and the poll route shapes the stored result with the real shaper. Real gluecron-client, recording transports.
+// public gate) and the poll route shapes the stored result with the real shaper. Real gluecron-client, recording transports.  // retired-ok: compatibility identifier
 function previewPost({ glcAnswer, pat = true } = {}) {
   restoreEnv = setHostEnv({ pat });
   const { client, log } = loadRecordingClient({ glcAnswer });
   const { runScan } = loadTsTree('app/lib/scan-executor.ts', {
     './db': { getDb: () => { throw new Error('no database'); } },
-    './gluecron-client': fastClient(client),
+    './gluecron-client': fastClient(client),  // retired-ok: compatibility identifier
     './scan-engine-dispatch': dispatch,
   });
   const { shapePreviewResult } = loadRoute('website/app/lib/preview-result-shape.ts', {});
@@ -54,7 +54,7 @@ describe('the free preview worker read: the host is the pasted URL\'s parsed hos
   for (const ping of [200, 503, 404, 401]) {
     it(`Merjax URL, Merjax answering ${ping}, server credentials configured: only the anonymous visibility check (no credential sent; an unproven repository is private), not checked and no clean result`, async () => {
       const { post, log } = previewPost({ glcAnswer: () => ping });
-      const { result } = await post('https://gluecron.com/o/r');
+      const { result } = await post('https://gluecron.com/o/r');  // retired-ok: compatibility identifier
       assert.equal(log.github.length, 0, `GitHub contacted: ${log.github}`);
       // The old claim, kept whole: nothing but the one anonymous visibility check reached Merjax.
       assert.equal(log.gluecron.length - log.gluecron.filter(isVisibilityCheck).length, 0, `the server's Gluecron token was used: ${log.gluecron}`);  // retired-ok: compatibility identifier
@@ -75,7 +75,7 @@ describe('the free preview worker read: the host is the pasted URL\'s parsed hos
     assert.equal(body.checked, 'full');
   });
 
-  it('a host name inside the path is not the host: github.com/gluecron.com/y is GitHub, evil.test/github.com/o/r is refused', async () => {
+  it('a host name inside the path is not the host: github.com/gluecron.com/y is GitHub, evil.test/github.com/o/r is refused', async () => {  // retired-ok: compatibility identifier
     const a = previewPost({});
     await a.post('https://github.com/gluecron.com/y');
     assert.deepEqual(a.log.gluecron, []);
