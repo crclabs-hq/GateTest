@@ -179,14 +179,15 @@ describe('GT-S.14 loadAndEvaluateCorpusVerdicts — disk I/O and real corpus che
     }
   });
 
-  it('honestly evaluates the real reliability-corpus directory without faking coverage', () => {
+  it('honestly evaluates the real reliability-corpus directory (20/20 judged)', () => {
     const res = loadAndEvaluateCorpusVerdicts(REAL_CORPUS_DIR);
+    const expectedRepos = JSON.parse(fs.readFileSync(path.join(REAL_CORPUS_DIR, 'real-world.json'), 'utf8')).repos.map((r) => r.name);
     assert.equal(res.totalCount, 20);
-    assert.equal(res.judgedCount, 3);
-    assert.deepEqual(res.judgedRepos, ['flask', 'cleanarchitecture', 'ktor']);
-    assert.equal(res.missingRepos.length, 17);
+    assert.equal(res.judgedCount, 20);
+    assert.deepEqual(res.judgedRepos, expectedRepos);
+    assert.equal(res.missingRepos.length, 0);
     assert.deepEqual(res.invalidVerdicts, []);
-    assert.equal(res.status, STATUS.BLOCKED);
-    assert.equal(res.requireVerdictsDefaultReady, false);
+    assert.equal(res.status, STATUS.PASSED);
+    assert.equal(res.requireVerdictsDefaultReady, true);
   });
 });

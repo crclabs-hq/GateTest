@@ -102,6 +102,7 @@ const HELP = `
                                      (same as running gatetest with no
                                      subcommand). Useful for unambiguous
                                      scripts.
+    gatetest wp-presubmit <dir|zip>  WordPress.org pre-submit check (PASSED/BLOCKED/ADVISORY/NOT CHECKED)
     gatetest verify-report <file>    Check a report's signature + findings digest
     gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
     gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
@@ -616,15 +617,14 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'import-suppressions', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'wp-presubmit', 'import-suppressions', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
     process.exit(code);
   }
-  if (first === 'gitlab-mr-note') {
-    process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
-  }
+  if (first === 'gitlab-mr-note') process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
+  if (first === 'wp-presubmit') process.exit(require('../src/core/wp-presubmit').main(rawArgs.slice(1)));
   if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').run(process.cwd(), { dryRun: rawArgs.includes('--dry-run'), json: rawArgs.includes('--json') }); console.log(r.text); process.exit(r.code); } // GT-C.25
   if (first === 'pre-commit') {
     process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
