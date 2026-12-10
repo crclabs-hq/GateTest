@@ -16,10 +16,8 @@
  *
  * GitHub endpoints used are already declared in github-app-permissions.js: `GET /repos/{owner}/{repo}` (metadata)
  * and `GET /repos/{owner}/{repo}/commits/{ref}` (contents), plus the status POST the pending status always used.
- * No I/O is hard-wired: fetch, the token mint, the queue store and the clock are injected (tests/gt-c31-first-verdict).
+ * No I/O is hard-wired: the signature verifier, the GitHub App, the status poster, fetch, the token mint, the queue store and the clock are injected (tests/gt-c31-first-verdict).
  */
-
-const { verifyGitHubSignature } = require('../../website/app/lib/github-signature');
 
 const INSTALL_REASON = 'install';
 const INSTALL_FIRST_VERDICT_KEY = 'first_verdict_at';
@@ -131,9 +129,12 @@ function kickWorker(deps) {
  */
 async function processInstallEvent({
   rawBody, eventType, delivery, signatureHeader, env, sql, queueStore, fetchImpl, baseUrl,
-  githubApp, postCommitStatus, now = Date.now,
+  githubApp, postCommitStatus, verifyGitHubSignature, now = Date.now,
 }) {
   if (!Object.prototype.hasOwnProperty.call(INSTALL_EVENTS, eventType || '')) return null;
+  if (!githubApp || typeof githubApp.getInstallationToken !== 'function' || typeof postCommitStatus !== 'function' || typeof verifyGitHubSignature !== 'function') {
+    throw new TypeError('processInstallEvent requires injected githubApp, postCommitStatus and verifyGitHubSignature (src/core must not load website/)');
+  }
   const receivedAt = iso(now);
   const secret = env.GITHUB_WEBHOOK_SECRET;
   if (!secret) return { status: 503, body: { error: 'GITHUB_WEBHOOK_SECRET is not set' } };
@@ -146,14 +147,12 @@ async function processInstallEvent({
   if (!delivery) return { status: 400, body: { error: 'malformed: missing X-GitHub-Delivery header' } };
   if (ex.repositories.length === 0) return { status: 200, body: { queued: 0, results: [], skipped: ex.skipped } };
 
-  // eslint-disable-next-line global-require
-  const app = githubApp || require('../../website/app/lib/github-app');
+  const app = githubApp;
   let token;
   try { token = await app.getInstallationToken(ex.installationId); } catch { token = null; }
   if (!token) return { status: 502, body: { error: 'installation token unavailable', queued: 0, notChecked: true } };
 
-  // eslint-disable-next-line global-require
-  const post = postCommitStatus || require('../../website/app/lib/github-callback').postCommitStatus;
+  const post = postCommitStatus;
   const deps = { fetchImpl: fetchImpl || fetch, queueStore, sql, env, baseUrl, now, postCommitStatus: post };
   const results = [];
   for (const repo of ex.repositories) {

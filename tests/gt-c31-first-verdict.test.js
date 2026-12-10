@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const inst = require('../src/core/scan-queue-install.js');
 const store = require('../website/app/lib/scan-queue-store.js');
+const { verifyGitHubSignature } = require('../website/app/lib/github-signature.js');
 const ttfv = require('../scripts/ops/time-to-first-verdict.js');
 
 const SECRET = 'whsec_test';
@@ -35,7 +36,7 @@ function harness({ headStatus = 200 } = {}) {
     const rawBody = JSON.stringify(payload);
     return inst.processInstallEvent({
       rawBody, eventType, delivery: 'd-1', signatureHeader: sign(rawBody), env: { GITHUB_WEBHOOK_SECRET: SECRET },
-      sql: () => {}, queueStore, fetchImpl, baseUrl: 'https://example.test', githubApp, postCommitStatus, now, ...over,
+      sql: () => {}, queueStore, fetchImpl, baseUrl: 'https://example.test', githubApp, postCommitStatus, verifyGitHubSignature, now, ...over,
     });
   };
   return { calls, run };
