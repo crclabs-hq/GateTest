@@ -163,6 +163,6 @@ describe('route and store contract (source shape)', () => {
   });
 
   it('the migration is a numbered schema migration the runner owns', () => {
-    assert.ok(fs.existsSync(path.join(WEB, 'migrations', 'schema', '0020_client_groups.sql')));
+    assert.ok(fs.existsSync(path.join(WEB, 'migrations', 'schema', '0021_client_groups.sql')));
   });
 });

@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Agency client groups (GT-C.23): branded groups of repos per account, scan counts read from
- * `scans` (tables: migrations 0020). Every statement filters on owner_email inside
+ * `scans` (tables: migrations 0021). Every statement filters on owner_email inside
  * withTenantTransaction; `sql` is injected. No Stripe, no billing writes.
  */
 const { assertSchema } = require('./migrate/require-schema');
