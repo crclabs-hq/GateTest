@@ -815,7 +815,7 @@ class GateTestRunner extends EventEmitter {
     // baseline the old one must NOT suppress anything — the snapshot has to
     // see the full current state.
     this._captureBaseline = options.captureBaseline === true;
-    const baselineLoaded = this._captureBaseline ? null : _baseline.loadActive(projectRoot);
+    const baselineLoaded = this._captureBaseline ? null : _baseline.loadActive(projectRoot, process.env, { hosted: this._hosted });
     const trusted = !this._trust.untrusted;
     this._notApplied = trusted ? null : {
       ignore: ignoreLoaded && Array.isArray(ignoreLoaded.rules) ? ignoreLoaded.rules.length : 0,
