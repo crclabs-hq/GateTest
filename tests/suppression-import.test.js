@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { buildOverrideMatcher } = require('../src/core/accept-risk');
 const { analyze, plan, run, toGlob } = require('../src/core/suppression-import');
 
 const FIX = path.join(__dirname, 'fixtures', 'suppression-import', 'repo');
@@ -17,7 +18,7 @@ test('snyk: excludes and CVE/GHSA ignores import; Snyk-only ids are NOT CHECKED 
   assert.ok(lines(r).includes('test/**'));
   assert.ok(lines(r).includes('**/*.min.js'));
   assert.ok(lines(r).includes('cve-feed:advisory:CVE-2021-23337'));
-  assert.deepStrictEqual(r.acceptedRisks.map((x) => [x.id, x.until]), [['cve-feed:advisory:GHSA-jf85-cpcp-j695:minimist', '2030-06-30']]);
+  assert.deepStrictEqual(r.acceptedRisks.map((x) => [x.id, x.until]), [['cveFeed:cve-feed:advisory:GHSA-jf85-cpcp-j695:minimist', '2030-06-30']]);
   const nc = r.notChecked.find((n) => n.entry.startsWith('SNYK-JS-LODASH-590103'));
   assert.ok(nc && /no GateTest equivalent/.test(nc.reason));
 });
@@ -85,4 +86,30 @@ test('toGlob', () => {
   assert.strictEqual(toGlob('/build/').glob, 'build/**');
   assert.strictEqual(toGlob('a/b.js').glob, 'a/b.js');
   assert.ok(toGlob('x@y').reason);
+});
+
+test('snyk: imported expiring record matches the real runner finding id; expired and path-less expiring ignores are NOT CHECKED', () => {
+  const r = analyze(FIX);
+  const m = buildOverrideMatcher(r.acceptedRisks);
+  const hit = m.match('cveFeed:cve-feed:advisory:GHSA-jf85-cpcp-j695:minimist');
+  assert.ok(hit && !hit.expired);
+  assert.strictEqual(m.match('cveFeed:cve-feed:advisory:GHSA-jf85-cpcp-j695:other'), null);
+  const dir = makeTempDir('supimp-exp-');
+  fs.writeFileSync(path.join(dir, '.snyk'), [
+    'ignore:',
+    '  CVE-2020-1111:',
+    "    - '*':",
+    '        reason: wildcard with expiry',
+    '        expires: 2099-01-01T00:00:00.000Z',
+    '  CVE-2019-2222:',
+    "    - 'a > old':",
+    '        reason: long gone',
+    '        expires: 2020-01-01T00:00:00.000Z',
+    '',
+  ].join('\n'));
+  const e = analyze(dir);
+  assert.ok(!lines(e).some((l) => /CVE-2020-1111|CVE-2019-2222/.test(l)));
+  assert.strictEqual(e.acceptedRisks.length, 0);
+  assert.ok(e.notChecked.some((n) => n.entry.startsWith('CVE-2020-1111') && /no package path/.test(n.reason)));
+  assert.ok(e.notChecked.some((n) => n.entry.startsWith('CVE-2019-2222') && /expired 2020-01-01/.test(n.reason)));
 });

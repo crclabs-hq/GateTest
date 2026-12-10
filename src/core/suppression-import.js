@@ -69,11 +69,20 @@ function snykEntry(id, pth, meta, out) {
     return;
   }
   const pkg = String(pth).split('>').pop().trim();
-  if (!expires || !pkg || pkg === '*') {
+  if (!expires) {
     out.ignoreLines.push({ source: '.snyk', line: `cve-feed:advisory:${id}`, comment: `snyk ignore: ${reason}` });
     return;
   }
-  out.acceptedRisks.push({ source: '.snyk', id: `cve-feed:advisory:${id}:${pkg}`, reason, until: expires, by: 'import-suppressions' });
+  if (Date.parse(`${expires}T23:59:59Z`) < Date.now()) {
+    out.notChecked.push({ source: '.snyk', entry, reason: `Snyk ignore expired ${expires}; importing it would mute the finding permanently, so it was not imported and the finding stays visible` });
+    return;
+  }
+  if (!pkg || pkg === '*') {
+    out.notChecked.push({ source: '.snyk', entry, reason: `Snyk ignore expires ${expires} but names no package path; a GateTest expiring mute is keyed to one package, and a permanent ignore line would drop the expiry, so it was not imported` });
+    return;
+  }
+  // Runner override ids are `${module}:${check name}` (runner.js), and the module name is cveFeed.
+  out.acceptedRisks.push({ source: '.snyk', id: `cveFeed:cve-feed:advisory:${id}:${pkg}`, reason, until: expires, by: 'import-suppressions' });
 }
 
 function importSemgrep(text, out) {
