@@ -30,6 +30,7 @@ const { withPaidRun } = require("../../lib/server-spend-guard") as {
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
 };
 import { getDb } from "../../lib/db";
+import { TIERS } from "../../lib/checkout-tiers.ts";
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 // Signature check: the one home is lib/stripe-signature.js (timestamp tolerance, rotation, fail closed).
@@ -543,10 +544,13 @@ async function processEvent(event: StripeEvent) {
             : "");
 
   // Tier price mapping (cents to USD)
-  const tierPrices: Record<string, number> = {
-    quick: 29, full: 99, scan_fix: 199, nuclear: 399,
-    web_scan: 29, wp_health: 19,
-  };
+  // Derived from the one tier table (lib/checkout-tiers.ts, which reads lib/product-catalog.ts);
+  // only the one-time tiers are logged here.
+  const tierPrices: Record<string, number> = Object.fromEntries(
+    Object.entries(TIERS)
+      .filter(([, t]) => !t.recurring)
+      .map(([key, t]) => [key, Math.trunc(t.priceInCents / 100)]),
+  );
   const tierPriceUsd = tierPrices[tier] || 0;
 
   // Write scan + customer records to the database

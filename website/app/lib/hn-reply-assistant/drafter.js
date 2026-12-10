@@ -21,6 +21,7 @@
 // All model calls route through canonical src/core/ai-gateway.js (ADR-030 / GT-S.17).
 const { callModel, untrusted, scrubError } = require("../../../../src/core/ai-gateway");
 const { CHEAP_MODEL } = require("../engine-models");
+const { price: catalogPrice } = require("../product-catalog.ts");
 // Every field fetched from Hacker News is third-party text: it is wrapped by the
 // one guard (prompt-injection-guard.js), never interpolated bare.
 const { wrapUntrusted, scanOutputForLeaks, ANTI_INJECTION_PREAMBLE } = require("../prompt-injection-guard");
@@ -48,10 +49,10 @@ function composeSystemPrompt({ voiceExamples = [], productContext = {} } = {}) {
       "Most code-quality tools tell you what's broken. We open the pull request that fixes it.",
     moduleCount: productContext.moduleCount || 110,
     tiers: productContext.tiers || [
-      { name: "Quick", price: "$29", modules: "4" },
-      { name: "Full", price: "$99", modules: "all 110, scan-only" },
-      { name: "Scan + Fix", price: "$199", modules: "auto-fix PR + pair-review" },
-      { name: "Forensic Scan", price: "$399", modules: "per-finding Claude diagnosis + attack-chain correlation + CISO report" },
+      { name: "Quick", price: catalogPrice("quick"), modules: "4" },
+      { name: "Full", price: catalogPrice("full"), modules: "all 110, scan-only" },
+      { name: "Scan + Fix", price: catalogPrice("scan_fix"), modules: "auto-fix PR + pair-review" },
+      { name: "Forensic Scan", price: catalogPrice("nuclear"), modules: "per-finding Claude diagnosis + attack-chain correlation + CISO report" },
     ],
     honestLimitations: productContext.honestLimitations || [
       "We don't beat CodeQL on deep multi-hop taint analysis. We win on breadth, speed, and the auto-fix.",

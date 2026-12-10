@@ -11,6 +11,7 @@ import { MarketingPage, Block } from "../components/marketing/MarketingPage";
 import { siteUrl } from "@/app/lib/site-url";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import siteStats from "../data/site-stats.json";
+import { price } from "../lib/product-catalog.ts";
 
 // The wp suite size comes from the generated stats, never typed (Sync Rule).
 const WP_CHECKS = siteStats.suites.wp;
@@ -190,7 +191,7 @@ const TIERS = [
   },
   {
     name: "Health Check",
-    price: "$19",
+    price: price("wp_health"),
     cadence: "one-shot",
     highlighted: true,
     includes: [

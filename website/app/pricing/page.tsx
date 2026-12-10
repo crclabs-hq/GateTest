@@ -2,9 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Hero, Section, Card, Pricing as V2Pricing } from "../components/v2";
 import AfterFree from "../components/AfterFree";
+import { OrgLadder, PackSuites } from "../components/v2/CatalogPricing";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
-import { TIERS } from "@/app/lib/checkout-tiers";
-import { NO_SLOP_GATE_NAME } from "@/app/lib/no-slop-gate-product";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "../lib/seo/schema";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { PaidOnly } from "@/app/components/ScanCta";
@@ -35,9 +34,9 @@ import { readSalesState } from "@/app/lib/sales-state";
  */
 
 export const metadata: Metadata = contentMetadata({
-  title: "GateTest pricing — pay per scan, not per seat",
+  title: "GateTest pricing — flat per organisation, or pay per audit",
   description:
-    "Every GateTest tier in one place: one-time scans billed per run, plus the Continuous and hosted MCP subscriptions. Charged upfront at checkout. The engine is free if you run it yourself.",
+    "Every GateTest plan in one place: flat organisation plans capped by active committers with no per-seat charge, one-time audits billed per run, monthly audit-pack suites, and quoted M&A and on-premises appliance terms. The engine is free if you run it yourself.",
   path: "/pricing",
   keywords: [
     "gatetest pricing",
@@ -48,21 +47,6 @@ export const metadata: Metadata = contentMetadata({
     "snyk pricing alternative",
   ],
 });
-
-const COUNT_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
-
-/** A count as a sentence-start word; digits past ten. */
-function countWord(n: number): string {
-  return COUNT_WORDS[n] ?? String(n);
-}
-
-// Derived from the same TIERS table <V2Pricing state={readSalesState()} /> renders, so the sentence
-// can never disagree with the table below it (it said "Four" over six rows).
-const ONE_TIME_TIERS = Object.values(TIERS).filter((t) => !t.recurring).length;
-// The No-Slop Gate has its own checkout (per org, key-based), so it is a table
-// row but not a TIERS entry; the sentence said "two subscriptions" over three rows.
-const SUBSCRIPTION_TIERS =
-  Object.values(TIERS).filter((t) => t.recurring).length + [NO_SLOP_GATE_NAME].length;
 
 /** Pages a buyer actually wants before they reach for a card. All real routes. */
 const NEXT_STEPS: { href: string; title: string; body: string }[] = [
@@ -89,7 +73,7 @@ const NEXT_STEPS: { href: string; title: string; body: string }[] = [
   {
     href: "/enterprise",
     title: "Enterprise",
-    body: "Contact-based plans for large organisations. No fixed price.",
+    body: "Enterprise terms, an MSA and the Sovereign Appliance for large organisations.",
   },
   {
     href: "/legal/refunds",
@@ -120,13 +104,12 @@ export default function PricingPage() {
               title="GateTest pricing"
               lede={
                 <>
-                  {countWord(ONE_TIME_TIERS)} one-time scan tiers billed per run,{" "}
-                  {countWord(SUBSCRIPTION_TIERS).toLowerCase()} subscriptions, and a
-                  contact-based{" "}
+                  Flat organisation plans with no per-seat charge, one-time audits billed
+                  per run, monthly audit-pack suites, and quoted terms for{" "}
                   <Link href="/enterprise" className="text-accent hover:underline">
                     Enterprise
                   </Link>{" "}
-                  plan.
+                  and the Sovereign Appliance.
                   {/* How checkout charges is a sales prompt: said only while sales are open. */}
                   <PaidOnly>
                     {" "}Everything is charged upfront at checkout — no seats, no
@@ -142,7 +125,15 @@ export default function PricingPage() {
             checkout-tiers.ts source — this page and /preview can never
             disagree on a price. */}
         <Section tight>
+          <OrgLadder />
+        </Section>
+
+        <Section tight>
           <V2Pricing state={readSalesState()} />
+        </Section>
+
+        <Section tight>
+          <PackSuites />
         </Section>
 
         <AfterFree />

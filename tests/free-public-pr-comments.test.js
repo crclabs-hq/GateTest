@@ -784,7 +784,14 @@ describe('the pricing page, the CLAUDE.md pricing table and the Marketplace list
   });
 
   it('no other price changed: the tier table the page renders is the Stripe definition', () => {
+    // Prices have one home now (GT-C.3): the tier table reads them from the product catalog.
     const tiers = read('website/app/lib/checkout-tiers.ts');
-    for (const cents of [2900, 9900, 19900, 39900, 4900]) assert.ok(tiers.includes(String(cents)), `${cents} still there`);
+    assert.match(tiers, /from "\.\/product-catalog\.ts"/);
+    const { TIERS } = require('../website/app/lib/checkout-tiers.ts');
+    const cat = require('../website/app/lib/product-catalog.ts');
+    for (const [key, t] of Object.entries(TIERS)) {
+      const owner = cat.ALL_SKUS.find((x) => x.checkoutTier === key);
+      assert.ok(owner && owner.priceCents === t.priceInCents, `${key} price is the catalog price`);
+    }
   });
 });
