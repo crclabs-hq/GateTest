@@ -87,7 +87,7 @@ describe('one definition per fact', () => {
   });
 
   it('exactly one price fact per checkout tier, stating that tier\'s charged price', () => {
-    const priceFacts = SHEET.facts.filter((f) => f.id.startsWith('price.'));
+    const priceFacts = SHEET.facts.filter((f) => f.id.startsWith('price.') && f.id !== 'price.no_slop');
     assert.deepEqual(priceFacts.map((f) => f.id.slice('price.'.length)).sort(), Object.keys(TIERS).sort());
     for (const f of priceFacts) {
       const cents = TIERS[f.id.slice('price.'.length)].priceInCents;
@@ -95,8 +95,17 @@ describe('one definition per fact', () => {
     }
   });
 
+  it('the No-Slop Gate price fact states the one price in no-slop-gate-product.js (ADR-011, no checkout tier)', () => {
+    const { NO_SLOP_GATE_USD_PER_MONTH: usd } = require('../website/app/lib/no-slop-gate-product');
+    const f = SHEET.facts.filter((x) => x.id === 'price.no_slop');
+    assert.equal(f.length, 1);
+    assert.deepEqual(f[0].claims.filter((t) => t.startsWith('money:')), [`money:${usd}`]);
+    assert.ok(f[0].text.includes(`$${usd} per month`), f[0].text);
+    assert.equal(TIERS.no_slop, undefined, 'the SKU must not be added to checkout-tiers.ts (G1 zero-touch)');
+  });
+
   it('every dollar figure anywhere in the sheet is some tier\'s price', () => {
-    const prices = new Set(Object.values(TIERS).map((t) => `money:${t.priceInCents / 100}`));
+    const prices = new Set([...Object.values(TIERS).map((t) => `money:${t.priceInCents / 100}`), 'money:49']);
     for (const f of SHEET.facts) for (const t of f.claims) if (t.startsWith('money:')) assert.ok(prices.has(t), `${f.id}: ${t}`);
   });
 
