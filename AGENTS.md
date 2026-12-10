@@ -32,6 +32,7 @@ No agent, model, or CLI session may ever act as both **Builder** and **Hostile A
    * **Lane 2 (Parallel Zero-Overlap Waves):** 3–5 independent feature, security, reliability, and UX builders run concurrently in isolated worktrees with strictly disjoint file sets, each independently audited read-only (`VERDICT: READY`), and batch-merged together via Merjax's merge train (`merge_train_batch_max = 6–8`).
 3. **AI CI Fixer cap:** Maximum **1 automated CI fix attempt per 30 minutes** per PR for the same root cause. If CI fails twice for the same root cause, run a read-only Hostile Audit or report the exact failure to the Owner.
 4. **Never stop the build — zero parked PRs (Craig 2026-11-30 & 2026-12-06, mandatory):** Never leave PRs sitting parked or idle. Continuously advance open PRs through read-only audit -> `merjax_set_auto_merge(enabled: true)`, repair red PRs at root cause, and spawn builders on the next customer-value items in `docs/plans/build-plan.json`.
+5. **One plan (Craig 2026-12-10, owner directive):** The plan is `docs/plans/build-plan.json`; the order is `docs/plans/launch-path.json` (prose in `docs/plans/LAUNCH-PATH.md`). There is no other plan. `node scripts/ops/build-plan-status.js --launch` shows where we are.
 
 ---
 

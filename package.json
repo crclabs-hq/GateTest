@@ -17,6 +17,7 @@
   "files": [
     "bin/",
     "src/",
+    "!src/__tests__",
     "lib/",
     "packs/_sdk/",
     "packs/tech-dd-license/",
