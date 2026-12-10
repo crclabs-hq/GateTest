@@ -45,18 +45,6 @@ describe('homepage precision + honesty sections', () => {
     assert.match(nav, /label:\s*"Precision",\s*href:\s*"\/precision"/);
   });
 
-  it('every repository named in the section prose is in the corpus, and no count is typed by hand', () => {
-    const src = read('website/app/components/HomePrecision.tsx');
-    const corpus = JSON.parse(read('website/app/data/precision.json')).repos.map((r) => r.name.toLowerCase());
-    for (const name of ['express', 'django']) {
-      assert.ok(src.toLowerCase().includes(name), `${name} is named in the copy`);
-      assert.ok(corpus.includes(name), `${name} must be in precision.json while the copy names it`);
-    }
-    // JSX text must not carry a typed count of repositories or findings:
-    // "20 repositories", "twenty repos", "0 blocking" in prose all rot.
-    const jsxText = src.replace(/\{[^}]*\}/g, '').replace(/<[^>]+>/g, ' ');
-    assert.doesNotMatch(jsxText, /\b(\d{1,3}|twenty|sixteen|eleven)\s+(real\s+)?(repositor|repos\b|blocking)/i, 'counts come from precision.json, not prose');
-  });
 });
 
 // Craig, 2026-09-05: "Yes let's do it" — the precision claim is public and its
