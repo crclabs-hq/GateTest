@@ -79,7 +79,7 @@ const {
 // new, when it is silent, its footer. ONE definition, shared with the hosted
 // App (website/app/lib/github-callback.js).
 const {
-  VISIBILITY, UNSCOPED_NOTE, visibilityOf, reportable, planPublicComment, cleanBody,
+  attackChainCommentLines, VISIBILITY, UNSCOPED_NOTE, visibilityOf, reportable, planPublicComment, cleanBody,
   publicHeadline, publicFooterLines, publicView, softeningLines, softenedCleanBody,
 } = require('../lib/public-pr-comment');
 const {
@@ -355,7 +355,7 @@ function renderBody({
 
   // Blocking first, ABOVE everything collapsed: the one thing a reviewer is
   // here for sits at the top of the comment, not inside a <details>.
-  lines.push(...renderFindingsSection(grade.findings, grade.findingsTotal));
+  lines.push(...attackChainCommentLines(rootCause), ...renderFindingsSection(grade.findings, grade.findingsTotal));
 
   // Move 4 (time-to-verdict contract) — every deferred module, whether
   // SUITE_DEFERRALS or a --budget cut, is named here with why (Forbidden
@@ -514,7 +514,7 @@ function buildPublicSummary(report, { env, owner, repo }) {
   }
   const lines = [PR_COMMENT_MARKER, publicHeadline({ count: plan.totalFindings, scopeKnown, blocking: gate === 'blocked' }), ''];
   if (!scopeKnown) lines.push(`> ${UNSCOPED_NOTE}`, '');
-  lines.push(...renderFindingsSection(topOf(plan.findings, plan.cap), plan.totalFindings));
+  lines.push(...attackChainCommentLines(report?.summary?.rootCause), ...renderFindingsSection(topOf(plan.findings, plan.cap), plan.totalFindings));
   lines.push(...renderRootCauseLines(report?.summary?.rootCause));
   const runUrl = ciRunUrl(env) || repoWebUrl(env, `${owner}/${repo}`);
   if (runUrl) lines.push(`[Full run](${runUrl})`);
