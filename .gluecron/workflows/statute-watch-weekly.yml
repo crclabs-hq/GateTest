@@ -1,0 +1,56 @@
+name: Statute-Watch — Weekly
+
+# GT-C.30: Weekly Global Statute-Watch (NZ, UK, EU, AU, US).
+# CHANGED -> one deduplicated `legal-review` issue; NOT CHECKED -> distinct alert
+# without claiming a change; UNCHANGED -> no issue. Never writes back to main.
+# Schedule registration: a push touching this file re-syncs the cron (docs/ops/off-github.md).
+
+on:
+  schedule:
+    - cron: '15 6 * * 1'   # Weekly on Monday at 06:15 UTC
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: statute-watch-weekly
+
+jobs:
+  statute-watch:
+    name: Weekly Statute-Watch
+    runs-on: self
+    timeout-minutes: 10
+    steps:
+      - name: Run statute-watch (JSON report)
+        run: |
+          DIR="${RUNNER_TEMP:-/tmp}/statute-watch"
+          rm -rf "$DIR" && mkdir -p "$DIR"
+          watch_rc=0
+          timeout 300 node scripts/ops/statute-watch.mjs --json > "$DIR/report.json" || watch_rc=$?
+          echo "$watch_rc" > "$DIR/watch.exit"
+          if [ ! -s "$DIR/report.json" ]; then
+            echo "statute-watch failed without writing a JSON report (exit $watch_rc)" >&2
+            exit 1
+          fi
+          echo "statute-watch exit code: $watch_rc (0=UNCHANGED, 1=NOT CHECKED, 2=CHANGED)"
+
+      - name: Route alert or deduplicated legal-review issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DIR="${RUNNER_TEMP:-/tmp}/statute-watch"
+          timeout 120 node scripts/ops/statute-watch-alert.mjs --input="$DIR/report.json" --json
+
+      - name: Verdict (three-state honesty)
+        if: always()
+        run: |
+          DIR="${RUNNER_TEMP:-/tmp}/statute-watch"
+          if [ ! -f "$DIR/watch.exit" ]; then echo "NOT CHECKED: missing statute-watch exit status"; exit 1; fi
+          watch_rc="$(cat "$DIR/watch.exit")"
+          case "$watch_rc" in
+            0) echo "UNCHANGED: all watched statutes matched baseline"; exit 0 ;;
+            2) echo "CHANGED: statute fingerprint drift detected; legal-review issue routed"; exit 2 ;;
+            *) echo "NOT CHECKED: one or more feeds unverified (exit $watch_rc; no change claimed)"; exit 1 ;;
+          esac

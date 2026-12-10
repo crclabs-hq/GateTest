@@ -6,7 +6,7 @@
  * blocks. "unproven" is "not yet proven", never "failing".
  */
 
-const { loadLedger, countStandings, actionableSummary, MIN_JUDGED, PROVEN_BOUND } = require('./rule-standing');
+const { loadLedger, countStandings, actionableSummary, standingFor, MIN_JUDGED, PROVEN_BOUND } = require('./rule-standing');
 
 const ORDER = ['proven', 'warning', 'unproven'];
 
@@ -56,4 +56,23 @@ function printStanding(out, ledgerPath) {
   return 0;
 }
 
-module.exports = { standingLines, printStanding };
+/**
+ * GT-C.13: the one-line precision claim for a finding's rule, read from the
+ * rule-standing stamp (the Wilson/reconciled lower bound computed in
+ * rule-standing.js; never recomputed here). A rule with no judged data says
+ * "not measured", never a made-up number.
+ * @param {{standing?:object|null, rule?:string, module?:string}} finding
+ * @param {{ledger?:object}} [opts]
+ * @returns {{measured:boolean, bound:number|null, judged:number, label:string}}
+ */
+function precisionOf(finding, opts = {}) {
+  const f = finding || {};
+  let stamp = f.standing && typeof f.standing === 'object' ? f.standing : null;
+  if (!stamp && f.rule) stamp = standingFor(f.rule, f.module, opts.ledger ? { ledger: opts.ledger } : {});
+  const n = stamp && Number.isFinite(stamp.n) ? stamp.n : 0;
+  const bound = stamp && typeof stamp.bound === 'number' && Number.isFinite(stamp.bound) ? stamp.bound : null;
+  if (n <= 0 || bound === null) return { measured: false, bound: null, judged: 0, label: 'precision: not measured' };
+  return { measured: true, bound, judged: n, label: `precision \u2265 ${bound.toFixed(2)} (n=${n} judged)` };
+}
+
+module.exports = { standingLines, printStanding, precisionOf };
