@@ -8,15 +8,7 @@ import { computeBurndown } from "../../../../src/core/presale-audit";
 import { siteUrl } from "@/app/lib/site-url";
 import { FigurePlate, PanelHead, PanelShell, StateCard, type Figure } from "@/app/components/panel/PanelParts";
 
-/**
- * /account/presale — the clean-before-you-sell burn-down (GT-C.24).
- *
- * A founder reruns an M&A pack on their own repository; this panel shows the critical and high counts per rescan
- * from the account's stored scan history, oldest first. The maths is src/core/presale-audit.js (computeBurndown),
- * the one definition. A rescan whose stored row has no severity counts reads "Not checked", never zero. The data-room
- * export (signed bundle of report, SBOM and this history) is buildPresaleExport in the same module.
- */
-
+// /account/presale: GT-C.24 burn-down; the maths is computeBurndown in src/core/presale-audit.js. A row with no counts reads "Not checked", never zero.
 export const metadata: Metadata = {
   title: "Pre-sale self-audit — GateTest",
   description: "Your remediation burn-down across rescans before a sale or due-diligence review.",
@@ -26,8 +18,8 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-interface Rescan { rescan: number; scannedAt: string; critical: number | null; high: number | null; delta: number | null; status: string }
-interface Burndown { status: string; rescans: Rescan[]; checkedCount: number; trend: string; cleared: boolean; reason?: string }
+type Rescan = { rescan: number; scannedAt: string; critical: number | null; high: number | null; delta: number | null; status: string };
+type Burndown = { status: string; rescans: Rescan[]; checkedCount: number; trend: string; cleared: boolean; reason?: string };
 type HistoryRow = { scanned_at?: unknown; critical?: unknown; high?: unknown };
 
 async function loadBurndown(login: string, repo: string): Promise<Burndown | { error: string }> {
@@ -42,25 +34,15 @@ async function loadBurndown(login: string, repo: string): Promise<Burndown | { e
 export default async function PresalePage({ searchParams }: { searchParams: Promise<{ repo?: string }> }) {
   const account = await sessionAccount();
   if (account.state === "signed_out") redirect("/login?next=%2Faccount%2Fpresale");
-  const head = <PanelHead title="Pre-sale self-audit" sub="Critical and high findings per rescan, oldest first." />;
-  if (account.state === "unverified" || !account.login) {
-    return (<PanelShell width="narrow">{head}<StateCard kind="unverified" title="Verify your account first">
-      <p>The burn-down reads your account&apos;s own scan history, so it needs a verified sign-in.</p></StateCard></PanelShell>);
-  }
   const { repo } = await searchParams;
-  if (!repo) {
-    return (<PanelShell width="narrow">{head}<StateCard kind="empty" title="Name the repository">
-      <p>Open this page with <code>?repo=</code> and the repository URL you rescan before the sale.</p></StateCard></PanelShell>);
-  }
-  const result = await loadBurndown(account.login, repo);
-  if ("error" in result) {
-    return (<PanelShell width="narrow">{head}<StateCard kind="error" title="Scan history did not load">
-      <p>The history could not be read, so nothing is shown rather than a guess.</p></StateCard></PanelShell>);
-  }
-  if (result.status !== "CHECKED") {
-    return (<PanelShell width="narrow">{head}<StateCard kind="notChecked" title="No burn-down yet">
-      <p>{result.reason ?? "Not enough stored rescans."} Rescan with the pack to start the trend.</p></StateCard></PanelShell>);
-  }
+  const login = account.state === "verified" ? account.login : null;
+  const result = repo && login ? await loadBurndown(login, repo) : null;
+  const card = (kind: "unverified" | "empty" | "error" | "notChecked", title: string, msg: string) => (
+    <PanelShell width="narrow"><PanelHead title="Pre-sale self-audit" sub="Critical and high findings per rescan, oldest first." /><StateCard kind={kind} title={title}><p>{msg}</p></StateCard></PanelShell>);
+  if (!login) return card("unverified", "Verify your account first", "The burn-down reads your account's own scan history, so it needs a verified sign-in.");
+  if (!result) return card("empty", "Name the repository", "Open this page with ?repo= and the repository URL you rescan before the sale.");
+  if ("error" in result) return card("error", "Scan history did not load", "The history could not be read, so nothing is shown rather than a guess.");
+  if (result.status !== "CHECKED") return card("notChecked", "No burn-down yet", `${result.reason ?? "Not enough stored rescans."} Rescan with the pack to start the trend.`);
   const last = [...result.rescans].reverse().find((r) => r.status === "CHECKED");
   const figures: Figure[] = [
     { label: "Critical now", value: last?.critical ?? null, found: (last?.critical ?? 0) > 0 },
@@ -69,23 +51,12 @@ export default async function PresalePage({ searchParams }: { searchParams: Prom
   ];
   return (
     <PanelShell width="wide">
-      {head}
+      <PanelHead title="Pre-sale self-audit" sub="Critical and high findings per rescan, oldest first." />
       <FigurePlate figures={figures} label="Current counts" />
       <section className="glass-card rp-card">
-        <table>
-          <caption>Remediation burn-down for {repo}</caption>
-          <thead><tr><th scope="col">Rescan</th><th scope="col">Scanned</th><th scope="col">Critical</th><th scope="col">High</th><th scope="col">Change</th></tr></thead>
-          <tbody>
-            {result.rescans.map((r) => (
-              <tr key={r.rescan}>
-                <th scope="row">{r.rescan}</th>
-                <td>{r.scannedAt.slice(0, 10)}</td>
-                <td>{r.critical ?? "Not checked"}</td>
-                <td>{r.high ?? "Not checked"}</td>
-                <td>{r.delta === null ? "—" : r.delta > 0 ? `+${r.delta}` : r.delta}</td>
-              </tr>
-            ))}
-          </tbody>
+        <table><caption>Remediation burn-down for {repo}</caption>
+          <thead><tr>{["Rescan", "Scanned", "Critical", "High", "Change"].map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
+          <tbody>{result.rescans.map((r) => (<tr key={r.rescan}><th scope="row">{r.rescan}</th><td>{r.scannedAt.slice(0, 10)}</td><td>{r.critical ?? "Not checked"}</td><td>{r.high ?? "Not checked"}</td><td>{r.delta === null ? "—" : r.delta > 0 ? `+${r.delta}` : r.delta}</td></tr>))}</tbody>
         </table>
       </section>
       <p className="cp-foot"><Link href="/account">&larr; Account settings</Link></p>
