@@ -264,10 +264,8 @@ function mergeFixPromptContext(conventionsHeader, contextBlock, { wrapped = true
 
 module.exports = {
   MAX_CONTEXT_CHARS,
-  MAX_FETCH_TIMEOUT_MS,
   MAX_FETCH_COUNT,
   MAX_FETCH_BYTES,
-  MAX_ALL_FILES,
   normalizeSafeRepoPath,
   isWrappedBlock,
   sanitizeContextText,

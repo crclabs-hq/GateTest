@@ -325,7 +325,6 @@ module.exports = {
   buildCreatePrompt,
   buildGuidancePrompt,
   buildAiReviewPrompt,
-  serverSecretValues,
   screenGeneratedArtifact,
   redactForDisplay,
   describeScreenForLog,

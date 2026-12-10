@@ -224,6 +224,10 @@ function proveFix(options) {
   return _loadGate().proveFix(options);
 }
 
+function proveFixInMicroVm(options) {
+  return _loadGate().proveFixInMicroVm(options);
+}
+
 function formatFixProofMarkdown(proof) {
   return _loadGate().formatFixProofMarkdown(proof);
 }
@@ -241,6 +245,7 @@ module.exports = {
   scrubLocalPaths,
   toDiffPath,
   proveFix,
+  proveFixInMicroVm,
   formatFixProofMarkdown,
   gateFixProposal,
 };
