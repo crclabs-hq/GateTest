@@ -850,7 +850,7 @@ migration.
 When Merjax is unreachable, `scripts/deploy/pull-deploy.sh` stops safely and production keeps serving the last good build. To ship a verified hotfix or plan an offline rollback without the primary git host, follow the full runbook in `docs/deploy/BREAK-GLASS-DEPLOY.md`:
 
 - **Offline bundle & rollback verifier:** `node scripts/ops/break-glass-deploy-verify.js` (wrapping `src/core/break-glass-deploy-verify.js`) verifies the release tarball SHA-256, manifest metadata, and optional Ed25519 signature (`verify`), selects the newest verified healthy rollback release (`select-lkg`), and emits an atomic `ln -sfn` + `mv -Tf` switch plan (`plan-switch`) with zero network calls and strict three-state exit codes (`0` = `PASSED`, `1` = `BLOCKED`, `2` = `NOT CHECKED`).
-- **Pre-flight gated mirror deploy:** `scripts/ops/break-glass-deploy.sh --verify-only` checks the bundle offline; `--run-pull-deploy --mirror-origin <url>` runs the verifier first and invokes `scripts/deploy/pull-deploy.sh` with `PULL_DEPLOY_EXPECTED_ORIGIN` and `PULL_DEPLOY_RETRY_NOW=1` only on exit `0` (refusing fail-closed on `1` or `2`).
+- **Pre-flight gated mirror deploy:** `scripts/ops/break-glass-deploy.sh --verify-only` checks the bundle offline; `--run-pull-deploy --mirror-origin <url>` runs the verifier first and invokes `scripts/deploy/pull-deploy.sh` with `PULL_DEPLOY_EXPECTED_ORIGIN` and `PULL_DEPLOY_RETRY_NOW=1` only on exit `0` (refusing fail-closed on `1` or `2`). The mirror must contain the target commit: the GitHub mirror is frozen at `9b42cb60`, and a current mirror depends on Merjax's read-only outage mode (Merjax capability CAP-0.8); until it exists the live drill is blocked.
 
 ## Why `deploy-box.yml` no longer turns red on every push
 
@@ -864,7 +864,7 @@ allowlist still accepts that origin. The first Gluecron switch (2026-10-11)
 needed a deploy token for git plus a PAT minted as a second Merjax user,
 because Merjax's runs API did not accept deploy tokens until PR #6842.
 
-To point the box back at the old origin:
+To point the box back at the old origin (frozen at `9b42cb60` since 2026-10-12, so it only works for a commit that exists there; check with `git ls-remote <mirror> | grep <sha>` first):
 `ssh jarvis "cd /opt/gatetest && sudo git remote set-url origin https://github.com/crclabs-hq/GateTest.git && sudo git fetch origin main"`.
 The token file and credential helper can stay; nothing reads them on that
 origin. Once the box has deployed a commit that exists only on Merjax, that
