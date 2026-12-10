@@ -26,6 +26,8 @@ const CONTINUES_RE = /(?:[=,(+\-*/%&|?:<>.[]|=>)\s*$/;
 const LEADING_RE = /^\s*(?:\.|\?\.|\|\||&&|\?|:|\+|-|\*|\/|,|\)|\]|=)/;
 const TYPE_ANNOTATION_RE = /\)\s*:\s*[\w$.<>[\]| ,]+$/;
 
+const SPECIAL_RE = /[{}()[\];]/;
+
 function isBlockOpen(buf) {
   const t = buf.trimEnd();
   if (t === '') return true;
@@ -56,6 +58,16 @@ function buildTree(masked, raw) {
     if (buf.start < 0) { if (/\S/.test(ch)) buf.start = ln; else return; }
     buf.m += ch;
     buf.r += rch;
+  };
+  const addRun = (run, rawRun, ln) => {
+    let skip = 0;
+    if (buf.start < 0) {
+      while (skip < run.length && !/\S/.test(run[skip])) skip += 1;
+      if (skip === run.length) return;
+      buf.start = ln;
+    }
+    buf.m += run.slice(skip);
+    buf.r += rawRun.slice(skip);
   };
   for (let ln = 0; ln < masked.length; ln += 1) {
     const text = masked[ln] || '';
@@ -90,6 +102,15 @@ function buildTree(masked, raw) {
         continue;
       }
       if (ch === ';' && paren === 0) { flush(ln); continue; }
+      if (!SPECIAL_RE.test(ch)) {
+        // An ordinary run is appended in one piece: a per-character `+=` builds one rope node per
+        // char, and the garbage collector's cost on a 800 KB line grew faster than the line (x24 for x8).
+        let end = c + 1;
+        while (end < text.length && !SPECIAL_RE.test(text[end])) end += 1;
+        addRun(text.slice(c, end), rawLine.slice(c, end).padEnd(end - c, ' '), ln);
+        c = end - 1;
+        continue;
+      }
       add(ch, rawLine[c] === undefined ? ' ' : rawLine[c], ln);
     }
     add('\n', '\n', ln);
