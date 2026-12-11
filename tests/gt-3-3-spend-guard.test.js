@@ -22,9 +22,7 @@ const { describe, it, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const https = require('node:https');
 const Module = require('node:module');
-const { EventEmitter } = require('node:events');
 // Pre-load guarded-fetch before mocking globalThis.fetch so NATIVE_FETCH captures real fetch.
 require('../src/core/guarded-fetch');
 
@@ -598,19 +596,14 @@ describe('admin health AI probe under the daily ceiling', () => {
   beforeEach(() => {
     process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-' + 'a1B2c3D4e5'.repeat(8);
     probes = 0;
-    mock.method(https, 'request', (opts, cb) => {
+    // The probe goes through the one gateway (guardedFetch), so the network edge is global fetch.
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    mock.method(globalThis, 'fetch', async () => {
       probes += 1;
-      const req = new EventEmitter();
-      req.setTimeout = () => {};
-      req.write = () => {};
-      req.end = () => {
-        const res = new EventEmitter();
-        res.statusCode = 200;
-        cb(res);
-        res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 8, output_tokens: 1 }, content: [] })));
-        res.emit('end');
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ usage: { input_tokens: 8, output_tokens: 1 }, content: [] }),
       };
-      return req;
     });
     ({ GET } = loadRoute('website/app/api/admin/health/route.ts', {
       '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
