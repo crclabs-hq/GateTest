@@ -51,6 +51,7 @@ test('pricing subtitle counts come from TIERS, not literals', () => {
   const src = read('website/app/pricing/page.tsx');
   // GT-C.9: the sentence no longer counts tiers; the plan cards render from the product catalog.
   assert.ok(/OrgLadder/.test(src) && /PackSuites/.test(src), 'the ladder renders from the catalog components');
+  assert.ok(!/\bSix one-time\b/.test(src));
   assert.ok(!/\b(Six|Four|Five) one-time\b/.test(src), 'no hand-typed tier count');
 });
 
