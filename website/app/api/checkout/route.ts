@@ -16,6 +16,7 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { publicError } from "@/app/lib/api-error";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 // GT-C.7: no Checkout Session without a logged consent receipt (fail closed).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -89,42 +90,6 @@ function stripeRequest(
   });
 }
 
-/** The one place a Checkout Session is created: only after a matching consent receipt is claimed (terms + tax id collection). */
-async function gatedSession(req: NextRequest, tenantId: () => string, tier: string, params: URLSearchParams, receiptId: unknown) {
-  try {
-    const session = await consentReceipts.createCheckoutSessionWithConsent(getDb(), {
-      tenantId: tenantId(),
-      tier,
-      receiptId,
-      createSession: (extra) =>
-        stripeRequest("POST", "/v1/checkout/sessions", consentReceipts.withConsentParams(params, extra).toString()),
-    });
-
-    if (session.error) {
-      // The provider's own message stays in the server log; the browser gets the authored sentence.
-      return NextResponse.json(
-        // Logged: the provider's error type, code and message only (never the rest of its response).
-        publicError(new Error(["type", "code", "message"].map((k) => (session.error as Record<string, string>)[k]).filter(Boolean).join(" ") || "provider error"), "checkout_failed", "stripe session"),
-        { status: 400 }
-      );
-    }
-
-    // GT-D.1: last funnel step, booked once per Stripe session (observability only).
-    await trackFunnel(req, "checkout", { kind: "checkout", id: session.id });
-
-    return NextResponse.json({
-      checkoutUrl: session.url,
-      sessionId: session.id,
-    });
-  } catch (err) {
-    const refusal = consentReceipts.consentRefusalBody(err);
-    if (refusal) return NextResponse.json({ ...refusal }, { status: 400, headers: { "Cache-Control": "no-store" } });
-    // Log server-side; never leak Stripe internals to the browser.
-    console.error("[GateTest] Checkout failed:", err instanceof Error ? err.message : "Unknown error");
-    return NextResponse.json({ error: "Checkout failed. Please try again or contact support." }, { status: 500 });
-  }
-}
-
 export async function POST(req: NextRequest) {
   // First line, before the body, the rate limiter or Stripe: while sales are
   // paused no Checkout Session can be created by any caller.
@@ -156,9 +121,10 @@ export async function POST(req: NextRequest) {
 
   // GT-C.6: pack or bundle SKU. The account is the signed-in login (never the body); the same consent gate applies.
   if (typeof input.sku === "string" && input.sku) {
+    if (!csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused", code: "invalid_request" }, { status: 403 });
     const who = accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "");
     const built = accountEntitlements.buildPackCheckoutParams({ skuId: input.sku, account: who.state === "signed_out" ? "" : who.login || "", baseUrl: BASE_URL, catalog: productCatalog });
-    if (!built.ok) return NextResponse.json({ error: built.error, code: "invalid_request" }, { status: built.status });
+    if (!built.ok) return NextResponse.json(accountEntitlements.refusalBody(built), { status: built.status });
     return gatedSession(req, () => `checkout:${built.scope}`, input.sku, new URLSearchParams(built.params), input.consentReceiptId);
   }
 
@@ -257,4 +223,40 @@ export async function GET() {
     paymentModel: "per-scan-upfront",
     note: "Scan tiers are one-time payments charged at checkout — no auto-renew. The Continuous and MCP tiers are monthly subscriptions (cancel anytime). Refunds discretionary — contact support if a scan fails to start or crashes mid-way.",
   });
+}
+
+/** The one place a Checkout Session is created: only after a matching consent receipt is claimed (terms + tax id collection). */
+async function gatedSession(req: NextRequest, tenantId: () => string, tier: string, params: URLSearchParams, receiptId: unknown) {
+  try {
+    const session = await consentReceipts.createCheckoutSessionWithConsent(getDb(), {
+      tenantId: tenantId(),
+      tier,
+      receiptId,
+      createSession: (extra) =>
+        stripeRequest("POST", "/v1/checkout/sessions", consentReceipts.withConsentParams(params, extra).toString()),
+    });
+
+    if (session.error) {
+      // The provider's own message stays in the server log; the browser gets the authored sentence.
+      return NextResponse.json(
+        // Logged: the provider's error type, code and message only (never the rest of its response).
+        publicError(new Error(["type", "code", "message"].map((k) => (session.error as Record<string, string>)[k]).filter(Boolean).join(" ") || "provider error"), "checkout_failed", "stripe session"),
+        { status: 400 }
+      );
+    }
+
+    // GT-D.1: last funnel step, booked once per Stripe session (observability only).
+    await trackFunnel(req, "checkout", { kind: "checkout", id: session.id });
+
+    return NextResponse.json({
+      checkoutUrl: session.url,
+      sessionId: session.id,
+    });
+  } catch (err) {
+    const refusal = consentReceipts.consentRefusalBody(err);
+    if (refusal) return NextResponse.json({ ...refusal }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    // Log server-side; never leak Stripe internals to the browser.
+    console.error("[GateTest] Checkout failed:", err instanceof Error ? err.message : "Unknown error");
+    return NextResponse.json({ error: "Checkout failed. Please try again or contact support." }, { status: 500 });
+  }
 }

@@ -106,7 +106,7 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
       return a.createSession({ 'metadata[consent_receipt_id]': a.receiptId });
     },
   };
-  const post = (body, cookie, catalog = openCatalog) => {
+  const post = (body, cookie, catalog = openCatalog, site = 'same-origin') => {
     const { POST } = loadTsRoute('app/api/checkout/route.ts', {
       '@/app/lib/product-catalog': catalog,
       'next/server': { NextResponse },
@@ -120,12 +120,19 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
       '@/app/lib/format-price': { formatCents: () => '' },
       '@/app/lib/site-url': { SITE_URL: BASE },
       '@/app/lib/api-error': { publicError: () => ({}) },
+      '@/app/lib/password-auth-http': { csrfOk: (r) => r.headers.get('sec-fetch-site') === 'same-origin' },
       '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gatetest_customer' },
       '@/app/lib/verified-account': { accountFromToken: (tok) => (tok === 'signed' ? { state: 'verified', email: 'a@b.c', login: 'SessionOrg', accessToken: null } : { state: 'signed_out' }) },
     });
-    const req = { json: async () => body, headers: new Map(), cookies: { get: () => (cookie ? { value: cookie } : undefined) } };
+    const req = { json: async () => body, headers: new Map([['sec-fetch-site', site]]), cookies: { get: () => (cookie ? { value: cookie } : undefined) } };
     return POST(req);
   };
+
+  it('a cross-site pack request is a 403 before the cookie is read, and Stripe is never called (control: same-origin succeeds above)', async () => {
+    const res = await post({ sku: 'ma-bundle', consentReceiptId: 'cr_ok' }, 'signed', openCatalog, 'cross-site');
+    assert.equal(res.status, 403);
+    assert.equal(stripeBodies.length, 0);
+  });
 
   it('a contact-mode SKU is a visible 400 naming the mode, and Stripe is never called', async () => {
     const res = await post({ sku: 'ma-bundle', consentReceiptId: 'cr_ok' }, 'signed', realCatalog);
@@ -165,7 +172,7 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
 
 describe('POST /api/checkout/consent with a pack sku (real route)', () => {
   const logged = [];
-  const post = (body, cookie, catalog = realCatalog) => {
+  const post = (body, cookie, catalog = realCatalog, site = 'same-origin') => {
     const { POST } = loadTsRoute('app/api/checkout/consent/route.ts', {
       'next/server': { NextResponse },
       '@/app/lib/product-catalog': { ...catalog, ALL_SKUS: catalog.ALL_SKUS.map((x) => (x.id === 'ma-bundle' ? { ...x, sale: 'checkout' } : x)) },
@@ -173,6 +180,7 @@ describe('POST /api/checkout/consent with a pack sku (real route)', () => {
       '@/app/lib/sales-pause': { salesPaused: () => false, salesPausedBody: () => ({}) },
       '@/app/lib/db': { getDb: () => ({}) },
       '@lib/client-ip': { clientIp: () => 'unknown' },
+      '@/app/lib/password-auth-http': { csrfOk: (r) => r.headers.get('sec-fetch-site') === 'same-origin' },
       '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gatetest_customer' },
       '@/app/lib/verified-account': { accountFromToken: (tok) => (tok === 'signed' ? { state: 'verified', login: 'SessionOrg' } : { state: 'signed_out' }) },
       '@/app/lib/consent-receipt': {
@@ -182,9 +190,15 @@ describe('POST /api/checkout/consent with a pack sku (real route)', () => {
         recordConsentReceipt: async (_sql, a) => { logged.push(a); return { receiptId: 'cr_logged' }; },
       },
     });
-    return POST({ json: async () => body, headers: new Map(), cookies: { get: () => (cookie ? { value: cookie } : undefined) } });
+    return POST({ json: async () => body, headers: new Map([['sec-fetch-site', site]]), cookies: { get: () => (cookie ? { value: cookie } : undefined) } });
   };
   beforeEach(() => { logged.length = 0; });
+
+  it('a cross-site pack consent is a 403 and logs nothing (control: same-origin logs one, below)', async () => {
+    const res = await post({ sku: 'ma-bundle' }, 'signed', realCatalog, 'cross-site');
+    assert.equal(res.status, 403);
+    assert.equal(logged.length, 0);
+  });
 
   it('a signed-in pack purchase logs its receipt under the session account with tier = the SKU', async () => {
     const res = await post({ sku: 'ma-bundle', account: 'attacker' }, 'signed');

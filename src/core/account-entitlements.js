@@ -157,8 +157,13 @@ function packConsentTenant({ skuId, account, catalog }) {
   return built.ok ? { ok: true, tenantId: `checkout:${built.scope}` } : built;
 }
 
+/** The route body for a refused pack purchase: the authored sentence from this module, never a provider or caught-exception text. */
+function refusalBody(refusal) {
+  return { error: refusal.error, code: 'invalid_request' };
+}
+
 module.exports = {
   PACK_PRODUCT, SIGNING_ENV, normalizeAccountScope, grantEntitlement, revokeBySubscription, listActivePacks, hasEntitlement,
   packsForSku, isPackSession, fulfilPackCheckout, handlePackCheckout, revokeOnCancel,
-  buildPackCheckoutParams, packConsentTenant,
+  buildPackCheckoutParams, packConsentTenant, refusalBody,
 };

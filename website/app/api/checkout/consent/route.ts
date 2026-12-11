@@ -4,9 +4,10 @@ import { TIERS } from "@/app/lib/checkout-tiers";
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 import { getDb } from "@/app/lib/db";
 import { clientIp } from "@lib/client-ip";
+import { csrfOk } from "@/app/lib/password-auth-http";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const receipts = require("@/app/lib/consent-receipt");
-const { packConsentTenant } = require("../../../../../src/core/account-entitlements");
+const { packConsentTenant, refusalBody } = require("../../../../../src/core/account-entitlements");
 const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
 const { accountFromToken } = require("@/app/lib/verified-account");
 
@@ -22,9 +23,10 @@ export async function POST(req: NextRequest) {
   }
   // GT-C.6: a pack or bundle purchase logs its receipt under the signed-in account, tier = the SKU id.
   const sku = typeof body.sku === "string" ? body.sku : "";
+  if (sku && !csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused", code: "invalid_request" }, { status: 403 });
   const who = sku ? accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "") : null;
   const pack = sku ? packConsentTenant({ skuId: sku, account: who?.state === "signed_out" ? "" : who?.login || "", catalog: require("@/app/lib/product-catalog") }) : null;
-  if (pack && !pack.ok) return NextResponse.json({ error: pack.error, code: "invalid_request" }, { status: pack.status });
+  if (pack && !pack.ok) return NextResponse.json(refusalBody(pack), { status: pack.status });
   const tier = sku || (typeof body.tier === "string" ? body.tier : "");
   if (!pack && !TIERS[tier] && tier !== receipts.NO_SLOP_TIER) {
     return NextResponse.json({ error: "Invalid tier", code: "invalid_request" }, { status: 400 });
