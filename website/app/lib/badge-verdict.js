@@ -71,18 +71,23 @@ async function loadPublicScanRow(sql, owner, repo) {
   return { isPublic: true, row: candidates.find((r) => repoUrlIsRepo(r.repo_url, owner, repo)) || null };
 }
 
-/** The public verdict for owner/repo. A read error is not_public, never a verdict. */
-async function loadBadgeVerdict(sql, owner, repo, now = Date.now()) {
+/** `{ verdict, row }`: the public verdict plus its scan row (null unless a verdict is drawn), one query. Read error: not_public. */
+async function loadBadgeVerdictAndRow(sql, owner, repo, now = Date.now()) {
   try {
     const { isPublic, row } = await loadPublicScanRow(sql, owner, repo);
     // Public with no qualifying scan answers byte-identically to private/unknown: a reader cannot tell them apart.
-    return isPublic && row ? verdictOfRow(row, now) : notPublicVerdict();
+    return isPublic && row ? { verdict: verdictOfRow(row, now), row } : { verdict: notPublicVerdict(), row: null };
   } catch { // error-ok: an unreadable store gives no verdict (fail closed)
-    return notPublicVerdict();
+    return { verdict: notPublicVerdict(), row: null };
   }
+}
+
+/** The public verdict for owner/repo. A read error is not_public, never a verdict. */
+async function loadBadgeVerdict(sql, owner, repo, now = Date.now()) {
+  return (await loadBadgeVerdictAndRow(sql, owner, repo, now)).verdict;
 }
 
 /** The grey label segment every badge starts with. */
 const LABEL_BG = 'darkslategray';
 
-module.exports = { LABEL_BG, BADGE_STALE_DAYS, BADGE_STALE_MS, STATES, verdictOfRow, notPublicVerdict, loadPublicScanRow, loadBadgeVerdict };
+module.exports = { LABEL_BG, BADGE_STALE_DAYS, BADGE_STALE_MS, STATES, verdictOfRow, notPublicVerdict, loadPublicScanRow, loadBadgeVerdict, loadBadgeVerdictAndRow };

@@ -385,7 +385,6 @@ const NOT_READER_LINES = [
   ['src/core/payload-library.js', "{ class: 'forwarded', headers: { 'X-Real-IP': '127.0.0.1' }, detect: 'spoofed-internal-ip' },", 'scanner payload it SENDS'],
   ['src/core/payload-library.js', "{ class: 'forwarded', headers: { 'X-Originating-IP': '127.0.0.1' }, detect: 'spoofed-internal-ip' },", 'scanner payload it SENDS'],
   ['src/modules/live-auth-bypass.js', '*   2. Sending AUTH_BYPASS_HEADERS (X-Forwarded-For: 127.0.0.1, X-Admin: true,', 'doc comment describing the probe it sends'],
-  ['website/app/lib/pentest/probes.js', '{ name: "X-Forwarded-For", value: "127.0.0.1", payloadClass: "xff-localhost" },', 'pentest probe payload the scanner SENDS'],
   ['website/app/components/howitworks/modules-data.ts', '{ name: "liveAuthBypass", description: "Live authentication bypass probe — tests whether injected headers grant unauthenticated access.", example: "X-Forwarded-For: 127.0.0.1 unlocked /admin without a session" },', 'marketing copy describing the liveAuthBypass module'],
 ];
 

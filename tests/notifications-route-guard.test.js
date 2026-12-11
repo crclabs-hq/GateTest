@@ -1,10 +1,15 @@
 'use strict';
 
 // S02 gate fix (PR 8468): the notifications route's session guard is a local
-// helper. authBypass reads the handler text, so the helper must carry a guard
-// name (requireX) or the GET handler is reported "unprotected". Control pair:
-// the real route is clean; the same route with the guard call renamed to a
-// non-guard name still fires, so the probe is proven able to see the finding.
+// helper. authBypass recognises a local guard by SHAPE, not by name: the helper
+// calls the session primitive, returns a 401/403 refusal, and the handler
+// early-returns that refusal. Renaming the helper keeps the shape, so a rename
+// no longer describes an unprotected route. A requireX-named call still counts
+// by name, so the controls rename the helper to a non-guard name AND break the
+// shape. Control pair: the real route is
+// clean; two mutations that break the shape (the handler ignores the refusal;
+// the helper never refuses) still fire, so the probe is proven able to see a
+// real unprotected GET.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -40,10 +45,19 @@ describe('notifications route session guard', () => {
     assert.match(src, /state === "unverified"\) return \{ refusal: emailNotVerified\(\) \}/);
     assert.match(src, /status: 401/);
   });
-  it('control: the same route with the guard call renamed to a non-guard name is still flagged', async () => {
-    const renamed = src.replace(/requireSessionEmail/g, 'sessionEmail');
-    assert.notEqual(renamed, src);
-    const found = await blocking(renamed);
+  it('control: a GET handler that ignores the helper refusal is still flagged', async () => {
+    const mutated = src.replace(/requireSessionEmail/g, 'loadSessionEmail').replace('  if ("refusal" in who) return who.refusal;\n  const email = who.email;', '  const email = (who as { email: string }).email;');
+    assert.notEqual(mutated, src);
+    const found = await blocking(mutated);
+    assert.ok(found.length >= 1, 'the probe must be able to see the unprotected GET');
+  });
+  it('control: a helper that never returns a refusal is still flagged', async () => {
+    const mutated = src
+      .replace(/requireSessionEmail/g, 'loadSessionEmail')
+      .replace(/return \{ refusal: emailNotVerified\(\) \};/, 'return { email: "" };')
+      .replace(/return \{ refusal: NextResponse\.json\([^\n]*\) \};/, 'return { email: "" };');
+    assert.notEqual(mutated, src);
+    const found = await blocking(mutated);
     assert.ok(found.length >= 1, 'the probe must be able to see the unprotected GET');
   });
 });
