@@ -105,6 +105,11 @@ const SKIP_FILES = new Set([
   'website/app/data/support-facts.json', // generated from the catalog; tests/support-facts.test.js keeps it fresh
   'website/app/lib/product-catalog.ts',
 ]);
+// website/app/data/competitor-prices.json holds other vendors' list prices as dollar strings in
+// incumbents[].note; those cannot live in our catalog. Exempt by exact path only: a GateTest price
+// typed into any other file (a sibling in website/app/data/ included) is still flagged. The file's
+// own `gatetest.tiers` block is numeric and is NOT exempt from drift: a test below pins it to the catalog.
+const COMPETITOR_PRICE_FILES = new Set(['website/app/data/competitor-prices.json']);
 const SKIP_PREFIXES = ['website/app/lib/pentest/']; // dormant probe code; no route or tier calls it
 // Dollar figures that are not product prices, each with its reason.
 const NOT_A_PRICE = [
@@ -129,6 +134,10 @@ function strayPrices(text) {
   return out;
 }
 
+function isExempt(rel) {
+  return SKIP_FILES.has(rel) || COMPETITOR_PRICE_FILES.has(rel) || SKIP_PREFIXES.some((p) => rel.startsWith(p));
+}
+
 function walk(dir, acc) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (SKIP_DIRS.has(e.name)) continue;
@@ -145,12 +154,28 @@ describe('shipped surfaces state only catalog prices', () => {
     assert.deepEqual(strayPrices('<p>Full Scan $149</p>'), []);
     assert.deepEqual(strayPrices('// legacy $119 note'), []);
   });
+  it('control: competitor price data is exempt, a GateTest price in a sibling data file is not', () => {
+    assert.equal(isExempt('website/app/data/competitor-prices.json'), true);
+    assert.equal(isExempt('website/app/data/other-prices.json'), false);
+    assert.equal(isExempt('website/app/data/competitor-prices.json.bak'), false);
+    // The exempt file really carries third-party dollar strings the scan would flag...
+    const real = fs.readFileSync(path.join(ROOT, 'website/app/data/competitor-prices.json'), 'utf8');
+    assert.ok(strayPrices(real).length > 0, 'positive control: the file would be flagged if scanned');
+    // ...and a stale GateTest price in a non-exempt data file is still reported.
+    assert.deepEqual(strayPrices('{ "note": "GateTest Full Scan $119" }'), ['1: $119']);
+  });
+  it('competitor-prices.json gatetest.tiers equals the catalog ladder (no silent drift)', () => {
+    const data = JSON.parse(fs.readFileSync(path.join(ROOT, 'website/app/data/competitor-prices.json'), 'utf8'));
+    const want = ['starter', 'growth', 'scale'].map((id) => ({ id, monthlyUsd: cat.ALL_SKUS.find((x) => x.id === id).priceCents / 100 }));
+    assert.deepEqual(data.gatetest.tiers.map((t) => ({ id: t.id, monthlyUsd: t.monthlyUsd })), want);
+    assert.deepEqual(want.map((t) => t.monthlyUsd), [149, 399, 899]);
+  });
   it('website/app and the Marketplace listing carry no price outside the catalog', () => {
     const files = [...walk(path.join(ROOT, 'website/app'), []), path.join(ROOT, 'integrations/marketplace/listing.md')];
     const bad = [];
     for (const f of files) {
       const rel = path.relative(ROOT, f).split(path.sep).join('/');
-      if (SKIP_FILES.has(rel) || SKIP_PREFIXES.some((p) => rel.startsWith(p))) continue;
+      if (isExempt(rel)) continue;
       const hits = strayPrices(fs.readFileSync(f, 'utf8'));
       if (hits.length) bad.push(`${rel} -> ${hits.slice(0, 3).join(', ')}`);
     }
