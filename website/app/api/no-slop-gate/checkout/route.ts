@@ -14,6 +14,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
+import { getDb } from "@/app/lib/db";
 import { createNoSlopCheckoutSession } from "@/app/lib/no-slop-gate-checkout";
 
 export const runtime = "nodejs";
@@ -39,6 +40,8 @@ export async function POST(req: NextRequest) {
   if (!rl.allowed) {
     return NextResponse.json(rl.body, { status: rl.status ?? 429, headers: rl.headers as Record<string, string> });
   }
-  const out = await createNoSlopCheckoutSession(body);
+  // GT-C.7: the session is created only against a logged consent receipt (fail closed).
+  const receiptId = body && typeof body === "object" ? (body as { consentReceiptId?: unknown }).consentReceiptId : undefined;
+  const out = await createNoSlopCheckoutSession(body, { consent: { sql: getDb(), receiptId } });
   return NextResponse.json(out.body, { status: out.status, headers: NO_STORE });
 }
