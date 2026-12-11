@@ -78,7 +78,9 @@
 # Bought domains (KI 93, GT-F.74): permanent 301 to the canonical host, path
 # and query kept ({uri} is both). DNS for these names is the owner's step
 # (docs/ops/blocking-on-craig.json); certificates issue once it points here.
-gatestest.ai, www.gatestest.ai, gatetest.dev, www.gatetest.dev, gatetest.app, www.gatetest.app {
+# gatetest.ai is NOT listed here: its one definition is the generated
+# legacy-sites file above (a second site address would stop Caddy starting).
+gatetest.dev, www.gatetest.dev, gatetest.app, www.gatetest.app {
 	tls {
 		protocols tls1.2 tls1.3
 	}

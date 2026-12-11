@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 const caddyfile = fs.readFileSync(path.join(__dirname, '..', 'infra', 'caddy', 'Caddyfile'), 'utf8');
-const BOUGHT = ['gatestest.ai', 'gatetest.dev', 'gatetest.app'];
+const BOUGHT = ['gatetest.dev', 'gatetest.app'];
 
 // Returns the body of the top-level site block whose address list is `addr`.
 function siteBlocks(text) {
@@ -46,7 +46,12 @@ test('control: the canonical site block is not a redirect and the parser sees it
   assert.ok(!BOUGHT.some((d) => canon.addrs.includes(d)));
 });
 
-test('owner queue lists the DNS step for all three domains', () => {
+test('control: gatetest.ai has no site block here (one definition, the generated legacy-sites file)', () => {
+  assert.ok(!blocks.some((x) => x.addrs.some((a) => /(^|\.)gatetest\.ai$/.test(a))), 'duplicate gatetest.ai site address');
+  assert.match(caddyfile, /import \/etc\/caddy\/legacy-sites\/\*\.caddy/);
+});
+
+test('owner queue lists the DNS step for the bought domains', () => {
   const q = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'docs', 'ops', 'blocking-on-craig.json'), 'utf8'));
   const item = q.items.find((i) => i.id === 'dns-bought-domains-301');
   assert.ok(item && item.done === false);
