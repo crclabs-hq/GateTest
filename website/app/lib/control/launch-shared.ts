@@ -1,0 +1,63 @@
+/**
+ * What the launch page's browser code and its server share (ADR-015 A18). It imports nothing, so a
+ * client component may import it by value: the action and job names and the input rules have one
+ * home, here. The page normalises an input with these functions before it hashes it for step-up,
+ * and the actions validate with the same functions, so both sides hash the same bytes.
+ */
+
+export const POLL_ACTION = "launch.poll";
+export const DRAFT_ACTION = "launch.draft";
+export const SEO_ACTION = "launch.seo-submit";
+export const POLL_KIND = "launch_poll";
+export const DRAFT_KIND = "launch_draft";
+export const SEO_KIND = "launch_seo_submit";
+export const LAUNCH_KINDS = [POLL_KIND, DRAFT_KIND, SEO_KIND];
+
+export const MAX_SEEN = 500;
+const MAX_TEXT = 8000;
+const MAX_NAME = 80;
+
+export interface PollInput { storyId: number; seen: number[] }
+export interface DraftInput {
+  commentId: number; commentText: string; commentAuthor: string;
+  parentText?: string; parentAuthor?: string; hint?: string;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const posInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+const text = (v: unknown, max: number): string | undefined => (typeof v === "string" && v.trim() !== "" && v.length <= max ? v : undefined);
+
+/** An HN item id, or an HN item URL carrying `id=`; anything else is not a story. */
+export function storyIdOf(raw: unknown): number | null {
+  if (posInt(raw)) return raw;
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  const m = /^\d+$/.test(s) ? [s, s] : /[?&]id=(\d+)/.exec(s);
+  const n = m ? Number(m[1]) : NaN;
+  return posInt(n) ? n : null;
+}
+
+/** The poll input in its one canonical shape (idempotent), or null when it names no story. */
+export function normalizePoll(raw: unknown): PollInput | null {
+  if (!isObj(raw)) return null;
+  const storyId = storyIdOf(raw.storyId ?? raw.story);
+  if (storyId === null) return null;
+  const seen = Array.isArray(raw.seen) ? raw.seen.filter(posInt) : [];
+  return { storyId, seen: Array.from(new Set(seen)).sort((a, b) => a - b).slice(-MAX_SEEN) };
+}
+
+/** The draft input in its one canonical shape (idempotent), or null when the comment is missing. */
+export function normalizeDraft(raw: unknown): DraftInput | null {
+  if (!isObj(raw) || !posInt(raw.commentId)) return null;
+  const commentText = text(raw.commentText, MAX_TEXT);
+  const commentAuthor = text(raw.commentAuthor, MAX_NAME);
+  if (!commentText || !commentAuthor) return null;
+  const out: DraftInput = { commentId: raw.commentId, commentText, commentAuthor };
+  const parentText = text(raw.parentText, MAX_TEXT);
+  const parentAuthor = text(raw.parentAuthor, MAX_NAME);
+  const hint = text(raw.hint, 300);
+  if (parentText) out.parentText = parentText;
+  if (parentAuthor) out.parentAuthor = parentAuthor;
+  if (hint) out.hint = hint.trim();
+  return out;
+}

@@ -41,6 +41,14 @@
    "/fixes": "server-renders a fetch to the public host, so a probe would leave the box; not requested until the page reads its own API in process"
   },
   "flagged": {
+   "/admin/launch": {
+    "env": "GATETEST_CONSOLE",
+    "source": "website/app/admin/(console)/_ui/flag.ts",
+    "offStatus": [
+     404
+    ],
+    "why": "consoleEnabled() is false unless GATETEST_CONSOLE is 1, and the console layout then answers 404; with the flag on, the gated redirect is expected"
+   },
    "/admin/overview": {
     "env": "GATETEST_CONSOLE",
     "source": "website/app/admin/(console)/_ui/flag.ts",
@@ -61,6 +69,7 @@
  },
  "routes": {
   "/[key].txt": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
+  "/admin/hn-launch": {"probe":"declared","reason":"redirect-only GET to /admin/launch, which answers 404 without GATETEST_CONSOLE: never requested"},
   "/api/[...notFound]": {"probe":"read","expect":[404],"request":"/api/medic-probe"},
   "/api/account/cancel": {"probe":"mount","expect":[405]},
   "/api/account/clients": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
@@ -87,8 +96,6 @@
   "/api/admin/fleet-intelligence": {"probe":"mount"},
   "/api/admin/github-profiles": {"probe":"mount"},
   "/api/admin/health": {"probe":"mount"},
-  "/api/admin/hn-launch/draft": {"probe":"mount","expect":[405]},
-  "/api/admin/hn-launch/poll": {"probe":"mount"},
   "/api/admin/integrations/tallrig": {"probe":"mount"},
   "/api/admin/keys": {"probe":"mount"},
   "/api/admin/mcp-keys": {"probe":"mount"},
@@ -97,7 +104,6 @@
   "/api/admin/learning": {"probe":"mount"},
   "/api/admin/learning/trend": {"probe":"mount"},
   "/api/admin/metrics/fp-rate": {"probe":"mount"},
-  "/api/admin/metrics/launch": {"probe":"mount"},
   "/api/admin/notify": {"probe":"mount","expect":[405]},
   "/api/admin/ops-devices/pairing-code": {"probe":"mount","expect":[405]},
   "/api/admin/ops-devices": {"probe":"mount"},
@@ -114,7 +120,6 @@
   "/api/admin/secrets/apply": {"probe":"mount","expect":[405]},
   "/api/admin/secrets/audit": {"probe":"mount"},
   "/api/admin/secrets": {"probe":"mount"},
-  "/api/admin/seo/submit": {"probe":"mount","expect":[405]},
   "/api/admin/stats": {"probe":"mount"},
   "/api/admin/step-up": {"probe":"mount","expect":[405]},
   "/api/admin/support": {"probe":"mount"},
@@ -146,6 +151,7 @@
   "/api/chat": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/checkout": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/control/actions/[name]": {"probe":"mount","expect":[405]},
+  "/api/control/launch": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/control/search": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/control/session": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/control/stepup/passkey/auth/options": {"probe":"mount","expect":[405]},

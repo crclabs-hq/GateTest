@@ -648,9 +648,11 @@ describe('source ratchet over website/app/admin', () => {
     assert.deepEqual(found, [], 'use a design-law mark (■ ◆ ◐ ○ ● ◌) or a word, never an emoji');
   });
 
-  it('hn-launch (the orange page) is token-native and stays at zero', () => {
-    assert.equal(counts['hn-launch/page.tsx'] || 0, 0);
-    assert.doesNotMatch(read(ADMIN, 'hn-launch', 'page.tsx'), /background:\s*"#/);
+  it('the launch page (it replaced the orange hn-launch page) is token-native and stays at zero', () => {
+    const page = read(ADMIN, '(console)', 'launch', 'LaunchView.tsx');
+    assert.equal(counts['(console)/launch/LaunchView.tsx'] || 0, 0);
+    assert.deepEqual(hue.findHueBreaches(page).utilities, []);
+    assert.doesNotMatch(page, /background:\s*"#/);
   });
 });
 
