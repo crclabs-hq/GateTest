@@ -8,6 +8,7 @@
  *   node scripts/bakeoff-finish.mjs --repos-dir <dir> --tools-dir <dir> --out <file> [--opengrep-rules <yaml>]
  */
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -86,6 +87,23 @@ export function validateScoreboardShape(scoreboard) {
   return problems;
 }
 
+/**
+ * Compact, diffable serialization: any object or array whose children are all scalars sits on
+ * one line, so each tool row and each per-repo row is one line. Same data as JSON.stringify.
+ */
+export function serializeScoreboard(value, depth = 0) {
+  const pad = '  '.repeat(depth + 1);
+  const isContainer = (v) => v !== null && typeof v === 'object';
+  if (!isContainer(value)) return JSON.stringify(value);
+  const entries = Array.isArray(value) ? value : Object.values(value);
+  if (!entries.some(isContainer)) return JSON.stringify(value);
+  const rows = Array.isArray(value)
+    ? value.map((v) => `${pad}${serializeScoreboard(v, depth + 1)}`)
+    : Object.entries(value).map(([k, v]) => `${pad}${JSON.stringify(k)}: ${serializeScoreboard(v, depth + 1)}`);
+  const [open, close] = Array.isArray(value) ? ['[', ']'] : ['{', '}'];
+  return `${open}\n${rows.join(',\n')}\n${'  '.repeat(depth)}${close}`;
+}
+
 function arg(argv, name) {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : undefined;
@@ -93,6 +111,14 @@ function arg(argv, name) {
 
 function main() {
   const argv = process.argv.slice(2);
+  const reformat = arg(argv, '--reformat');
+  if (reformat) {
+    const sb = JSON.parse(readFileSync(reformat, 'utf8'));
+    const problems = validateScoreboardShape(sb);
+    if (problems.length) { process.stderr.write(`${problems.join('\n')}\n`); process.exit(1); }
+    writeFileAtomic(reformat, `${serializeScoreboard(sb)}\n`, 0o644);
+    return;
+  }
   const reposDir = arg(argv, '--repos-dir');
   const toolsDir = arg(argv, '--tools-dir');
   const out = arg(argv, '--out') || 'artifacts/bakeoff-scoreboard.json';
@@ -108,7 +134,7 @@ function main() {
   })));
   const problems = validateScoreboardShape(sb);
   if (problems.length) { process.stderr.write(`${problems.join('\n')}\n`); process.exit(1); }
-  writeFileAtomic(out, `${JSON.stringify(sb, null, 2)}\n`, 0o644);
+  writeFileAtomic(out, `${serializeScoreboard(sb)}\n`, 0o644);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
