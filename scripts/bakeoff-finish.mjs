@@ -6,6 +6,7 @@
  * a non-empty reason. Nothing is mocked; a tool that cannot run stays NOT_CHECKED.
  *
  *   node scripts/bakeoff-finish.mjs --repos-dir <dir> --tools-dir <dir> --out <file> [--opengrep-rules <yaml>]
+ *   node scripts/bakeoff-finish.mjs --reformat <file> [--carry-from <older scoreboard> --carry-tool gatetest]
  */
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -104,6 +105,19 @@ export function serializeScoreboard(value, depth = 0) {
   return `${open}\n${rows.join(',\n')}\n${'  '.repeat(depth)}${close}`;
 }
 
+/**
+ * Carry one tool's row forward from an earlier scoreboard, unchanged, stamped with the time it was
+ * measured. Used when the current engine cannot reproduce the old row: the old row stays a dated
+ * measurement (never rewritten to match a regression) until the cause is fixed and it is re-run.
+ */
+export function carryToolRow(scoreboard, prior, toolName) {
+  const old = (prior.tools || []).find((t) => t.tool === toolName);
+  if (!old) throw new Error(`carry: ${toolName} not in the prior scoreboard`);
+  const carried = { ...old, measuredAt: prior.generatedAt };
+  scoreboard.tools = scoreboard.tools.map((t) => (t.tool === toolName ? carried : t));
+  return stampCommands(scoreboard);
+}
+
 function arg(argv, name) {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : undefined;
@@ -113,7 +127,9 @@ function main() {
   const argv = process.argv.slice(2);
   const reformat = arg(argv, '--reformat');
   if (reformat) {
-    const sb = JSON.parse(readFileSync(reformat, 'utf8'));
+    let sb = JSON.parse(readFileSync(reformat, 'utf8'));
+    const carryFrom = arg(argv, '--carry-from');
+    if (carryFrom) sb = carryToolRow(sb, JSON.parse(readFileSync(carryFrom, 'utf8')), arg(argv, '--carry-tool') || 'gatetest');
     const problems = validateScoreboardShape(sb);
     if (problems.length) { process.stderr.write(`${problems.join('\n')}\n`); process.exit(1); }
     writeFileAtomic(reformat, `${serializeScoreboard(sb)}\n`, 0o644);

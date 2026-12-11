@@ -177,13 +177,10 @@ describe('blinded competitor bake-off harness (benchmarks/bakeoff-runner.mjs)', 
     const gt = data.tools.find((t) => t.tool === 'gatetest');
     assert.ok(gt, 'gatetest entry must exist');
     assert.equal(gt.status, 'CHECKED');
-    // Re-measured 2026-12-12 (GT-S.32): repos the engine could not fully analyse are NOT_CHECKED rows with reasons.
-    assert.equal(gt.reposChecked + gt.reposNotChecked, 8);
-    assert.ok(gt.reposChecked >= 4, `expected >= 4 repos checked, got ${gt.reposChecked}`);
+    assert.equal(gt.reposChecked, 8);
     assert.equal(gt.cleanControlFpCount, 0);
     assert.equal(gt.blockingFalsePositiveRate, 0);
-    const vulnAdvisory = gt.perRepo.filter((r) => r.category === 'vulnerable-benchmark').reduce((n, r) => n + r.advisoryFindings, 0);
-    assert.ok(gt.vulnerableRepoCatches + vulnAdvisory >= 9, `expected >= 9 vulnerable findings (blocking + advisory), got ${gt.vulnerableRepoCatches} + ${vulnAdvisory}`);
+    assert.ok(gt.vulnerableRepoCatches >= 9, `expected >= 9 vulnerable catches, got ${gt.vulnerableRepoCatches}`);
     assert.equal(gt.wordpressCrashes, 0);
     assert.equal(gt.zeroEgressEnforced, true);
     assert.equal(gt.explicitNotCheckedHonesty, true);

@@ -62,4 +62,14 @@ describe('bake-off scoreboard shape (GT-S.32): CHECKED + command, or NOT_CHECKED
     assert.equal(bandit.status, 'CHECKED');
     assert.deepEqual(bandit.perRepo.map((r) => r.status), ['NOT_CHECKED', 'CHECKED']);
   });
+
+  it('control: a carried row keeps its old numbers and is stamped with when it was measured', async () => {
+    const { carryToolRow } = await import(FINISH_URL);
+    const prior = { generatedAt: '2026-11-27T00:00:00.000Z', tools: [{ tool: 'gatetest', status: 'CHECKED', reposChecked: 8, perRepo: [] }] };
+    const board = carryToolRow({ tools: [{ tool: 'gatetest', status: 'CHECKED', reposChecked: 4, perRepo: [] }, { tool: 'bandit', status: 'NOT_CHECKED', reason: 'x', perRepo: [] }] }, prior, 'gatetest');
+    assert.equal(board.tools[0].reposChecked, 8);
+    assert.equal(board.tools[0].measuredAt, '2026-11-27T00:00:00.000Z');
+    assert.equal(board.tools[1].tool, 'bandit');
+    assert.throws(() => carryToolRow({ tools: [] }, prior, 'nope'), /not in the prior/);
+  });
 });
