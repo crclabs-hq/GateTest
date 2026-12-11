@@ -42,6 +42,7 @@ const { verifyStripeSignature } = require("@/app/lib/stripe-signature") as {
 const billingEvents = require("@/app/lib/stripe-webhook-events") as {
   handleBillingEvent: (event: unknown, deps: unknown) => Promise<{ handled: boolean; status: number; body: Record<string, unknown> }>;
 };
+const packs = require("@/app/lib/account-entitlements-fulfilment"); // eslint-disable-line @typescript-eslint/no-require-imports
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const eventLedger = require("@/app/lib/stripe-event-ledger") as {
   claimEvent: (sql: unknown, e: { eventId: string; type: string }) => Promise<"claimed" | "duplicate" | "in_progress">;
@@ -213,25 +214,8 @@ async function supersededAfterWrite(
 async function processEvent(event: StripeEvent) {
   // Subscription lifecycle, payment failures and disputes: website/app/lib/stripe-webhook-events.js
   // (GT-C.5). `handled: false` falls through to the checkout handling below.
-  const billing = await billingEvents.handleBillingEvent(event, {
-    ledger: eventLedger,
-    sql: getDb(),
-    log: console,
-  });
-  // GT-C.6: a canceled subscription revokes the packs it unlocked (500 so Stripe retries).
-  if (billing.handled && billing.status === 200 && billing.body?.note !== "stale_lifecycle_event") {
-    const sub = (event.data?.object || {}) as Record<string, unknown>;
-    const subId = typeof sub.id === "string" ? sub.id : "";
-    const canceled =
-      event.type === "customer.subscription.deleted" ||
-      (event.type === "customer.subscription.updated" &&
-        !["active", "trialing", "past_due"].includes(typeof sub.status === "string" ? sub.status : ""));
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    if (canceled && subId && !(await require("@/app/lib/account-entitlements-fulfilment").revokeOnCancel(subId, getDb()))) {
-      return NextResponse.json({ error: "entitlement_revoke_failed" }, { status: 500 });
-    }
-  }
-  if (billing.handled) return NextResponse.json(billing.body, { status: billing.status });
+  const billing = await billingEvents.handleBillingEvent(event, { ledger: eventLedger, sql: getDb(), log: console });
+  const settled = await packs.afterBilling(event, billing, getDb()); if (settled) return NextResponse.json(settled.body, { status: settled.status }); // GT-C.6
 
   const isAsyncResult =
     event.type === "checkout.session.async_payment_succeeded" ||
@@ -256,18 +240,7 @@ async function processEvent(event: StripeEvent) {
   const sessionMetadata =
     (session.metadata as Record<string, string> | undefined) || {};
 
-  // GT-C.6: one-time packs and bundles (M&A packs, ma-bundle) are mode=payment sessions carrying
-  // metadata.product === "pack". They are fulfilled here, once the money has arrived, and never
-  // fall through to the one-time scan path below. Subscription pack sessions are handled in the
-  // subscription branch.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const packFulfilment = require("@/app/lib/account-entitlements-fulfilment");
-  if (session.mode === "payment" && packFulfilment.isPackSession(session)) {
-    if (!sessionPaid) return NextResponse.json({ received: true, note: "awaiting_payment" });
-    const packedOnce = await packFulfilment.handlePackCheckout(session, getDb());
-    return NextResponse.json(packedOnce.body, { status: packedOnce.status });
-  }
-
+  const packedOnce = session.mode === "payment" ? await packs.fulfilSession(session, getDb()) : null; if (packedOnce) return NextResponse.json(packedOnce.body, { status: packedOnce.status }); // GT-C.6
   // Subscription session — two shapes:
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)
   //   tier=continuous → Continuous ($49/mo, repo-based push gating)
@@ -316,15 +289,7 @@ async function processEvent(event: StripeEvent) {
       return NextResponse.json(fulfilled.body, { status: fulfilled.status });
     }
 
-    // GT-C.6: packs and bundles (metadata.product === "pack").
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    // Fulfilment (grant + licence) waits for the money: a delayed debit completes the session unpaid.
-    if (packFulfilment.isPackSession(session) && session.payment_status !== "paid" && session.payment_status !== "no_payment_required") {
-      return NextResponse.json({ received: true, note: "awaiting_payment" });
-    }
-    const packed = await packFulfilment.handlePackCheckout(session, getDb());
-    if (packed) return NextResponse.json(packed.body, { status: packed.status });
-
+    const packed = await packs.fulfilSession(session, getDb()); if (packed) return NextResponse.json(packed.body, { status: packed.status }); // GT-C.6
     // ── MCP tier ────────────────────────────────────────────────────────────
     if (subTier === "mcp") {
       if (!subscriptionId) {

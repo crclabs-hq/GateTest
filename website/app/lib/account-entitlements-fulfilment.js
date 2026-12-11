@@ -94,4 +94,35 @@ async function revokeOnCancel(subscriptionId, sql, log = console) {
   }
 }
 
-module.exports = { handlePackCheckout, revokeOnCancel, PACK_PRODUCT, SIGNING_ENV, isPackSession, packsForSku, skuIdsOf, fulfilPackCheckout, revokePackSubscription };
+const RETRY_REVOKE = Object.freeze({ status: 500, body: { error: 'entitlement_revoke_failed' } });
+const CANCEL_STATUSES_KEPT = ['active', 'trialing', 'past_due'];
+
+/**
+ * Webhook entry after the billing handler: for a handled, non-stale subscription event that ends the
+ * subscription, revoke its packs (500 so Stripe retries on failure). Returns the response to send
+ * (the billing one, or the retry), or null when the billing handler did not take the event.
+ */
+async function afterBilling(event, billing, sql) {
+  if (!billing.handled) return null;
+  const sub = (event.data && event.data.object) || {};
+  const subId = typeof sub.id === 'string' ? sub.id : '';
+  const ends = event.type === 'customer.subscription.deleted'
+    || (event.type === 'customer.subscription.updated' && !CANCEL_STATUSES_KEPT.includes(sub.status));
+  const stale = billing.body && billing.body.note === 'stale_lifecycle_event';
+  if (billing.status === 200 && !stale && ends && subId && !(await revokeOnCancel(subId, sql))) return RETRY_REVOKE;
+  return { status: billing.status, body: billing.body };
+}
+
+/**
+ * Webhook entry for a checkout session: null when it is not a pack session; otherwise { status, body }.
+ * Fulfilment waits for the money: a delayed debit completes the session unpaid, and a one-time
+ * (mode=payment) session needs payment_status "paid".
+ */
+async function fulfilSession(session, sql) {
+  if (!isPackSession(session)) return null;
+  const settled = session.payment_status === 'paid' || (session.mode !== 'payment' && session.payment_status === 'no_payment_required');
+  if (!settled) return { status: 200, body: { received: true, note: 'awaiting_payment' } };
+  return handlePackCheckout(session, sql);
+}
+
+module.exports = { afterBilling, fulfilSession, handlePackCheckout, revokeOnCancel, PACK_PRODUCT, SIGNING_ENV, isPackSession, packsForSku, skuIdsOf, fulfilPackCheckout, revokePackSubscription };
