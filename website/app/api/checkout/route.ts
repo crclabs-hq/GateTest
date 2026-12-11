@@ -29,12 +29,25 @@ import https from "https";
 // stripe-checkout.js) can require() the tier data without pulling in
 // next/server (which isn't resolvable outside the Next.js build).
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { formatCents } from "@/app/lib/format-price";
 import { SITE_URL } from "@/app/lib/site-url";
 import { trackFunnel } from "@/app/lib/adoption-track";
 // Sales pause (Craig 2026-10-01) — the one switch that stops checkout.
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { publicError } from "@/app/lib/api-error";
+import { getDb } from "@/app/lib/db";
+// GT-C.7: no Checkout Session without a logged consent receipt (fail closed).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const consentReceipts = require("@/app/lib/consent-receipt") as {
+  tenantIdForCheckout: (tier: string, input: unknown) => string;
+  createCheckoutSessionWithConsent: (
+    sql: unknown,
+    args: { tenantId: string; tier: string; receiptId: unknown; createSession: (extra: Record<string, string>) => Promise<Record<string, unknown>> },
+  ) => Promise<Record<string, unknown>>;
+  withConsentParams: (p: URLSearchParams, extra: Record<string, string>) => URLSearchParams;
+  consentRefusalBody: (err: unknown) => { error: string; code: string } | null;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
@@ -104,7 +117,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let input: { tier?: string; repoUrl?: string; url?: string };
+  let input: { tier?: string; repoUrl?: string; url?: string; consentReceiptId?: string };
   try {
     input = await req.json();
   } catch {
@@ -218,11 +231,16 @@ export async function POST(req: NextRequest) {
           cancel_url: `${BASE_URL}${tier.target === "url" ? returnPath : "/checkout/cancel"}`,
         });
 
-    const session = await stripeRequest(
-      "POST",
-      "/v1/checkout/sessions",
-      params.toString()
-    );
+    // The one place a session is created: it runs only after a logged, unconsumed,
+    // tier- and tenant-matching consent receipt is claimed, and carries
+    // consent_collection terms_of_service=required and tax_id_collection.
+    const session = await consentReceipts.createCheckoutSessionWithConsent(getDb(), {
+      tenantId: consentReceipts.tenantIdForCheckout(input.tier || "", input),
+      tier: input.tier || "",
+      receiptId: input.consentReceiptId,
+      createSession: (extra) =>
+        stripeRequest("POST", "/v1/checkout/sessions", consentReceipts.withConsentParams(params, extra).toString()),
+    });
 
     if (session.error) {
       // The provider's own message stays in the server log; the browser gets the authored sentence.
@@ -243,6 +261,8 @@ export async function POST(req: NextRequest) {
       sessionId: session.id,
     });
   } catch (err) {
+    const refusal = consentReceipts.consentRefusalBody(err);
+    if (refusal) return NextResponse.json({ ...refusal }, { status: 400, headers: { "Cache-Control": "no-store" } });
     // Never leak Stripe API internals / stack traces to the browser.
     // Log server-side with full context; return a generic user-facing message.
     const message = err instanceof Error ? err.message : "Unknown error";
@@ -260,13 +280,13 @@ export async function GET() {
     tiers: Object.entries(TIERS).map(([key, tier]) => ({
       id: key,
       name: tier.name,
-      price: `$${(tier.priceInCents / 100).toFixed(0)}`,
+      price: formatCents(tier.priceInCents),
       priceInCents: tier.priceInCents,
       modules: tier.modules,
       description: tier.description,
     })),
     salesPaused: salesPaused(),
     paymentModel: "per-scan-upfront",
-    note: "Scan tiers are one-time payments charged at checkout — no auto-renew. The Continuous ($49/month) and MCP ($29/month) tiers are subscriptions (cancel anytime). Refunds discretionary — contact support if a scan fails to start or crashes mid-way.",
+    note: "Scan tiers are one-time payments charged at checkout — no auto-renew. The Continuous and MCP tiers are monthly subscriptions (cancel anytime). Refunds discretionary — contact support if a scan fails to start or crashes mid-way.",
   });
 }

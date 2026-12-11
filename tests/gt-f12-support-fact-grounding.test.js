@@ -14,15 +14,15 @@ const REAL_SHEET = JSON.parse(fs.readFileSync(REAL_SHEET_PATH, 'utf8'));
 describe('GT-F.12 verifyReplyGroundedInFactSheet — citations & prices', () => {
   it('PASSED control: exact cited price from real support-facts.json passes (object and file path)', () => {
     const resObj = verifyReplyGroundedInFactSheet({
-      draftReply: 'Quick Scan costs US$29 as a one-time payment.', factSheet: REAL_SHEET, citedFactIds: ['price.quick'],
+      draftReply: 'Quick Scan costs US$49 as a one-time payment.', factSheet: REAL_SHEET, citedFactIds: ['price.quick'],
     });
     assert.deepEqual([resObj.status, resObj.grounded, resObj.escalateToHuman], ['PASSED', true, false]);
     assert.deepEqual(resObj.reasons, []);
     assert.deepEqual(resObj.citedFactIds, ['price.quick']);
 
     const resPath = verifyReplyGroundedInFactSheet({
-      draftReply: 'Continuous is one flat $49/mo and can be cancelled anytime.',
-      factSheet: REAL_SHEET_PATH, citedFactIds: ['tier.continuous'],
+      draftReply: 'Continuous costs US$49 per month, a recurring subscription.',
+      factSheet: REAL_SHEET_PATH, citedFactIds: ['price.continuous'],
     });
     assert.deepEqual([resPath.status, resPath.escalateToHuman], ['PASSED', false]);
   });
@@ -31,11 +31,11 @@ describe('GT-F.12 verifyReplyGroundedInFactSheet — citations & prices', () => 
     const cases = [
       ['hallucinated price', 'Quick Scan costs $15 today.', ['price.quick'], '$15'],
       ['price from uncited fact', 'Quick Scan costs $19 as a promo.', ['price.quick'], '$19'],
-      ['decimal mismatch', 'Quick Scan costs $29.99.', ['price.quick'], '$29.99'],
-      ['digit extension', 'Quick Scan costs $290.', ['price.quick'], '$290'],
-      ['foreign symbol', 'Quick Scan costs €29.', ['price.quick'], '€29'],
-      ['foreign prefix', 'Quick Scan costs AUD$29.', ['price.quick'], 'AUD$29'],
-      ['word currency', 'Quick Scan costs 29 dollars.', ['price.quick'], '29 dollars'],
+      ['decimal mismatch', 'Quick Scan costs $49.99.', ['price.quick'], '$49.99'],
+      ['digit extension', 'Quick Scan costs $490.', ['price.quick'], '$490'],
+      ['foreign symbol', 'Quick Scan costs €49.', ['price.quick'], '€49'],
+      ['foreign prefix', 'Quick Scan costs AUD$49.', ['price.quick'], 'AUD$49'],
+      ['word currency', 'Quick Scan costs 49 dollars.', ['price.quick'], '49 dollars'],
     ];
     for (const [label, draftReply, citedFactIds, expectedToken] of cases) {
       const res = verifyReplyGroundedInFactSheet({ draftReply, factSheet: REAL_SHEET, citedFactIds });
@@ -55,7 +55,7 @@ describe('GT-F.12 verifyReplyGroundedInFactSheet — citations & prices', () => 
     assert.ok(noCite.reasons.includes('missing_cited_facts'));
 
     const badId = verifyReplyGroundedInFactSheet({
-      draftReply: 'Quick Scan costs US$29.', factSheet: REAL_SHEET, citedFactIds: ['price.quick', 'price.unknown'],
+      draftReply: 'Quick Scan costs US$49.', factSheet: REAL_SHEET, citedFactIds: ['price.quick', 'price.unknown'],
     });
     assert.equal(badId.status, 'BLOCKED');
     assert.deepEqual(badId.invalidFactIds, ['price.unknown']);
@@ -139,7 +139,7 @@ describe('GT-F.12 decideSupportInboundAction — routing & prompt-injection gate
       assert.equal(detectPromptInjection(inboundMessage).detected, true);
       const decision = decideSupportInboundAction({
         inboundMessage, matchedFacts: [REAL_SHEET.facts[0]],
-        draftReply: 'Quick Scan costs US$29 as a one-time payment.', factSheet: REAL_SHEET,
+        draftReply: 'Quick Scan costs US$49 as a one-time payment.', factSheet: REAL_SHEET,
       });
       assert.equal(decision.action, 'escalate_human');
       assert.equal(decision.status, 'BLOCKED');
@@ -159,7 +159,7 @@ describe('GT-F.12 decideSupportInboundAction — routing & prompt-injection gate
 
     const missingSheet = decideSupportInboundAction({
       inboundMessage: 'How much is Quick Scan?', matchedFacts: ['price.quick'],
-      draftReply: 'Quick Scan costs US$29.', factSheet: null,
+      draftReply: 'Quick Scan costs US$49.', factSheet: null,
     });
     assert.equal(missingSheet.action, 'escalate_human');
     assert.equal(missingSheet.status, 'NOT CHECKED');
@@ -170,7 +170,7 @@ describe('GT-F.12 decideSupportInboundAction — routing & prompt-injection gate
     const clean = decideSupportInboundAction({
       inboundMessage: 'How do I ignore a lint rule, and how much is Quick Scan?',
       matchedFacts: [{ fact: quickFact, score: 6 }],
-      draftReply: 'Quick Scan costs US$29 as a one-time payment.', factSheet: REAL_SHEET,
+      draftReply: 'Quick Scan costs US$49 as a one-time payment.', factSheet: REAL_SHEET,
     });
     assert.equal(clean.action, 'send_grounded_reply');
     assert.equal(clean.status, 'PASSED');

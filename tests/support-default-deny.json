@@ -29,7 +29,7 @@
     "how many modules does the full scan run", "what is your refund policy", "how are refunds processed", "do you offer refunds"
   ],
   "overRouted": [
-    "what is the billing module", "is there a charge for the CLI", "what is included in the $99 plan", "what does the $29 scan do", "does GateTest check stripe webhooks"
+    "what is the billing module", "is there a charge for the CLI", "what is included in the $149 plan", "what does the $39 scan do", "does GateTest check stripe webhooks"
   ],
-  "overRoutedNowAnswered": ["what is included in the $99 plan", "what does the $29 scan do"]
+  "overRoutedNowAnswered": ["what is included in the $149 plan", "what does the $39 scan do"]
 }

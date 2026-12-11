@@ -31,7 +31,7 @@ const EXAMPLES = {
   priceDiff: ['difference in price between full and scan + fix?'],
   freeTool: ['is the mcp server free', 'is the cli open source?', 'is the local mcp server free'],
   licence: ['what license is the cli under'],
-  amountTier: ['what does the $29 scan do', 'what is included in the $99 plan'],
+  amountTier: ['what does the $39 scan do', 'what is included in the $149 plan'],
   aboutCodeIs: ['what is the billing module'],
   // Round 4 of PR 7291 (commerce.js): the commerce is template-only. These are the questions ABOUT a thing sold that are answered.
   tierWhat: ['what does the full scan include', 'what is the continuous plan', 'what do I get with scan + fix', 'how many modules does the full scan run', 'what does scan and fix add over the full scan', 'how many repos does continuous cover'],

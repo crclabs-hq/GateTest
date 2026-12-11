@@ -2,6 +2,7 @@
 
 import { customerFailure, customerReason } from "@/app/lib/not-checked-copy";
 import { customerApiError } from "@/app/lib/api-error";
+import ConsentClickwrap from "@/app/components/checkout/ConsentClickwrap";
 import { moduleLabel } from "@/app/lib/module-label";
 import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
@@ -75,6 +76,7 @@ export default function ScanStatus() {
   const [signedInUser, setSignedInUser] = useState<{ login: string; email?: string } | null>(null);
   const [upgradingToFix, setUpgradingToFix] = useState(false);
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  const [consentTier, setConsentTier] = useState<string | null>(null);
   // Paid prompts are shown only while sales are known to be open (fail-closed).
   const salesOpen = useSalesGate().state === "open";
   useEffect(() => {
@@ -208,16 +210,19 @@ export default function ScanStatus() {
     }
   }
 
-  async function handleUpgradeToFix(upgradeTier: string) {
+  // GT-C.7: without a receipt this opens the clickwrap; the session starts only with its logged receipt.
+  async function handleUpgradeToFix(upgradeTier: string, consentReceiptId?: string) {
     if (upgradingToFix || !params.repo) return;
-    setUpgradingToFix(true);
     setUpgradeError(null);
+    setConsentTier(consentReceiptId ? null : upgradeTier);
+    if (!consentReceiptId) return;
+    setUpgradingToFix(true);
     try {
       const res = await fetch("/api/checkout", {
         signal: timeoutSignal(TIMEOUT_MS.checkout),
         method: "POST",
         headers: { "Content-Type": "application/json", ...refHeaders() },
-        body: JSON.stringify({ tier: upgradeTier, repoUrl: params.repo }),
+        body: JSON.stringify({ tier: upgradeTier, repoUrl: params.repo, consentReceiptId }),
       });
       const data = await res.json() as { checkoutUrl?: string; error?: string };
       if (data.checkoutUrl) {
@@ -444,10 +449,9 @@ export default function ScanStatus() {
               </section>
             )}
 
+            {consentTier && params.repo && <ConsentClickwrap target={{ tier: consentTier, repoUrl: params.repo }} onConsent={(id) => handleUpgradeToFix(consentTier, id)} />}
+            {upgradeError && <ReportNote tone="found" role="alert">{upgradeError}</ReportNote>}
             {/* Upgrade offer for Quick / Full (scan-only tiers) — a paid prompt, shown only while sales are open. */}
-            {upgradeError && (
-              <ReportNote tone="found" role="alert">{upgradeError}</ReportNote>
-            )}
             {totalIssues > 0 && (params.tier === "quick" || params.tier === "full") && (
               <UpgradeCards tier={params.tier} totalIssues={totalIssues} upgrading={upgradingToFix} onUpgrade={handleUpgradeToFix} />
             )}
@@ -488,11 +492,7 @@ export default function ScanStatus() {
         <EndStatePanels isExpired={isExpired} isFailed={isFailed} scanResult={scanResult} params={params} onRerun={rerunThisScan} />
 
         {/* Scanning notice */}
-        {busy && (
-          <p className="cp-foot !mt-4">
-            One-time payment per scan via Stripe.
-          </p>
-        )}
+        {busy && <p className="cp-foot !mt-4">One-time payment per scan via Stripe.</p>}
       </div>
     </main>
   );
