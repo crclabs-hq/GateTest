@@ -86,3 +86,9 @@ describe('GT-4.1 systemd timer is installed and wired', () => {
     assert.match(read('scripts/deploy/systemd/README.md'), /enable --now[^\n]*gatetest-retention\.timer/);
   });
 });
+
+describe('GT-4.1 built means on', () => {
+  it('bootstrap.sh enables gatetest-retention.timer, not only copies its unit', () => {
+    assert.match(read('scripts/new-box/bootstrap.sh'), /^systemctl enable --now [^\n]*gatetest-retention\.timer/m);
+  });
+});
