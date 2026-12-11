@@ -68,3 +68,19 @@ test('invalid SBOM is BLOCKED, exposed via compliance-evidence', () => {
   const rep = buildEuReadinessEvidence(cleanSummary(), { projectRoot: path.join(FIX, 'bad-sbom') });
   assert.strictEqual(byId(rep)['CRA-I.II.1'].state, 'BLOCKED');
 });
+
+test('CLI: eu-readiness prints cited scorecards; missing report is NOT CHECKED; bad explicit report exits 2', () => {
+  const { runEuReadinessCommand } = require('../src/core/eu-readiness');
+  const out = []; const err = [];
+  const io = { log: (m) => out.push(m), error: (m) => err.push(m) };
+  assert.strictEqual(runEuReadinessCommand([path.join(FIX, 'good'), '--json'], io), 0);
+  const rep = JSON.parse(out[0]);
+  assert.match(rep.notice, /not legal advice/);
+  assert.match(rep.notice, /No scan report was found/);
+  const scanFed = new Set(ITEMS.filter((i) => i.modules.length).map((i) => i.id));
+  assert.ok(scanFed.size > 0);
+  for (const i of Object.values(byId(rep))) if (scanFed.has(i.id)) assert.notStrictEqual(i.state, 'PASSED', `${i.id}: scan-fed items must not pass without a report`);
+  assert.strictEqual(byId(rep)['CRA-I.II.1'].state, 'PASSED'); // control: artifact evidence alone still passes
+  assert.strictEqual(runEuReadinessCommand(['--report', path.join(FIX, 'nope.json')], io), 2);
+  assert.match(err[0], /file not found/);
+});

@@ -313,4 +313,5 @@ function analyzeAuthBypassAst(filePath, content, options = {}) {
 
 module.exports = {
   analyzeAuthBypassAst,
+  localGuardProtects: require('./ast-local-guard').localGuardProtects, // GT-S.0: guard recognised by shape
 };

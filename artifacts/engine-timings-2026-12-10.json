@@ -1,0 +1,28 @@
+{
+  "generatedAt": "2026-12-10T09:34:56.019Z",
+  "node": "v22.23.5",
+  "limits": {
+    "coldMs": 60000,
+    "incrementalMs": 5000
+  },
+  "target": "/private/tmp/claude-501/s/465282599799/scratchpad/s31/classic-editor",
+  "runs": {
+    "cold": {
+      "command": "node bin/gatetest.js --suite quick --project /private/tmp/claude-501/s/465282599799/scratchpad/s31/classic-editor --no-artifacts",
+      "ms": 582,
+      "exit": 0,
+      "signal": null,
+      "verdict": "PASSED"
+    },
+    "incremental": {
+      "command": "node bin/gatetest.js --suite quick --project /private/tmp/claude-501/s/465282599799/scratchpad/s31/classic-editor --no-artifacts --diff",
+      "ms": 496,
+      "exit": 0,
+      "signal": null,
+      "verdict": "PASSED"
+    },
+    "changedFile": "classic-editor.php"
+  },
+  "targetTrackedFiles": 19,
+  "status": "PASSED"
+}
