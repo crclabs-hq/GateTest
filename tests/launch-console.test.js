@@ -179,7 +179,7 @@ describe('the registries wire the launch kinds (control: an unregistered kind is
     const { GO_SEQUENCES } = require('../website/app/admin/(console)/_ui/lib/shortcuts.js');
     assert.deepEqual([GO_SEQUENCES.l.href, GO_SEQUENCES.l.stage], ['/admin/launch', null]);
     assert.match(src('admin', '(console)', 'hn-launch', 'route.ts'), /redirect\(new URL\("\/admin\/launch", req\.url\), 308\)/);
-    assert.equal(fs.existsSync(path.join(WEB, 'app', 'admin', 'hn-launch')), false, 'the legacy screens are gone');
+    assert.deepEqual(fs.readdirSync(path.join(WEB, 'app', 'admin', 'hn-launch')), ['hn-launch.css'], 'the legacy screens are gone; only the zero-touch css is left as an orphan pending a G1-authorized deletion');
     assert.equal(fs.existsSync(path.join(WEB, 'app', 'api', 'admin', 'hn-launch')), false);
   });
 });
