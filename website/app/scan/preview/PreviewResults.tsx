@@ -10,6 +10,7 @@ import { FindingWrong } from "@/app/components/FindingWrong";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
 import { moduleLabel } from "@/app/lib/module-label";
+import { price } from "@/app/lib/product-catalog.ts";
 
 // The severity map (src/core/severity-map.js): the band, its shape and its
 // word come from the engine's one definition — the same answer /playground,
@@ -223,7 +224,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mt-2">
             The {FREE_SUITE_LABEL} ran {modulesRunLabel}.
             <SalesGate closed={null}>
-              {" "}Full scan ($99) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+              {" "}Full scan ({price("full")}) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
             </SalesGate>
           </p>
         </div>
@@ -260,7 +261,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
         <div className="card p-6">
           <p className="font-semibold text-foreground mb-1">{FREE_SUITE_LABEL}: all clear.</p>
           <p className="text-sm text-muted mb-4">
-            {modulesRunLabel} checked. Full scan ($99) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+            {modulesRunLabel} checked. Full scan ({price("full")}) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
           </p>
           <Link href="/pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
             Run full scan — $99 →
@@ -275,10 +276,10 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
         <div className="rounded-xl bg-danger/5 border border-danger/20 p-6">
           <p className="font-semibold text-danger mb-1">Real issues found — these need fixing.</p>
           <p className="text-sm text-muted mb-4">
-            Scan + Fix ($199) opens a pull request with fixes written, pair-reviewed, and regression-tested. You review, you merge.
+            Scan + Fix ({price("scan_fix")}) opens a pull request with fixes written, pair-reviewed, and regression-tested. You review, you merge.
           </p>
           <Link href="/pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
-            Fix these issues — Scan + Fix $199 →
+            Fix these issues — Scan + Fix {price("scan_fix")} →
           </Link>
         </div>
         </SalesGate>

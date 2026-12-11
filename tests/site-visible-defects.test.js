@@ -49,9 +49,11 @@ test('corpus size on the homepage counts every pinned repo, from data (control: 
 
 test('pricing subtitle counts come from TIERS, not literals', () => {
   const src = read('website/app/pricing/page.tsx');
-  assert.ok(/Object\.values\(TIERS\)\.filter\(\(t\) => !t\.recurring\)\.length/.test(src));
-  assert.ok(!/\bSix one-time\b/.test(src));
-  assert.ok(/NO_SLOP_GATE_NAME\]\.length/.test(src), 'the No-Slop Gate row is a subscription the sentence must count');
+  // GT-C.9: the sentence no longer counts tiers; the plan cards render from the product catalog.
+  assert.ok(/<OrgLadder\s*\/>/.test(src) && /<PackSuites\s*\/>/.test(src), 'the ladder renders from the catalog components');
+  assert.ok(/from "..\/components\/v2\/CatalogPricing"/.test(src), 'the components are imported from the one catalog renderer');
+  assert.ok(!/\$\d{2,}/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')), 'no hand-typed dollar price in the page');
+  assert.ok(!/\b(Six|Four|Five) one-time\b/.test(src), 'no hand-typed tier count');
 });
 
 test('wide tables stack on narrow screens: every cell is labelled', () => {

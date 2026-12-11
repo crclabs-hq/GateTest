@@ -53,7 +53,7 @@ const IMPORTANT = [
   { name: "GOOGLE_CLIENT_SECRET", why: "pairs with GOOGLE_CLIENT_ID — needed for the Google token exchange", function: "sign-in with Google" },
   { name: "GATETEST_ADMIN_PASSWORD", why: "admin console password login disabled ('Admin access is not configured')", function: "operator sign-in" },
   { name: "CRON_SECRET", why: "background cron jobs (watch tick, scan worker) exit early in prod", function: "scheduled jobs" },
-  { name: "RESEND_API_KEY", why: "MCP $29/mo API-key emails can't send — subscriber pays, key never arrives (webhook 500s until set)", function: "e-mail delivery" },
+  { name: "RESEND_API_KEY", why: "MCP API-key emails can't send — subscriber pays, key never arrives (webhook 500s until set)", function: "e-mail delivery" },
   { name: "TALLRIG_BASE_URL", why: "runtime-scan dispatch to the Tallrig worker tier disabled — /web and /wp scans ship static probes only", function: "live-site scan worker" },
   { name: "TALLRIG_API_TOKEN", why: "pairs with TALLRIG_BASE_URL — Tallrig rejects unauthenticated dispatch", function: "live-site scan worker" },
   { name: "TALLRIG_DISPATCH_SECRET", why: "pairs with TALLRIG_BASE_URL — signs outbound jobs and verifies Tallrig's result callbacks", function: "live-site scan worker" },

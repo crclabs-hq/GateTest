@@ -163,8 +163,8 @@ describe('buildStripeCheckoutParams', () => {
     );
     assert.strictEqual(
       params.get('line_items[0][price_data][unit_amount]'),
-      '2900',
-      'quick scan is $29'
+      '4900',
+      'quick scan is $49'
     );
     assert.strictEqual(params.get('line_items[0][quantity]'), '1');
     assert.strictEqual(
@@ -207,7 +207,7 @@ describe('buildStripeCheckoutParams', () => {
     assert.match(params.get('cancel_url'), /^https:\/\/staging\.gatetest\.io\//);
   });
 
-  it('encodes Full Scan ($99) price correctly', () => {
+  it('encodes Full Scan ($149) price correctly', () => {
     const params = buildStripeCheckoutParams({
       tier: TIERS.full,
       tierKey: 'full',
@@ -216,7 +216,7 @@ describe('buildStripeCheckoutParams', () => {
     });
     assert.strictEqual(
       params.get('line_items[0][price_data][unit_amount]'),
-      '9900'
+      '14900'
     );
   });
 });
@@ -301,7 +301,7 @@ describe('createCheckoutSession', () => {
     );
     assert.strictEqual(
       sent.get('line_items[0][price_data][unit_amount]'),
-      '2900'
+      '4900'
     );
     assert.match(
       sent.get('success_url'),

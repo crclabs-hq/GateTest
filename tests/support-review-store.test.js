@@ -83,7 +83,7 @@ describe('1. privacy gate: the agent stores nothing until GATETEST_SUPPORT_AGENT
       session: null, clientIp: () => '198.51.100.1', env: offEnv({ GATETEST_SUPPORT_DAILY_AI_BUDGET_USD: '10', ANTHROPIC_API_KEY: 'k' }),
       getSql: () => { gotSql += 1; return sql; }, deliver, statelessLimiter: limiter(), fetch: async () => { throw new Error('no model'); }, now: NOW,
     });
-    assert.match(plain.body.text, /US\$99/);
+    assert.match(plain.body.text, /US\$149/);
     assert.equal(gotSql, 0);
     assert.equal(sql.log.length, 0);
     assert.equal(deliver.sent.length, 0);

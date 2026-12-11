@@ -29,6 +29,7 @@ import https from "https";
 // stripe-checkout.js) can require() the tier data without pulling in
 // next/server (which isn't resolvable outside the Next.js build).
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { formatCents } from "@/app/lib/format-price";
 import { SITE_URL } from "@/app/lib/site-url";
 import { trackFunnel } from "@/app/lib/adoption-track";
 // Sales pause (Craig 2026-10-01) — the one switch that stops checkout.
@@ -260,13 +261,13 @@ export async function GET() {
     tiers: Object.entries(TIERS).map(([key, tier]) => ({
       id: key,
       name: tier.name,
-      price: `$${(tier.priceInCents / 100).toFixed(0)}`,
+      price: formatCents(tier.priceInCents),
       priceInCents: tier.priceInCents,
       modules: tier.modules,
       description: tier.description,
     })),
     salesPaused: salesPaused(),
     paymentModel: "per-scan-upfront",
-    note: "Scan tiers are one-time payments charged at checkout — no auto-renew. The Continuous ($49/month) and MCP ($29/month) tiers are subscriptions (cancel anytime). Refunds discretionary — contact support if a scan fails to start or crashes mid-way.",
+    note: "Scan tiers are one-time payments charged at checkout — no auto-renew. The Continuous and MCP tiers are monthly subscriptions (cancel anytime). Refunds discretionary — contact support if a scan fails to start or crashes mid-way.",
   });
 }

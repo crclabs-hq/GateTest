@@ -1,24 +1,20 @@
 "use client";
 
-// Pricing tiers mirror the checkout backend exactly — website/app/api/checkout/route.ts TIERS.
-// Source of truth for prices: that TIERS map. Keep these in sync (Bible Forbidden #17).
-//   quick $29 · full $99 · scan_fix $199 · nuclear/Forensic $399 (one-time) · continuous $49/mo · mcp $29/mo
-//   The No-Slop Gate's price is NO_SLOP_GATE_USD_PER_MONTH (lib/no-slop-gate-product.js), never typed here.
+// Every price is read from lib/product-catalog.ts (GT-C.3) and the No-Slop Gate's from
+// lib/no-slop-gate-product.js; nothing is typed here (Bible Forbidden #17).
 import { useSalesStatus } from "./useSalesStatus";
 import { useState } from "react";
-// Wire the count to the catalogue rather than typing it — these cards said
-// "88 modules" for the $99 tier while the engine shipped 121, understating
-// what the customer gets. module-count-sync.test.js only guards three-digit
-// claims, so a two-digit stale number slipped through it (2026-08-04).
+// Module counts come from the catalogue, never typed (module-count-sync.test.js).
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
+import { price as priceOf } from "@/app/lib/product-catalog.ts";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { NO_SLOP_GATE_USD_PER_MONTH, NO_SLOP_GATE_NAME, NO_SLOP_GATE_CHECKS } from "@/app/lib/no-slop-gate-product";
 
 export const pricingScans = [
   {
     name: "Quick Scan",
-    price: "$29",
+    price: priceOf("quick"),
     period: "per run",
     description: `${QUICK_TIER_MODULES}-module rapid scan: syntax errors, dependency risks, exposed secrets, and code quality. Results in seconds.`,
     features: [
@@ -35,7 +31,7 @@ export const pricingScans = [
   },
   {
     name: "Full Scan",
-    price: "$99",
+    price: priceOf("full"),
     period: "per run",
     description: `Every module that applies to a repository — ${HOSTED_FULL_SCAN_MODULES} of the ${TOTAL_MODULES}: security, supply chain, auth hardening, CI security, AI safety, and more. (Live-site and WordPress modules need a deployed site; mutation + chaos ship via the GitHub Action.)`,
     features: [
@@ -52,7 +48,7 @@ export const pricingScans = [
   },
   {
     name: "Scan + Fix",
-    price: "$199",
+    price: priceOf("scan_fix"),
     period: "per run",
     description: "Full-suite deep scan with iterative auto-fix PR, pair-review agent, and architecture annotations.",
     features: [
@@ -70,7 +66,7 @@ export const pricingScans = [
   },
   {
     name: "Forensic Scan",
-    price: "$399",
+    price: priceOf("nuclear"),
     period: "per run",
     description: "Everything in Scan+Fix plus AI-driven per-finding diagnosis, attack-chain correlation, and executive summary.",
     features: [
@@ -90,13 +86,13 @@ export const pricingScans = [
 
 export const continuousPlan = {
   name: "Continuous",
-  price: "$49",
+  price: priceOf("continuous").replace("/mo", ""),
   frequency: "per month",
   description: "Every repo in your org — one flat price, no seats, no per-repo billing. Unlimited deterministic scans on every push; AI reviews metered by a shared monthly allowance.",
   features: [
     "All Repos In Your Org — One Flat Price",
     "Unlimited Deterministic Push Scans",
-    "AI Review Allowance ($10/mo, shared org-wide)",
+    "AI Review Allowance (shared org-wide, metered monthly)",
     "Continuous AI Ledger Protection",
     "Real-Time Pipeline Trace Feed"
   ],
@@ -106,7 +102,7 @@ export const continuousPlan = {
 
 export const mcpPlan = {
   name: "MCP Integration",
-  price: "$29",
+  price: priceOf("mcp").replace("/mo", ""),
   frequency: "per month",
   description: "The hosted GateTest MCP endpoint: use GateTest from your AI client on web and mobile — no terminal, no npm, nothing installed. The full local MCP server stays 100% free on your own machine.",
   features: [

@@ -227,7 +227,8 @@ describe('one sales gate for every paid prompt', () => {
     // whose children render only for state "open".
     // The upgrade card moved to its own component (2026-11-22); the page and the card are one surface.
     const src = read('playground/page.tsx') + '\n' + read('playground/_components/UpgradeCard.tsx');
-    const prices = [...src.matchAll(/\$\d+/g)].map((m) => m.index);
+    // A price is a typed dollar figure or a catalog lookup (price("full"), GT-C.3).
+    const prices = [...src.matchAll(/\$\d+|\bprice\("[a-z_]+"\)/g)].map((m) => m.index);
     assert.ok(prices.length >= 3, `control: the playground still names its three prices (found ${prices.length})`);
     for (const at of prices) {
       const open = src.lastIndexOf('<SalesGate', at);
