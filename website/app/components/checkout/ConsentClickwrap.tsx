@@ -31,10 +31,11 @@ export default function ConsentClickwrap({ target, onConsent }: { target: Consen
         body: JSON.stringify({ ...target, termsAccepted: terms, businessInTrade: trade, immediateDeliveryWaiver: waiver, termsVersion: CLICKWRAP_TERMS_VERSION }),
       });
       const data = await res.json();
-      if (!res.ok || !data.consentReceiptId) throw new Error(data.error || "Consent could not be recorded.");
+      if (!res.ok || !data.consentReceiptId) throw new Error("consent_not_recorded");
       onConsent(data.consentReceiptId);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Consent could not be recorded.");
+    } catch {
+      // Authored sentence only: never render the server or network error text.
+      setError("Consent could not be recorded. Please try again.");
     } finally {
       setBusy(false);
     }
