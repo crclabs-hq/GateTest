@@ -104,7 +104,6 @@ const EXT = new Set(['.ts', '.tsx', '.js', '.mjs', '.json', '.md', '.mdx', '.txt
 const SKIP_FILES = new Set([
   'website/app/data/support-facts.json', // generated from the catalog; tests/support-facts.test.js keeps it fresh
   'website/app/lib/product-catalog.ts',
-  'website/app/data/competitor-prices.json', // third-party vendor list prices for /compare, not GateTest prices
 ]);
 // website/app/data/competitor-prices.json holds other vendors' list prices as dollar strings in
 // incumbents[].note; those cannot live in our catalog. Exempt by exact path only: a GateTest price
