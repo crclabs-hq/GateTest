@@ -2,13 +2,11 @@
  * Annual prepay (GT-C.11): every monthly catalog SKU gets a yearly interval at 10x monthly (two months
  * free), derived from product-catalog.ts, never typed. Also the tax-aware Stripe Checkout payload:
  * automatic tax, tax-id collection, customer name/address sync, and invoice creation for one-time sales.
- * Sales stay closed unless GATETEST_SALES_PAUSED is exactly "0" (Boss Rule 1). No Stripe SDK: form-encoded
- * fetch through an injected fetchImpl, like stripe-checkout.js.
+ * Pure: builds the form body only. It never calls Stripe, so it is not a Checkout Session creator; a
+ * caller that POSTs it must go through the sales-pause gate (lib/sales-pause.js, Boss Rule 1).
  */
 
 const { ALL_SKUS } = require('./product-catalog.ts');
-const { salesPaused, salesPausedBody } = require('./sales-pause');
-const { resolveSiteUrl } = require('./site-url');
 
 /** Months billed per year on prepay: 12 minus two free. */
 const ANNUAL_MONTHS_BILLED = 10;
@@ -69,30 +67,4 @@ function buildTaxAwareCheckoutParams(a) {
   return { ok: true, params: p, mode: recurring ? 'subscription' : 'payment', amountCents };
 }
 
-/** Create the session. Same result shape as stripe-checkout.js createCheckoutSession. */
-async function createTaxAwareCheckoutSession({ input, env, fetchImpl }) {
-  if (salesPaused(env)) return { ok: false, status: 503, ...salesPausedBody() };
-  const secret = env.STRIPE_SECRET_KEY;
-  if (!secret) return { ok: false, status: 503, error: 'Payments not configured yet' };
-  const built = buildTaxAwareCheckoutParams({ ...(input || {}), baseUrl: resolveSiteUrl(env) });
-  if (!built.ok) return built;
-  let body;
-  let response;
-  try {
-    response = await fetchImpl('https://api.stripe.com/v1/checkout/sessions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: built.params.toString(),
-    });
-    body = await response.json();
-  } catch (err) {
-    return { ok: false, status: 500, error: err instanceof Error ? err.message : 'Unknown error' };
-  }
-  if (body && typeof body === 'object' && body.error) {
-    return { ok: false, status: 400, error: typeof body.error.message === 'string' ? body.error.message : 'Stripe API error' };
-  }
-  if (!response.ok) return { ok: false, status: 500, error: `Stripe HTTP ${response.status}` };
-  return { ok: true, checkoutUrl: body.url, sessionId: body.id };
-}
-
-module.exports = { ANNUAL_MONTHS_BILLED, annualOf, annualSkus, buildTaxAwareCheckoutParams, createTaxAwareCheckoutSession };
+module.exports = { ANNUAL_MONTHS_BILLED, annualOf, annualSkus, buildTaxAwareCheckoutParams };
