@@ -16,10 +16,21 @@ const exists = (p) => fs.existsSync(path.join(root, p));
 
 describe('/pricing tier count is derived, not typed', () => {
   const src = read('website/app/pricing/page.tsx');
-  it('counts one-time and subscription tiers from TIERS', () => {
-    assert.match(src, /import \{ TIERS \} from "@\/app\/lib\/checkout-tiers"/);
-    assert.match(src, /Object\.values\(TIERS\)\.filter\(\(t\) => !t\.recurring\)\.length/);
-    assert.match(src, /countWord\(ONE_TIME_TIERS\)/);
+  it('takes every tier and price from the catalog components, none typed on the page', () => {
+    // The page composes OrgLadder/PackSuites (product-catalog.ts) and V2Pricing (checkout-tiers.ts).
+    assert.match(src, /import \{ OrgLadder, PackSuites \} from "\.\.\/components\/v2\/CatalogPricing"/);
+    assert.match(src, /Pricing as V2Pricing/);
+    assert.match(src, /<OrgLadder \/>/);
+    assert.match(src, /<PackSuites \/>/);
+    assert.match(src, /<V2Pricing /);
+    assert.doesNotMatch(src, /ONE_TIME_TIERS|countWord\(/, 'no hand-rolled tier count');
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /\$\s?\d/, 'no typed price literal');
+  });
+  it('control: a typed tier count or price would be caught', () => {
+    const bad = 'Four one-time scan tiers from $29';
+    assert.match(bad, /\b(Four|Five|Six|Three)\s+one-time scan tiers/);
+    assert.match(bad, /\$\s?\d/);
   });
   it('no typed number word before "one-time scan tiers"', () => {
     assert.doesNotMatch(src, /\b(Four|Five|Six|Three)\s+one-time scan tiers/);
