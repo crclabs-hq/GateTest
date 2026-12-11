@@ -118,8 +118,10 @@ describe('webhook entries', () => {
   it('handlePackCheckout answers null for a non-pack session (control) and a result for a pack session', async (t) => {
     assert.equal(await ful.handlePackCheckout({ metadata: { product: 'no-slop-gate' } }, null), null);
     if (skip(t)) return;
-    const r = await ful.handlePackCheckout(session({ id: 'cs_hook' }, { account: '' }), sql);
+    const r = await ful.handlePackCheckout({ ...session({ id: 'cs_hook' }, { account: '' }), payment_status: 'paid' }, sql);
     assert.equal(r.body.note, 'missing_account');
+    const unpaid = await ful.handlePackCheckout({ ...session({ id: 'cs_hook2' }, { account: '' }), payment_status: 'unpaid' }, sql);
+    assert.equal(unpaid.body.note, 'awaiting_payment');
   });
   it('revokeOnCancel is true on success and false (logged) when the store throws', async () => {
     assert.equal(await ful.revokeOnCancel('sub_none', async () => []), true);
