@@ -66,20 +66,25 @@ function tenantIdForCheckout(tier, input) {
     if (!scope) throw new ConsentRequiredError('no owner to attribute the consent to');
     return `checkout:${scope}`;
   }
+  let parseFailure = null;
   if (typeof i.repoUrl === 'string' && i.repoUrl.trim()) {
     try {
       const u = new URL(i.repoUrl.trim());
       const owner = u.pathname.split('/').filter(Boolean)[0];
       if (owner) return `checkout:${u.host}/${owner}`;
-    } catch { /* fall through to refusal */ }
+    } catch (err) {
+      parseFailure = `repository URL unparseable (${err && err.name ? err.name : 'error'})`;
+    }
   }
   if (typeof i.url === 'string' && i.url.trim()) {
     try {
       const raw = i.url.trim();
       return `checkout:${new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).host}`;
-    } catch { /* fall through to refusal */ }
+    } catch (err) {
+      parseFailure = `site URL unparseable (${err && err.name ? err.name : 'error'})`;
+    }
   }
-  throw new ConsentRequiredError('no repository or site to attribute the consent to');
+  throw new ConsentRequiredError(parseFailure || 'no repository or site to attribute the consent to');
 }
 
 /** Mandatory boxes: terms ticked, a trade selection made, immediate-delivery waiver ticked. */
@@ -147,6 +152,13 @@ async function attachSessionToReceipt(sql, { tenantId, receiptId, sessionId }) {
  * The only way a route should create a Checkout Session. `createSession(extraParams)` is called
  * only after a receipt is claimed; a refusal, an unreadable database or a failed session leaves no session.
  */
+/** Best-effort receipt bookkeeping: the checkout outcome stands, but a failed write is surfaced, never swallowed. */
+function logBookkeepingFailure(step) {
+  return (err) => {
+    console.warn(`[consent-receipt] ${step} failed:`, err && err.message ? err.message : err);
+  };
+}
+
 async function createCheckoutSessionWithConsent(sql, { tenantId, tier, receiptId, createSession } = {}) {
   if (typeof createSession !== 'function') throw new TypeError('createSession callback required.');
   let claimed;
@@ -160,14 +172,14 @@ async function createCheckoutSessionWithConsent(sql, { tenantId, tier, receiptId
   try {
     session = await createSession(consentSessionParams(receiptId, claimed));
   } catch (err) {
-    await releaseConsentReceipt(sql, { tenantId, receiptId }).catch(() => {});
+    await releaseConsentReceipt(sql, { tenantId, receiptId }).catch(logBookkeepingFailure('release'));
     throw err;
   }
   if (!session || session.error || !session.id) {
-    await releaseConsentReceipt(sql, { tenantId, receiptId }).catch(() => {});
+    await releaseConsentReceipt(sql, { tenantId, receiptId }).catch(logBookkeepingFailure('release'));
     return session;
   }
-  await attachSessionToReceipt(sql, { tenantId, receiptId, sessionId: session.id }).catch(() => {});
+  await attachSessionToReceipt(sql, { tenantId, receiptId, sessionId: session.id }).catch(logBookkeepingFailure('attach session'));
   return session;
 }
 
