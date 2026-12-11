@@ -14,7 +14,11 @@ const DEFAULT_MAX_ROWS = 1_000;
 const MAX_RETENTION_DAYS = 36_500;
 const MAX_FUTURE_SKEW_MS = 60_000;
 const AUDIT_LOG_MIN_DAYS = AUDIT_LOG_RETENTION_YEARS * 365;
-const SCAN_QUEUE_MIN_DAYS = 8; // Merjax 7d supersede lookback + 1d margin (GT-4.1)
+// Merjax re-asks supersede lookback (GATETEST_SUPERSEDE_LOOKBACK_MS = 7 days, as the Merjax lead stated it,
+// 2026-11-23). If Merjax raises it, change this one constant: the floor and the load-time check follow.
+const MERJAX_SUPERSEDE_LOOKBACK_DAYS = 7;
+const SCAN_QUEUE_MARGIN_DAYS = 1;
+const SCAN_QUEUE_MIN_DAYS = MERJAX_SUPERSEDE_LOOKBACK_DAYS + SCAN_QUEUE_MARGIN_DAYS; // 8 (GT-4.1)
 const IDENTIFIER_RE = /^[a-z][a-z0-9_]{0,62}$/;
 
 const deepFreeze = (obj) => {
@@ -35,6 +39,14 @@ const RETENTION_POLICY = deepFreeze({
   admin_sessions_expired: { table: 'admin_sessions', idColumn: 'jti', timestampColumn: 'expires_at', days: 7, minDays: 1 },
   audit_logs: { table: 'audit_log', idColumn: 'id', timestampColumn: 'created_at', days: AUDIT_LOG_MIN_DAYS, minDays: AUDIT_LOG_MIN_DAYS },
 });
+
+// Load-time guard: a scan_queue window below the Merjax lookback + margin would delete event_id rows that
+// supersede still needs. Throwing here fails the worker tick and the purge CLI loudly (never a silent short window).
+for (const [dataClass, rule] of Object.entries(RETENTION_POLICY)) {
+  if (rule.table === 'scan_queue' && (rule.days < SCAN_QUEUE_MIN_DAYS || rule.minDays < SCAN_QUEUE_MIN_DAYS)) {
+    throw new Error(`retention-policy: ${dataClass} window ${rule.days}d/${rule.minDays}d is under the ${SCAN_QUEUE_MIN_DAYS}d scan_queue floor`);
+  }
+}
 
 const isValidIdentifier = (v) => typeof v === 'string' && IDENTIFIER_RE.test(v);
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
@@ -286,5 +298,5 @@ async function executeRetentionPurge(opts = {}) {
 
 module.exports = {
   RETENTION_POLICY, MAX_ROWS_MIN, MAX_ROWS_MAX, DEFAULT_MAX_ROWS, MAX_RETENTION_DAYS,
-  AUDIT_LOG_MIN_DAYS, SCAN_QUEUE_MIN_DAYS, planRetentionPurge, executeRetentionPurge,
+  AUDIT_LOG_MIN_DAYS, SCAN_QUEUE_MIN_DAYS, MERJAX_SUPERSEDE_LOOKBACK_DAYS, planRetentionPurge, executeRetentionPurge,
 };

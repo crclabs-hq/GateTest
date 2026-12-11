@@ -50,7 +50,7 @@ cp scripts/deploy/systemd/*.service scripts/deploy/systemd/*.timer /etc/systemd/
 install -d /etc/systemd/system/gatetest-self-scan.service.d
 install -m 644 infra/systemd/gatetest-self-scan.service.d-20-harden.conf /etc/systemd/system/gatetest-self-scan.service.d/20-harden.conf
 systemctl daemon-reload
-systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-digest.timer gatetest-self-scan.timer gatetest-patch-floors.timer
+systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-digest.timer gatetest-self-scan.timer gatetest-patch-floors.timer gatetest-retention.timer
 systemctl enable --now gatetest-queue-drain.service   # the cp above installed it; this starts it
 ```
 
