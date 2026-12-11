@@ -102,6 +102,7 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
       '@/app/lib/sales-pause': { salesPaused: () => false, salesPausedBody: () => ({}) },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+      '@/app/lib/db': { getDb: () => async () => [] },
       '@/app/lib/checkout-tiers': { TIERS: {} },
       '@/app/lib/format-price': { formatCents: () => '' },
       '@/app/lib/site-url': { SITE_URL: BASE },

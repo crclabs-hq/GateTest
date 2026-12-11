@@ -1,6 +1,6 @@
 'use strict';
 /**
- * account_audit_credits store (GT-C.8; table: migration 0022). One credit per paid one-time audit in a
+ * account_audit_credits store (GT-C.8; table: migration 0025). One credit per paid one-time audit in a
  * purchase. Every query is parameterised and scoped by account_scope. Spending is ONE conditional
  * UPDATE (spent_at IS NULL) on the oldest unspent credit, locked with SKIP LOCKED, so concurrent
  * redemptions each take a different credit or none: a credit is never spent twice.

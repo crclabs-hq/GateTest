@@ -1,6 +1,6 @@
--- 0021 account_entitlements (GT-C.6): one row per (account, pack, purchase). Every read and write
+-- 0024 account_entitlements (GT-C.6): one row per (account, pack, purchase). Every read and write
 -- is scoped by account_scope; a cancellation revokes by Stripe subscription id (rows are kept).
--- Numbered 0021: the next contiguous version after 0020_digest_deliveries.sql in this directory (the runner requires no gaps).
+-- Numbered 0024: the next contiguous version after 0023_checkout_consent_receipts.sql in this directory (the runner requires no gaps).
 --#
 CREATE TABLE IF NOT EXISTS account_entitlements (
   id BIGSERIAL PRIMARY KEY,

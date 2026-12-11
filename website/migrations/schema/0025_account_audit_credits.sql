@@ -1,6 +1,6 @@
--- 0022 account_audit_credits (GT-C.8): one row per paid one-time audit in a cart (account, sku, purchase).
+-- 0025 account_audit_credits (GT-C.8): one row per paid one-time audit in a cart (account, sku, purchase).
 -- A credit is spent by one conditional UPDATE (spent_at IS NULL) scoped by account_scope, so it cannot be
--- spent twice or by another account. Rows are kept. Numbered 0022: the next contiguous version after 0021_account_entitlements.sql.
+-- spent twice or by another account. Rows are kept. Numbered 0025: the next contiguous version after 0024_account_entitlements.sql.
 --#
 CREATE TABLE IF NOT EXISTS account_audit_credits (
   id BIGSERIAL PRIMARY KEY,

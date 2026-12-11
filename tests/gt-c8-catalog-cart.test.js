@@ -90,6 +90,7 @@ describe('POST /api/checkout with a cart (real route)', () => {
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
       '@/app/lib/sales-pause': { salesPaused: () => paused, salesPausedBody: () => ({ paused: true }) },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+      '@/app/lib/db': { getDb: () => async () => [] },
       '@/app/lib/checkout-tiers': { TIERS: {} }, '@/app/lib/format-price': { formatCents: () => '' },
       '@/app/lib/site-url': { SITE_URL: BASE }, '@/app/lib/api-error': { publicError: () => ({}) },
       '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gatetest_customer' },
