@@ -311,4 +311,12 @@ async function callModel(opts = {}) {
   }
 }
 
-module.exports = { untrusted, trusted, buildPrompt, callModel, scrubError, getGatewayEndpointMeta, recordAiUsage, snapshotAiUsageMeter, runWithAiUsageMeter };
+/**
+ * The one key-liveness request (GET /v1/models, no body, no prompt). Returns the url and fetch init
+ * so a caller probes through the gateway's endpoint and header definition, never its own.
+ */
+function providerProbeRequest(apiKey) {
+  return { url: anthropicApiUrl('/v1/models'), init: { method: 'GET', headers: anthropicHeaders(String(apiKey || '').trim()) } };
+}
+
+module.exports = { providerProbeRequest, untrusted, trusted, buildPrompt, callModel, scrubError, getGatewayEndpointMeta, recordAiUsage, snapshotAiUsageMeter, runWithAiUsageMeter };

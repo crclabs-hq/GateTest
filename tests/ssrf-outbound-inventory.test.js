@@ -141,7 +141,7 @@ const EXEMPT_SITES = [
   ["bin/gatetest-mcp.mjs", "fetch(", "`${API_BASE_URL}${path}`", OPERATOR, 1],
   ["website/app/admin/(console)/_ui/stepup-client.ts", "fetch(", "url", CLIENT, 1],
   ["website/app/admin/secrets/api.ts", "fetch(", "path", CLIENT, 1],
-  ["website/app/api/admin/health/route.ts", "https.request(", "options", VENDOR, 2],
+  ["website/app/api/admin/health/route.ts", "https.request(", "options", VENDOR, 1],
   ["website/app/api/admin/platform-siblings/route.ts", "fetch(", "url", 'sibling registry constants (platform-siblings.js)', 1],
   ["website/app/api/admin/triage/route.ts", "fetch(", "url", OWN, 1],
   ["website/app/api/checkout/route.ts", "https.request(", "options", VENDOR, 1],
