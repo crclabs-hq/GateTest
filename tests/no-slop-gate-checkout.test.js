@@ -17,6 +17,8 @@ const mailer = require('../website/app/lib/no-slop-gate-mailer');
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+// GT-C.7: the consent gate has its own control pair in tests/checkout-consent-receipt.test.js.
+const PASS = async (_sql, a) => a.createSession({});
 const OPEN = { STRIPE_SECRET_KEY: 'sk_test_fixture', GATETEST_SALES_PAUSED: '0' };
 
 describe('the price constant', () => {
@@ -64,7 +66,7 @@ describe('createNoSlopCheckoutSession', () => {
   it('creates a subscription session: inline recurring price, 4900 cents, USD, metadata, no repo requirement', async () => {
     const calls = [];
     const out = await checkout.createNoSlopCheckoutSession(ok, {
-      env: OPEN, baseUrl: 'https://gatetest.example',
+      createWithConsent: PASS, env: OPEN, baseUrl: 'https://gatetest.example',
       stripeRequest: async (method, p, body) => { calls.push({ method, p, body: new URLSearchParams(body) }); return { id: 'cs_test_1', url: 'https://checkout.stripe.example/cs_test_1' }; },
     });
     assert.equal(out.status, 200);
@@ -90,7 +92,7 @@ describe('createNoSlopCheckoutSession', () => {
   it('a repo URL is accepted and reduced to its owner', async () => {
     let seen;
     await checkout.createNoSlopCheckoutSession({ repoUrl: 'https://github.com/Acme/widgets.git' }, {
-      env: OPEN, stripeRequest: async (m, p, body) => { seen = new URLSearchParams(body); return { id: 'cs', url: 'u' }; },
+      createWithConsent: PASS, env: OPEN, stripeRequest: async (m, p, body) => { seen = new URLSearchParams(body); return { id: 'cs', url: 'u' }; },
     });
     assert.equal(seen.get('metadata[owner]'), 'github.com/acme');
     assert.equal(seen.has('customer_email'), false, 'no e-mail given: Stripe collects it');
@@ -105,7 +107,7 @@ describe('createNoSlopCheckoutSession', () => {
   ]) {
     it(`400 on ${name}; Stripe is never called`, async () => {
       let called = 0;
-      const out = await checkout.createNoSlopCheckoutSession(body, { env: OPEN, stripeRequest: async () => { called += 1; return { id: 'x', url: 'y' }; } });
+      const out = await checkout.createNoSlopCheckoutSession(body, { createWithConsent: PASS, env: OPEN, stripeRequest: async () => { called += 1; return { id: 'x', url: 'y' }; } });
       assert.equal(out.status, 400);
       assert.equal(called, 0);
     });
@@ -114,16 +116,16 @@ describe('createNoSlopCheckoutSession', () => {
   it('sales paused: 503 before the body or Stripe is read; the same request is accepted once open', async () => {
     let called = 0;
     const stripeRequest = async () => { called += 1; return { id: 'x', url: 'y' }; };
-    const paused = await checkout.createNoSlopCheckoutSession(ok, { env: { ...OPEN, GATETEST_SALES_PAUSED: '1' }, stripeRequest });
+    const paused = await checkout.createNoSlopCheckoutSession(ok, { createWithConsent: PASS, env: { ...OPEN, GATETEST_SALES_PAUSED: '1' }, stripeRequest });
     assert.equal(paused.status, 503);
     assert.equal(paused.body.code, 'sales_paused');
     assert.equal(called, 0);
-    assert.equal((await checkout.createNoSlopCheckoutSession(ok, { env: OPEN, stripeRequest })).status, 200);
+    assert.equal((await checkout.createNoSlopCheckoutSession(ok, { createWithConsent: PASS, env: OPEN, stripeRequest })).status, 200);
   });
 
   it('no Stripe key: 503; a Stripe failure is 500 and leaks no internals', async () => {
     assert.equal((await checkout.createNoSlopCheckoutSession(ok, { env: { GATETEST_SALES_PAUSED: '0' } })).status, 503);
-    const out = await checkout.createNoSlopCheckoutSession(ok, { env: OPEN, stripeRequest: async () => { throw new Error('stripe says secret sk_live_zzz'); } });
+    const out = await checkout.createNoSlopCheckoutSession(ok, { createWithConsent: PASS, env: OPEN, stripeRequest: async () => { throw new Error('stripe says secret sk_live_zzz'); } });
     assert.equal(out.status, 500);
     assert.ok(!JSON.stringify(out.body).includes('sk_live'));
   });
@@ -134,6 +136,7 @@ describe('POST /api/no-slop-gate/checkout (route)', () => {
     const state = { created: 0 };
     const mocks = {
       'next/server': { NextResponse: { json: (body, init = {}) => ({ body, status: init.status ?? 200, headers: init.headers || {} }) } },
+      '@/app/lib/db': { getDb: () => ({}) },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => rl }) },
       '@/app/lib/sales-pause': require('../website/app/lib/sales-pause'),
       '@/app/lib/no-slop-gate-checkout': { createNoSlopCheckoutSession: create || (async () => { state.created += 1; return { status: 200, body: { checkoutUrl: 'u', sessionId: 's' } }; }) },

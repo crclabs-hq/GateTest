@@ -10,6 +10,7 @@
  */
 
 import { ACTION_USES, CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "../lib/distribution";
+import { price } from "../lib/product-catalog.ts";
 
 // While the Action's repository is private (distribution.actionPublic), `uses:`
 // and the curl installer are 404s for a visitor, so every snippet runs the CLI
@@ -142,7 +143,7 @@ export const USE_CASES: UseCaseEntry[] = [
       "Every fix passes a syntax gate and a cross-file scanner re-validation so a fix can't introduce a new problem, and a regression test is generated demonstrating the original bug. The result is a single pull request with the fixes, the tests, and a before/after scan comparison.",
     ],
     steps: [
-      "Run a scan on the Scan + Fix ($199) or Forensic ($399) tier.",
+      `Run a scan on the Scan + Fix (${price("scan_fix")}) or Forensic (${price("nuclear")}) tier.`,
       "GateTest clusters findings by file and fixes the highest-impact root causes first.",
       "Each fix is validated and gets a regression test.",
       "Review the resulting pull request and merge — the fix is as fast as the finding.",

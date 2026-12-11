@@ -17,6 +17,7 @@
  */
 
 const { deliver, mailConfigured } = require('./mail-transport');
+const { price: catalogPrice } = require('./product-catalog.ts');
 const { SITE_URL, SUPPORT_EMAIL } = require('./site-url');
 const { completenessOf, partialPhrase } = require('./health-score');
 const { gradeBandColor } = require('./scan-grade');
@@ -397,8 +398,8 @@ async function sendBillingPortalEmail(opts) {
 
   const from = process.env.RESEND_FROM || DEFAULT_FROM;
   const sourceLabel = {
-    continuous: 'Continuous ($49/mo)',
-    mcp: 'MCP ($29/mo)',
+    continuous: `Continuous (${catalogPrice('continuous')})`,
+    mcp: `MCP (${catalogPrice('mcp')})`,
     'no-slop-gate': 'No-Slop Gate',
   };
 
