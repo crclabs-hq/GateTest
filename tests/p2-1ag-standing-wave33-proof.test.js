@@ -31,11 +31,16 @@ describe('P2.1ag Wave 33 — Ruby & C# rule standing promotion and real-world FP
     const webRaw = readText('website', 'app', 'data', 'rule-standing.json');
     assert.equal(readText('lib', 'rule-standing.json'), webRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json');
     const ledger = JSON.parse(webRaw);
-    for (const ruleId of ['ruby:eval', 'csharp:catch-all']) {
-      const e = ledger.rules.find((r) => r.ruleId === ruleId);
-      assert.ok(e && e.standing === 'proven' && e.controlPair === true, `${ruleId} standing metadata failed`);
-      assert.ok(e.n >= 73 && e.lowerBound >= 0.95 && e.fp / e.n <= 0.05, `${ruleId} standing bar failed`);
-    }
+    const cs = ledger.rules.find((r) => r.ruleId === 'csharp:catch-all');
+    assert.ok(cs && cs.standing === 'proven' && cs.controlPair === true, 'csharp:catch-all standing metadata failed');
+    assert.ok(cs.n >= 73 && cs.lowerBound >= 0.95 && cs.fp / cs.n <= 0.05, 'csharp:catch-all standing bar failed');
+    // GT-S.14: ruby:eval was proven at wave 33 (114 judged, 1 FP). Judging the rails corpus adds 3 real false
+    // positives (CLI runner eval, fixRef GT-S.14:fp-ruby-eval-cli-runner) so it is honestly a warning until that
+    // scanner fix lands; the proof requires it to stay demoted for exactly that evidence, never silently proven.
+    const re = ledger.rules.find((r) => r.ruleId === 'ruby:eval');
+    assert.ok(re && re.controlPair === true && re.n >= 114, 'ruby:eval standing metadata failed');
+    assert.equal(re.fp, 4);
+    assert.equal(re.standing, re.lowerBound >= 0.95 ? 'proven' : 'warning');
   });
 
   it('enforces zero holdout/real-world overlap, <= 2 TP per (rule, repo), negative controls >= 10, and pinned 40-hex SHAs', () => {

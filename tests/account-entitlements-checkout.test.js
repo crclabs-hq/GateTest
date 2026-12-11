@@ -99,6 +99,8 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
       ...(builder ? { '@/app/lib/pack-checkout': { buildPackCheckoutParams: builder } } : {}),
       'next/server': { NextResponse },
       https: fakeHttps,
+      '@/app/lib/db': { getDb: () => ({}) },
+      '@/app/lib/consent-receipt': {},
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
       '@/app/lib/sales-pause': { salesPaused: () => false, salesPausedBody: () => ({}) },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },

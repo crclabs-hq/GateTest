@@ -98,8 +98,9 @@ async function probeGithubApp(ctx) {
 async function probeAiProvider(ctx) {
   const key = ctx.get('ANTHROPIC_API_KEY');
   if (!key) return 'cannot-tell';
-  const cfg = require('../anthropic-config');
-  const res = await ctx.fetch(cfg.apiUrl('/v1/models'), { headers: cfg.headers(key) });
+  const { providerProbeRequest } = require('../../../../src/core/ai-gateway');
+  const req = providerProbeRequest(key);
+  const res = await ctx.fetch(req.url, { headers: req.init.headers });
   return res ? verdict(res.status) : 'cannot-tell';
 }
 

@@ -206,10 +206,82 @@ function loadCorpusVerdictCoverage(corpusDir = path.dirname(VERDICTS), options =
   return loadAndEvaluateCorpusVerdicts(corpusDir, options);
 }
 
+/** CLI runner for `node scripts/corpus-verdicts.js` with `--require-verdicts` ON by default. */
+function runCorpusVerdictsCli(argv = process.argv.slice(2)) {
+  const opts = { corpusDir: path.dirname(VERDICTS), requireVerdicts: false, noRequireVerdicts: false, json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--corpus-dir' && argv[i + 1]) opts.corpusDir = path.resolve(argv[++i]);
+    else if (a.startsWith('--corpus-dir=')) opts.corpusDir = path.resolve(a.slice(13));
+    else if (a === '--require-verdicts') opts.requireVerdicts = true;
+    else if (a === '--no-require-verdicts') opts.noRequireVerdicts = true;
+    else if (a === '--json') opts.json = true;
+    else return { exitCode: 2, error: `Unknown option: ${a}` };
+  }
+  const cliArgs = [];
+  if (opts.requireVerdicts) cliArgs.push('--require-verdicts');
+  if (opts.noRequireVerdicts) cliArgs.push('--no-require-verdicts');
+  if (opts.requireVerdicts && opts.noRequireVerdicts) {
+    const mode = resolveRequireVerdictsMode(cliArgs, null);
+    return { exitCode: 2, coverage: null, mode, error: mode.reason };
+  }
+  const coverage = loadCorpusVerdictCoverage(opts.corpusDir);
+  const baseMode = resolveRequireVerdictsMode(cliArgs, coverage);
+  const enforcedSource = opts.requireVerdicts ? 'cli-flag' : 'default-on';
+  let mode;
+  if (opts.noRequireVerdicts) {
+    mode = baseMode;
+  } else if (coverage.status === VERDICT_GATE_STATUS.NOT_CHECKED) {
+    mode = { ...baseMode, enabled: true, source: enforcedSource, status: VERDICT_GATE_STATUS.NOT_CHECKED };
+  } else if (coverage.status === VERDICT_GATE_STATUS.PASSED) {
+    mode = baseMode.enabled
+      ? baseMode
+      : {
+        ...baseMode,
+        enabled: true,
+        source: enforcedSource,
+        status: VERDICT_GATE_STATUS.PASSED,
+        reason: 'all corpus repos have verified verdicts under --require-verdicts (default ON)',
+      };
+  } else {
+    mode = baseMode.enabled
+      ? baseMode
+      : {
+        ...baseMode,
+        enabled: true,
+        source: enforcedSource,
+        status: VERDICT_GATE_STATUS.BLOCKED,
+        reason: `enforced --require-verdicts (default ON) refuses silent bypass: ${coverage.missingRepos.length} unjudged repo(s), ${coverage.invalidVerdicts.length} invalid verdict(s)`,
+      };
+  }
+  let exitCode = 0;
+  if (mode.status === VERDICT_GATE_STATUS.BLOCKED) exitCode = 1;
+  else if (mode.status === VERDICT_GATE_STATUS.NOT_CHECKED && mode.enabled) exitCode = 2;
+  return { exitCode, coverage, mode, json: opts.json };
+}
+
+if (require.main === module) {
+  const res = runCorpusVerdictsCli(process.argv.slice(2));
+  if (res.error) {
+    console.error(res.error);
+    process.exit(res.exitCode);
+  }
+  if (res.json) {
+    console.log(JSON.stringify({ coverage: res.coverage, mode: res.mode }, null, 2));
+  } else {
+    const c = res.coverage;
+    console.log(`Corpus verdict coverage: ${c.judgedCount}/${c.totalCount} (${res.mode.status}; --require-verdicts ${res.mode.enabled ? 'ON' : 'OFF'} via ${res.mode.source})`);
+    if (c.missingRepos.length) console.log(`  missing repos: ${c.missingRepos.join(', ')}`);
+    if (c.invalidVerdicts.length) console.log(`  invalid verdicts: ${c.invalidVerdicts.length}`);
+    if (res.exitCode !== 0) console.error(`  reason: ${res.mode.reason}`);
+  }
+  process.exit(res.exitCode);
+}
+
 module.exports = {
   VERDICTS, VERDICT_KINDS, VERDICT_GATE_STATUS, DEFAULT_TARGET_REPOS,
   identityOf, matchVerdicts, judgeVerdicts, judgeForGate,
   summaryLine, triageEntries, loadVerdicts, validateVerdicts,
   evaluateCorpusVerdictCoverage, resolveRequireVerdictsMode, loadAndEvaluateCorpusVerdicts,
-  evaluateCoverageForGate, loadCorpusVerdictCoverage,
+  evaluateCoverageForGate, loadCorpusVerdictCoverage, runCorpusVerdictsCli,
 };

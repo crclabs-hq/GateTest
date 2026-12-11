@@ -17,6 +17,8 @@ import { getDb } from "./db";
 import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch, gluecronApi, readCappedText, RESPONSE_TOO_LARGE } from "./gluecron-client"; // retired-ok: compatibility identifier
 import { type RepoFile, TIERS } from "./scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const doorGate = () => require("./merjax-door-gate") as typeof import("./merjax-door-gate"), freeSuiteReadOptions = () => doorGate().freeSuiteReadOptions(); // loaded on first use: paid jobs never need it
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange, renameSources } from "./changed-lines";
@@ -27,6 +29,7 @@ import { hostedEngineBudget, getHostedScanBudgetMs, normalizeExecutorTier } from
 import { readBlob } from "./gluecron-client";
 import { customerFailure, customerReason } from "./not-checked-copy";
 import { coverageFieldsOf } from "../../../src/core/coverage-reason";
+import { bytesOf, meterFieldsOf } from "./scan-worker-meter";
 import { loggedFailure } from "./api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
@@ -198,6 +201,7 @@ export interface ScanResult {
   /** honesty fields — how much of the repo the engine actually saw */
   filesAnalysed?: number;
   filesInRepo?: number;
+  bytesAnalysed?: number; // UTF-8 bytes handed to the engine (GT-4.6 meter size input)
   coverageTruncated?: boolean;
   /** why the read was partial (coverage-reason.js: always set with coverageTruncated); kind is the machine-readable cause */
   coverageReason?: string | null; coverageReasonKind?: string | null;
@@ -452,6 +456,7 @@ async function runGitlabScan(
     duration: Date.now() - startTime,
     authSource: "gitlab",
     filesAnalysed: fileContents.length,
+    bytesAnalysed: bytesOf(fileContents),
     filesInRepo: files.length,
     ...coverageFieldsOf(loaded, { filesAnalysed: fileContents.length, filesInRepo: files.length, cap: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES }),
     engine: engineUsed,
@@ -471,12 +476,11 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; gatePublicMerjax?: boolean; freeSuite?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
-  // Scan the commit that was pushed, not whatever HEAD is by the time the
-  // worker gets to the job — a status posted on SHA X must describe SHA X.
-  const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
+  // Scan the commit that was pushed, not whatever HEAD is by then: a status on SHA X must describe SHA X.
+  let ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
   let baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
 
   // gitlab.com is checked BEFORE the github/gluecron regexes below: those
@@ -492,19 +496,20 @@ export async function runScan(
     return runGitlabScan(projectPath, ref, tier, startTime, opts.modules);
   }
 
-  // The URL's PARSED host decides which platform is read (repo-url.js, the one
-  // definition); anything it does not recognise is invalid, never a guess.
+  // The URL's PARSED host decides the platform (repo-url.js); anything unrecognised is invalid, never a guess.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
     return emptyResult(startTime, "Invalid repository URL (expected merjax.com/<owner>/<repo> or github.com/<owner>/<repo>)");
   }
   const { owner, repo, host } = parsedRepo;
+  if (opts.gatePublicMerjax === true && host === "gluecron") {  // retired-ok: compatibility identifier
+    const gate = await doorGate().gateDoorMerjax(owner, repo);
+    if ("refusal" in gate) return { ...emptyResult(startTime, gate.refusal.error), ...gate.refusal };
+    [ref, opts] = [gate.ref, { ...opts, publicMerjax: true }];
+  }
 
-  // The host is a fact of the job: the URL carries it (scan-worker builds it from
-  // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
-  // never touches a GitHub host, and a GitHub-hosted one never touches Gluecron.
-  // A caller that supplies a credential (or runs inside withoutServerCredential)
-  // never reaches the server's own token or GitHub App installation.
+  // The host is a fact of the job (the URL carries it): a Merjax-hosted job never touches GitHub and the reverse.
+  // A caller that supplies a credential (or runs inside withoutServerCredential) never reaches the server's own token.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
     const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);
@@ -512,8 +517,7 @@ export async function runScan(
     if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) refused.notCheckedReason = "git-host:server_credential_rejected";
     return refused;
   }
-  // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
-  // anonymous archive. Private repos surface the real read failure below.
+  // A missing token is not fatal for a PUBLIC repo (loadRepoFiles reads the anonymous archive); private repos fail below.
   const token = auth.token || "";
   const normalisedTier = resolveExecutorTier(tier);
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
@@ -542,13 +546,12 @@ export async function runScan(
   baseRef = prResolved.baseRef;
   let prScopeMeta = prResolved.prScopeMeta;
 
-  // Whole repo in one archive read (credentialed → anonymous → per-blob API).
-  // The 50-file sample this used to take meant a paid Full scan of a
-  // 2,000-file repo analysed ~2.5% of it; the engine now sees the repo.
+  // Whole repo in one archive read (credentialed → anonymous → per-blob API); no 50-file sample (a 2,000-file Full scan saw 2.5%).
   let loaded;
   try {
     const load = () => loadRepoFiles(owner, repo, ref, token, {
       maxFiles: engineTier ? (baseRef ? WIDE_MAX_FILES : ENGINE_MAX_FILES) : QUICK_MAX_FILES,
+      ...(opts.freeSuite ? freeSuiteReadOptions() : {}),
       prioritize: prioritizeManifest,
       deadlineMs: loadDeadlineMs,
       host,
@@ -898,6 +901,7 @@ export async function runScan(
     duration: Date.now() - startTime,
     authSource: auth.source,
     filesAnalysed: filesAnalysedCount,
+    bytesAnalysed: bytesOf(fileContents),
     filesInRepo: files.length,
     // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
     ...coverageFieldsOf(loaded, { workspaceTruncated, workspaceDroppedCount, resultTruncated: engineMeta?.resultTruncated,
@@ -1082,13 +1086,12 @@ export async function runScanJob(params: {
       // the raw engine text goes to the server log. No new column: the sentence is stored in `summary`, as before.
       if (result.error) console.error("[scan-executor] scan failed:", result.error);
       const summaryText = result.error ? customerReason(result.error, undefined, "failed") : `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
-      const durationMs = result.duration;
 
       await sql`UPDATE scans SET
         status = ${dbStatus},
         results = ${resultsJson}::jsonb,
         score = ${score},
-        duration_ms = ${durationMs},
+        duration_ms = ${result.duration},
         modules_run = ${modulesRun},
         completed_at = NOW(),
         started_at = COALESCE(started_at, created_at),
@@ -1118,16 +1121,11 @@ export async function runScanJob(params: {
     console.error("[GateTest] paid scan claim settle failed:", claimErr instanceof Error ? claimErr.message : String(claimErr));
   }
 
-  // No capture/cancel call — payment captures at checkout under the
-  // per-scan upfront model (Craig 2026-05-18). Scan failures are
-  // a support touchpoint, not an automatic refund trigger. The
-  // metadata update above records scan outcome for support-side
-  // dispute defence.
+  // No capture/cancel call: payment captures at checkout (Craig 2026-05-18); a failed scan is a
+  // support touchpoint, not an automatic refund. The metadata update above records the outcome.
 
-  // Usage ledger — the customer's own meter (surface 'web': a paid checkout
-  // scan). Identity is the checkout e-mail; the payment intent is the
-  // fallback so the row is never lost. Best-effort by contract: the helper
-  // never throws and a failure is one warning.
+  // Usage ledger (surface 'web'): identity is the checkout e-mail, else the payment intent.
+  // Best-effort: the helper never throws and a failure is one warning.
   if (result.status === "complete" && !result.error) {
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1153,6 +1151,7 @@ export async function runScanJob(params: {
         tokensOut: ai.tokensOut,
         usdEstimated: ai.usd,
         keyOwner: "gatetest",
+        ...meterFieldsOf(result),
       });
     } catch (ledgerErr) { // error-ok — the ledger is observability; the scan result above is already final
       console.warn("[GateTest] usage ledger write failed (scan-executor, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));

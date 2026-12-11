@@ -13,6 +13,7 @@
 const { salesPaused, salesPausedBody } = require('./sales-pause');
 const { SITE_URL } = require('./site-url');
 const { defaultStripeRequest, isValidEmail } = require('./billing-portal');
+const consentReceipts = require('./consent-receipt');
 const { normalizeOwnerScope } = require('./no-slop-gate-store');
 const {
   NO_SLOP_GATE_USD_PER_MONTH,
@@ -65,7 +66,7 @@ function buildCheckoutParams({ ownerScope, email, baseUrl = SITE_URL }) {
  * Validate, then create the session. Sales-pause is checked first, before the
  * Stripe key and the body are looked at.
  * @param {unknown} body
- * @param {{ env?: Record<string,string|undefined>, stripeRequest?: Function, baseUrl?: string }} [deps]
+ * @param {{ env?: Record<string,string|undefined>, stripeRequest?: Function, baseUrl?: string, consent?: { sql?: unknown, receiptId?: unknown }, createWithConsent?: Function }} [deps]
  * @returns {Promise<{ status: number, body: Record<string, unknown> }>}
  */
 async function createNoSlopCheckoutSession(body, deps = {}) {
@@ -75,11 +76,22 @@ async function createNoSlopCheckoutSession(body, deps = {}) {
   const input = validateCheckoutInput(body);
   if (!input.ok) return { status: input.status, body: { error: input.error } };
   const request = deps.stripeRequest || defaultStripeRequest;
+  // GT-C.7: no session without a logged consent receipt. deps.consent = { sql, receiptId }; absent -> refused.
+  const consent = deps.consent || {};
+  const withConsent = deps.createWithConsent || consentReceipts.createCheckoutSessionWithConsent;
   try {
-    const session = await request('POST', '/v1/checkout/sessions', buildCheckoutParams({ ownerScope: input.ownerScope, email: input.email, baseUrl: deps.baseUrl }));
+    const formBody = buildCheckoutParams({ ownerScope: input.ownerScope, email: input.email, baseUrl: deps.baseUrl });
+    const session = await withConsent(consent.sql, {
+      tenantId: consentReceipts.tenantIdForCheckout(consentReceipts.NO_SLOP_TIER, { owner: input.ownerScope }),
+      tier: consentReceipts.NO_SLOP_TIER,
+      receiptId: consent.receiptId,
+      createSession: (extra) => request('POST', '/v1/checkout/sessions', consentReceipts.withConsentParams(new URLSearchParams(formBody), extra).toString()),
+    });
     if (!session || !session.url) return { status: 502, body: { error: 'Checkout failed. Please try again or contact support.' } };
     return { status: 200, body: { checkoutUrl: session.url, sessionId: session.id } };
   } catch (err) {
+    const refusal = consentReceipts.consentRefusalBody(err);
+    if (refusal) return { status: 400, body: refusal };
     console.error('[GateTest] No-Slop Gate checkout failed:', err instanceof Error ? err.message : 'unknown');
     return { status: 500, body: { error: 'Checkout failed. Please try again or contact support.' } };
   }
