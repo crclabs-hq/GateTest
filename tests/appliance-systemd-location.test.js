@@ -12,10 +12,10 @@ test('appliance systemd unit lives flat in infra/appliance (no systemd/ subdir)'
   assert.ok(!fs.existsSync(path.join(DIR, 'systemd')), 'no infra/appliance/systemd/ directory');
 });
 
-test('README documents the unit location and install.sh reads that path', () => {
-  const readme = fs.readFileSync(path.join(DIR, 'README.md'), 'utf8');
-  assert.match(readme, /infra\/appliance\/gatetest-appliance\.service/);
-  assert.match(readme, /no\*\* `infra\/appliance\/systemd\/`/);
+test('proof doc records the decision and install.sh reads that path', () => {
+  const proof = fs.readFileSync(path.join(__dirname, '..', 'docs', 'proofs', 'gt-s33-appliance-offline.md'), 'utf8');
+  assert.match(proof, /infra\/appliance\/gatetest-appliance\.service/);
+  assert.match(proof, /not moved into `infra\/appliance\/systemd\/`/);
   const install = fs.readFileSync(path.join(DIR, 'install.sh'), 'utf8');
   assert.match(install, /\$\{SCRIPT_DIR\}\/gatetest-appliance\.service/);
 });
