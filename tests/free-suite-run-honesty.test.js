@@ -181,7 +181,7 @@ describe('the free-suite routes are rate limited by one shared definition', () =
   });
 
   it('the preview still refuses a second request from the same IP (shared guard, same behaviour)', async () => {
-    const preview = loadRoute('website/app/api/scan/preview/route.ts', { '@/app/lib/gluecron-client': gitHostDouble() });
+    const preview = loadRoute('website/app/api/scan/preview/route.ts', {});
     const req = () => ({
       headers: { get: (h) => (h === 'x-forwarded-for' ? '198.51.100.30' : null) },
       json: async () => ({ repoUrl: 'not-a-repo-url' }),

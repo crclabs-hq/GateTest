@@ -9,6 +9,7 @@ import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count"
 import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { price as priceOf } from "@/app/lib/product-catalog.ts";
 import { refHeaders } from "@/app/lib/adoption-client";
+import ConsentClickwrap from "@/app/components/checkout/ConsentClickwrap";
 import { NO_SLOP_GATE_USD_PER_MONTH, NO_SLOP_GATE_NAME, NO_SLOP_GATE_CHECKS } from "@/app/lib/no-slop-gate-product";
 
 export const pricingScans = [
@@ -92,7 +93,7 @@ export const continuousPlan = {
   features: [
     "All Repos In Your Org — One Flat Price",
     "Unlimited Deterministic Push Scans",
-    "AI Review Allowance ($10/mo, shared org-wide)",
+    "AI Review Allowance (shared org-wide, metered monthly)",
     "Continuous AI Ledger Protection",
     "Real-Time Pipeline Trace Feed"
   ],
@@ -131,12 +132,12 @@ export const noSlopGatePlan = {
   tier: "no-slop-gate"
 };
 
-async function startNoSlopCheckout(repoUrl?: string): Promise<string> {
+async function startNoSlopCheckout(repoUrl: string | undefined, consentReceiptId: string): Promise<string> {
   try {
     const res = await fetch("/api/no-slop-gate/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...refHeaders() },
-      body: JSON.stringify({ repoUrl }),
+      body: JSON.stringify({ repoUrl, consentReceiptId }),
     });
     const data = (await res.json()) as { checkoutUrl?: string; error?: string };
     if (data.checkoutUrl) {
@@ -154,14 +155,14 @@ async function startNoSlopCheckout(repoUrl?: string): Promise<string> {
 // Scan + continuous tiers need a repo URL; MCP is key-based (no repo).
 // Returns an error string, or redirects (and never resolves) on success.
 // ---------------------------------------------------------------------------
-async function startCheckout(tier: string, repoUrl?: string): Promise<string> {
+async function startCheckout(tier: string, repoUrl: string | undefined, consentReceiptId: string): Promise<string> {
   // The No-Slop Gate is per org: its own session builder reads the owner from the repo URL.
-  if (tier === noSlopGatePlan.tier) return startNoSlopCheckout(repoUrl);
+  if (tier === noSlopGatePlan.tier) return startNoSlopCheckout(repoUrl, consentReceiptId);
   try {
     const res = await fetch("/api/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...refHeaders() },
-      body: JSON.stringify(repoUrl ? { tier, repoUrl } : { tier }),
+      body: JSON.stringify(repoUrl ? { tier, repoUrl, consentReceiptId } : { tier, consentReceiptId }),
     });
     const data = (await res.json()) as { checkoutUrl?: string; error?: string };
     if (data.checkoutUrl) {
@@ -204,14 +205,22 @@ function TierCard({
   const [repo, setRepo] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // GT-C.7: the clickwrap comes before any session; `consent` holds the target it covers.
+  const [consent, setConsent] = useState<{ repoUrl?: string } | null>(null);
+
+  async function proceed(consentReceiptId: string) {
+    const target = consent?.repoUrl;
+    setConsent(null);
+    setBusy(true);
+    const err = await startCheckout(tier, target, consentReceiptId);
+    if (err) { setError(err); setBusy(false); }
+  }
 
   async function go() {
     setError(null);
-    // MCP → straight to key checkout. No repo needed.
+    // MCP → clickwrap, then key checkout. No repo needed.
     if (!needsRepo) {
-      setBusy(true);
-      const err = await startCheckout(tier);
-      if (err) { setError(err); setBusy(false); }
+      setConsent({});
       return;
     }
     // Scan/continuous → reveal the repo input first, then check out.
@@ -221,9 +230,7 @@ function TierCard({
       setError("Enter a public Merjax or GitHub repo URL.");
       return;
     }
-    setBusy(true);
-    const err = await startCheckout(tier, url);
-    if (err) { setError(err); setBusy(false); }
+    setConsent({ repoUrl: url });
   }
 
   return (
@@ -266,6 +273,12 @@ function TierCard({
           className="w-full mb-2 px-3 py-2.5 rounded-lg border border-[var(--border-strong)] text-sm bg-surface-solid text-[var(--foreground)] placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/40 focus:border-[var(--accent)]"
         />
       )}
+      {consent && (
+        <ConsentClickwrap
+          target={{ tier: tier === noSlopGatePlan.tier ? "no_slop_gate" : tier, ...(consent.repoUrl ? { repoUrl: consent.repoUrl } : {}) }}
+          onConsent={proceed}
+        />
+      )}
       {error && <p className="text-[var(--danger)] text-xs mb-2">{error}</p>}
 
       {paused ? (
@@ -275,7 +288,7 @@ function TierCard({
       ) : (
       <button
         onClick={go}
-        disabled={busy}
+        disabled={busy || consent !== null}
         className={`w-full py-3 rounded-xl font-semibold text-sm transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed ${
           popular
             ? "bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-md shadow-[var(--accent)]/20"

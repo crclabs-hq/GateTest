@@ -1,0 +1,6 @@
+# Default semgrepignore
+node_modules/
+/docs
+*.generated.ts
+!keep.generated.ts
+:include vendor/

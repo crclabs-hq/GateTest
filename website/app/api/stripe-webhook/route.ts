@@ -39,6 +39,10 @@ const { verifyStripeSignature } = require("@/app/lib/stripe-signature") as {
   verifyStripeSignature: (payload: string, header: string, secrets: string) => { ok: boolean; reason?: string };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const billingEvents = require("@/app/lib/stripe-webhook-events") as {
+  handleBillingEvent: (event: unknown, deps: unknown) => Promise<{ handled: boolean; status: number; body: Record<string, unknown> }>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const eventLedger = require("@/app/lib/stripe-event-ledger") as {
   claimEvent: (sql: unknown, e: { eventId: string; type: string }) => Promise<"claimed" | "duplicate" | "in_progress">;
   finishEvent: (sql: unknown, eventId: string, ok: boolean) => Promise<void>;
@@ -207,79 +211,27 @@ async function supersededAfterWrite(
 }
 
 async function processEvent(event: StripeEvent) {
-  // Subscription lifecycle — keep local records in sync for both the
-  // Continuous ($49/mo, repo-based) and MCP ($29/mo, key-based) tiers.
-  // We try both stores; whichever has the matching sub ID updates its row.
-  if (
-    event.type === "customer.subscription.updated" ||
-    event.type === "customer.subscription.deleted"
-  ) {
+  // Subscription lifecycle, payment failures and disputes: website/app/lib/stripe-webhook-events.js
+  // (GT-C.5). `handled: false` falls through to the checkout handling below.
+  const billing = await billingEvents.handleBillingEvent(event, {
+    ledger: eventLedger,
+    sql: getDb(),
+    log: console,
+  });
+  // GT-C.6: a canceled subscription revokes the packs it unlocked (500 so Stripe retries).
+  if (billing.handled && billing.status === 200 && billing.body?.note !== "stale_lifecycle_event") {
     const sub = (event.data?.object || {}) as Record<string, unknown>;
     const subId = typeof sub.id === "string" ? sub.id : "";
-    const stripeStatus = typeof sub.status === "string" ? sub.status : "";
-    // Map Stripe's status vocabulary onto ours.
-    const status =
-      event.type === "customer.subscription.deleted"
-        ? "canceled"
-        : stripeStatus === "active" || stripeStatus === "trialing"
-        ? "active"
-        : stripeStatus === "past_due"
-        ? "past_due"
-        : "canceled";
-    if (subId) {
-      // Lifecycle ordering: an event older than the newest one recorded for this
-      // subscription is acknowledged and ignored, so a delayed `updated` can never undo
-      // a `deleted`. A ledger failure throws to the caller (503 / 500, Stripe retries).
-      const eventAt = typeof event.created === "number" ? event.created : Math.floor(Date.now() / 1000);
-      const fresh = await eventLedger.recordLifecycle(getDb(), { subscriptionId: subId, status, at: eventAt });
-      if (!fresh) {
-        console.warn("[GateTest] stale subscription lifecycle event ignored", {
-          type: event.type,
-          subPrefix: subId.slice(0, 12) + "...",
-        });
-        return NextResponse.json({ received: true, note: "stale_lifecycle_event" });
-      }
-      // Continuous store
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { setSubscriptionStatus } = require("@/app/lib/continuous-subscription-store");
-        await setSubscriptionStatus(getDb(), subId, status);
-      } catch (err) {
-        console.error("[GateTest] continuous subscription status sync failed", {
-          subPrefix: subId.slice(0, 12) + "...",
-          status,
-          error: err instanceof Error ? err.message : "unknown",
-        });
-      }
-      // MCP store — silently no-ops if this sub is a Continuous sub (no row)
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { setMcpSubscriptionStatus } = require("@/app/lib/mcp-subscription-store");
-        await setMcpSubscriptionStatus(getDb(), subId, status);
-      } catch {
-        // error-ok — No matching MCP row is expected and fine — not an error
-      }
-      // No-Slop Gate store — updates 0 rows for any other product's subscription.
-      // A canceled status revokes the key. A store failure is logged and answered
-      // 500 so Stripe retries: an unrecorded cancellation must not stay active.
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { setSubscriptionStatus: setNoSlopStatus } = require("@/app/lib/no-slop-gate-store");
-        await setNoSlopStatus(getDb(), subId, status);
-      } catch (err) {
-        console.error("[GateTest] no-slop-gate subscription status sync failed", {
-          subPrefix: subId.slice(0, 12) + "...",
-          status,
-          error: err instanceof Error ? err.message : "unknown",
-        });
-        return NextResponse.json({ error: "status_sync_failed" }, { status: 500 });
-      }
-      // GT-C.6: a canceled subscription revokes the packs it unlocked (500 so Stripe retries).
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      if (status === "canceled" && !(await require("@/app/lib/account-entitlements-fulfilment").revokeOnCancel(subId, getDb()))) return NextResponse.json({ error: "entitlement_revoke_failed" }, { status: 500 });
+    const canceled =
+      event.type === "customer.subscription.deleted" ||
+      (event.type === "customer.subscription.updated" &&
+        !["active", "trialing", "past_due"].includes(typeof sub.status === "string" ? sub.status : ""));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    if (canceled && subId && !(await require("@/app/lib/account-entitlements-fulfilment").revokeOnCancel(subId, getDb()))) {
+      return NextResponse.json({ error: "entitlement_revoke_failed" }, { status: 500 });
     }
-    return NextResponse.json({ received: true });
   }
+  if (billing.handled) return NextResponse.json(billing.body, { status: billing.status });
 
   const isAsyncResult =
     event.type === "checkout.session.async_payment_succeeded" ||

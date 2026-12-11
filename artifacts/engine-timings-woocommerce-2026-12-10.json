@@ -1,0 +1,28 @@
+{
+  "generatedAt": "2026-12-10T09:32:36.951Z",
+  "node": "v22.23.5",
+  "limits": {
+    "coldMs": 60000,
+    "incrementalMs": 5000
+  },
+  "target": "/private/tmp/claude-501/s/465282599799/scratchpad/s31/woocommerce",
+  "runs": {
+    "cold": {
+      "command": "node bin/gatetest.js --suite quick --project /private/tmp/claude-501/s/465282599799/scratchpad/s31/woocommerce --no-artifacts",
+      "ms": 106602,
+      "exit": 0,
+      "signal": null,
+      "verdict": "FAILED"
+    },
+    "incremental": {
+      "command": "node bin/gatetest.js --suite quick --project /private/tmp/claude-501/s/465282599799/scratchpad/s31/woocommerce --no-artifacts --diff",
+      "ms": 26872,
+      "exit": 0,
+      "signal": null,
+      "verdict": "FAILED"
+    },
+    "changedFile": ".prettierrc.js"
+  },
+  "targetTrackedFiles": 15277,
+  "status": "FAILED"
+}
