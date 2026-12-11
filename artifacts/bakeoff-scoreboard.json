@@ -1,66 +1,18 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-27T07:04:39.528Z",
-  "durationMs": 77814,
-  "timeoutMsPerRepo": 60000,
+  "generatedAt": "2026-12-11T16:13:29.234Z",
+  "durationMs": 75608,
+  "timeoutMsPerRepo": 300000,
   "dryRun": false,
   "repos": [
-    {
-      "repo": "express",
-      "category": "clean-control",
-      "language": "js",
-      "present": true,
-      "commitSha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6"
-    },
-    {
-      "repo": "fastify",
-      "category": "clean-control",
-      "language": "js",
-      "present": true,
-      "commitSha": "a94dc370a08975eeb41597e4aa7f4202bcf8942c"
-    },
-    {
-      "repo": "flask",
-      "category": "clean-control",
-      "language": "python",
-      "present": true,
-      "commitSha": "49943b5a94413a530761350f04e896f76e8d620e"
-    },
-    {
-      "repo": "classic-editor",
-      "category": "clean-control",
-      "language": "php",
-      "present": true,
-      "commitSha": null
-    },
-    {
-      "repo": "nodegoat",
-      "category": "vulnerable-benchmark",
-      "language": "js",
-      "present": true,
-      "commitSha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
-    },
-    {
-      "repo": "pygoat",
-      "category": "vulnerable-benchmark",
-      "language": "python",
-      "present": true,
-      "commitSha": "2aa4cc14f251e4a780e94e200aed6b36a5b15c21"
-    },
-    {
-      "repo": "contact-form-7",
-      "category": "wordpress-megaplugin",
-      "language": "php",
-      "present": true,
-      "commitSha": null
-    },
-    {
-      "repo": "woocommerce",
-      "category": "wordpress-megaplugin",
-      "language": "php",
-      "present": true,
-      "commitSha": null
-    }
+    {"repo":"express","category":"clean-control","language":"js","present":true,"commitSha":"43fca52d28a422c8be48fd489cbd4f2d6152bab6"},
+    {"repo":"fastify","category":"clean-control","language":"js","present":true,"commitSha":"237b5e77cbffb1f1ff74a32ff03fe135cc6401a9"},
+    {"repo":"flask","category":"clean-control","language":"python","present":true,"commitSha":"49943b5a94413a530761350f04e896f76e8d620e"},
+    {"repo":"classic-editor","category":"clean-control","language":"php","present":true,"commitSha":null},
+    {"repo":"nodegoat","category":"vulnerable-benchmark","language":"js","present":true,"commitSha":"c5cb68a7084e4ae7dcc60e6a98768720a81841e8"},
+    {"repo":"pygoat","category":"vulnerable-benchmark","language":"python","present":true,"commitSha":"2aa4cc14f251e4a780e94e200aed6b36a5b15c21"},
+    {"repo":"contact-form-7","category":"wordpress-megaplugin","language":"php","present":true,"commitSha":null},
+    {"repo":"woocommerce","category":"wordpress-megaplugin","language":"php","present":true,"commitSha":null}
   ],
   "tools": [
     {
@@ -161,10 +113,7 @@
           "totalFindings": 4,
           "notCheckedCount": 0,
           "crashes": 0,
-          "findingsByRule": {
-            "taint:code-eval": 3,
-            "taint:open-redirect": 1
-          }
+          "findingsByRule": {"taint:code-eval":3,"taint:open-redirect":1}
         },
         {
           "repo": "pygoat",
@@ -180,13 +129,7 @@
           "totalFindings": 5,
           "notCheckedCount": 0,
           "crashes": 0,
-          "findingsByRule": {
-            "python:unsafe-yaml": 1,
-            "python:taint-cmdi": 1,
-            "python:taint-eval-exec": 1,
-            "python:unsafe-pickle": 1,
-            "python:taint-sqli": 1
-          }
+          "findingsByRule": {"python:unsafe-yaml":1,"python:taint-cmdi":1,"python:taint-eval-exec":1,"python:unsafe-pickle":1,"python:taint-sqli":1}
         },
         {
           "repo": "contact-form-7",
@@ -202,9 +145,7 @@
           "totalFindings": 1,
           "notCheckedCount": 0,
           "crashes": 0,
-          "findingsByRule": {
-            "wp-php:rest-open-permission-callback": 1
-          }
+          "findingsByRule": {"wp-php:rest-open-permission-callback":1}
         },
         {
           "repo": "woocommerce",
@@ -220,11 +161,12 @@
           "totalFindings": 3,
           "notCheckedCount": 3,
           "crashes": 0,
-          "findingsByRule": {
-            "wp-php:rest-open-permission-callback": 3
-          }
+          "findingsByRule": {"wp-php:rest-open-permission-callback":3}
         }
-      ]
+      ],
+      "measuredAt": "2026-11-27T07:04:39.528Z",
+      "command": "runSovereignGate({ dir: <repo>, maxFiles: 10000 }) via node benchmarks/bakeoff-runner.mjs",
+      "blockingFalsePositiveRateBasis": "clean-control repos with at least one blocking finding / clean-control repos checked; findings are not hand-judged, so this is a repo-block rate, not a judged false-positive rate"
     },
     {
       "tool": "semgrep",
@@ -233,207 +175,128 @@
       "configUsed": "p/default",
       "zeroEgressEnforced": false,
       "explicitNotCheckedHonesty": false,
-      "reposChecked": 7,
-      "reposNotChecked": 1,
+      "reposChecked": 8,
+      "reposNotChecked": 0,
       "reposTotal": 8,
       "cleanControlFindings": 67,
       "cleanControlFpCount": 4,
       "blockingFalsePositiveRate": 0.25,
       "vulnerableRepoCatches": 62,
       "vulnerableReposBlocked": 2,
-      "wordpressPhpFilesScanned": 89,
+      "wordpressPhpFilesScanned": 3525,
       "wordpressCrashes": 0,
-      "wordpressFindings": 1,
-      "wallClockMs": 75485,
+      "wordpressFindings": 337,
+      "wallClockMs": 45440,
       "totalCrashes": 0,
       "perRepo": [
-        {
-          "repo": "express",
-          "category": "clean-control",
-          "language": "js",
-          "status": "CHECKED",
-          "verdict": "PASSED",
-          "wallClockMs": 2102,
-          "filesScanned": 102,
-          "phpFilesScanned": 0,
-          "blockingFindings": 0,
-          "advisoryFindings": 45,
-          "totalFindings": 45,
-          "notCheckedCount": 0,
-          "crashes": 0
-        },
-        {
-          "repo": "fastify",
-          "category": "clean-control",
-          "language": "js",
-          "status": "CHECKED",
-          "verdict": "BLOCKED",
-          "wallClockMs": 2302,
-          "filesScanned": 158,
-          "phpFilesScanned": 0,
-          "blockingFindings": 4,
-          "advisoryFindings": 2,
-          "totalFindings": 6,
-          "notCheckedCount": 0,
-          "crashes": 0
-        },
-        {
-          "repo": "flask",
-          "category": "clean-control",
-          "language": "python",
-          "status": "CHECKED",
-          "verdict": "PASSED",
-          "wallClockMs": 2288,
-          "filesScanned": 162,
-          "phpFilesScanned": 0,
-          "blockingFindings": 0,
-          "advisoryFindings": 16,
-          "totalFindings": 16,
-          "notCheckedCount": 0,
-          "crashes": 0
-        },
-        {
-          "repo": "classic-editor",
-          "category": "clean-control",
-          "language": "php",
-          "status": "CHECKED",
-          "verdict": "PASSED",
-          "wallClockMs": 2072,
-          "filesScanned": 5,
-          "phpFilesScanned": 1,
-          "blockingFindings": 0,
-          "advisoryFindings": 0,
-          "totalFindings": 0,
-          "notCheckedCount": 0,
-          "crashes": 0
-        },
-        {
-          "repo": "nodegoat",
-          "category": "vulnerable-benchmark",
-          "language": "js",
-          "status": "CHECKED",
-          "verdict": "BLOCKED",
-          "wallClockMs": 1960,
-          "filesScanned": 72,
-          "phpFilesScanned": 0,
-          "blockingFindings": 7,
-          "advisoryFindings": 28,
-          "totalFindings": 35,
-          "notCheckedCount": 0,
-          "crashes": 0
-        },
-        {
-          "repo": "pygoat",
-          "category": "vulnerable-benchmark",
-          "language": "python",
-          "status": "CHECKED",
-          "verdict": "BLOCKED",
-          "wallClockMs": 2635,
-          "filesScanned": 451,
-          "phpFilesScanned": 0,
-          "blockingFindings": 55,
-          "advisoryFindings": 144,
-          "totalFindings": 199,
-          "notCheckedCount": 0,
-          "crashes": 0
-        },
-        {
-          "repo": "contact-form-7",
-          "category": "wordpress-megaplugin",
-          "language": "php",
-          "status": "CHECKED",
-          "verdict": "PASSED",
-          "wallClockMs": 2121,
-          "filesScanned": 109,
-          "phpFilesScanned": 89,
-          "blockingFindings": 0,
-          "advisoryFindings": 1,
-          "totalFindings": 1,
-          "notCheckedCount": 0,
-          "crashes": 0
-        },
-        {
-          "repo": "woocommerce",
-          "category": "wordpress-megaplugin",
-          "language": "php",
-          "status": "NOT_CHECKED",
-          "reason": "timed out after 60000ms",
-          "wallClockMs": 60005,
-          "filesScanned": 0,
-          "phpFilesScanned": 0,
-          "blockingFindings": 0,
-          "advisoryFindings": 0,
-          "totalFindings": 0,
-          "notCheckedCount": 0,
-          "crashes": 0
-        }
-      ]
+        {"repo":"express","category":"clean-control","language":"js","status":"CHECKED","verdict":"PASSED","wallClockMs":2194,"filesScanned":102,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":45,"totalFindings":45,"notCheckedCount":0,"crashes":0},
+        {"repo":"fastify","category":"clean-control","language":"js","status":"CHECKED","verdict":"BLOCKED","wallClockMs":2222,"filesScanned":159,"phpFilesScanned":0,"blockingFindings":4,"advisoryFindings":2,"totalFindings":6,"notCheckedCount":0,"crashes":0},
+        {"repo":"flask","category":"clean-control","language":"python","status":"CHECKED","verdict":"PASSED","wallClockMs":2154,"filesScanned":162,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":16,"totalFindings":16,"notCheckedCount":0,"crashes":0},
+        {"repo":"classic-editor","category":"clean-control","language":"php","status":"CHECKED","verdict":"PASSED","wallClockMs":1934,"filesScanned":7,"phpFilesScanned":1,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0},
+        {"repo":"nodegoat","category":"vulnerable-benchmark","language":"js","status":"CHECKED","verdict":"BLOCKED","wallClockMs":1862,"filesScanned":72,"phpFilesScanned":0,"blockingFindings":7,"advisoryFindings":28,"totalFindings":35,"notCheckedCount":0,"crashes":0},
+        {"repo":"pygoat","category":"vulnerable-benchmark","language":"python","status":"CHECKED","verdict":"BLOCKED","wallClockMs":2555,"filesScanned":451,"phpFilesScanned":0,"blockingFindings":55,"advisoryFindings":144,"totalFindings":199,"notCheckedCount":0,"crashes":0},
+        {"repo":"contact-form-7","category":"wordpress-megaplugin","language":"php","status":"CHECKED","verdict":"PASSED","wallClockMs":2125,"filesScanned":149,"phpFilesScanned":89,"blockingFindings":0,"advisoryFindings":2,"totalFindings":2,"notCheckedCount":0,"crashes":0},
+        {"repo":"woocommerce","category":"wordpress-megaplugin","language":"php","status":"CHECKED","verdict":"BLOCKED","wallClockMs":30394,"filesScanned":11368,"phpFilesScanned":3436,"blockingFindings":78,"advisoryFindings":257,"totalFindings":335,"notCheckedCount":0,"crashes":0}
+      ],
+      "command": "semgrep scan --config p/default --metrics=off --disable-version-check --json --quiet <repo>",
+      "blockingFalsePositiveRateBasis": "clean-control repos with at least one blocking finding / clean-control repos checked; findings are not hand-judged, so this is a repo-block rate, not a judged false-positive rate"
     },
     {
       "tool": "opengrep",
-      "status": "NOT_CHECKED",
-      "reason": "binary not installed on host",
-      "version": null,
+      "status": "CHECKED",
+      "version": "2.1.0",
+      "configUsed": "p/default",
       "zeroEgressEnforced": false,
       "explicitNotCheckedHonesty": false,
-      "reposChecked": 0,
-      "reposNotChecked": 8,
+      "reposChecked": 8,
+      "reposNotChecked": 0,
       "reposTotal": 8,
-      "cleanControlFindings": null,
-      "cleanControlFpCount": null,
-      "blockingFalsePositiveRate": null,
-      "vulnerableRepoCatches": null,
-      "vulnerableReposBlocked": null,
-      "wordpressPhpFilesScanned": null,
-      "wordpressCrashes": null,
-      "wordpressFindings": null,
-      "wallClockMs": 0,
+      "cleanControlFindings": 67,
+      "cleanControlFpCount": 4,
+      "blockingFalsePositiveRate": 0.25,
+      "vulnerableRepoCatches": 62,
+      "vulnerableReposBlocked": 2,
+      "wordpressPhpFilesScanned": 3525,
+      "wordpressCrashes": 0,
+      "wordpressFindings": 344,
+      "wallClockMs": 18737,
       "totalCrashes": 0,
-      "perRepo": []
+      "perRepo": [
+        {"repo":"express","category":"clean-control","language":"js","status":"CHECKED","verdict":"PASSED","wallClockMs":731,"filesScanned":102,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":45,"totalFindings":45,"notCheckedCount":0,"crashes":0},
+        {"repo":"fastify","category":"clean-control","language":"js","status":"CHECKED","verdict":"BLOCKED","wallClockMs":815,"filesScanned":159,"phpFilesScanned":0,"blockingFindings":4,"advisoryFindings":2,"totalFindings":6,"notCheckedCount":0,"crashes":0},
+        {"repo":"flask","category":"clean-control","language":"python","status":"CHECKED","verdict":"PASSED","wallClockMs":1012,"filesScanned":167,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":16,"totalFindings":16,"notCheckedCount":0,"crashes":0},
+        {"repo":"classic-editor","category":"clean-control","language":"php","status":"CHECKED","verdict":"PASSED","wallClockMs":819,"filesScanned":18,"phpFilesScanned":1,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0},
+        {"repo":"nodegoat","category":"vulnerable-benchmark","language":"js","status":"CHECKED","verdict":"BLOCKED","wallClockMs":771,"filesScanned":75,"phpFilesScanned":0,"blockingFindings":7,"advisoryFindings":28,"totalFindings":35,"notCheckedCount":0,"crashes":0},
+        {"repo":"pygoat","category":"vulnerable-benchmark","language":"python","status":"CHECKED","verdict":"BLOCKED","wallClockMs":1051,"filesScanned":463,"phpFilesScanned":0,"blockingFindings":55,"advisoryFindings":144,"totalFindings":199,"notCheckedCount":0,"crashes":0},
+        {"repo":"contact-form-7","category":"wordpress-megaplugin","language":"php","status":"CHECKED","verdict":"PASSED","wallClockMs":805,"filesScanned":161,"phpFilesScanned":89,"blockingFindings":0,"advisoryFindings":2,"totalFindings":2,"notCheckedCount":0,"crashes":0},
+        {"repo":"woocommerce","category":"wordpress-megaplugin","language":"php","status":"CHECKED","verdict":"BLOCKED","wallClockMs":12733,"filesScanned":11896,"phpFilesScanned":3436,"blockingFindings":80,"advisoryFindings":262,"totalFindings":342,"notCheckedCount":0,"crashes":0}
+      ],
+      "command": "opengrep scan --config <p/default rules, local file> --json --quiet <repo>",
+      "blockingFalsePositiveRateBasis": "clean-control repos with at least one blocking finding / clean-control repos checked; findings are not hand-judged, so this is a repo-block rate, not a judged false-positive rate"
     },
     {
       "tool": "bandit",
-      "status": "NOT_CHECKED",
-      "reason": "binary not installed on host",
-      "version": null,
+      "status": "CHECKED",
+      "version": "1.9.4",
       "zeroEgressEnforced": true,
       "explicitNotCheckedHonesty": false,
-      "reposChecked": 0,
-      "reposNotChecked": 8,
+      "reposChecked": 3,
+      "reposNotChecked": 5,
       "reposTotal": 8,
-      "cleanControlFindings": null,
-      "cleanControlFpCount": null,
-      "blockingFalsePositiveRate": null,
-      "vulnerableRepoCatches": null,
-      "vulnerableReposBlocked": null,
-      "wordpressPhpFilesScanned": null,
-      "wordpressCrashes": null,
-      "wordpressFindings": null,
-      "wallClockMs": 0,
+      "cleanControlFindings": 1082,
+      "cleanControlFpCount": 3,
+      "blockingFalsePositiveRate": 1,
+      "vulnerableRepoCatches": 23,
+      "vulnerableReposBlocked": 1,
+      "wordpressPhpFilesScanned": 0,
+      "wordpressCrashes": 0,
+      "wordpressFindings": 7,
+      "wallClockMs": 1376,
       "totalCrashes": 0,
-      "perRepo": []
+      "perRepo": [
+        {"repo":"express","category":"clean-control","language":"js","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":89,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"bandit analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"fastify","category":"clean-control","language":"js","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":82,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"bandit analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"flask","category":"clean-control","language":"python","status":"CHECKED","verdict":"BLOCKED","wallClockMs":449,"filesScanned":83,"phpFilesScanned":0,"blockingFindings":3,"advisoryFindings":1079,"totalFindings":1082,"notCheckedCount":0,"crashes":0},
+        {"repo":"classic-editor","category":"clean-control","language":"php","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":77,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"bandit analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"nodegoat","category":"vulnerable-benchmark","language":"js","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":81,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"bandit analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"pygoat","category":"vulnerable-benchmark","language":"python","status":"CHECKED","verdict":"BLOCKED","wallClockMs":267,"filesScanned":116,"phpFilesScanned":0,"blockingFindings":23,"advisoryFindings":107,"totalFindings":130,"notCheckedCount":0,"crashes":0},
+        {"repo":"contact-form-7","category":"wordpress-megaplugin","language":"php","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":81,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"bandit analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"woocommerce","category":"wordpress-megaplugin","language":"php","status":"CHECKED","verdict":"PASSED","wallClockMs":250,"filesScanned":2,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":7,"totalFindings":7,"notCheckedCount":0,"crashes":0}
+      ],
+      "command": "bandit -r <repo> -f json -q",
+      "blockingFalsePositiveRateBasis": "clean-control repos with at least one blocking finding / clean-control repos checked; findings are not hand-judged, so this is a repo-block rate, not a judged false-positive rate"
     },
     {
       "tool": "gosec",
       "status": "NOT_CHECKED",
-      "reason": "binary not installed on host",
-      "version": null,
+      "reason": "gosec analysed 0 files in all 8 corpus repositories (no source in a language it supports)",
+      "version": "2.30.0",
       "zeroEgressEnforced": true,
       "explicitNotCheckedHonesty": false,
       "reposChecked": 0,
       "reposNotChecked": 8,
       "reposTotal": 8,
-      "cleanControlFindings": null,
-      "cleanControlFpCount": null,
+      "cleanControlFindings": 0,
+      "cleanControlFpCount": 0,
       "blockingFalsePositiveRate": null,
-      "vulnerableRepoCatches": null,
-      "vulnerableReposBlocked": null,
-      "wordpressPhpFilesScanned": null,
-      "wordpressCrashes": null,
-      "wordpressFindings": null,
-      "wallClockMs": 0,
+      "vulnerableRepoCatches": 0,
+      "vulnerableReposBlocked": 0,
+      "wordpressPhpFilesScanned": 0,
+      "wordpressCrashes": 0,
+      "wordpressFindings": 0,
+      "wallClockMs": 314,
       "totalCrashes": 0,
-      "perRepo": []
+      "perRepo": [
+        {"repo":"express","category":"clean-control","language":"js","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":30,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"gosec analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"fastify","category":"clean-control","language":"js","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":27,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"gosec analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"flask","category":"clean-control","language":"python","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":27,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"gosec analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"classic-editor","category":"clean-control","language":"php","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":27,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"gosec analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"nodegoat","category":"vulnerable-benchmark","language":"js","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":26,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"gosec analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"pygoat","category":"vulnerable-benchmark","language":"python","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":28,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"gosec analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"contact-form-7","category":"wordpress-megaplugin","language":"php","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":27,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"gosec analysed 0 files in this repository (no source in a language it supports)"},
+        {"repo":"woocommerce","category":"wordpress-megaplugin","language":"php","status":"NOT_CHECKED","verdict":"NOT_CHECKED","wallClockMs":122,"filesScanned":0,"phpFilesScanned":0,"blockingFindings":0,"advisoryFindings":0,"totalFindings":0,"notCheckedCount":0,"crashes":0,"reason":"gosec analysed 0 files in this repository (no source in a language it supports)"}
+      ],
+      "command": "gosec -fmt=json -quiet ./...  (cwd=<repo>)"
     }
   ]
 }
