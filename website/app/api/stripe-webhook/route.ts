@@ -239,9 +239,8 @@ async function processEvent(event: StripeEvent) {
   const sessionMetadata =
     (session.metadata as Record<string, string> | undefined) || {};
 
-  // GT-C.6: packs and bundles (metadata.product === "pack", either mode) are granted once paid.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const packed = await require("@/app/lib/account-entitlements-fulfilment").handlePackCheckout(session, getDb());
+  // GT-C.6: packs and bundles, granted once paid.
+  const packed = await require("../../../../src/core/account-entitlements").handlePackCheckout(session, getDb(), () => require("@/app/lib/product-catalog"));
   if (packed) return NextResponse.json(packed.body, { status: packed.status });
   // Subscription session — two shapes:
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)

@@ -11,8 +11,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { startLocalPg } = require('./helpers/pg-local');
-const store = require('../website/app/lib/account-entitlements-store');
-const ful = require('../website/app/lib/account-entitlements-fulfilment');
+const ful = require('../src/core/account-entitlements');
+const store = ful;
+const catalog = require('../website/app/lib/product-catalog.ts');
 const { issuePackLicence, verifyPackLicence } = require('../src/core/pack-licence');
 
 const MIGRATION = path.join(__dirname, '..', 'website', 'migrations', 'schema', '0024_account_entitlements.sql');
@@ -29,7 +30,7 @@ before(async () => {
   sql = pg.sql;
   const text = fs.readFileSync(MIGRATION, 'utf8').split('--#').map((x) => `${x.trim()};`).join('\n');
   const r = await pg.runScript(text);
-  if (r.code !== 0) throw new Error(`migration 0021: ${r.err}`);
+  if (r.code !== 0) throw new Error(`migration 0024: ${r.err}`);
 });
 after(() => { if (pg && pg.available) pg.stop(); });
 const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
@@ -38,11 +39,11 @@ const session = (over, meta) => ({ id: 'cs_1', subscription: null, metadata: { p
 
 describe('catalog expansion (no database)', () => {
   it('expands the M&A bundle to both packs, a single pack to itself, a suite to its packs, an audit to none', () => {
-    assert.deepEqual(ful.packsForSku('ma-bundle').sort(), ['mergers-dataroom', 'tech-dd-license']);
-    assert.deepEqual(ful.packsForSku('tech-dd-license'), ['tech-dd-license']);
-    assert.ok(ful.packsForSku('agency-wp').includes('wordpress-agency'));
-    assert.equal(ful.packsForSku('quick'), null);
-    assert.equal(ful.packsForSku('nope'), null);
+    assert.deepEqual(ful.packsForSku('ma-bundle', catalog).sort(), ['mergers-dataroom', 'tech-dd-license']);
+    assert.deepEqual(ful.packsForSku('tech-dd-license', catalog), ['tech-dd-license']);
+    assert.ok(ful.packsForSku('agency-wp', catalog).includes('wordpress-agency'));
+    assert.equal(ful.packsForSku('quick', catalog), null);
+    assert.equal(ful.packsForSku('nope', catalog), null);
   });
   it('isPackSession is true only for product=pack', () => {
     assert.equal(ful.isPackSession(session()), true);
@@ -66,7 +67,7 @@ describe('signed pack licence', () => {
 describe('fulfilment and revocation (real PostgreSQL)', () => {
   it('M&A bundle grants tech-dd-license and mergers-dataroom, each with a verifiable licence; another account sees nothing', async (t) => {
     if (skip(t)) return;
-    const r = await ful.fulfilPackCheckout({ session: session({ id: 'cs_bundle' }), sql, env: { [ful.SIGNING_ENV]: PRIV }, log: quiet });
+    const r = await ful.fulfilPackCheckout({ session: session({ id: 'cs_bundle' }), sql, catalog, env: { [ful.SIGNING_ENV]: PRIV }, log: quiet });
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.granted.sort(), ['mergers-dataroom', 'tech-dd-license']);
     assert.equal(r.body.licensed, true);
@@ -80,10 +81,10 @@ describe('fulfilment and revocation (real PostgreSQL)', () => {
 
   it('is idempotent on a Stripe retry, and a single-pack purchase grants only that pack', async (t) => {
     if (skip(t)) return;
-    await ful.fulfilPackCheckout({ session: session({ id: 'cs_bundle' }), sql, env: {}, log: quiet });
+    await ful.fulfilPackCheckout({ session: session({ id: 'cs_bundle' }), sql, catalog, env: {}, log: quiet });
     const n = (await sql`SELECT COUNT(*)::int AS n FROM account_entitlements WHERE stripe_session_id = ${'cs_bundle'}`)[0].n;
     assert.equal(n, 2);
-    const r = await ful.fulfilPackCheckout({ session: session({ id: 'cs_one' }, { sku: 'tech-dd-license', account: 'github.com/solo' }), sql, env: {}, log: quiet });
+    const r = await ful.fulfilPackCheckout({ session: session({ id: 'cs_one' }, { sku: 'tech-dd-license', account: 'github.com/solo' }), sql, catalog, env: {}, log: quiet });
     assert.deepEqual(r.body.granted, ['tech-dd-license']);
     assert.equal(r.body.licensed, false);
     assert.deepEqual(await store.listActivePacks(sql, 'github.com/solo'), ['tech-dd-license']);
@@ -91,23 +92,23 @@ describe('fulfilment and revocation (real PostgreSQL)', () => {
 
   it('cancelling a monthly pack revokes it, leaves another subscription active, and revoking twice changes nothing', async (t) => {
     if (skip(t)) return;
-    await ful.fulfilPackCheckout({ session: session({ id: 'cs_m1', subscription: 'sub_a' }, { sku: 'agency-wp', account: 'github.com/agency' }), sql, env: {}, log: quiet });
-    await ful.fulfilPackCheckout({ session: session({ id: 'cs_m2', subscription: 'sub_b' }, { sku: 'appsec-cloud', account: 'github.com/agency' }), sql, env: {}, log: quiet });
+    await ful.fulfilPackCheckout({ session: session({ id: 'cs_m1', subscription: 'sub_a' }, { sku: 'agency-wp', account: 'github.com/agency' }), sql, catalog, env: {}, log: quiet });
+    await ful.fulfilPackCheckout({ session: session({ id: 'cs_m2', subscription: 'sub_b' }, { sku: 'appsec-cloud', account: 'github.com/agency' }), sql, catalog, env: {}, log: quiet });
     assert.ok((await store.listActivePacks(sql, 'github.com/agency')).includes('wordpress-agency'));
-    const revoked = await ful.revokePackSubscription({ subscriptionId: 'sub_a', sql });
+    const revoked = await ful.revokeBySubscription(sql, 'sub_a');
     assert.ok(revoked.includes('wordpress-agency'));
     const after = await store.listActivePacks(sql, 'github.com/agency');
     assert.equal(after.includes('wordpress-agency'), false);
     assert.ok(after.includes('polyglot-appsec'));
-    assert.deepEqual(await ful.revokePackSubscription({ subscriptionId: 'sub_a', sql }), []);
+    assert.deepEqual(await ful.revokeBySubscription(sql, 'sub_a'), []);
     assert.deepEqual((await store.listActivePacks(sql, 'github.com/acme')).length, 2);
   });
 
   it('refuses a missing account or an unknown SKU without granting anything', async (t) => {
     if (skip(t)) return;
     const before_ = (await sql`SELECT COUNT(*)::int AS n FROM account_entitlements`)[0].n;
-    const a = await ful.fulfilPackCheckout({ session: session({ id: 'cs_x' }, { account: '' }), sql, env: {}, log: quiet });
-    const b = await ful.fulfilPackCheckout({ session: session({ id: 'cs_y' }, { sku: 'quick' }), sql, env: {}, log: quiet });
+    const a = await ful.fulfilPackCheckout({ session: session({ id: 'cs_x' }, { account: '' }), sql, catalog, env: {}, log: quiet });
+    const b = await ful.fulfilPackCheckout({ session: session({ id: 'cs_y' }, { sku: 'quick' }), sql, catalog, env: {}, log: quiet });
     assert.equal(a.body.note, 'missing_account');
     assert.equal(b.body.note, 'unknown_pack_sku');
     assert.equal((await sql`SELECT COUNT(*)::int AS n FROM account_entitlements`)[0].n, before_);
@@ -118,9 +119,9 @@ describe('webhook entries', () => {
   it('handlePackCheckout answers null for a non-pack session (control) and a result for a pack session', async (t) => {
     assert.equal(await ful.handlePackCheckout({ metadata: { product: 'no-slop-gate' } }, null), null);
     if (skip(t)) return;
-    const r = await ful.handlePackCheckout({ ...session({ id: 'cs_hook' }, { account: '' }), payment_status: 'paid' }, sql);
+    const r = await ful.handlePackCheckout({ ...session({ id: 'cs_hook' }, { account: '' }), payment_status: 'paid' }, sql, catalog);
     assert.equal(r.body.note, 'missing_account');
-    const unpaid = await ful.handlePackCheckout({ ...session({ id: 'cs_hook2' }, { account: '' }), payment_status: 'unpaid' }, sql);
+    const unpaid = await ful.handlePackCheckout({ ...session({ id: 'cs_hook2' }, { account: '' }), payment_status: 'unpaid' }, sql, catalog);
     assert.equal(unpaid.body.note, 'awaiting_payment');
   });
   it('revokeOnCancel is true on success and false (logged) when the store throws', async () => {

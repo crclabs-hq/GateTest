@@ -31,8 +31,7 @@ function defaultSetters() {
     continuous: require('./continuous-subscription-store').setSubscriptionStatus,
     mcp: require('./mcp-subscription-store').setMcpSubscriptionStatus,
     noSlop: require('./no-slop-gate-store').setSubscriptionStatus,
-    // GT-C.6: a canceled subscription revokes the packs it unlocked.
-    revokePacks: require('./account-entitlements-fulfilment').revokeOnCancel,
+    revokePacks: require('../../../src/core/account-entitlements').revokeOnCancel,
   };
 }
 

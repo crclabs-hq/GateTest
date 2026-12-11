@@ -18,7 +18,9 @@ const { loadTsRoute } = require('./helpers/load-ts-route');
 const { runMigrations } = require('../website/app/lib/migrate/runner');
 const { fromUrl } = require('../website/app/lib/migrate/adapter');
 const gate = require('../website/app/lib/migrate/require-schema');
-const { buildPackCheckoutParams } = require('../website/app/lib/pack-checkout');
+const core = require('../src/core/account-entitlements');
+const realCatalog = require('../website/app/lib/product-catalog.ts');
+const buildPackCheckoutParams = (a) => core.buildPackCheckoutParams({ catalog: realCatalog, ...a });
 
 const NextResponse = { json: (body, init = {}) => ({ body, status: init.status ?? 200, json: async () => body }) };
 const BASE = 'https://gatetest.example';
@@ -94,13 +96,23 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
   after(() => { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; });
   beforeEach(() => { stripeBodies.length = 0; });
 
-  const post = (body, cookie, builder) => {
+  const openCatalog = { ...realCatalog, ALL_SKUS: realCatalog.ALL_SKUS.map((x) => (x.id === 'ma-bundle' ? { ...x, sale: 'checkout' } : x)) };
+  // Faithful to the GT-C.7 contract: no claimed receipt, no session (the real module is covered by checkout-consent-receipt tests).
+  const consent = {
+    withConsentParams: (p, extra) => { for (const [k, v] of Object.entries(extra)) p.set(k, v); return p; },
+    consentRefusalBody: (e) => (e && e.code === 'consent_required' ? { error: 'Consent is required to continue', code: 'consent_required' } : null),
+    createCheckoutSessionWithConsent: async (_sql, a) => {
+      if (a.receiptId !== 'cr_ok' || a.tier !== 'ma-bundle' || a.tenantId !== 'checkout:sessionorg') throw Object.assign(new Error('consent required'), { code: 'consent_required' });
+      return a.createSession({ 'metadata[consent_receipt_id]': a.receiptId });
+    },
+  };
+  const post = (body, cookie, catalog = openCatalog) => {
     const { POST } = loadTsRoute('app/api/checkout/route.ts', {
-      ...(builder ? { '@/app/lib/pack-checkout': { buildPackCheckoutParams: builder } } : {}),
+      '@/app/lib/product-catalog': catalog,
       'next/server': { NextResponse },
       https: fakeHttps,
       '@/app/lib/db': { getDb: () => ({}) },
-      '@/app/lib/consent-receipt': {},
+      '@/app/lib/consent-receipt': consent,
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
       '@/app/lib/sales-pause': { salesPaused: () => false, salesPausedBody: () => ({}) },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
@@ -116,17 +128,14 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
   };
 
   it('a contact-mode SKU is a visible 400 naming the mode, and Stripe is never called', async () => {
-    const res = await post({ sku: 'ma-bundle' }, 'signed');
+    const res = await post({ sku: 'ma-bundle', consentReceiptId: 'cr_ok' }, 'signed', realCatalog);
     assert.equal(res.status, 400);
     assert.match(res.body.error, /sale mode: contact/);
     assert.equal(stripeBodies.length, 0);
   });
 
   it('a signed-in customer buys a checkout-mode pack: metadata carries the SESSION account, the body account is ignored', async () => {
-    const real = require('../website/app/lib/product-catalog.ts');
-    const pc = require('../website/app/lib/pack-checkout');
-    const open = { ...real, ALL_SKUS: real.ALL_SKUS.map((x) => (x.id === 'ma-bundle' ? { ...x, sale: 'checkout' } : x)) };
-    const res = await post({ sku: 'ma-bundle', account: 'attacker' }, 'signed', (a) => pc.buildPackCheckoutParams({ ...a, catalog: open }));
+    const res = await post({ sku: 'ma-bundle', account: 'attacker', consentReceiptId: 'cr_ok' }, 'signed');
     assert.equal(res.status, 200);
     assert.equal(stripeBodies.length, 1);
     const p = new URLSearchParams(stripeBodies[0]);
@@ -134,6 +143,16 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
     assert.equal(p.get('metadata[sku]'), 'ma-bundle');
     assert.equal(p.get('metadata[account]'), 'sessionorg');
     assert.equal(p.get('mode'), 'payment');
+    assert.equal(p.get('metadata[consent_receipt_id]'), 'cr_ok', 'the session carries the claimed receipt');
+  });
+
+  it('no consent receipt (or the wrong one): 400 consent_required and Stripe is never called; control above succeeds with a receipt', async () => {
+    for (const body of [{ sku: 'ma-bundle' }, { sku: 'ma-bundle', consentReceiptId: 'cr_other' }]) {
+      const res = await post(body, 'signed');
+      assert.equal(res.status, 400);
+      assert.equal(res.body.code, 'consent_required');
+    }
+    assert.equal(stripeBodies.length, 0);
   });
 
   it('no session: 401, a visible error, and Stripe is never called', async () => {
@@ -141,6 +160,45 @@ describe('POST /api/checkout with a pack sku (real route)', () => {
     assert.equal(res.status, 401);
     assert.match(res.body.error, /Sign in/);
     assert.equal(stripeBodies.length, 0);
+  });
+});
+
+describe('POST /api/checkout/consent with a pack sku (real route)', () => {
+  const logged = [];
+  const post = (body, cookie, catalog = realCatalog) => {
+    const { POST } = loadTsRoute('app/api/checkout/consent/route.ts', {
+      'next/server': { NextResponse },
+      '@/app/lib/product-catalog': { ...catalog, ALL_SKUS: catalog.ALL_SKUS.map((x) => (x.id === 'ma-bundle' ? { ...x, sale: 'checkout' } : x)) },
+      '@/app/lib/checkout-tiers': { TIERS: { quick: {} } },
+      '@/app/lib/sales-pause': { salesPaused: () => false, salesPausedBody: () => ({}) },
+      '@/app/lib/db': { getDb: () => ({}) },
+      '@lib/client-ip': { clientIp: () => 'unknown' },
+      '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gatetest_customer' },
+      '@/app/lib/verified-account': { accountFromToken: (tok) => (tok === 'signed' ? { state: 'verified', login: 'SessionOrg' } : { state: 'signed_out' }) },
+      '@/app/lib/consent-receipt': {
+        NO_SLOP_TIER: 'no_slop_gate',
+        validateConsentInput: () => ({ ok: true, errors: [] }),
+        tenantIdForCheckout: () => { throw new Error('scan-tier tenant must not be used for a pack'); },
+        recordConsentReceipt: async (_sql, a) => { logged.push(a); return { receiptId: 'cr_logged' }; },
+      },
+    });
+    return POST({ json: async () => body, headers: new Map(), cookies: { get: () => (cookie ? { value: cookie } : undefined) } });
+  };
+  beforeEach(() => { logged.length = 0; });
+
+  it('a signed-in pack purchase logs its receipt under the session account with tier = the SKU', async () => {
+    const res = await post({ sku: 'ma-bundle', account: 'attacker' }, 'signed');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.consentReceiptId, 'cr_logged');
+    assert.equal(logged[0].tenantId, 'checkout:sessionorg');
+    assert.equal(logged[0].tier, 'ma-bundle');
+  });
+
+  it('no session and an unknown SKU log nothing (control: a session with a pack SKU logs one)', async () => {
+    assert.equal((await post({ sku: 'ma-bundle' }, '')).status, 401);
+    assert.equal((await post({ sku: 'ma-bundle' }, 'signed')).status, 200);
+    assert.equal((await post({ sku: 'nope' }, 'signed')).status, 400);
+    assert.equal(logged.length, 1);
   });
 });
 
@@ -159,6 +217,7 @@ describe('stripe webhook pack dispatch (real route, real PostgreSQL)', () => {
     process.env.STRIPE_WEBHOOK_SECRET = SECRET;
     scans = [];
     webhook = loadTsRoute('app/api/stripe-webhook/route.ts', {
+      '@/app/lib/product-catalog': realCatalog,
       'next/server': { NextResponse, after: (fn) => { scans.push(fn); } },
       '../../lib/scan-executor': { runScanJob: async () => {} },
       '../../lib/server-spend-guard': { withPaidRun: async (_p, fn) => fn() },
