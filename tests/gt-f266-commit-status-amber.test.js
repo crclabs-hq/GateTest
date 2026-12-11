@@ -7,7 +7,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
 const gh = require('../website/app/lib/github-callback.js');
-const gl = require('../website/app/lib/gluecron-callback.js');
+const gl = require('../website/app/lib/gluecron-callback.js'); // retired-ok: existing compatibility filename
 const { classifyHostedVerdict } = require('../src/core/hosted-amber-verdict');
 
 const ok = (name) => ({ name, status: 'passed', issues: 0, checks: 1 });
@@ -18,7 +18,7 @@ const blocked = scan(
   { totalIssues: 1 },
 );
 const SHA = 'a'.repeat(40);
-const payload = (scanResult) => gl.buildGluecronPayload({ repository: 'o/r', sha: SHA, scanResult });
+const payload = (scanResult) => gl.buildGluecronPayload({ repository: 'o/r', sha: SHA, scanResult }); // retired-ok: existing compatibility export name
 
 describe('GT-F.266 commit status amber (GitHub + Merjax)', () => {
   it('control: a fully-checked pass stays a plain success with no not-checked words', () => {
