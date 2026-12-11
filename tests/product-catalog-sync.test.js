@@ -104,6 +104,7 @@ const EXT = new Set(['.ts', '.tsx', '.js', '.mjs', '.json', '.md', '.mdx', '.txt
 const SKIP_FILES = new Set([
   'website/app/data/support-facts.json', // generated from the catalog; tests/support-facts.test.js keeps it fresh
   'website/app/lib/product-catalog.ts',
+  'website/app/data/competitor-prices.json', // third-party vendor list prices for /compare, not GateTest prices
 ]);
 const SKIP_PREFIXES = ['website/app/lib/pentest/']; // dormant probe code; no route or tier calls it
 // Dollar figures that are not product prices, each with its reason.
