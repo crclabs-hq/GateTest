@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 import { getDb } from "@/app/lib/db";
+import { clientIp } from "@lib/client-ip";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const receipts = require("@/app/lib/consent-receipt");
 
@@ -30,7 +31,8 @@ export async function POST(req: NextRequest) {
   }
   try {
     const tenantId = receipts.tenantIdForCheckout(tier, body);
-    const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || null;
+    const resolved = clientIp(req);
+    const ip = resolved === "unknown" ? null : resolved;
     const { receiptId } = await receipts.recordConsentReceipt(getDb(), {
       tenantId, tier, input: body, ip, userAgent: req.headers.get("user-agent"),
     });
