@@ -73,14 +73,13 @@ const {
   }>;
 };
 
-// The runner's token use is not visible from here, so each dispatch books its
-// WORST CASE: the fixer's 3 attempts (DEFAULT_MAX_ATTEMPTS), each at its
-// 32 000-char input cap (MAX_INPUT_CHARS, about 4 chars a token) and its
-// 4096-token output cap (lib/ai-ci-fixer-claude.js). An over-estimate keeps
-// the ceiling honest; an under-estimate would let it leak.
-const CI_FIX_MAX_ATTEMPTS = 3;
-const CI_FIX_INPUT_TOKENS_PER_ATTEMPT = 8_000;
-const CI_FIX_OUTPUT_TOKENS_PER_ATTEMPT = 4_096;
+// The runner's token use is not visible at dispatch, so each dispatch books its
+// WORST CASE (src/core/ci-fix-spend.js, the one home); /api/scan/ci-fix/reconcile
+// settles the runner's real usage against it.
+const {
+  CI_FIX_ESTIMATED_INPUT_TOKENS,
+  CI_FIX_ESTIMATED_OUTPUT_TOKENS,
+} = require("../../../../../src/core/ci-fix-spend") as { CI_FIX_ESTIMATED_INPUT_TOKENS: number; CI_FIX_ESTIMATED_OUTPUT_TOKENS: number };
 const CI_FIX_MAX_ESTIMATED_CENTS = 250;
 const CI_FIX_DISPATCH_TIMEOUT_MS = 20_000;
 const CI_FIX_ALLOWED_PROVIDERS = ["anthropic"] as const;
@@ -211,8 +210,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const totalInputTokens = CI_FIX_MAX_ATTEMPTS * CI_FIX_INPUT_TOKENS_PER_ATTEMPT;
-  const totalOutputTokens = CI_FIX_MAX_ATTEMPTS * CI_FIX_OUTPUT_TOKENS_PER_ATTEMPT;
+  const totalInputTokens = CI_FIX_ESTIMATED_INPUT_TOKENS;
+  const totalOutputTokens = CI_FIX_ESTIMATED_OUTPUT_TOKENS;
   const estimatedCents = Math.max(0.01, Number((usdFor(CHEAP_MODEL, totalInputTokens, totalOutputTokens) * 100).toFixed(4)));
   const budgetSnapshot = spendCheck.ceilingMicros !== null
     ? { remainingCents: Math.max(0, (spendCheck.ceilingMicros - spendCheck.spentMicros) / 10_000), estimatedCents }

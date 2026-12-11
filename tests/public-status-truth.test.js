@@ -56,8 +56,12 @@ describe('payments while sales are paused by design', () => {
     assert.match(s.headline, /Paid plans are not on sale yet/);
     assert.ok(STATES.includes('paused'));
   });
-  it('paused does not excuse an unconfigured payment setup', () => {
-    assert.strictEqual(comp(summarisePublicStatus(base({ payments: { mode: 'unset', webhookConfigured: false, production: true, salesPaused: true } })), 'Payments').state, 'down');
+  it('paused + no payment key reads Paused, not Down (no checkout is offered)', () => {
+    const c = comp(summarisePublicStatus(base({ payments: { mode: 'unset', webhookConfigured: false, production: true, salesPaused: true } })), 'Payments');
+    assert.strictEqual(c.state, 'paused');
+  });
+  it('control: unpaused + no payment key is still Down', () => {
+    assert.strictEqual(comp(summarisePublicStatus(base({ payments: { mode: 'unset', webhookConfigured: false, production: true, salesPaused: false } })), 'Payments').state, 'down');
   });
   it('real degradation elsewhere still shows while payments are paused', () => {
     const s = summarisePublicStatus(base({

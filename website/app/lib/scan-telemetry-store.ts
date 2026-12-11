@@ -36,7 +36,11 @@ const { classListAvailable, CLASS_LIST_NOT_CHECKED } = require("../../../src/cor
   CLASS_LIST_NOT_CHECKED: string;
 };
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { orgHashFor } = require("../../../src/core/scan-telemetry-org-hash") as { orgHashFor: (identity: unknown) => string | null };
+
 const MAX_RECORDS_PER_BATCH = 500;
+const ORG_HASH_SCHEMA = 22; // scan_findings.org_hash arrives with migration 0022
 
 // The table and its indexes are owned by website/migrations/schema (ADR-003); this store only asks
 // the ledger. A database behind the schema answers not-checked, never a quiet success.
@@ -82,7 +86,7 @@ interface IngestResult {
  * Persist a batch of already-sanitized records. Degrades softly when the DB
  * is unavailable (returns ok:false, never throws).
  */
-export async function recordScanBatch(rawRecords: unknown[]): Promise<IngestResult> {
+export async function recordScanBatch(rawRecords: unknown[], opts: { org?: string | null } = {}): Promise<IngestResult> {
   if (!Array.isArray(rawRecords) || rawRecords.length === 0) {
     return { ok: false, accepted: 0, rejected: 0, rulesRefused: 0, reason: "empty-batch" };
   }
@@ -118,14 +122,14 @@ export async function recordScanBatch(rawRecords: unknown[]): Promise<IngestResu
     const gate = await requireSchema(1);
     if (!gate.ok) return { ok: false, accepted: 0, rejected, rulesRefused, reason: `schema not checked: ${gate.reason}` };
     const sql = getDb();
+    const withOrg = (await requireSchema(ORG_HASH_SCHEMA)).ok; // behind 0022: record unattributed
+    const orgHash = withOrg ? orgHashFor(opts.org) : null;
     for (const r of clean) {
-      await sql`
-        INSERT INTO scan_findings
-          (source, suite, gate_status, duration_ms, module_count, total_errors, total_warnings, modules, rules)
-        VALUES
-          (${r.source}, ${r.suite}, ${r.gateStatus}, ${r.durationMs}, ${r.moduleCount},
-           ${r.totalErrors}, ${r.totalWarnings}, ${JSON.stringify(r.modules)}, ${JSON.stringify(r.rules || [])})
-      `;
+      if (withOrg) {
+        await sql`INSERT INTO scan_findings (source, suite, gate_status, duration_ms, module_count, total_errors, total_warnings, modules, rules, org_hash) VALUES (${r.source}, ${r.suite}, ${r.gateStatus}, ${r.durationMs}, ${r.moduleCount}, ${r.totalErrors}, ${r.totalWarnings}, ${JSON.stringify(r.modules)}, ${JSON.stringify(r.rules || [])}, ${orgHash})`;
+        continue;
+      }
+      await sql`INSERT INTO scan_findings (source, suite, gate_status, duration_ms, module_count, total_errors, total_warnings, modules, rules) VALUES (${r.source}, ${r.suite}, ${r.gateStatus}, ${r.durationMs}, ${r.moduleCount}, ${r.totalErrors}, ${r.totalWarnings}, ${JSON.stringify(r.modules)}, ${JSON.stringify(r.rules || [])})`;
     }
     return { ok: true, accepted: clean.length, rejected, rulesRefused };
   } catch (err) {

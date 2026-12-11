@@ -107,17 +107,17 @@ describe('Bundle W5 / GT-S.14 — corpus-verdicts-gate wired into corpus-verdict
     assert.equal(gateOverride.mode.source, 'cli-override');
   });
 
-  it('honestly evaluates the real reliability-corpus directory (3/20 judged) without faking coverage', () => {
+  it('honestly evaluates the real reliability-corpus directory (20/20 judged) with --require-verdicts ON by default', () => {
     const cov = verdictsLib.loadCorpusVerdictCoverage(REAL_CORPUS_DIR);
     assert.equal(cov.totalCount, 20);
-    assert.equal(cov.judgedCount, 3);
-    assert.equal(cov.status, 'BLOCKED');
-    assert.equal(cov.requireVerdictsDefaultReady, false);
+    assert.equal(cov.judgedCount, 20);
+    assert.equal(cov.status, 'PASSED');
+    assert.equal(cov.requireVerdictsDefaultReady, true);
 
     const defMode = verdictsLib.evaluateCoverageForGate(REAL_MANIFEST, verdictsLib.loadVerdicts(), []);
-    assert.equal(defMode.mode.enabled, false);
-    assert.equal(defMode.mode.status, 'NOT CHECKED');
-    assert.equal(defMode.mode.unjudgedRepos.length, 17);
+    assert.equal(defMode.mode.enabled, true);
+    assert.equal(defMode.mode.status, 'PASSED');
+    assert.equal(defMode.mode.unjudgedRepos.length, 0);
   });
 
   it('parses --no-require-verdicts and refuses conflicting flags before any clone (CLI exit 2)', () => {
