@@ -1,11 +1,11 @@
 {
   "schemaVersion": "2.0.0",
-  "commitSha": "53701b2f1186575c329da93f1d857acdfa4a48bf",
+  "commitSha": "f9ce9c80516418504197d5642d3963ce9bbe643b",
   "baseRef": "merjax/main",
-  "generatedAt": "2026-11-27T10:11:15.076Z",
+  "generatedAt": "2026-12-11T10:51:37.409Z",
   "allPassed": true,
-  "netLocDelta": -12,
-  "locJustification": null,
+  "netLocDelta": 640,
+  "locJustification": "GT-C.7 checkout consent clickwrap: consent UI and receipt capture in the checkout route, the consent-receipt store, and their test files (tests/checkout-consent-receipt.test.js, tests/stripe-checkout.test.js, tests/no-slop-gate-checkout.test.js). New capability, not refactor; no detection-engine or pack code.",
   "sourceArtifacts": [
     {
       "path": "artifacts/wave1-3-external-proof.json",
@@ -13,7 +13,7 @@
     },
     {
       "path": "artifacts/precision-proof.json",
-      "sha256": "81bcf5e3c4e53a1f666ce3ae0d7dcbcc3fa22fa9c3991abf68fe9064f9aab203"
+      "sha256": "b848b820431f81ae01b2e6da44ddb276558593e80519c5852bd848065329a75f"
     },
     {
       "path": "artifacts/sovereign-calibration-proof.json",

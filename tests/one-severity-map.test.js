@@ -139,22 +139,21 @@ before(async () => {
   surfaces.playgroundModuleEnds = events.filter((e) => e.event === 'module:end').map((e) => e.data);
   process.exitCode = prevExit;
 
-  // 3. The preview API — the real handler.
-  const preview = loadRoute('website/app/api/scan/preview/route.ts', { '@/app/lib/gluecron-client': gitHostDouble() });
-  const res = await preview.POST({
-    headers: { get: (h) => (h === 'x-forwarded-for' ? '198.51.100.7' : null) },
-    json: async () => ({ repoUrl: 'https://github.com/expressjs/express' }),
-  });
-  surfaces.preview = await res.json();
-  process.exitCode = prevExit;
-
-  // 4. The PR comment — the worker's path: the dispatcher's result (the one
-  // /playground's run produced, or its own run when /playground made none),
-  // then the renderer.
+  // The dispatcher's result: the one /playground's run produced, or its own run when /playground made none.
   if (!engine) {
     engine = await dispatch.runEngineForTier({ tier: 'quick', owner: 'expressjs', repo: 'express', files: FIXTURE.map((f) => f.path), fileContents: FIXTURE });
     process.exitCode = prevExit;
   }
+
+  // 3. The preview API — enqueue-and-poll (GT-F.116): the worker's runScan result (the dispatcher's, as runScan returns it)
+  // is shaped by the real shaper the poll route uses, so the polled body is what the preview shows.
+  const { shapePreviewResult } = loadRoute('website/app/lib/preview-result-shape.ts', {});
+  const shaped = shapePreviewResult({ status: 'complete', engine: engine.engineUsed, modules: engine.modules, findings: engine.findings, totalIssues: engine.totalIssues, duration: 1 }, 'expressjs/express');
+  assert.equal(shaped.status, 200);
+  surfaces.preview = shaped.body;
+  process.exitCode = prevExit;
+
+  // 4. The PR comment — the worker's path: the dispatcher's result, then the renderer.
   surfaces.prComment = buildMarkdownComment('expressjs/express', 'a'.repeat(40), {
     status: 'complete', engine: engine.engineUsed, modules: engine.modules, totalIssues: engine.totalIssues,
     duration: 1, findings: engine.findings, findingSummary: engine.findingSummary,

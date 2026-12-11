@@ -17,6 +17,7 @@ import { TIERS } from "@/app/lib/checkout-tiers";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { customerApiError } from "@/app/lib/api-error";
+import ConsentClickwrap from "@/app/components/checkout/ConsentClickwrap";
 
 const REPO_FREE_TIERS = new Set(["mcp"]);
 const URL_TIERS = new Set(["web_scan", "wp_health"]);
@@ -99,16 +100,16 @@ function CheckoutClosed() {
 function CheckoutOpen() {
   const [tier, setTier] = useState<string>("");
   const [repoUrl, setRepoUrl] = useState<string>("");
-  const [phase, setPhase] = useState<"init" | "redirecting" | "form" | "error" | "paused">("init");
+  const [phase, setPhase] = useState<"init" | "consent" | "redirecting" | "form" | "error" | "paused">("init");
   const [error, setError] = useState<string>("");
   const started = useRef(false);
 
-  async function startCheckout(t: string, target: string) {
+  async function startCheckout(t: string, target: string, consentReceiptId: string) {
     setPhase("redirecting");
     setError("");
     // URL tiers (website / WP full reports) send `url`; scan tiers send
     // `repoUrl`; MCP sends neither.
-    const body: Record<string, string> = { tier: t };
+    const body: Record<string, string> = { tier: t, consentReceiptId };
     if (target) {
       if (URL_TIERS.has(t)) body.url = target;
       else body.repoUrl = target;
@@ -153,7 +154,7 @@ function CheckoutOpen() {
       return;
     }
     if (repo || REPO_FREE_TIERS.has(t)) {
-      startCheckout(t, repo);
+      setPhase("consent");
     } else {
       // Scan tiers need a repo URL — ask for it instead of erroring.
       setPhase("form");
@@ -182,11 +183,19 @@ function CheckoutOpen() {
           </div>
         )}
 
+        {/* GT-C.7: the mandatory clickwrap; no Checkout Session is created without its logged receipt. */}
+        {phase === "consent" && tierInfo && (
+          <ConsentClickwrap
+            target={{ tier, ...(repoUrl ? (URL_TIERS.has(tier) ? { url: repoUrl } : { repoUrl }) : {}) }}
+            onConsent={(consentReceiptId) => startCheckout(tier, repoUrl, consentReceiptId)}
+          />
+        )}
+
         {phase === "form" && tierInfo && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (repoUrl.trim()) startCheckout(tier, repoUrl.trim());
+              if (repoUrl.trim()) setPhase("consent");
             }}
           >
             <label htmlFor="repo-url" className="block text-sm text-[var(--v2-muted)] mb-2 text-left">
@@ -228,7 +237,7 @@ function CheckoutOpen() {
             <p className="text-sm text-[var(--v2-bad)] mb-6">{error}</p>
             {tierInfo ? (
               <button
-                onClick={() => startCheckout(tier, repoUrl)}
+                onClick={() => setPhase("consent")}
                 className="v2-btn v2-btn-primary w-full justify-center"
               >
                 Try again
