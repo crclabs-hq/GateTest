@@ -1,6 +1,6 @@
 'use strict';
 
-/** GT-F.124 Part 3 control-pair unit tests for live-scan-consent-store.js and usage-ledger.js. */
+/** GT-F.124 Part 3 control-pair unit tests for usage-ledger.js (live-scan-consent-store.js was deleted as dead code, GT-S.33b). */
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -9,7 +9,6 @@ const path = require('node:path');
 
 const schemaLedger = require('./helpers/schema-ledger');
 const { TENANT_SCOPE_REQUIRED, TenantScopeError } = require('../website/app/lib/tenant-rls');
-const consentStore = require('../website/app/lib/live-scan-consent-store');
 const usageLedger = require('../website/app/lib/usage-ledger');
 const { verifyTransactionTenantScoping } = require('../src/core/db-rls-verifier');
 
@@ -33,80 +32,6 @@ function makeTxSql(answer = () => []) {
 
 beforeEach(() => schemaLedger.at(16));
 afterEach(() => schemaLedger.reset());
-
-describe('GT-F.124 Part 3: live-scan-consent-store controls', () => {
-  it('normalizeTargetHost accepts valid bare DNS hosts and rejects malformed inputs fail-closed', () => {
-    assert.equal(consentStore.normalizeTargetHost('  App.Example.COM. '), 'app.example.com');
-    assert.equal(consentStore.normalizeTargetHost('a1-b2.sub.example.test'), 'a1-b2.sub.example.test');
-    assert.equal(consentStore.normalizeTargetHost('sub.xn--p1ai'), 'sub.xn--p1ai');
-    const badHosts = [
-      null, undefined, 42, '', '   ', 'app.example.com\n', 'app\0.example.com', 'app example.com',
-      'https://app.example.com', 'app.example.com/path', 'app.example.com:8443', '*.example.com',
-      'app..example.com', 'app.example.com..', '-bad.example.com', 'bad-.example.com',
-      '127.0.0.1', '169.254.169.254', '0.0.0.0', 'localhost', 'sub.localhost', 'a', 'example.123',
-      '127.0.0.0x1', '0x7f.0x0.0x0.0x1', '0177.0.0.0x1', '127.0x1', '169.254.169.0xfe',
-      `${'a'.repeat(64)}.example.com`, `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.${'e'.repeat(20)}`,
-    ];
-    for (const bad of badHosts) assert.throws(() => consentStore.normalizeTargetHost(bad), `expected throw for ${JSON.stringify(bad)}`);
-  });
-
-  it('grant, active check, revoke, and list enforce transaction-local strict tenant RLS', async () => {
-    const exp = new Date('2027-01-01T00:00:00Z');
-    const { sql, recorded, txOptsHistory } = makeTxSql((text) => {
-      if (text.includes('set_config')) return [{ set_config: 'ok' }];
-      if (text.includes('INSERT INTO live_scan_consents')) return [{ id: 11, tenant_id: 'alice@acme.test', target_host: 'app.example.com', granted_by: 'ops', expires_at: exp.toISOString(), revoked_at: null }];
-      if (text.includes('UPDATE live_scan_consents')) return [{ id: 11, target_host: 'app.example.com', revoked_at: '2026-12-08T00:00:00Z' }];
-      if (text.includes('SELECT id, target_host, expires_at')) return [{ id: 11, target_host: 'app.example.com', expires_at: exp.toISOString() }];
-      if (text.includes('SELECT id, tenant_id')) return [{ id: 11, tenant_id: 'alice@acme.test', target_host: 'app.example.com', revoked_at: null }];
-      return [];
-    });
-    const granted = await consentStore.grantLiveScanConsent(sql, { tenantId: ' Alice@Acme.Test ', targetHost: 'APP.Example.COM.', grantedBy: 'ops', expiresAt: exp });
-    assert.equal(granted.id, 11);
-    const active = await consentStore.hasActiveLiveScanConsent(sql, { tenantId: 'alice@acme.test', targetHost: 'app.example.com', now: new Date('2026-12-08T00:00:00Z') });
-    assert.equal(active.active, true);
-    const listed = await consentStore.listLiveScanConsentsForTenant(sql, 'alice@acme.test', { limit: 999 });
-    assert.equal(listed.length, 1);
-    assert.equal(recorded[recorded.length - 1].values[1], 200, 'limit clamped to 200');
-    const listedAll = await consentStore.listLiveScanConsentsForTenant(sql, 'alice@acme.test', { includeRevoked: true, limit: 0.5 });
-    assert.equal(listedAll.length, 1);
-    assert.equal(recorded[recorded.length - 1].values[1], 50, 'fractional limit < 1 defaults to 50 (never LIMIT 0)');
-    assert.doesNotMatch(recorded[recorded.length - 1].text, /revoked_at IS NULL/);
-    const revoked = await consentStore.revokeLiveScanConsent(sql, { tenantId: 'alice@acme.test', targetHost: 'app.example.com' });
-    assert.deepEqual(revoked, { revokedCount: 1, ids: [11] });
-    assert.deepEqual(txOptsHistory, [undefined, { readOnly: true }, { readOnly: true }, { readOnly: true }, undefined]);
-
-    const setQueries = recorded.filter((q) => q.text.includes('set_config'));
-    assert.equal(setQueries.length, 5);
-    for (const sq of setQueries) assert.deepEqual(sq.values, ['alice@acme.test', 'strict']);
-    const audit = verifyTransactionTenantScoping(recorded.map((q) => q.text));
-    assert.equal(audit.status, 'passed');
-    assert.equal(audit.scopedStatements, 5);
-    assert.deepEqual(audit.violations, []);
-  });
-
-  it('negative controls: fails closed on non-tx sql, invalid inputs, empty RETURNING, and schema < 16', async () => {
-    let rawCalls = 0;
-    const bareSql = () => { rawCalls += 1; return Promise.resolve([]); };
-    await assert.rejects(() => consentStore.grantLiveScanConsent(bareSql, { tenantId: 'a@b.test', targetHost: 'app.example.com' }), isScopeErr);
-    await assert.rejects(() => consentStore.hasActiveLiveScanConsent(bareSql, { tenantId: 'a@b.test', targetHost: 'app.example.com' }), isScopeErr);
-    await assert.rejects(() => consentStore.revokeLiveScanConsent(bareSql, { tenantId: 'a@b.test', targetHost: 'app.example.com' }), isScopeErr);
-    await assert.rejects(() => consentStore.listLiveScanConsentsForTenant(bareSql, 'a@b.test'), isScopeErr);
-    assert.equal(rawCalls, 0);
-
-    const emptyTx = makeTxSql(() => []);
-    await assert.rejects(() => consentStore.grantLiveScanConsent(emptyTx.sql, { tenantId: 'a@b.test', targetHost: 'app.example.com' }), /empty|no rows/i);
-    await assert.rejects(() => consentStore.grantLiveScanConsent(emptyTx.sql, { tenantId: ' ', targetHost: 'app.example.com' }), isScopeErr);
-    for (const badTs of ['not-a-date', '0', '1', 'hello 2020', '2026-02-30T00:00:00Z', '2026-12-08']) {
-      await assert.rejects(() => consentStore.grantLiveScanConsent(emptyTx.sql, { tenantId: 'a@b.test', targetHost: 'app.example.com', expiresAt: badTs }), TypeError);
-    }
-    await assert.rejects(() => consentStore.hasActiveLiveScanConsent(emptyTx.sql, { tenantId: 'a@b.test', targetHost: 'app.example.com', now: new Date('invalid') }), TypeError);
-
-    schemaLedger.at(15);
-    const behindTx = makeTxSql(() => []);
-    await assert.rejects(() => consentStore.listLiveScanConsentsForTenant(behindTx.sql, 'a@b.test'), (e) => e.code === 'schema_not_checked');
-    assert.equal(behindTx.recorded.length, 0);
-  });
-});
 
 describe('GT-F.124 Part 3: usage-ledger per-transaction RLS controls', () => {
   it('wraps recordUsage, single-key and multi-key summarizeUsage & listUsage in strict tenant transactions', async () => {
@@ -185,8 +110,8 @@ describe('GT-F.124 Part 3: usage-ledger per-transaction RLS controls', () => {
     assert.equal(calls, 0);
   });
 
-  it('static source invariant: both stores use tenant-rls with zero session-level SET or inline DDL', () => {
-    for (const rel of ['website/app/lib/live-scan-consent-store.js', 'website/app/lib/usage-ledger.js']) {
+  it('static source invariant: usage-ledger uses tenant-rls with zero session-level SET or inline DDL', () => {
+    for (const rel of ['website/app/lib/usage-ledger.js']) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       assert.match(src, /tenant-rls/, `${rel} must import tenant-rls`);
       assert.match(src, /\bwithTenantQuery\(/, `${rel} must call withTenantQuery`);

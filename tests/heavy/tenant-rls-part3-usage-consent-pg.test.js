@@ -1,8 +1,7 @@
 'use strict';
 
 /**
- * GT-F.124 Part 3 real PostgreSQL 16 proof for live-scan-consent-store.js
- * (`live_scan_consents`) and usage-ledger.js (`usage_events`) under a
+ * GT-F.124 Part 3 real PostgreSQL 16 proof for usage-ledger.js (`usage_events`) under a
  * non-superuser NOBYPASSRLS role with `app.rls_enforce = 'strict'` and
  * single-connection pool (`GATETEST_DB_POOL_MAX=1`, exact PID reuse).
  */
@@ -17,7 +16,6 @@ const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const gate = require('../../website/app/lib/migrate/require-schema');
 const { createSql, closePools } = require('../../website/app/lib/db-driver');
 const { withTenantQuery } = require('../../website/app/lib/tenant-rls');
-const consentStore = require('../../website/app/lib/live-scan-consent-store');
 const usageLedger = require('../../website/app/lib/usage-ledger');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -38,7 +36,7 @@ const pgSuite = pg.available
     });
   });
 
-pgSuite('GT-F.124 Part 3: live_scan_consents & usage_events strict RLS on real PostgreSQL 16', () => {
+pgSuite('GT-F.124 Part 3: usage_events strict RLS on real PostgreSQL 16', () => {
   const DB_NAME = 'gt_tenant_rls_part3';
   const roleUrl = (role) => pg.urlFor(DB_NAME).replace('//gt@', `//${role}@`);
   let appSql;
@@ -78,49 +76,6 @@ pgSuite('GT-F.124 Part 3: live_scan_consents & usage_events strict RLS on real P
   });
 
   after(async () => { gate.useAdapterForTests(null); await closePools(); pg.stop(); });
-
-  it('live_scan_consents isolates Tenant A vs B on same backend PID, enforces expiry, and fails closed unscoped', async () => {
-    const [pid0] = await appSql`SELECT pg_backend_pid() AS pid`;
-    const now = new Date('2026-12-08T12:00:00Z');
-    const future = new Date('2027-01-01T00:00:00Z');
-    const past = new Date('2026-01-01T00:00:00Z');
-
-    const granted = await consentStore.grantLiveScanConsent(appSql, {
-      tenantId: '  Tenant-A@Acme.Test ', targetHost: 'App.Example.COM.', grantedBy: 'owner-a', expiresAt: future,
-    });
-    assert.equal(granted.tenant_id, 'tenant-a@acme.test');
-    assert.equal(granted.target_host, 'app.example.com');
-    await consentStore.grantLiveScanConsent(appSql, {
-      tenantId: 'tenant-a@acme.test', targetHost: 'expired.example.com', grantedBy: 'owner-a', expiresAt: past,
-    });
-
-    assert.equal((await consentStore.hasActiveLiveScanConsent(appSql, { tenantId: 'tenant-a@acme.test', targetHost: 'app.example.com', now })).active, true);
-    assert.equal((await consentStore.hasActiveLiveScanConsent(appSql, { tenantId: 'tenant-a@acme.test', targetHost: 'expired.example.com', now })).active, false);
-
-    // Tenant B on exact same pooled backend PID sees zero rows and cannot revoke Tenant A.
-    const [pidB] = await withTenantQuery(appSql, 'tenant-b@other.test', (tx) => tx`SELECT pg_backend_pid() AS pid`, { readOnly: true });
-    assert.equal(pidB.pid, pid0.pid, 'poolMax=1 must reuse the exact PG backend PID');
-    assert.equal((await consentStore.hasActiveLiveScanConsent(appSql, { tenantId: 'tenant-b@other.test', targetHost: 'app.example.com', now })).active, false);
-    assert.deepEqual(await consentStore.listLiveScanConsentsForTenant(appSql, 'tenant-b@other.test'), []);
-    assert.deepEqual(await consentStore.revokeLiveScanConsent(appSql, { tenantId: 'tenant-b@other.test', targetHost: 'app.example.com' }), { revokedCount: 0, ids: [] });
-    assert.equal((await consentStore.hasActiveLiveScanConsent(appSql, { tenantId: 'tenant-a@acme.test', targetHost: 'app.example.com', now })).active, true);
-
-    const revA = await consentStore.revokeLiveScanConsent(appSql, { tenantId: 'tenant-a@acme.test', targetHost: 'app.example.com' });
-    assert.equal(revA.revokedCount, 1);
-    assert.equal((await consentStore.hasActiveLiveScanConsent(appSql, { tenantId: 'tenant-a@acme.test', targetHost: 'app.example.com', now })).active, false);
-    assert.equal((await consentStore.listLiveScanConsentsForTenant(appSql, 'tenant-a@acme.test')).length, 1);
-    assert.equal((await consentStore.listLiveScanConsentsForTenant(appSql, 'tenant-a@acme.test', { includeRevoked: true })).length, 2);
-
-    // Unscoped strict role queries fail closed: 0 rows on SELECT, 42501 on INSERT, zero GUC bleed.
-    const [afterCheck] = await appSql`SELECT pg_backend_pid() AS pid, current_setting('app.tenant_id', true) AS tid`;
-    assert.equal(afterCheck.pid, pid0.pid);
-    assert.ok(!afterCheck.tid, `app.tenant_id bled onto pooled session: ${afterCheck.tid}`);
-    assert.equal((await appSql`SELECT id FROM public.live_scan_consents`).length, 0);
-    await assert.rejects(
-      () => appSql`INSERT INTO public.live_scan_consents (tenant_id, target_host) VALUES ('tenant-a@acme.test', 'unscoped.test')`,
-      (err) => err && err.code === '42501',
-    );
-  });
 
   it('usage-ledger isolates Tenant A (single + multi-key) vs Tenant B on same PID and blocks unscoped access', async () => {
     const [pid0] = await appSql`SELECT pg_backend_pid() AS pid`;
