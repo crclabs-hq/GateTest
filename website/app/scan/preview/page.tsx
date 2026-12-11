@@ -36,18 +36,39 @@ const EXAMPLE_REPOS = [
 
 const GITHUB_ICON = "M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z";
 
+const POLL_INTERVAL_MS = 2000;
+const POLL_DEADLINE_MS = 120_000;
+
+/** Reads the JSON body of an answer; an unreadable one (a gateway's HTML page) is a failed preview with its HTTP status. */
+async function readPreviewBody(res: Response): Promise<PreviewResult & { state?: string; id?: string; pollUrl?: string }> {
+  const body = (await res.json().catch(() => null)) as (PreviewResult & { state?: string; id?: string; pollUrl?: string }) | null;
+  return body ?? { ok: false, error: `The preview service answered HTTP ${res.status} with a reply this page could not read.`, hint: "Try again in a moment." };
+}
+
+/** Enqueue the preview, then poll its row until the worker has finished it (ADR-010: no scan runs inside a request). */
 async function fetchPreview(repoUrl: string): Promise<PreviewResult> {
   const res = await fetch("/api/scan/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ repoUrl }),
-    // The route stops reading at 12 s; past this the page says nothing came back.
     signal: timeoutSignal(TIMEOUT_MS.preview),
   });
-  const body = (await res.json().catch(() => null)) as PreviewResult | null;
-  // An unreadable body (a gateway's HTML page) is a failed preview with its HTTP status,
-  // never a raw parser message and never an empty success.
-  return body ?? { ok: false, error: `The preview service answered HTTP ${res.status} with a reply this page could not read.`, hint: "Try again in a moment." };
+  const queued = await readPreviewBody(res);
+  if (res.status !== 202 || !queued.pollUrl) return queued;
+  const deadline = Date.now() + POLL_DEADLINE_MS;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+    const poll = await fetch(queued.pollUrl, { signal: timeoutSignal(TIMEOUT_MS.preview) });
+    const body = await readPreviewBody(poll);
+    if (body.state === "queued" || body.state === "running") continue;
+    // A not-checked or failed row is said as such, never shown as a clean preview.
+    if (body.state === "not_checked" && body.error) return { ok: false, error: body.error, hint: body.hint };
+    if (body.state === "failed" || body.state === "not_checked" || body.state === "not_found") {
+      return { ok: false, error: "The preview could not check this repository.", hint: "Confirm the URL is a public repository, or run it locally: npx -p @gatetest/cli gatetest --suite quick" };
+    }
+    return body;
+  }
+  return { ok: false, error: "The preview is still queued after two minutes.", hint: "Try again in a moment, or run it locally: npx -p @gatetest/cli gatetest --suite quick" };
 }
 
 function PreviewPageContent() {
@@ -122,7 +143,7 @@ function PreviewPageContent() {
       <PageHero
         eyebrow="Free preview · no card · no signup"
         title={<>Real bugs. Real repos. <span className="text-accent">Right now.</span></>}
-        lede="GateTest runs the free suite on the same engine the CLI runs and the precision page measures — against any public GitHub repo — and shows you up to 5 findings, blockers first. Scanned in memory; the result is returned to you and not stored on our side."
+        lede="GateTest runs the free suite on the same engine the CLI runs and the precision page measures — against any public GitHub repo — and shows you up to 5 findings, blockers first. Scanned on our scan workers; the result is returned to you and held only in a short-lived queue record, purged within two weeks."
         actions={
           <div className="w-full max-w-2xl">
             <form onSubmit={handleSubmit}>
