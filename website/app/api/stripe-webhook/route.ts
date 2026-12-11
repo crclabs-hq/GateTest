@@ -213,11 +213,7 @@ async function supersededAfterWrite(
 async function processEvent(event: StripeEvent) {
   // Subscription lifecycle, payment failures and disputes: website/app/lib/stripe-webhook-events.js
   // (GT-C.5). `handled: false` falls through to the checkout handling below.
-  const billing = await billingEvents.handleBillingEvent(event, {
-    ledger: eventLedger,
-    sql: getDb(),
-    log: console,
-  });
+  const billing = await billingEvents.handleBillingEvent(event, { ledger: eventLedger, sql: getDb(), log: console });
   if (billing.handled) return NextResponse.json(billing.body, { status: billing.status });
 
   const isAsyncResult =
@@ -243,17 +239,10 @@ async function processEvent(event: StripeEvent) {
   const sessionMetadata =
     (session.metadata as Record<string, string> | undefined) || {};
 
-  // GT-C.6: one-time packs and bundles (M&A packs, ma-bundle) are mode=payment sessions carrying
-  // metadata.product === "pack". They are fulfilled here, once the money has arrived, and never
-  // fall through to the one-time scan path below. Subscription pack sessions are handled in the
-  // subscription branch.
+  // GT-C.6: packs and bundles (metadata.product === "pack", either mode): granted once paid.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const packFulfilment = require("@/app/lib/account-entitlements-fulfilment");
-  if (session.mode === "payment" && packFulfilment.isPackSession(session)) {
-    if (!sessionPaid) return NextResponse.json({ received: true, note: "awaiting_payment" });
-    const packedOnce = await packFulfilment.handlePackCheckout(session, getDb());
-    return NextResponse.json(packedOnce.body, { status: packedOnce.status });
-  }
+  const packed = await require("@/app/lib/account-entitlements-fulfilment").handlePackCheckout(session, getDb());
+  if (packed) return NextResponse.json(packed.body, { status: packed.status });
 
   // Subscription session — two shapes:
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)
@@ -302,15 +291,6 @@ async function processEvent(event: StripeEvent) {
       const fulfilled = await fulfilNoSlopCheckout({ session, sql: getDb() });
       return NextResponse.json(fulfilled.body, { status: fulfilled.status });
     }
-
-    // GT-C.6: packs and bundles (metadata.product === "pack").
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    // Fulfilment (grant + licence) waits for the money: a delayed debit completes the session unpaid.
-    if (packFulfilment.isPackSession(session) && session.payment_status !== "paid" && session.payment_status !== "no_payment_required") {
-      return NextResponse.json({ received: true, note: "awaiting_payment" });
-    }
-    const packed = await packFulfilment.handlePackCheckout(session, getDb());
-    if (packed) return NextResponse.json(packed.body, { status: packed.status });
 
     // ── MCP tier ────────────────────────────────────────────────────────────
     if (subTier === "mcp") {

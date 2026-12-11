@@ -55,9 +55,11 @@ async function revokePackSubscription({ subscriptionId, sql }) {
   return store.revokeBySubscription(sql, subscriptionId);
 }
 
-/** Webhook entry: { status, body } for a pack session, null for any other session. */
+/** Webhook entry: { status, body } for a pack session, null for any other. Nothing is granted until the money has arrived. */
 async function handlePackCheckout(session, sql) {
-  return isPackSession(session) ? fulfilPackCheckout({ session, sql }) : null;
+  if (!isPackSession(session)) return null;
+  if (session.payment_status !== 'paid' && session.payment_status !== 'no_payment_required') return { status: 200, body: { received: true, note: 'awaiting_payment' } };
+  return fulfilPackCheckout({ session, sql });
 }
 
 /** Webhook entry: true when revocation succeeded (or had nothing to revoke), false after a logged failure. */
