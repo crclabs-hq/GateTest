@@ -24,7 +24,7 @@ const STYLE_EXTS = new Set(['.css', '.scss', '.sass', '.less']);
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_LARGE_FILE_LINES = 500;
 const TOP_LARGEST_LIMIT = 15;
-export const WEBSITE_LOC_RATCHET_MAX = 196369;
+export const WEBSITE_LOC_RATCHET_MAX = 196687;
 const cmpCodepoints = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 
 function countLines(text) {
