@@ -43,7 +43,11 @@ describe('Wave 49 (P2.1aw / GT-F.322) — promote dockerfile:root-user (102 -> 1
     assert.equal(fs.readFileSync(path.join(ROOT, 'lib/rule-standing.json'), 'utf8'), webRaw);
     assert.ok(!webRaw.includes('(undefined)'), 'rule-standing.json must not contain (undefined) provenance');
     const ledger = JSON.parse(webRaw);
-    assert.ok(ledger.counts.proven >= 103, `expected >= 103 proven rules, got ${ledger.counts.proven}`);
+    // GT-S.14: 103 -> 102. ruby:eval is honestly demoted to warning (WLB 0.9154) by 3 judged false positives
+    // (rails `bin/rails runner|query` CLI eval, fixRef GT-S.14:fp-ruby-eval-cli-runner) that still fire until that
+    // scanner fix lands; every other rule keeps its proof (python:sql-concat recovered once its 3 FPs were fixed).
+    assert.ok(ledger.counts.proven >= 102, `expected >= 102 proven rules, got ${ledger.counts.proven}`);
+    assert.equal(ledger.rules.find((r) => r.ruleId === 'ruby:eval').standing, 'warning');
     for (const ruleId of PROMOTED) {
       const e = ledger.rules.find((r) => r.ruleId === ruleId);
       assert.ok(

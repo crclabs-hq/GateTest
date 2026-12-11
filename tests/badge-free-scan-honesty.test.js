@@ -102,7 +102,7 @@ describe('/badge/:owner/:repo — honest copy when there is no account scan on r
     // (loadPublicScanRow returns no row for all three), so: the definition, the no-row return, the DB-error catch.
     const calls = src.match(/needsAccountScanBadge\(/g) || [];
     assert.strictEqual(calls.length, 3, `expected the definition plus 2 call sites, got ${calls.length} occurrences`);
-    assert.match(src, /if \(!scan\) return new NextResponse\(needsAccountScanBadge\(/, 'the no-row path must draw the neutral badge');
+    assert.match(src, /if \(verdict\.state === "not_public" \|\| !scan\) return new NextResponse\(needsAccountScanBadge\(/, 'the no-row path must draw the neutral badge');
     assert.match(src, /catch \{[\s\S]*?needsAccountScanBadge\(/, 'the DB-error path must draw the neutral badge');
   });
 });

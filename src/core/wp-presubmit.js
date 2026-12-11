@@ -1,0 +1,109 @@
+'use strict';
+
+/**
+ * WordPress.org pre-submit validator, the self-serve front door (GT-C.20).
+ *
+ * One definition, imported: every check is `certifyWordPressPlugin`
+ * (wp-release-certifier.js). This file only resolves the input (a plugin
+ * directory or a .zip), maps the result onto the four honest verdicts and
+ * produces the stable JSON shape the CLI prints. It adds no rules.
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { certifyWordPressPlugin } = require('./wp-release-certifier');
+
+const PRESUBMIT_SCHEMA = 'gatetest/wp-presubmit/v1';
+const EXIT_CODES = { PASSED: 0, ADVISORY: 0, BLOCKED: 1, 'NOT CHECKED': 2 };
+
+function notChecked(target, reason) {
+  return {
+    schema: PRESUBMIT_SCHEMA, verdict: 'NOT CHECKED', reason, target: String(target || ''),
+    headers: null, blocking: [], advisory: [], notChecked: [{ path: String(target || '.'), reason }],
+    summary: { phpFiles: 0, blocking: 0, advisory: 0, notChecked: 1 },
+  };
+}
+
+/** Unpack a zip into a fresh private dir. Returns { dir, cleanup } or { reason }. */
+function unpackZip(zipPath) {
+  const probe = spawnSync('unzip', ['-v'], { encoding: 'utf8' });
+  if (probe.error || probe.status !== 0) return { reason: 'tool-missing:unzip' };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-wp-presubmit-'));
+  const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* error-ok: temp cleanup */ } };
+  const run = spawnSync('unzip', ['-q', '-o', zipPath, '-d', dir], { encoding: 'utf8', timeout: 60000 });
+  if (run.error || run.status !== 0) { cleanup(); return { reason: 'zip-unreadable' }; }
+  // A wp.org zip holds one top-level plugin folder; descend into it.
+  const entries = fs.readdirSync(dir).filter((n) => n !== '__MACOSX');
+  const only = entries.length === 1 ? path.join(dir, entries[0]) : dir;
+  const root = fs.lstatSync(only).isDirectory() ? only : dir;
+  return { dir: root, cleanup };
+}
+
+function toResult(target, cert) {
+  const pick = (f) => ({ ruleId: f.ruleId, file: f.file, line: f.line, message: f.message, remediation: f.remediation });
+  const reason = cert.verdict === 'NOT CHECKED' ? (cert.reason || 'nothing-checked') : null;
+  return {
+    schema: PRESUBMIT_SCHEMA, verdict: cert.verdict, reason, target: String(target),
+    headers: cert.headers || null,
+    blocking: (cert.blockingFindings || []).map(pick),
+    advisory: (cert.advisoryFindings || []).map(pick),
+    notChecked: cert.notChecked || [],
+    summary: cert.summary,
+    inventoryDigest: cert.inventoryDigest || null,
+  };
+}
+
+function runWpPresubmit(target, opts = {}) {
+  if (typeof target !== 'string' || !target.trim()) return notChecked('', 'no-target');
+  let stat;
+  try { stat = fs.lstatSync(target); } catch { return notChecked(target, 'target-unreadable'); }
+  if (stat.isSymbolicLink()) return notChecked(target, 'target-symlink-rejected');
+  let dir = target; let cleanup = null;
+  if (stat.isFile()) {
+    if (!/\.zip$/i.test(target)) return notChecked(target, 'unsupported-file-type');
+    const unpacked = unpackZip(target);
+    if (!unpacked.dir) return notChecked(target, unpacked.reason);
+    dir = unpacked.dir; cleanup = unpacked.cleanup;
+  } else if (!stat.isDirectory()) return notChecked(target, 'target-not-directory-or-zip');
+  try {
+    return toResult(target, certifyWordPressPlugin(dir, { previousDir: opts.previousDir, ledger: opts.ledger }));
+  } catch (err) {
+    return notChecked(target, `certifier-failed:${err && err.code ? err.code : 'error'}`);
+  } finally { if (cleanup) cleanup(); }
+}
+
+const USAGE = [
+  'Usage: gatetest wp-presubmit <plugin-dir|plugin.zip> [--prev <previous-release-dir>] [--json]',
+  'Verdicts: PASSED | ADVISORY | BLOCKED | NOT CHECKED. Exit: 0 PASSED/ADVISORY, 1 BLOCKED, 2 NOT CHECKED.',
+  '',
+].join('\n');
+
+function renderText(res) {
+  const lines = [`WordPress.org pre-submit: ${res.verdict}${res.reason ? ` (${res.reason})` : ''}`];
+  for (const [label, list] of [['BLOCKED', res.blocking], ['ADVISORY', res.advisory]]) {
+    for (const f of list) lines.push(`  ${label} ${f.ruleId} ${f.file}:${f.line} ${f.message}`);
+  }
+  for (const n of res.notChecked) lines.push(`  NOT CHECKED ${n.path}: ${n.reason}`);
+  return `${lines.join('\n')}\n`;
+}
+
+function main(argv) {
+  const args = Array.isArray(argv) ? argv : [];
+  let json = false; let prev; let target;
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === '--help' || a === '-h') { process.stdout.write(USAGE); return 0; }
+    if (a === '--json') json = true;
+    else if (a === '--prev') { prev = args[++i]; if (!prev) { process.stderr.write(`Error: --prev needs a value\n${USAGE}`); return 2; } }
+    else if (a.startsWith('--') || target) { process.stderr.write(`Error: unexpected argument "${a}"\n${USAGE}`); return 2; }
+    else target = a;
+  }
+  if (!target) { process.stderr.write(USAGE); return 2; }
+  const res = runWpPresubmit(target, { previousDir: prev });
+  process.stdout.write(json ? `${JSON.stringify(res, null, 2)}\n` : renderText(res));
+  return EXIT_CODES[res.verdict];
+}
+
+module.exports = { PRESUBMIT_SCHEMA, EXIT_CODES, runWpPresubmit, main };

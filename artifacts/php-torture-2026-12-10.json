@@ -1,0 +1,37 @@
+{
+  "generatedAt": "2026-12-10T09:34:57.159Z",
+  "node": "v22.23.5",
+  "command": "node bin/gatetest.js --module php --project <target> --no-artifacts",
+  "runs": [
+    {
+      "name": "woocommerce",
+      "project": "/private/tmp/claude-501/s/465282599799/scratchpad/s31/woocommerce/plugins/woocommerce",
+      "ms": 3973,
+      "exit": 0,
+      "signal": null,
+      "crashed": false,
+      "stderrHead": ""
+    },
+    {
+      "name": "classic-editor",
+      "project": "/private/tmp/claude-501/s/465282599799/scratchpad/s31/classic-editor",
+      "ms": 225,
+      "exit": 0,
+      "signal": null,
+      "crashed": false,
+      "stderrHead": ""
+    },
+    {
+      "name": "php84-1mb-fixture",
+      "project": "<generated>",
+      "ms": 373,
+      "exit": 0,
+      "signal": null,
+      "crashed": false,
+      "stderrHead": ""
+    }
+  ],
+  "fixtureBytes": 1049201,
+  "crashes": 0,
+  "status": "PASSED"
+}
