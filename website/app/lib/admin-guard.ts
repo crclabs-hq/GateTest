@@ -26,7 +26,7 @@
  *   401 { error: "unauthorized" }  — not signed in as the admin
  *   403 { error: "cross_origin" }  — admin, but a write from another origin
  *
- * History: three routes (the HN poll and draft, the SEO submit; now the launch actions, ADR-015 A18)
+ * History: three routes (hn-launch/poll, hn-launch/draft, seo/submit)
  * checked only that a cookie named `gatetest_admin` EXISTED — any value
  * passed, and the real cookie is `gt_admin`, so the owner was locked out
  * while anyone could spend the paid API budget. Two dozen more carried their

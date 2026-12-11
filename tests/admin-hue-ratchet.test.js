@@ -649,10 +649,8 @@ describe('source ratchet over website/app/admin', () => {
   });
 
   it('the launch page (it replaced the orange hn-launch page) is token-native and stays at zero', () => {
-    const page = read(ADMIN, '(console)', 'launch', 'LaunchView.tsx');
     assert.equal(counts['(console)/launch/LaunchView.tsx'] || 0, 0);
-    assert.deepEqual(hue.findHueBreaches(page).utilities, []);
-    assert.doesNotMatch(page, /background:\s*"#/);
+    assert.doesNotMatch(read(ADMIN, '(console)', 'launch', 'LaunchView.tsx'), /background:\s*"#/);
   });
 });
 

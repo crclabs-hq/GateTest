@@ -1,0 +1,53 @@
+/*
+ * /admin/hn-launch: the Launch screen's own parts, on the shared glass
+ * (../integrations/screens.css). Tokens only. Amber appears once, on a draft
+ * that failed (a finding); everything else is ink and sky.
+ */
+
+.hn-form { display: flex; flex-direction: column; gap: 6px; }
+.hn-form > label { font-size: 13px; font-weight: 500; color: var(--gt-admin-ink-1); }
+.hn-form-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.hn-form-row > input { flex: 1 1 18rem; min-width: 0; min-height: 42px; padding: 0 14px; border: 1px solid var(--gt-admin-panel-line); font: 14px/20px var(--gt-admin-mono); }
+.hn-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 14px; }
+.hn-check { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; font-size: 13px; color: var(--gt-admin-ink-2); cursor: pointer; }
+.hn-check input { accent-color: var(--gt-admin-blue-mark); width: 16px; height: 16px; }
+.hn-stamp { font-size: 12px; color: var(--gt-admin-ink-2); }
+
+.hn-title { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--gt-admin-ink-1); }
+.hn-meta { margin-top: 2px; font-size: 13px; color: var(--gt-admin-ink-2); }
+.hn-none { margin: 0; display: flex; align-items: baseline; gap: 10px; font-size: 13px; line-height: 18px; color: var(--gt-admin-ink-2); }
+.hn-none .gt-mk { transform: translateY(2px); }
+
+.hn-list { display: flex; flex-direction: column; gap: 14px; }
+.hn-card { padding: 16px 20px 18px; display: flex; flex-direction: column; gap: 12px; }
+.hn-card-h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; font-size: 12.5px; color: var(--gt-admin-ink-2); }
+.hn-byline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.hn-author { font-weight: 600; color: var(--gt-admin-ink-1); text-decoration: underline; text-underline-offset: 3px; }
+.hn-id { color: var(--gt-admin-sky); text-decoration: underline; text-underline-offset: 3px; }
+.hn-quiet { min-height: 28px; padding: 0 4px; border: 0; background: transparent; font: inherit; color: var(--gt-admin-sky); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.hn-author:focus-visible,
+.hn-id:focus-visible,
+.hn-quiet:focus-visible,
+.hn-hint summary:focus-visible { outline: 2px solid var(--gt-admin-sky); outline-offset: 2px; border-radius: 4px; }
+.hn-parent { padding-left: 12px; border-left: 2px solid var(--gt-admin-line-strong); font-size: 12.5px; font-style: italic; color: var(--gt-admin-ink-2); }
+.hn-parent strong { color: var(--gt-admin-ink-1); font-style: normal; }
+.hn-comment { font-size: 14px; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--gt-admin-ink-1); }
+
+/* The suggested reply: an inset block, mono, the thing the operator copies. */
+.hn-reply { border-radius: var(--gt-admin-radius-inner); border: 1px solid var(--gt-admin-line-2); background: var(--gt-admin-field); box-shadow: var(--gt-admin-field-shadow); padding: 12px 14px; }
+.hn-reply-h { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--gt-admin-ink-2); }
+.hn-reply-b { font: 13px/20px var(--gt-admin-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--gt-admin-ink-1); }
+.hn-failed[data-finding] { font-weight: 600; color: var(--gt-admin-found-ink); }
+
+.hn-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.hn-acts > * { flex: 1 1 12rem; }
+.hn-hint summary { min-height: 28px; display: list-item; list-style-position: inside; font-size: 12.5px; color: var(--gt-admin-ink-2); cursor: pointer; }
+.hn-hint-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.hn-hint-row > input { flex: 1 1 14rem; min-width: 0; min-height: 36px; padding: 0 12px; border: 1px solid var(--gt-admin-panel-line); font-size: 13px; }
+
+.hn-foot { margin-top: 8px; padding-bottom: 16px; font-size: 12.5px; line-height: 18px; text-align: center; color: var(--gt-admin-ink-2); }
+
+@media (max-width: 560px) {
+  .hn-card { padding: 14px; }
+  .hn-acts > * { flex-basis: 100%; }
+}
