@@ -104,8 +104,15 @@ describe('stripe-webhook tierPrices (DB logging) match checkout cents', () => {
     const m = webhookSrc.match(/tierPrices[\s\S]{0,400}?Object\.fromEntries\(\s*Object\.entries\(TIERS\)/);
     assert.ok(m, 'stripe-webhook/route.ts tierPrices must be derived from TIERS (checkout-tiers.ts)');
     assert.doesNotMatch(webhookSrc, /quick:\s*\d+,\s*full:\s*\d+/, 'tierPrices must not retype prices');
+    // The webhook logs whole USD: trunc(cents / 100) of the very TIERS entry, and the entry must exist.
+    const logged = Object.fromEntries(
+      Object.entries(LOADED_TIERS).filter(([, t]) => !t.recurring).map(([k, t]) => [k, Math.trunc(t.priceInCents / 100)]),
+    );
     for (const key of ['quick', 'full', 'scan_fix', 'nuclear']) {
+      assert.ok(LOADED_TIERS[key], `TIERS is missing "${key}", so tierPrices would not log it`);
       assert.strictEqual(LOADED_TIERS[key].priceInCents, truth[key], `TIERS.${key} must be the price tierPrices logs`);
+      assert.ok(key in logged, `tierPrices is missing "${key}"`);
+      assert.strictEqual(logged[key] * 100, truth[key], `tierPrices logs $${logged[key]} for "${key}" but checkout charges ${truth[key]}c`);
     }
   });
 });
