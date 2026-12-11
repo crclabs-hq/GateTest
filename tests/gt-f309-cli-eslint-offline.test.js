@@ -131,10 +131,13 @@ describe('[GT-F.309] evaluateCliPackageSizeBudget (control pairs)', () => {
     assert.equal(evaluateCliPackageSizeBudget({ dependencies: {} }, -1).status, 'BLOCKED');
     assert.equal(evaluateCliPackageSizeBudget({ dependencies: {} }, Number.NaN).status, 'BLOCKED');
     const realPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-    const preBundle = evaluateCliPackageSizeBudget(realPkg, 4 * 1024 * 1024);
-    assert.equal(preBundle.status, 'PASSED');
-    assert.equal(preBundle.eslintSection, 'devDependencies');
-    const strictBundle = evaluateCliPackageSizeBudget(realPkg, 4 * 1024 * 1024, { requireEslintInDependencies: true });
+    const shipped = evaluateCliPackageSizeBudget(realPkg, 4 * 1024 * 1024, { requireEslintInDependencies: true });
+    assert.equal(shipped.status, 'PASSED');
+    assert.equal(shipped.eslintSection, 'dependencies');
+    const devOnly = { ...realPkg, dependencies: { ...realPkg.dependencies }, devDependencies: { ...realPkg.devDependencies, eslint: realPkg.dependencies.eslint } };
+    delete devOnly.dependencies.eslint;
+    assert.equal(evaluateCliPackageSizeBudget(devOnly, 4 * 1024 * 1024).eslintSection, 'devDependencies');
+    const strictBundle = evaluateCliPackageSizeBudget(devOnly, 4 * 1024 * 1024, { requireEslintInDependencies: true });
     assert.equal(strictBundle.status, 'BLOCKED');
     assert.equal(strictBundle.violations[0].code, 'eslint_not_in_dependencies');
   });
