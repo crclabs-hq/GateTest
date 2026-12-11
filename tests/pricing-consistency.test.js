@@ -100,12 +100,32 @@ describe('Pricing.tsx display strings come from the catalog', () => {
 });
 
 describe('stripe-webhook tierPrices (DB logging) match checkout cents', () => {
+  test('one-time tiers agree', () => {
+    const m = webhookSrc.match(/tierPrices[\s\S]{0,400}?Object\.fromEntries\(\s*Object\.entries\(TIERS\)/);
+    assert.ok(m, 'stripe-webhook/route.ts tierPrices must be derived from TIERS (checkout-tiers.ts)');
+    assert.doesNotMatch(webhookSrc, /quick:\s*\d+,\s*full:\s*\d+/, 'tierPrices must not retype prices');
+    // Numeric agreement: the amount the webhook logs (whole USD of TIERS cents) equals the catalog price.
+    const catalog = read('website/app/lib/product-catalog.ts');
+    for (const key of ['quick', 'full', 'scan_fix', 'nuclear']) {
+      const e = catalog.match(new RegExp(`id:\\s*"${key}"[^\\n]*?priceCents:\\s*(\\d+)`));
+      assert.ok(e, `catalog has no priceCents for "${key}"`);
+      assert.strictEqual(Number(e[1]), truth[key], `checkout charges ${truth[key]} for "${key}" but the catalog says ${e[1]}`);
+      assert.strictEqual(Math.trunc(truth[key] / 100) * 100, truth[key], `"${key}" is not a whole-dollar price, tierPrices would log a truncated amount`);
+    }
+  });
   test('one-time tiers are derived from TIERS, not typed', () => {
     const m = webhookSrc.match(/tierPrices[\s\S]{0,400}?Object\.fromEntries\(\s*Object\.entries\(TIERS\)/);
     assert.ok(m, 'stripe-webhook/route.ts tierPrices must be derived from TIERS (checkout-tiers.ts)');
     assert.doesNotMatch(webhookSrc, /quick:\s*\d+,\s*full:\s*\d+/, 'tierPrices must not retype prices');
+    // The webhook logs whole USD: trunc(cents / 100) of the very TIERS entry, and the entry must exist.
+    const logged = Object.fromEntries(
+      Object.entries(LOADED_TIERS).filter(([, t]) => !t.recurring).map(([k, t]) => [k, Math.trunc(t.priceInCents / 100)]),
+    );
     for (const key of ['quick', 'full', 'scan_fix', 'nuclear']) {
+      assert.ok(LOADED_TIERS[key], `TIERS is missing "${key}", so tierPrices would not log it`);
       assert.strictEqual(LOADED_TIERS[key].priceInCents, truth[key], `TIERS.${key} must be the price tierPrices logs`);
+      assert.ok(key in logged, `tierPrices is missing "${key}"`);
+      assert.strictEqual(logged[key] * 100, truth[key], `tierPrices logs $${logged[key]} for "${key}" but checkout charges ${truth[key]}c`);
     }
   });
 });
