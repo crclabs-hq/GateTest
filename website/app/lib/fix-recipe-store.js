@@ -33,7 +33,7 @@
 
 const crypto = require('crypto');
 const { assertSchema } = require('./migrate/require-schema');
-const { normalizeTenantId, withTenantQuery } = require('./tenant-rls');
+const { TENANT_SCOPE_REQUIRED, normalizeTenantId, withTenantQuery } = require('./tenant-rls');
 
 const TENANT_RLS_SCHEMA_VERSION = 16;
 const hasTenantArg = (o) => Boolean(o && Object.prototype.hasOwnProperty.call(o, 'tenantId'));
@@ -256,6 +256,45 @@ async function listRecipesForTenant(sql, tenantId, opts = {}) {
 }
 
 /**
+ * Try to fix content using stored recipes for each issue.
+ *
+ * @param {object} opts
+ * @param {Function} opts.sql
+ * @param {string} opts.content
+ * @param {string} opts.filePath
+ * @param {Array<{module: string, issue: string}>} opts.issueObjects
+ * @param {string} [opts.tenantId]
+ * @returns {Promise<string|null>}
+ */
+async function tryRecipeFix(opts) {
+  const { sql, content, filePath, issueObjects, tenantId } = opts;
+  const scoped = hasTenantArg(opts);
+  if (scoped) normalizeTenantId(tenantId);
+  if (!issueObjects || issueObjects.length === 0) return null;
+  if (typeof sql !== 'function') return null;
+
+  let current = content;
+  const unhandled = [];
+
+  for (const { module: mod, issue } of issueObjects) {
+    try {
+      const recipe = await lookupRecipe({ sql, module: mod, issue, filePath, ...(scoped ? { tenantId } : {}) });
+      if (!recipe) { unhandled.push(issue); continue; }
+      const fixed = applyRecipe(current, recipe);
+      if (fixed === null) { unhandled.push(issue); continue; }
+      current = fixed;
+    } catch (err) {
+      if (err && err.code === TENANT_SCOPE_REQUIRED) throw err;
+      unhandled.push(issue);
+    }
+  }
+
+  if (unhandled.length > 0) return null;
+  if (current === content) return null;
+  return current;
+}
+
+/**
  * Record all gate-passing fixes from the fix route. Best-effort.
  *
  * @param {Function} sql
@@ -323,6 +362,7 @@ module.exports = {
   lookupRecipe,
   listRecipesForTenant,
   applyRecipe,
+  tryRecipeFix,
   recordSuccessfulFixes,
   getRecipeStats,
   extractFindingType,

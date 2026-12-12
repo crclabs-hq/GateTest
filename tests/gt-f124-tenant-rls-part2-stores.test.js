@@ -131,6 +131,7 @@ describe('GT-F.124 Part 2: fix-recipe-store.js & scan-history-store.js tenant-RL
       await assert.rejects(() => recipeStore.recordRecipe({ sql: raw.sql, module: 'sec', issue: 'x', filePath: 'a.js', beforeContent: 'a', afterContent: 'b', tenantId: bad }), isScopeErr);
       await assert.rejects(() => recipeStore.lookupRecipe({ sql: raw.sql, module: 'sec', issue: 'x', filePath: 'a.js', tenantId: bad }), isScopeErr);
       await assert.rejects(() => recipeStore.listRecipesForTenant(raw.sql, bad), isScopeErr);
+      await assert.rejects(() => recipeStore.tryRecipeFix({ sql: raw.sql, content: 'a', filePath: 'a.js', issueObjects: [{ module: 'sec', issue: 'x' }], tenantId: bad }), isScopeErr);
       await assert.rejects(() => recipeStore.recordSuccessfulFixes(raw.sql, [{ file: 'a.js', original: 'a', fixed: 'b', issues: ['x'] }], 'sec', bad), isScopeErr);
       await assert.rejects(() => recipeStore.getRecipeStats(raw.sql, { tenantId: bad }), isScopeErr);
       await assert.rejects(() => historyStore.saveScanResult({ sql: raw.sql, repoUrl: 'https://github.com/o/r', tier: 'quick', totalIssues: 0, totalModules: 1, tenantId: bad }), isScopeErr);
