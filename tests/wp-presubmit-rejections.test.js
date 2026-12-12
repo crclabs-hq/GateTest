@@ -16,26 +16,26 @@ const BIN = path.resolve(__dirname, '..', 'bin', 'gatetest.js');
 
 // Each documented rejection reason: [rule id, file, line, guideline fragment, found by].
 const REASONS = [
-  ['wp-cert:license-gpl-compatibility', 'rejectme.php', 1, 'GPL', 'existing certifier'],
-  ['wp-cert:missing-abspath-guard', 'rejectme.php', 1, '', 'existing certifier'],
-  ['wp-php:xss-echo', 'rejectme.php', 29, '', 'existing AST engine'],
+  ['wp-cert:license-gpl-compatibility', 'rejectme.php', 1, 'Guideline 1', 'existing certifier'],
+  ['wp-cert:missing-abspath-guard', 'rejectme.php', 1, 'direct file access', 'existing certifier'],
+  ['wp-php:xss-echo', 'rejectme.php', 29, 'escaped', 'existing AST engine'],
   ['wp-php:wpdb-sqli', 'includes/ajax.php', 4, '', 'existing AST engine'],
   ['wp-php:unauth-ajax-mutation', 'includes/ajax.php', 6, '', 'existing AST engine (nonce/capability)'],
-  ['wp-presubmit:wp-load-include', 'rejectme.php', 11, 'Common Issues', 'new'],
-  ['wp-presubmit:generic-name', 'rejectme.php', 13, 'Common Issues', 'new'],
-  ['wp-presubmit:unsanitized-input', 'rejectme.php', 14, 'Common Issues', 'new'],
-  ['wp-presubmit:remote-asset', 'rejectme.php', 18, 'Guideline 8', 'new'],
-  ['wp-presubmit:text-domain-mismatch', 'rejectme.php', 20, 'i18n', 'new'],
+  ['wp-presubmit:wp-load-include', 'rejectme.php', 11, 'not a published guideline', 'new'],
+  ['wp-presubmit:generic-name', 'rejectme.php', 13, 'generic function', 'new'],
+  ['wp-presubmit:unsanitized-input', 'rejectme.php', 14, 'sanitized', 'new'],
+  ['wp-presubmit:remote-asset', 'rejectme.php', 18, 'calling files remotely', 'new'],
+  ['wp-presubmit:text-domain-mismatch', 'rejectme.php', 20, 'text domain', 'new'],
   ['wp-presubmit:obfuscated-exec', 'rejectme.php', 24, 'Guideline 4', 'new'],
   ['wp-presubmit:obfuscated-exec', 'rejectme.php', 25, 'Guideline 4', 'new'],
-  ['wp-presubmit:stable-tag-mismatch', 'readme.txt', 1, 'Stable tag', 'new'],
-  ['wp-presubmit:tested-up-to-missing', 'readme.txt', 1, 'Tested up to', 'new'],
+  ['wp-presubmit:stable-tag-mismatch', 'readme.txt', 1, 'stable tag', 'new'],
+  ['wp-presubmit:tested-up-to-missing', 'readme.txt', 1, 'not a published guideline', 'new'],
   ['wp-presubmit:bundled-core-library', 'assets/js/jquery.min.js', 1, 'Guideline 13', 'new'],
 ];
 
-function run(php, readme) {
+function run(php, readme, name = 'ctlplug') {
   const dir = makeTempDir('gt-wpr-');
-  const slug = path.join(dir, 'ctlplug');
+  const slug = path.join(dir, name);
   fs.mkdirSync(slug);
   const head = '<?php\n/**\n * Plugin Name: Ctl\n * Version: 1.0.0\n * Requires PHP: 8.0\n * License: GPL-2.0-or-later\n * Text Domain: ctlplug\n */\nif ( ! defined( \'ABSPATH\' ) ) { exit; }\n';
   fs.writeFileSync(path.join(slug, 'ctlplug.php'), head + php);
@@ -52,7 +52,7 @@ describe('wp-presubmit: documented review-team rejections', () => {
       const hit = all.find((f) => f.ruleId === rule && f.file === file && f.line === line);
       assert.ok(hit, `missing ${rule} at ${file}:${line}`);
       assert.ok(hit.remediation && hit.message, `${rule} lacks a fix`);
-      if (rule.startsWith('wp-presubmit:')) assert.ok(hit.guideline && hit.guideline.includes(guide), `${rule} guideline`);
+      if (guide) assert.ok(hit.guideline && hit.guideline.toLowerCase().includes(guide.toLowerCase()), `${rule} guideline: ${hit.guideline}`);
     }
   });
 
@@ -77,9 +77,33 @@ describe('wp-presubmit: documented review-team rejections', () => {
     assert.ok(run("wp_enqueue_script( 'a', '/x/jquery.min.js' );").includes('wp-presubmit:bundled-core-library'));
     assert.ok(run("function init() {}").includes('wp-presubmit:generic-name'));
     assert.ok(run("update_option( 'ctlplug_x', $_GET['n'] );").includes('wp-presubmit:unsanitized-input'));
+    assert.ok(run("update_option( 'ctlplug_x', wp_unslash( $_POST['n'] ) );").includes('wp-presubmit:unsanitized-input'));
     assert.ok(run("include 'wp-config.php';").includes('wp-presubmit:wp-load-include'));
-    assert.ok(run("eval( $x );").includes('wp-presubmit:obfuscated-exec'));
+    assert.ok(run("eval( $_POST['x'] );").includes('wp-presubmit:obfuscated-exec'));
+    assert.deepEqual(run('$r = eval( $code );'), []);
     assert.ok(run('', '=== Ctl ===\nStable tag: 1.0.0\n').includes('wp-presubmit:tested-up-to-missing'));
+  });
+
+  it('false-positive controls: correct idioms from real plugins stay quiet', () => {
+    const q = (php, readme, name) => run(php, readme, name);
+    assert.deepEqual(q("$n = get_option( 'blogname' ); $h = get_option( 'siteurl' ); update_option( 'ctlplug_ok', 1 );"), []);
+    assert.deepEqual(q("namespace Ctl\\Plug;\nfunction init() {}"), []);
+    assert.deepEqual(q("function ctlplugInit() {}"), []);
+    assert.deepEqual(q("if ( ! function_exists( 'str_contains' ) ) { function str_contains( $a, $b ) {} }"), []);
+    assert.deepEqual(q("function ctlplug_outer() { $f = function ( $x ) { return $x; }; function inner() {} }"), []);
+    assert.deepEqual(q("wp_enqueue_style( 'f', 'https://fonts.googleapis.com/css2?family=Roboto' );\nwp_enqueue_style( 'g', 'https://fonts.gstatic.com/s/x/y.css' );\nwp_enqueue_style( 's', get_stylesheet_uri() );\nwp_enqueue_script( 'a', plugins_url( 'a.js', __FILE__ ) . '?v=1' );\nwp_register_script( 't', 'https://challenges.example-service.com/api.js' );"), []);
+    assert.deepEqual(q("update_option( 'ctlplug_a', isset( $_POST['a'] ) && (int) $_POST['a'] == 1 ? '1' : '0' );\nupdate_option( 'ctlplug_b', wc_sanitize_permalink( wc_clean( wp_unslash( $_POST['b'] ) ) ) );\necho __( 'x', 'default' );"), []);
+  });
+
+  it('positive controls for the same rules: a remote concatenated URL and a namespaced-less generic function still fire', () => {
+    assert.ok(run("wp_enqueue_script( 'a', 'https://cdn.jsdelivr.net/npm/a.js' . '?v=1' );").includes('wp-presubmit:remote-asset'));
+    assert.ok(run("update_option( 'settings', 1 );").includes('wp-presubmit:generic-name'));
+    assert.ok(run("function ctlplug_outer() {}\nfunction init() {}").includes('wp-presubmit:generic-name'));
+  });
+
+  it('slug uncertainty: a versioned directory or zip name never yields a text-domain mismatch', () => {
+    assert.ok(run('', undefined, 'ctlplug-1.2.3').every((r) => r !== 'wp-presubmit:text-domain-mismatch'));
+    assert.ok(run('', undefined, 'wrongslug').includes('wp-presubmit:text-domain-mismatch'));
   });
 
   it('missing readme is reported; empty input is NOT CHECKED with a reason', () => {
@@ -94,7 +118,7 @@ describe('wp-presubmit: documented review-team rejections', () => {
     const out = spawnSync(process.execPath, [BIN, 'wp-presubmit', BAD], { encoding: 'utf8', timeout: 60000 });
     assert.equal(out.status, 0);
     assert.match(out.stdout, /wp-presubmit:remote-asset rejectme\.php:18/);
-    assert.match(out.stdout, /Guideline: Plugin Guideline 8/);
+    assert.match(out.stdout, /Guideline: Common Issues: calling files remotely/);
     assert.match(out.stdout, /Fix: Bundle the file/);
   });
 });

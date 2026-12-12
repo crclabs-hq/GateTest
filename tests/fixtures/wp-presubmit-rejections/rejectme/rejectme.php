@@ -15,7 +15,7 @@ function save() {
 }
 
 function rejectme_assets() {
-	wp_enqueue_script( 'rejectme-cdn', 'https://cdn.example.net/lib/widget.min.js' );
+	wp_enqueue_script( 'rejectme-cdn', 'https://cdn.jsdelivr.net/npm/widget/widget.min.js' );
 	wp_enqueue_script( 'rejectme-jq', plugins_url( 'assets/js/jquery.min.js', __FILE__ ) );
 	echo __( 'Hello', 'wrong-domain' );
 }

@@ -14,7 +14,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { certifyWordPressPlugin, collectPluginFiles } = require('./wp-release-certifier');
-const { presubmitFindings } = require('./wp-presubmit-rules');
+const { presubmitFindings, GUIDELINES } = require('./wp-presubmit-rules');
+
+// Confirmed published sources for findings owned by the certifier and the AST engine.
+const ENGINE_GUIDELINES = {
+  'wp-cert:license-gpl-compatibility': GUIDELINES.license,
+  'wp-cert:missing-abspath-guard': GUIDELINES.direct,
+  'wp-php:xss-echo': GUIDELINES.escape,
+};
 
 const PRESUBMIT_SCHEMA = 'gatetest/wp-presubmit/v1';
 const EXIT_CODES = { PASSED: 0, ADVISORY: 0, BLOCKED: 1, 'NOT CHECKED': 2 };
@@ -39,11 +46,11 @@ function unpackZip(zipPath) {
   const entries = fs.readdirSync(dir).filter((n) => n !== '__MACOSX');
   const only = entries.length === 1 ? path.join(dir, entries[0]) : dir;
   const root = fs.lstatSync(only).isDirectory() ? only : dir;
-  return { dir: root, cleanup };
+  return { dir: root, cleanup, slug: root === dir ? null : path.basename(root) };
 }
 
 function toResult(target, cert, extra = []) {
-  const pick = (f) => ({ ruleId: f.ruleId, file: f.file, line: f.line, message: f.message, remediation: f.remediation, guideline: f.guideline || null });
+  const pick = (f) => ({ ruleId: f.ruleId, file: f.file, line: f.line, message: f.message, remediation: f.remediation, guideline: f.guideline || ENGINE_GUIDELINES[f.ruleId] || null });
   const reason = cert.verdict === 'NOT CHECKED' ? (cert.reason || 'nothing-checked') : null;
   return {
     schema: PRESUBMIT_SCHEMA, verdict: cert.verdict === 'PASSED' && extra.length ? 'ADVISORY' : cert.verdict, reason, target: String(target),
@@ -57,11 +64,18 @@ function toResult(target, cert, extra = []) {
 }
 
 /** Review-team checks the engine lacks: advisory only, skipped when nothing was read. */
-function reviewTeamFindings(target, dir, cert) {
+/** The plugin slug when it is certain: a directory name that is not a version or branch label, or the zip's one top-level folder. */
+function certainSlug(target, zipSlug, isZip) {
+  const name = isZip ? zipSlug : path.basename(path.resolve(String(target)));
+  if (!name || /-v?\d+(?:\.\d+)+$|^(?:trunk|tags|branches|master|main|src|dist|build|plugin|release)$|-(?:trunk|master|main)$/i.test(name)) return null;
+  return name;
+}
+
+function reviewTeamFindings(target, dir, cert, zipSlug) {
   if (cert.verdict === 'NOT CHECKED') return [];
   const files = collectPluginFiles(dir, {});
   if (!files.ok) return [];
-  const slug = path.basename(path.resolve(String(target))).replace(/\.zip$/i, '');
+  const slug = certainSlug(target, zipSlug, /\.zip$/i.test(String(target)));
   return presubmitFindings({ root: files.realRoot, slug, phpFiles: files.phpFiles, manifestFiles: files.manifestFiles, version: cert.headers && cert.headers.version, mainFile: cert.headers && cert.headers.mainFile });
 }
 
@@ -70,16 +84,16 @@ function runWpPresubmit(target, opts = {}) {
   let stat;
   try { stat = fs.lstatSync(target); } catch { return notChecked(target, 'target-unreadable'); }
   if (stat.isSymbolicLink()) return notChecked(target, 'target-symlink-rejected');
-  let dir = target; let cleanup = null;
+  let dir = target; let cleanup = null; let zipSlug = null;
   if (stat.isFile()) {
     if (!/\.zip$/i.test(target)) return notChecked(target, 'unsupported-file-type');
     const unpacked = unpackZip(target);
     if (!unpacked.dir) return notChecked(target, unpacked.reason);
-    dir = unpacked.dir; cleanup = unpacked.cleanup;
+    dir = unpacked.dir; cleanup = unpacked.cleanup; zipSlug = unpacked.slug;
   } else if (!stat.isDirectory()) return notChecked(target, 'target-not-directory-or-zip');
   try {
     const cert = certifyWordPressPlugin(dir, { previousDir: opts.previousDir, ledger: opts.ledger });
-    return toResult(target, cert, reviewTeamFindings(target, dir, cert));
+    return toResult(target, cert, reviewTeamFindings(target, dir, cert, zipSlug));
   } catch (err) {
     return notChecked(target, `certifier-failed:${err && err.code ? err.code : 'error'}`);
   } finally { if (cleanup) cleanup(); }
