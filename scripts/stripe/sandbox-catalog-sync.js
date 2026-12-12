@@ -14,7 +14,6 @@ const path = require('path');
 const crypto = require('crypto');
 
 const API = 'https://api.stripe.com';
-const TAX_CODE = 'txcd_10103001';
 const TEST_KEY = /^(sk|rk)_test_[A-Za-z0-9_]+$/;
 
 class RefusedKey extends Error {}
@@ -28,6 +27,7 @@ function checkKey(key) {
 function loadCatalog() {
   return require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'product-catalog.ts'));
 }
+const TAX_CODE = loadCatalog().STRIPE_TAX_CODE;
 
 function form(params) {
   const out = new URLSearchParams();
