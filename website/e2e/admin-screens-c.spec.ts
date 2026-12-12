@@ -1,7 +1,7 @@
 import { test, expect as baseExpect, type Page } from "@playwright/test";
 import { expectAmberOnlyOnFindings } from "./helpers/admin-colour-law";
 
-// Admin screens, glossy finish, group C: Integrations, Secrets, Ops app (Launch moved to the console: console-launch.spec.ts).
+// Admin screens, glossy finish, group C: Integrations, Secrets, Ops app (Launch moved to the console: its cases are at the end of this file).
 //
 // Every API answer is a page.route stub, so no database, master key or vendor
 // is involved, and the fixture holds NO secret: a listing carries names and
@@ -252,3 +252,42 @@ test.describe("each screen fits its column at desktop and phone width", () => {
     });
   }
 });
+
+// /admin/launch on the control plane (ADR-015 A18), flag ON (GATETEST_CONSOLE=1). Retargets the retired hn-launch cases: a failed job says Failed, never "no new comments"; an unread thread says Not read.
+const LAUNCH_ON = process.env.GATETEST_ADMIN_PASSWORD && process.env.GATETEST_CONSOLE === "1";
+const launchMetrics = { state: "not_checked", reason: "fixture" };
+const readLaunch = (jobs: unknown[]) => json({ state: "ok", data: { jobs, metrics: launchMetrics } });
+
+async function openLaunch(page: Page, jobs: unknown[]) {
+  const res = await page.request.post("/api/admin/auth", { data: { password: process.env.GATETEST_ADMIN_PASSWORD } });
+  expect(res.status()).toBe(200);
+  await page.route("**/api/control/launch", (r) => r.fulfill(readLaunch(jobs)));
+  await page.goto("/admin/launch");
+  await expect(page.getByRole("heading", { level: 1, name: "Launch" })).toBeVisible();
+}
+
+if (LAUNCH_ON) {
+  test("Launch: a failed poll says Failed and never claims there are no new comments", async ({ page }) => {
+    await openLaunch(page, [{ id: 1, kind: "launch_poll", state: "failed", result: null, lastError: "Hacker News did not answer: upstream", createdAt: new Date().toISOString() }]);
+    await expect(page.getByRole("status").filter({ hasText: "Failed: Hacker News did not answer" })).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("No new comments to reply to");
+  });
+
+  test("Launch: a thread never polled says Not read, and polling needs a story and a step-up", async ({ page }) => {
+    await openLaunch(page, []);
+    await expect(page.locator("body")).toContainText("Not read: this thread has not been polled yet");
+    await expect(page.getByRole("button", { name: "Poll thread" })).toBeDisabled();
+    await expect(page.locator("body")).toContainText("Requires operator and step-up");
+  });
+
+  test("Launch: a finished poll with nothing new may say so, and a queued job shows Working", async ({ page }) => {
+    const done = { id: 2, kind: "launch_poll", state: "done", lastError: null, createdAt: new Date().toISOString(), result: { drafts: [], polledAt: "now", storyMeta: { title: "A fixture story" }, stats: { totalCommentsInThread: 3, overPerPollCap: 0 } } };
+    await openLaunch(page, [done]);
+    await expect(page.getByText("No new comments to reply to")).toBeVisible();
+    await page.unroute("**/api/control/launch");
+    await page.route("**/api/control/launch", (r) => r.fulfill(readLaunch([{ ...done, id: 3, state: "queued", result: null }, done])));
+    await page.reload();
+    await expect(page.getByText("Working: a launch job is queued or running.")).toBeVisible();
+    await expect(page.getByText("No new comments to reply to")).toHaveCount(0);
+  });
+}
