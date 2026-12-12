@@ -186,6 +186,11 @@ export async function GET(req: NextRequest, ctx: Ctx) {
     response.error = storedError ? customerFailure(storedError) : "Scan failed";
   }
 
+  if (publicStatus === "completed") {
+    await (require("@/app/lib/scan-evidence-hooks") as { recordReportViewed: (s: unknown, o: Record<string, unknown>) => Promise<unknown> })
+      .recordReportViewed(getDb(), { actor: `api_key:${auth.key.id}`, scanId: id, channel: "api_v1", target: typeof metadata.url === "string" ? metadata.url : undefined });
+  }
+
   // Record the API call for rate-limit accounting
   try {
     await recordApiCall({

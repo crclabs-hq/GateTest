@@ -11,9 +11,12 @@ import { publicError } from "@/app/lib/api-error";
 const exporter = require("../../../../../src/core/export-account.js") as {
   planExport: (
     account: unknown, format: string, sql: unknown, deps: { withTenantTransaction: unknown },
-  ) => Promise<{ status: number; body: unknown; contentType?: string; filename?: string }>;
+  ) => Promise<{ status: number; body: unknown; contentType?: string; filename?: string; scanIds?: string[] }>;
 };
 const { withTenantTransaction } = require("@/app/lib/tenant-rls");
+const { recordAccountExportDownloaded } = require("@/app/lib/scan-evidence-hooks") as {
+  recordAccountExportDownloaded: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
+};
 
 export const dynamic = "force-dynamic";
 const NO_STORE = { "cache-control": "no-store" };
@@ -24,8 +27,10 @@ export async function GET(req: NextRequest) {
   if (account.state === "unverified") return emailNotVerified();
   const format = (req.nextUrl.searchParams.get("format") || "json").toLowerCase();
   try {
-    const plan = await exporter.planExport(account, format, getDb(), { withTenantTransaction });
+    const sql = getDb();
+    const plan = await exporter.planExport(account, format, sql, { withTenantTransaction });
     if (plan.status !== 200) return NextResponse.json(plan.body, { status: plan.status, headers: NO_STORE });
+    await recordAccountExportDownloaded(sql, { account, scanIds: plan.scanIds, format, req });
     const payload = Buffer.isBuffer(plan.body) ? new Uint8Array(plan.body) : JSON.stringify(plan.body, null, 2);
     return new NextResponse(payload, {
       status: 200,

@@ -962,6 +962,14 @@ export async function runScanJob(params: {
   if (claimed.state !== "won") {
     return { skipped: true, reason: `${claimed.state === "refused" ? "already_claimed" : "claim_not_checked"}:${claimed.reason ?? ""}` };
   }
+  const evidenceScanId = scanId || sessionId || jobId;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const evidence = require("./scan-evidence-hooks") as {
+    recordScanStarted: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
+    recordScanCompleted: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
+    recordScanFailed: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
+  };
+  await evidence.recordScanStarted(getDb(), { scanId: evidenceScanId, tier, target: repoUrl, email: customerEmail });
 
   // Stamp the job id (support / dispute defence); the claim above is the lock.
   try {
@@ -985,15 +993,9 @@ export async function runScanJob(params: {
     // the App is installed there) and never the server token.
     result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" } });
   } catch (err) {
+    // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
     result = {
-      status: "failed",
-      modules: [],
-      totalModules: 0,
-      completedModules: 0,
-      totalIssues: 0,
-      totalFixed: 0,
-      duration: 0,
-      // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
+      status: "failed", modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0,
       error: loggedFailure("scan-executor", err, "The scan crashed before it could finish."),
     };
   }
@@ -1112,6 +1114,9 @@ export async function runScanJob(params: {
 
   // Settle the claim: a delivered scan spends the purchase, a recorded failure frees it for a retry.
   const delivered = result.status === "complete" && !result.error;
+  await (delivered
+    ? evidence.recordScanCompleted(getDb(), { scanId: evidenceScanId, tier, result, target: repoUrl, email: customerEmail })
+    : evidence.recordScanFailed(getDb(), { scanId: evidenceScanId, tier, result, notReadable, target: repoUrl, email: customerEmail }));
   try {
     const sql = getDb();
     if (delivered) await paidClaims.complete(sql, { sessionId, kind: "scan" });
@@ -1137,20 +1142,11 @@ export async function runScanJob(params: {
       const ai = ledger.aiTotalsFromModules(result.modules);
       await ledger.recordUsageIfConfigured({
         accountKey: ledger.resolveAccountKey({ email: customerEmail, fallback: `payment:${paymentIntentId}` }),
-        surface: "web",
-        repo: repoUrl,
-        suite: tier,
-        tier,
-        scanId: scanId || jobId,
-        modulesRun: result.modules.length,
-        findingsTotal: result.totalIssues,
+        surface: "web", repo: repoUrl, suite: tier, tier, scanId: scanId || jobId,
+        modulesRun: result.modules.length, findingsTotal: result.totalIssues,
         findingsBlocking: ledger.countBlockingFindings(result),
-        aiCalls: ai.aiCalls,
-        tokensIn: ai.tokensIn,
-        tokensOut: ai.tokensOut,
-        usdEstimated: ai.usd,
-        keyOwner: "gatetest",
-        ...meterFieldsOf(result),
+        aiCalls: ai.aiCalls, tokensIn: ai.tokensIn, tokensOut: ai.tokensOut,
+        usdEstimated: ai.usd, keyOwner: "gatetest", ...meterFieldsOf(result),
       });
     } catch (ledgerErr) { // error-ok — the ledger is observability; the scan result above is already final
       console.warn("[GateTest] usage ledger write failed (scan-executor, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));

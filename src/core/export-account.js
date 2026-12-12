@@ -168,9 +168,10 @@ async function planExport(account, format, sql, deps = {}) {
   const fmt = String(format || 'json').toLowerCase();
   if (!FORMATS.includes(fmt)) return { status: 400, body: { error: 'format must be json, sarif or pdf' } };
   const data = await gatherAccountData(sql, account.email, deps.withTenantTransaction);
+  const scanIds = data.scans.filter((s) => s && s.id && (s.status === 'completed' || s.status === 'complete')).map((s) => String(s.id));
   const day = now.toISOString().slice(0, 10);
   if (fmt === 'pdf') {
-    return { status: 200, body: renderPdf(data, now), contentType: 'application/pdf', filename: `gatetest-export-${day}.pdf` };
+    return { status: 200, body: renderPdf(data, now), contentType: 'application/pdf', filename: `gatetest-export-${day}.pdf`, scanIds };
   }
   const sarif = fmt === 'sarif';
   return {
@@ -178,6 +179,7 @@ async function planExport(account, format, sql, deps = {}) {
     body: sarif ? renderSarif(data, { now }) : renderJson(data, now),
     contentType: sarif ? 'application/sarif+json; charset=utf-8' : 'application/json; charset=utf-8',
     filename: `gatetest-export-${day}.${sarif ? 'sarif' : 'json'}`,
+    scanIds,
   };
 }
 

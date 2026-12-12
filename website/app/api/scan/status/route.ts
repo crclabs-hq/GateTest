@@ -29,6 +29,7 @@ const { loadCiFixNotice } = require("@/app/lib/ci-fix-notice") as {
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withFindingIds } = require("@/app/lib/paid-fix-worklist") as { withFindingIds: (modules: unknown) => unknown };
+const { recordStatusViewed } = require("@/app/lib/scan-evidence-hooks") as { recordStatusViewed: (sql: unknown, o: Record<string, unknown>) => Promise<unknown> };
 
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -140,7 +141,7 @@ export async function GET(req: NextRequest) {
     const sql = getDb();
 
     // Look up by session_id (the checkout session ID the client has)
-    const rows = await sql`SELECT id, session_id, repo_url, tier, status, score, results,
+    const rows = await sql`SELECT id, session_id, customer_email, repo_url, tier, status, score, results,
       summary, duration_ms, modules_run, created_at, completed_at
       FROM scans WHERE session_id = ${scanId} LIMIT 1`;
 
@@ -165,6 +166,11 @@ export async function GET(req: NextRequest) {
         const { gradeWithheld, ...verdictFields } = verdict;
         const ciFix = await loadCiFixNotice(sql, scan.repo_url);
         const ran = verdictFields.engineMeta?.budget?.ran;
+        const token = req.cookies?.get?.("gatetest_customer")?.value;
+        if (dbStatus === "completed" && token) {
+          const { accountFromToken } = require("@/app/lib/verified-account") as { accountFromToken: (t: string, s: string) => { state: string; email?: string; login?: string | null } };
+          await recordStatusViewed(sql, { viewer: accountFromToken(token, process.env.SESSION_SECRET || ""), scan, fallbackScanId: scanId, req });
+        }
 
         return NextResponse.json({
           id: scanId,
