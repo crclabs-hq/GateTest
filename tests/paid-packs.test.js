@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { makeTempDir, tempDirEnv } = require('./helpers/tmp-dir');
-const { PAID_PACKS, isPaidPack, packEntitlement, entitlementForPackId, packNotCheckedLine } = require('../src/core/paid-packs');
+const { PACK_IDS, PAID_PACKS, isPaidPack, packEntitlement, entitlementForPackId, packNotCheckedLine } = require('../src/core/paid-packs');
 const licensed = require('../src/core/licensed-modules');
 const { runPackAudit, resolvePackOptions } = require('../bin/gatetest-audit');
 const { siteUrl } = require('../src/core/site-url');
@@ -32,6 +32,7 @@ const stubVerify = (entitlements) => async () => ({ status: 200, json: async () 
 
 describe('the registry', () => {
   it('is derived from the catalog pack list (GT-S.28) and frozen', () => {
+    assert.deepStrictEqual(Object.keys(PAID_PACKS), [...PACK_IDS]);
     assert.ok(Object.keys(PAID_PACKS).length > 0);
     assert.ok(Object.isFrozen(PAID_PACKS));
   });
