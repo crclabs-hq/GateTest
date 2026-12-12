@@ -61,7 +61,7 @@ interface TriageInput {
 
 // ----------------------------------------------------------------------------
 // Correlator import — .js module loaded via require for parity with how
-// drafter.js and watcher.js are loaded by /api/admin/hn-launch/draft.
+// drafter.js and watcher.js are loaded by the launch jobs (lib/control/jobs/launch.ts).
 // eslint config already exempts api/**/route.ts from no-require-imports,
 // so no inline disable directives are needed.
 // ----------------------------------------------------------------------------
