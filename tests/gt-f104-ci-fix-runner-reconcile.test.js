@@ -234,16 +234,45 @@ describe('dispatch to a workflow that predates the reconcile inputs', () => {
 describe('a leaked run token can only add one bounded booking', () => {
   let POST;
   beforeEach(() => { process.env.CRON_SECRET = 'cron-secret'; ({ POST } = loadRoute('website/app/api/scan/ci-fix/reconcile/route.ts', {})); });
-  it('usage above any real run is not_checked and books nothing; the largest believable report books a bounded shortfall', async () => {
+  it('usage above any real run books the CAPPED amount and says so; a replay is a no-op', async () => {
     const sql = withLedger();
     const token = spend.reconcileToken('cron-secret', 9, SHA);
     const huge = await POST(req({ runId: 9, headSha: SHA, inputTokens: 1e9, outputTokens: 1e9 }, token));
-    assert.equal(huge.status, 422);
-    assert.equal((await huge.json()).reason, 'actual_usage_implausible');
-    assert.equal(sql.rows.length, 0);
-    const max = await POST(req({ runId: 9, headSha: SHA, inputTokens: spend.CI_FIX_MAX_REPORTED_INPUT_TOKENS, outputTokens: spend.CI_FIX_MAX_REPORTED_OUTPUT_TOKENS }, token));
+    assert.equal(huge.status, 200);
+    assert.equal((await huge.json()).capped, true);
+    assert.equal(sql.rows.length, 1, 'booked, never silently dropped');
+    const max = await POST(req({ runId: 10, headSha: SHA, inputTokens: spend.CI_FIX_MAX_REPORTED_INPUT_TOKENS, outputTokens: spend.CI_FIX_MAX_REPORTED_OUTPUT_TOKENS }, spend.reconcileToken('cron-secret', 10, SHA)));
     assert.equal(max.status, 200);
+    assert.equal((await max.json()).capped, false, 'control: exactly at the cap is not capped');
+    assert.equal(sql.rows.length, 2);
+    const again = await POST(req({ runId: 9, headSha: SHA, inputTokens: 1e9, outputTokens: 1e9 }, token));
+    assert.equal(again.status, 200);
+    assert.equal(sql.rows.length, 2, 'replay books nothing');
+  });
+  it('case variants of one sha are one booking, and the token for the lowercase sha accepts the mixed-case report', async () => {
+    const sql = withLedger();
+    const token = spend.reconcileToken('cron-secret', 11, SHA);
+    const body = { runId: 11, inputTokens: EST_IN + 1000, outputTokens: 0 };
+    for (const headSha of [SHA, SHA.toUpperCase(), 'D'.repeat(20) + 'd'.repeat(20)]) {
+      assert.equal((await POST(req({ ...body, headSha }, token))).status, 200);
+    }
     assert.equal(sql.rows.length, 1);
+  });
+});
+
+describe('a throwing fixer still reports, and its own error wins', () => {
+  const env = () => ({ CI_FIX_RECONCILE_URL: 'https://example.test/r', CI_FIX_RECONCILE_TOKEN: 't', WORKFLOW_RUN_ID: '9', CI_FIX_HEAD_SHA: SHA });
+  it('reports in finally and rethrows the original error', async () => {
+    const { recordAiUsage } = require('../src/core/ai-gateway');
+    let body; const boom = new Error('fixer exploded');
+    await assert.rejects(spend.runMetered(async () => { recordAiUsage({ model: 'm', inputTokens: 50, outputTokens: 5 }); throw boom; },
+      env(), () => {}, async (u, i) => { body = JSON.parse(i.body); return { ok: true, status: 200 }; }), (e) => e === boom);
+    assert.deepEqual([body.inputTokens, body.outputTokens], [50, 5]);
+  });
+  it('a report that itself throws does not mask the original error', async () => {
+    const boom = new Error('fixer exploded'); const logs = [];
+    await assert.rejects(spend.runMetered(async () => { throw boom; }, env(), (m) => logs.push(m), async () => { throw new Error('net down'); }), (e) => e === boom);
+    assert.match(logs.join('\n'), /spend not checked/);
   });
 });
 
@@ -260,5 +289,30 @@ describe('the run token never reaches the fixer\'s child processes', () => {
     } finally { for (const k of ['CI_FIX_RECONCILE_URL', 'CI_FIX_RECONCILE_TOKEN', 'WORKFLOW_RUN_ID', 'CI_FIX_HEAD_SHA']) delete process.env[k]; }
     assert.equal(seen, 'undefinedundefined');
     assert.equal(auth, 'Bearer secret-run-token');
+  });
+});
+
+describe('the fixer\'s gate and git children never see the AI key or a token', () => {
+  const core = require('../lib/ai-ci-fixer-core');
+  const SECRETS = { ANTHROPIC_API_KEY: 'sk-x', GITHUB_TOKEN: 'ghs_x', GH_TOKEN: 'g', CRON_SECRET: 'c', CI_FIX_RECONCILE_TOKEN: 'r', GATETEST_GITHUB_TOKEN: 't' };
+  it('every spawn path passes childEnv: secrets gone, PATH still arrives', () => {
+    const saved = { ...process.env };
+    Object.assign(process.env, SECRETS);
+    const seen = [];
+    const runner = (cmd, args, opts) => { seen.push(opts.env); return { status: 1, stdout: '', stderr: '' }; };
+    try {
+      core.runGate('.', { runner }); core.git(['status'], '.', { runner }); core.runReportGate('.', { runner, files: ['a.js'] });
+    } finally { for (const k of Object.keys(SECRETS)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+    assert.equal(seen.length, 3);
+    for (const env of seen) {
+      for (const k of Object.keys(SECRETS)) assert.equal(env[k], undefined, `${k} must not reach a child`);
+      assert.equal(env.PATH, process.env.PATH, 'control: PATH still arrives');
+    }
+  });
+  it('control: an ordinary variable passes through and a real child sees neither the key nor PATH loss', () => {
+    const { spawnSync } = require('node:child_process');
+    const env = core.childEnv({ ...process.env, ANTHROPIC_API_KEY: 'sk-x', FOO: 'bar' });
+    const out = spawnSync(process.execPath, ['-e', 'process.stdout.write([process.env.ANTHROPIC_API_KEY, process.env.FOO, !!process.env.PATH].join(","))'], { encoding: 'utf-8', env }).stdout;
+    assert.equal(out, ',bar,true');
   });
 });

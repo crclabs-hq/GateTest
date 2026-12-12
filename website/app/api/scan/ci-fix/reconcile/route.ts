@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   if (!read.ok) return NextResponse.json({ error: "invalid or oversized JSON body" }, { status: read.status });
   const body = read.body as Record<string, unknown>;
   const runId = Number(body.runId);
-  const headSha = typeof body.headSha === "string" ? body.headSha : "";
+  const headSha = typeof body.headSha === "string" ? body.headSha.toLowerCase() : "";
   if (!tokenMatches(bearer, secret) && !tokenMatches(bearer, reconcileToken(secret, runId, headSha))) {
     return NextResponse.json({ error: "invalid token" }, { status: 401 });
   }
@@ -42,5 +42,5 @@ export async function POST(req: NextRequest) {
     const why = describeNotChecked({ reason: out.reason }).code;
     return NextResponse.json({ ok: false, status: "not_checked", reason: why }, { status: 422 });
   }
-  return NextResponse.json({ ok: true, status: "reconciled", bookedUsd: out.bookedUsd, overEstimateUsd: out.overEstimateUsd });
+  return NextResponse.json({ ok: true, status: "reconciled", bookedUsd: out.bookedUsd, overEstimateUsd: out.overEstimateUsd, capped: out.capped === true });
 }

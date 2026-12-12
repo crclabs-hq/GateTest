@@ -248,6 +248,20 @@ describe('[GT-F.123] Atomic server spend reservation primitives', () => {
     assert.equal(uncfg.allowed, false, 'D-C: an unset ceiling is not checked, never unlimited');
     assert.equal(uncfg.reservation.reason, 'ceiling-unset');
     assert.equal(uncfgSql.rows.length, 0);
+    assert.equal(uncfg.settlement, null, 'a refused run settles nothing');
+    assert.equal(uncfg.result, null, 'a refused run never executes the callback');
+
+    // Positive control: with the ceiling set the same call runs, settles, and books one row.
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '1';
+    const cfgSql = makeLedgerSql();
+    const cfg = await guard.withServerSpendReservation(
+      { sql: cfgSql, feature: '/api/chat', model: CHEAP_MODEL, estimatedCostUsd: 0.1, now: T0, extractUsage: () => ({ inputTokens: 1000, outputTokens: 200 }) },
+      async () => 'cfg-ok',
+    );
+    assert.equal(cfg.allowed, true);
+    assert.equal(cfg.result, 'cfg-ok');
+    assert.equal(cfg.settlement.recorded !== false, true, 'ceiling set: the run is settled and recorded');
+    assert.equal(cfgSql.rows.length, 1);
   });
 
   it('ACTUAL COST PARSING & MEMORY SETTLE RETRY: null/""/false never coerce to $0; failed settle preserves reservation', async () => {
