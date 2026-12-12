@@ -5,7 +5,7 @@
   "generatedAt": "2026-12-11T10:51:37.409Z",
   "allPassed": true,
   "netLocDelta": 640,
-  "locJustification": "GT-C.8 catalog and cart (stacked on GT-C.6 account entitlements): net +1716 LOC (1727 added, 11 removed), of which 805 added lines are tests (tests/gt-c8-catalog-cart.test.js 461, tests/account-entitlements-checkout.test.js 215, tests/account-entitlements.test.js 128, plus one allowlist line). The rest is a new customer feature: an account catalog and cart that read the canonical catalog (one definition, imported), pack add-on and audit-credit redemption routes with their stores and two migrations (0024, 0025), and the account page component. New capability, not refactor; no detection-engine or pack code. The stale webhook route shrank (5 added, 6 removed) by moving pack hooks into the fulfilment module.",
+  "locJustification": "GT-C.8 catalog and cart (stacked on GT-C.6 account entitlements): net +1221 LOC against main (1234 added, 13 removed), of which 490 added lines are tests (tests/gt-c8-catalog-cart.test.js 488, plus two one-line fixture edits). The rest is a new customer feature: an account catalog and cart that read the canonical catalog (one definition, imported), pack add-on and audit-credit redemption routes with their stores and one migration (0025_account_audit_credits.sql; 0024 is already on main), and the account page component. New capability, not refactor; no detection-engine or pack code. The stale webhook route shrank (5 added, 6 removed) by moving pack hooks into the fulfilment module.",
   "sourceArtifacts": [
     {
       "path": "artifacts/wave1-3-external-proof.json",
