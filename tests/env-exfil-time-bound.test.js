@@ -69,7 +69,7 @@ describe('B1: a TS-prefixed operator chain is bounded by the clock and never a p
   });
 });
 
-describe('clock bound aborts long parses without vm and leaves nothing behind', () => {
+describe('clock bound preempts long parses and leaves nothing behind', () => {
   it('stops on budgetMs <= 0 or NaN and on a large valid file when budgetMs expires mid-parse, and the next call is unaffected', () => {
     assert.deepEqual(parseEnvSource('const a = 1;', { budgetMs: 0 }), { ok: false, reason: 'parse_timeout' });
     assert.deepEqual(parseEnvSource('const a = 1;', { budgetMs: Number.NaN }), { ok: false, reason: 'parse_timeout' });

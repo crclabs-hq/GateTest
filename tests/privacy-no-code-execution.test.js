@@ -239,6 +239,10 @@ describe('privacy: "the hosted engine does not execute your code"', () => {
       reflectApply: HEAD + "const s = new vm.Script('job()');\nconst o = new vm.Script(src);\nReflect.apply(s.runInContext, o, [ctx]);\n",
       destructuredMethod: HEAD + "const s = new vm.Script('job()');\nconst { runInContext } = s;\nrunInContext(ctx);\n",
       bracketRequire: "require('vm')['runInNewContext'](src);\n",
+      computedUntrustedVar: HEAD + "const s = new vm.Script(src);\ns['run' + 'InThisContext']();\n",
+      computedUntrustedChain: HEAD + "new vm.Script(src)['run' + 'InThisContext']();\n",
+      scriptPrototypeCall: HEAD + "const s = new vm.Script(src);\nvm.Script.prototype['run' + 'InThisContext'].call(s);\n",
+      scriptAliasRequire: "const S = require('vm').Script;\nconst s = new S(src);\ns['run' + 'InThisContext']();\n",
       unparseable: HEAD + "const s = new vm.Script('job()');\ns.runInContext(ctx) @@@\n",
     };
     for (const [name, src] of Object.entries(flagged)) assert.ok(executionVectors(src).includes('vm runs code'), `${name} must be flagged`);

@@ -13,6 +13,9 @@ const vm = require('vm');
 const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
+let SourceMap;
+try { ({ SourceMap } = require('module')); } catch { SourceMap = null; }
+
 const MAX_COMPILER_CHARS = 512 * 1024;
 const MAX_COMPILER_AST_DEPTH = 600;
 const MAX_COMPILER_AST_NODES = 60000;
@@ -42,8 +45,8 @@ function jsxParserOf(acorn) {
   return jsxParser;
 }
 
-function acornParse(acorn, code) {
-  for (const parser of [acorn, jsxParserOf(acorn)]) {
+function acornParse(acorn, jsx, code) {
+  for (const parser of [acorn, jsx]) {
     if (!parser) continue;
     for (const sourceType of ['module', 'script']) {
       try { return parser.parse(code, { ...OPTS, sourceType }); } catch (err) { if (!(err instanceof SyntaxError)) throw err; }
@@ -95,7 +98,7 @@ function inspectTsAstBudget(ts, code, fileName, scriptKind) {
   return { ok: true };
 }
 
-function compileWithKind(ts, acorn, code, fileName, scriptKind) {
+function compileWithKind(ts, acorn, jsx, code, fileName, scriptKind) {
   const budget = inspectTsAstBudget(ts, code, fileName, scriptKind);
   if (!budget.ok) return { program: null, reason: budget.reason, retryTs: Boolean(budget.retryTs) };
   let out;
@@ -110,20 +113,19 @@ function compileWithKind(ts, acorn, code, fileName, scriptKind) {
     return { program: null, reason: 'parse_error' };
   }
   if (Array.isArray(out.diagnostics) && out.diagnostics.some((d) => d && d.category === ts.DiagnosticCategory.Error)) return { program: null, reason: 'parse_error', retryTs: true };
-  const program = acornParse(acorn, out.outputText.replace(/\/\/# sourceMappingURL=.*$/m, ''));
+  const program = acornParse(acorn, jsx, out.outputText.replace(/\/\/# sourceMappingURL=.*$/m, ''));
   if (!program) return { program: null, reason: 'parse_error', retryTs: true };
   try {
-    const SourceMap = require('module').SourceMap;
     if (typeof SourceMap === 'function' && out.sourceMapText) remapAstLocations(program, new SourceMap(JSON.parse(out.sourceMapText)), code);
   } catch { /* error-ok: an unmappable location keeps the generated line; the parse itself succeeded */ }
   return { program };
 }
 
 /** TypeScript / TSX / decorators: tries TSX first, then TS (for `<T>(x) => ...` / `<T>x`), preserving budget reasons. */
-function compileAndParse(ts, acorn, code) {
-  const first = compileWithKind(ts, acorn, code, 'x.tsx', ts.ScriptKind.TSX);
+function compileAndParse(ts, acorn, jsx, code) {
+  const first = compileWithKind(ts, acorn, jsx, code, 'x.tsx', ts.ScriptKind.TSX);
   if (first.program || !first.retryTs) return first;
-  const second = compileWithKind(ts, acorn, code, 'x.ts', ts.ScriptKind.TS);
+  const second = compileWithKind(ts, acorn, jsx, code, 'x.ts', ts.ScriptKind.TS);
   return second.program || BUDGET_REASONS.has(second.reason) ? second : first;
 }
 
@@ -183,11 +185,11 @@ function classifyStripperInput(code) {
   return 'compiler_unavailable';
 }
 
-function stripAndParse(acorn, code, deadline) {
+function stripAndParse(acorn, jsx, code, deadline) {
   const stripped = stripTypeScriptWithSourceMap(code);
   if (!stripped.ok && stripped.reason !== 'parser_unavailable' && !stripperStillWorks()) stripperRetired = true;
   if (!stripped.ok) return { stripped, program: null, timedOut: false };
-  const r = bounded(() => acornParse(acorn, stripped.code), deadline - Date.now());
+  const r = bounded(() => acornParse(acorn, jsx, stripped.code), deadline - Date.now());
   if (r.timedOut) return { stripped, program: null, timedOut: true };
   if (r.value && stripped.sourceMap) {
     try { remapAstLocations(r.value, stripped.sourceMap, code); } catch { /* error-ok: unmappable location keeps generated line */ }
@@ -201,16 +203,17 @@ function parseEnvSource(code, opts = {}) {
   if (!acorn) return { ok: false, reason: 'parser_unavailable' };
   const budgetMs = opts.budgetMs !== undefined ? opts.budgetMs : PARSE_BUDGET_MS;
   if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { ok: false, reason: 'parse_timeout' };
+  const jsx = jsxParserOf(acorn);
   const deadline = Date.now() + budgetMs;
   const timeout = { ok: false, reason: 'parse_timeout' };
   try {
-    const plain = bounded(() => acornParse(acorn, code), deadline - Date.now());
+    const plain = bounded(() => acornParse(acorn, jsx, code), deadline - Date.now());
     if (plain.timedOut) return timeout;
     if (plain.value) return { ok: true, program: plain.value };
     const ts = loadTypeScript();
     if (ts) {
       if (!withinCompilerBudget(code)) return { ok: false, reason: 'compiler_budget' };
-      const compiled = bounded(() => compileAndParse(ts, acorn, code), deadline - Date.now());
+      const compiled = bounded(() => compileAndParse(ts, acorn, jsx, code), deadline - Date.now());
       if (compiled.timedOut) return timeout;
       if (compiled.value && compiled.value.program) return { ok: true, program: compiled.value.program };
       return { ok: false, reason: (compiled.value && compiled.value.reason) || 'parse_error' };
@@ -218,7 +221,7 @@ function parseEnvSource(code, opts = {}) {
     const cls = classifyStripperInput(code);
     if (cls !== 'ok') return { ok: false, reason: cls };
     if (stripperRetired) return { ok: false, reason: 'compiler_unavailable' };
-    const via = stripAndParse(acorn, code, deadline);
+    const via = stripAndParse(acorn, jsx, code, deadline);
     if (via.timedOut) return timeout;
     if (via.program) return { ok: true, program: via.program };
     return { ok: false, reason: 'compiler_unavailable' };

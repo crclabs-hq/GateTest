@@ -121,6 +121,8 @@ function vmRunsCode(source) {
   const vms = vmBindings(all);
   if (!vms) return true;
   const counts = bindingCounts(all);
+  const isVmRef = (o) => Boolean((o && o.type === 'Identifier' && vms.has(o.name)) || isRequireVm(o));
+  const isVmScriptMember = (m) => Boolean(m && m.type === 'MemberExpression' && !m.computed && isVmRef(m.object) && m.property.name === 'Script');
   for (const { node: n, parent } of all) {
     if (n.type === 'Identifier' && OTHER_ROUTES.test(n.name)) return true;
     if (n.type === 'MemberExpression' && n.computed && ((isStringLiteral(n.property) && ROUTE_NAME.test(n.property.value)) || (n.property.type === 'TemplateLiteral' && n.property.quasis.some((q) => ROUTE_NAME.test(q.value.cooked || ''))))) return true;
@@ -129,7 +131,13 @@ function vmRunsCode(source) {
       const used = parent.type === 'MemberExpression' && parent.object === n && !parent.computed && ['Script', 'createContext'].includes(parent.property.name);
       if (!declared && !used && !(parent.type === 'ImportDefaultSpecifier' || parent.type === 'ImportNamespaceSpecifier')) return true;
     }
-    if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && vms.has(n.object.name)) return true;
+    if (n.type === 'MemberExpression' && n.computed && isVmRef(n.object)) return true;
+    if (isVmScriptMember(n) && !(parent && parent.type === 'NewExpression' && parent.callee === n)) return true;
+    if (n.type === 'NewExpression' && isVmScriptMember(n.callee)) {
+      const discarded = parent && parent.type === 'ExpressionStatement' && parent.expression === n;
+      const fixedBinding = parent && parent.type === 'VariableDeclarator' && parent.init === n && parent.id.type === 'Identifier' && isFixedScript(all, counts, vms, parent.id.name);
+      if (!discarded && !fixedBinding) return true;
+    }
     if (n.type === 'MemberExpression' && !n.computed && /^runIn/.test(n.property.name)) {
       if (n.object.type !== 'Identifier' || !isFixedScript(all, counts, vms, n.object.name)) return true;
       // Only a direct call keeps its receiver: `.call(other)`, `.apply`, `.bind`, `Reflect.apply(s.runInContext, ...)` and a bare reference rebind `this`.
