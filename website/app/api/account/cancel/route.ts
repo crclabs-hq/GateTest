@@ -14,7 +14,7 @@ import { publicError } from "@/app/lib/api-error";
 import { siteUrl } from "@/app/lib/site-url";
 
 const { openCancelPortal } = require("./cancel-core.js") as {
-  openCancelPortal: (sql: unknown, email: string, stripe: unknown, baseUrl: string) => Promise<{ state: string; portals: unknown[] }>;
+  openCancelPortal: (sql: unknown, email: string, stripe: unknown, baseUrl: string, accountScope?: string | null) => Promise<{ state: string; portals: unknown[] }>;
 };
 const { defaultStripeRequest } = require("@/app/lib/billing-portal") as { defaultStripeRequest: unknown };
 
@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
   if (account.state === "signed_out") return NextResponse.json({ error: "Sign in to manage your subscription" }, { status: 401, headers: NO_STORE });
   if (account.state === "unverified") return emailNotVerified();
   try {
-    const result = await openCancelPortal(getDb(), account.email, defaultStripeRequest, siteUrl());
+    const result = await openCancelPortal(getDb(), account.email, defaultStripeRequest, siteUrl(), account.login);
     const status = result.state === "failed" ? 502 : 200;
     return NextResponse.json({ ok: result.state === "portal" || result.state === "none", ...result }, { status, headers: NO_STORE });
   } catch (err) {

@@ -80,7 +80,7 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
       else if (salt) break; else salt = `-${made.id}`;
     }
     if (!item || typeof item.id !== 'string') return refuse(502, 'addon_failed');
-    const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
+    const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, customer: typeof sub.customer === 'string' ? sub.customer : null, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
     return done.status === 200 ? out(200, { added: s.id, subscriptionItem: item.id, granted: done.body.granted, prorated: true, invoiced: true }) : refuse(done.status, 'addon_failed');
   } catch (err) {
     log.error('[pack-addon] failed', { error: err instanceof Error ? err.message : 'unknown' });

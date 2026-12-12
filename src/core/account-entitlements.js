@@ -30,12 +30,21 @@ async function grantEntitlement(sql, g) {
   const scope = normalizeAccountScope(g.accountScope);
   if (!scope || !PACK_PATTERN.test(String(g.packId || ''))) throw new Error('invalid account scope or pack id');
   const licence = g.licence ? JSON.stringify(g.licence) : null;
-  const rows = await sql`INSERT INTO account_entitlements
-      (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, licence)
-    VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${licence}::jsonb)
-    ON CONFLICT (account_scope, pack_id, stripe_session_id)
-    DO UPDATE SET licence = COALESCE(account_entitlements.licence, EXCLUDED.licence)
-    RETURNING account_scope, pack_id, status, stripe_subscription_id, (licence IS NOT NULL) AS licensed`;
+  const stripeCustomerId = typeof g.stripeCustomerId === 'string' && g.stripeCustomerId.trim() ? g.stripeCustomerId.trim() : null;
+  const rows = stripeCustomerId
+    ? await sql`INSERT INTO account_entitlements
+        (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, stripe_customer_id, licence)
+      VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${stripeCustomerId}, ${licence}::jsonb)
+      ON CONFLICT (account_scope, pack_id, stripe_session_id)
+      DO UPDATE SET licence = COALESCE(account_entitlements.licence, EXCLUDED.licence),
+        stripe_customer_id = COALESCE(account_entitlements.stripe_customer_id, EXCLUDED.stripe_customer_id)
+      RETURNING account_scope, pack_id, status, stripe_subscription_id, stripe_customer_id, (licence IS NOT NULL) AS licensed`
+    : await sql`INSERT INTO account_entitlements
+        (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, licence)
+      VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${licence}::jsonb)
+      ON CONFLICT (account_scope, pack_id, stripe_session_id)
+      DO UPDATE SET licence = COALESCE(account_entitlements.licence, EXCLUDED.licence)
+      RETURNING account_scope, pack_id, status, stripe_subscription_id, (licence IS NOT NULL) AS licensed`;
   return rows[0] || null;
 }
 
@@ -86,12 +95,13 @@ async function fulfilPackCheckout({ session, sql, catalog, env = process.env, lo
   const packs = packsForSku(String(meta.sku || ''), typeof catalog === 'function' ? catalog() : catalog);
   if (!packs || !packs.length) return { status: 200, body: { received: true, note: 'unknown_pack_sku' } };
   const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
+  const customerId = typeof session.customer === 'string' && session.customer ? session.customer : null;
   const key = env[SIGNING_ENV];
   const granted = [];
   try {
     for (const packId of packs) {
       const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId }, key) : null;
-      await grantEntitlement(sql, { accountScope: account, packId, sourceSku: meta.sku, stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, licence });
+      await grantEntitlement(sql, { accountScope: account, packId, sourceSku: meta.sku, stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, stripeCustomerId: customerId, licence });
       granted.push(packId);
     }
   } catch (err) {
