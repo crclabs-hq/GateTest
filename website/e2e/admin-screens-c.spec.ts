@@ -189,6 +189,8 @@ async function openLaunch(page: Page, jobs: unknown[]) {
   await page.route("**/api/control/launch", (r) => r.fulfill(readLaunch(jobs)));
   await page.goto("/admin/launch");
   await expect(page.getByRole("heading", { level: 1, name: "Launch" })).toBeVisible();
+  // One nav entry in either state: the legacy sidebar when the switch is off, the console's own when it is on.
+  await expect(page.locator(SWITCH_ON ? ".mc-nav" : ".gt-admin-nav").getByRole("link", { name: /^Launch/ })).toHaveCount(1);
 }
 
 test.describe("Integrations, Ops app and Launch keep every honest state", () => {
@@ -239,11 +241,6 @@ test.describe("Integrations, Ops app and Launch keep every honest state", () => 
   });
 
   if (LAUNCH_ON) {
-    test("Launch: the legacy sidebar names it when the switch is off; the console draws its own entry when on", async ({ page }) => {
-      await openLaunch(page, []);
-      await expect(page.locator(SWITCH_ON ? ".mc-nav" : ".gt-admin-nav").getByRole("link", { name: /^Launch/ })).toHaveCount(1);
-    });
-
     test("Launch: a failed poll says Failed and never claims there are no new comments", async ({ page }) => {
       await openLaunch(page, [{ id: 1, kind: "launch_poll", state: "failed", storyId: 43210000, result: null, lastError: "Hacker News did not answer: upstream", createdAt: new Date().toISOString() }]);
       await expect(page.getByRole("status").filter({ hasText: "Failed: Hacker News did not answer" })).toBeVisible();
