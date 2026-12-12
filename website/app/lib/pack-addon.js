@@ -19,12 +19,11 @@ const { API_ERROR_COPY } = require('./api-error');
 const { fulfilPackCheckout, packsForSku, PACK_PRODUCT } = require('./account-entitlements-fulfilment');
 
 function loadCatalog() { return require('./product-catalog.ts'); }
-/** Did Stripe definitely refuse (nothing was or will be created)? A timeout, 409, 429, 5xx or system error is unknown: keep the key. */
+/** Did Stripe definitely refuse (nothing was or will be created)? A 4xx other than 409/429, or a card or invalid-request error body; a timeout, 409, 429, 5xx or a bare error is unknown: keep the key. */
 function isDefiniteFailure(e) {
   if (!e) return false;
   if (typeof e.status === 'number') return e.status >= 400 && e.status < 500 && e.status !== 409 && e.status !== 429;
-  if (typeof e.type === 'string') return e.type === 'card_error' || e.type === 'invalid_request_error';
-  return typeof e.message === 'string' && !e.code && !/^Stripe (request timeout|HTTP \d+)|not set$/.test(e.message);
+  return e.type === 'card_error' || e.type === 'invalid_request_error';
 }
 const attemptRow = (sql, scope, sku, sub) => sql`SELECT generation FROM account_addon_attempts WHERE account_scope = ${scope} AND sku = ${sku} AND subscription_id = ${sub}`;
 /** Move the generation on once per failed generation (compare-and-set), however many duplicates saw the same failure. */
@@ -89,4 +88,4 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
   }
 }
 
-module.exports = { addPackToSubscription };
+module.exports = { addPackToSubscription, isDefiniteFailure };

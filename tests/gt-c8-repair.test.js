@@ -41,10 +41,11 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
     const execute = async () => {
       const mode = st.mode;
       await new Promise((r) => setImmediate(r));
-      if (mode === 'decline') return { fail: Object.assign(new Error('Your card was declined.'), {}) };
+      if (mode === 'decline') return { fail: Object.assign(new Error('Your card was declined.'), { status: 402, type: 'card_error', code: 'card_declined' }) }; // what billing-portal.js defaultStripeRequest throws
       if (mode === 'decline402') return { fail: Object.assign(new Error('declined'), { status: 402 }) };
+      if (mode === 'bare') return { fail: new Error('Your card was declined.') }; // no status: the outcome cannot be told
       if (mode === 'conflict') return { fail: Object.assign(new Error('key in use'), { status: 409 }) };
-      if (mode === 'server') return { fail: Object.assign(new Error('An error occurred with our API.'), { status: 500 }) };
+      if (mode === 'server') return { fail: Object.assign(new Error('An error occurred with our API.'), { status: 500, type: 'api_error' }) };
       const item = { id: `si_${st.items.length + 1}`, price: { id: 'price_test_1' } };
       st.items.push(item);
       if (mode === 'lost') return { fail: new Error('Stripe request timeout') };
@@ -68,7 +69,7 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
   const grants = async (a) => (await pg.sql`SELECT COUNT(*)::int AS n FROM account_entitlements WHERE account_scope = ${a} AND source_sku = 'appsec-cloud'`)[0].n;
   const gen = async (a) => (await pg.sql`SELECT generation FROM account_addon_attempts WHERE account_scope = ${a}`)[0]?.generation ?? 0;
 
-  for (const [label, mode] of [['a Stripe-worded decline (the real transport throws a bare Error)', 'decline'], ['a 402 with a status', 'decline402']]) {
+  for (const [label, mode] of [['a decline as the real transport reports it (status 402, card_error)', 'decline'], ['a 402 with a status only', 'decline402']]) {
     it(`after ${label} the retry uses a NEW key and bills once when the card works (Stripe replays the saved decline for the old key)`, async (t) => {
       if (skip(t)) return;
       const a = `dec-${mode}`;
@@ -101,7 +102,7 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
     assert.equal(st.items.length, 1);
   });
 
-  for (const mode of ['lost', 'conflict', 'server']) {
+  for (const mode of ['lost', 'conflict', 'server', 'bare']) {
     it(`an unknown outcome (${mode}) keeps the key and never bills twice`, async (t) => {
       if (skip(t)) return;
       const a = `unk-${mode}`;
@@ -112,7 +113,7 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
       st.mode = 'ok';
       const retry = await add(st, a);
       assert.equal(new Set(st.posts).size, 1, 'the retry reused the key (or found the item and made no POST)');
-      if (mode === 'server') { // Stripe caches a 500 under its key: stay on the key until the outcome is reconciled, never bill under a new one
+      if (mode === 'server' || mode === 'bare') { // Stripe caches a 500 under its key: stay on the key until the outcome is reconciled, never bill under a new one
         assert.equal(retry.status, 502); assert.equal(st.items.length, 0);
       } else {
         assert.equal(retry.status, 200, JSON.stringify(retry.body));

@@ -108,7 +108,10 @@ function defaultStripeRequest(method, path, body, { idempotencyKey } = {}) {
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString());
           if (res.statusCode >= 200 && res.statusCode < 300) resolve(parsed);
-          else reject(new Error(parsed.error?.message || `Stripe HTTP ${res.statusCode}`));
+          else { // status, type and code let a caller tell a definite refusal from an unknown outcome; never the key or the request body
+            const e = parsed.error || {};
+            reject(Object.assign(new Error(e.message || `Stripe HTTP ${res.statusCode}`), { status: res.statusCode, type: typeof e.type === 'string' ? e.type : undefined, code: typeof e.code === 'string' ? e.code : undefined }));
+          }
         } catch {
           reject(new Error(`Stripe HTTP ${res.statusCode}`));
         }
