@@ -34,11 +34,25 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { blameLines, DEFAULT_LIMITS, NOT_RECORDED } = require('./mute-blame');
 const { appendChained, verifyChain, CHAIN_FILE } = require('./pentest-audit-chain');
 
 const LOG_DIR = path.join('.gatetest', 'mute-audit');
+
+/**
+ * A reason is free text from a repo file and may carry an absolute path (a username, a directory layout) into a log
+ * that gets committed or shared: the project root becomes `<project>` and the home directory `~`. Applied when the
+ * entry is written and again when it is listed (older logs).
+ */
+function redactPaths(text, projectRoot) {
+  let out = String(text);
+  for (const [prefix, token] of [[path.resolve(projectRoot), '<project>'], [os.homedir(), '~']]) {
+    if (prefix && prefix.length > 1) out = out.split(prefix).join(token);
+  }
+  return out;
+}
 
 /** The git author of one line of a tracked file, or why it is unknown (a one-line view of blameLines). */
 const blameLine = (projectRoot, file, line, limits) => blameLines(projectRoot, file, [line], limits).get(line);
@@ -92,7 +106,7 @@ function recordMutes(matcher, projectRoot, opts = {}) {
   const at = new Date(typeof opts.now === 'number' ? opts.now : Date.now()).toISOString();
   try {
     const v = verifyChain(dir);
-    if (!v.ok) return { ok: false, appended: 0, mutes: rules.length, error: `mute audit log failed verification at line ${v.line}: ${v.reason}` };
+    if (!v.ok) return { ok: false, appended: 0, mutes: rules.length, error: `mute audit log failed verification at line ${v.line}: ${v.reason}${v.recoverable ? ' (a torn last line: run gatetest mute-log --recover)' : ''}` };
     const entries = v.entries ? readEntries(dir) : [];
     const seen = new Set(entries.map((e) => `${e.kind}:${e.id}`));
     const open = unattributed(entries);
@@ -110,7 +124,7 @@ function recordMutes(matcher, projectRoot, opts = {}) {
     const put = (entry) => { appendChained(entry, dir); seen.add(`${entry.kind}:${entry.id}`); appended += 1; };
     for (const r of rules) {
       const id = ids.get(r);
-      const base = { id, file: r.source.file, line: r.source.line, spec: r.mute.spec, until: r.mute.until, reason: r.mute.reason, at };
+      const base = { id, file: r.source.file, line: r.source.line, spec: r.mute.spec, until: r.mute.until, reason: r.mute.reason ? redactPaths(r.mute.reason, projectRoot) : r.mute.reason, at };
       const w = whoById.get(id);
       if (!seen.has(`mute-set:${id}`)) {
         put({ kind: 'mute-set', ...base, who: w });
@@ -135,4 +149,4 @@ function recordForScan(matcher, projectRoot) {
 /** Verify the chain of a project's mute log (entries 0 and ok when none yet). */
 const verifyMuteLog = (projectRoot) => verifyChain(path.join(projectRoot, LOG_DIR));
 
-module.exports = { recordMutes, recordForScan, verifyMuteLog, blameLine, LOG_DIR };
+module.exports = { recordMutes, recordForScan, verifyMuteLog, blameLine, redactPaths, LOG_DIR };

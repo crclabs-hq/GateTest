@@ -139,7 +139,8 @@ describe('gt-c15 cost: one blame and one cat-file for every mute, with limits', 
     assert.equal(res.appended, 60);
     const calls = fs.readFileSync(path.join(dir, 'calls'), 'utf8').split('\n').filter(Boolean);
     assert.equal(calls.filter((c) => /\bblame\b/.test(c)).length, 1);
-    assert.equal(calls.filter((c) => /\bcat-file\b/.test(c)).length, 1);
+    assert.equal(calls.filter((c) => /\bcat-file blob\b/.test(c)).length, 1);
+    assert.equal(calls.filter((c) => /\bcat-file commit\b/.test(c)).length, 1); // one per distinct commit, not per mute
     assert.ok(logEntries(root).every((e) => e.who.name === 'Ada'));
   });
   it('a cap on mutes: the rest are recorded as not recorded and counted; the scan continues', () => {
@@ -203,12 +204,13 @@ describe('gatetest mute-log', () => {
     assert.equal(r.status, 1);
     assert.match(r.stdout, /chain: NOT VERIFIED/);
   });
-  it('no log yet: says so, exit 0; --json is machine-readable', () => {
+  it('no log yet: NOT CHECKED, exit 3, never a pass; --json says so too', () => {
     const root = repo({ 'a': '1' });
     const r = cli(root);
-    assert.equal(r.status, 0);
-    assert.match(r.stdout, /no mutes recorded/i);
-    assert.equal(JSON.parse(cli(root, '--json').stdout).chain.ok, true);
+    assert.equal(r.status, 3);
+    assert.match(r.stdout, /NOT CHECKED: no mute audit log/);
+    assert.doesNotMatch(r.stdout, /VERIFIED/);
+    assert.equal(JSON.parse(cli(root, '--json').stdout).status, 'not checked');
   });
   it('the help lists the command', () => {
     const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'gatetest.js'), '--help'], { encoding: 'utf8' });

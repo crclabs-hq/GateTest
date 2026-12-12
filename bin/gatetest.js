@@ -105,7 +105,7 @@ const HELP = `
     gatetest wp-presubmit <dir|zip>  WordPress.org pre-submit check (PASSED/BLOCKED/ADVISORY/NOT CHECKED)
     gatetest verify-report <file>    Check a report's signature + findings digest
     gatetest eu-readiness [dir]      EU CRA + AI Act readiness signals (not legal advice)
-    gatetest mute-log [--json]       List the mute audit log (who, when, rule, reason) + chain check
+    gatetest mute-log [--json]       List the mute audit log (who, when, rule, reason) + chain check; --recover repairs a torn tail
     gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
     gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
