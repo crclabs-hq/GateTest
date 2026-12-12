@@ -15,6 +15,7 @@ const { collectRepoFiles } = require('../src/core/pack-context');
 const { estimateRemediation, HOURS_BY_CLASS } = require('../packs/tech-dd-license/remediation-estimate');
 const { splitCycloneDx, resolveOut, prepareCycloneDx } = require('../src/core/cyclonedx-output');
 const { runPackAudit } = require('../bin/gatetest-audit');
+require('../src/core/licensed-modules').grantFirstParty();
 
 const write = (root, rel, content) => {
   const full = path.join(root, rel);

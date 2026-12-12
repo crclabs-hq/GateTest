@@ -118,6 +118,7 @@ describe('packs/mergers-dataroom — M&A control pairs & four-state honesty', ()
 
 describe('packs/mergers-dataroom — review repairs (read-only review 2026-11-29)', () => {
   const { runPackAudit } = require('../bin/gatetest-audit');
+require('../src/core/licensed-modules').grantFirstParty();
   const REDOS = "'use strict';\nconst re = /(a+)+$/;\nmodule.exports = { re };\n";
   const sarifOf = (dir) => {
     const r = runPackAudit([dir, '--profile=mergers-dataroom', '--format=sarif']);

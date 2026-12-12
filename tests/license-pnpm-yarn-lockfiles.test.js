@@ -10,6 +10,7 @@ const { parseYarnLock } = require('../src/core/lockfiles/yarn-lock');
 const { analyzeLockfileContents, analyzeLicenseGraph } = require('../src/core/license-graph');
 const { validateSbomDocument } = require('../src/core/sbom-ntia-validator');
 const { runPackAudit } = require('../bin/gatetest-audit');
+require('../src/core/licensed-modules').grantFirstParty();
 
 const PNPM_V9 = `lockfileVersion: '9.0'
 

@@ -17,6 +17,7 @@ const {
 } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { runPackAudit } = require('../bin/gatetest-audit');
+require('../src/core/licensed-modules').grantFirstParty();
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-tech-dd-pack-'));

@@ -50,6 +50,7 @@ describe('/packs links each pack to checkout', () => {
     const page = fs.readFileSync(path.join(ROOT, 'website/app/packs/page.tsx'), 'utf8');
     const plate = fs.readFileSync(path.join(ROOT, 'website/app/packs/PackPlate.tsx'), 'utf8');
     assert.equal((page.match(/checkoutHref: checkoutHref\(/g) || []).length, 2);
-    assert.match(plate, /data-pack-checkout/);
+    assert.match(page, /s\.sale === "checkout" \? `\/checkout\?sku=/, 'only a SKU the catalog sells at checkout gets a checkout link');
+    assert.match(plate, /pack\.offer\?\.checkoutHref \?\? `mailto:/, 'a waitlist or contact SKU keeps the mail CTA (Boss Rule 1)');
   });
 });
