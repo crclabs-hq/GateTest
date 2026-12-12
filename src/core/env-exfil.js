@@ -16,7 +16,7 @@
  */
 
 const { walkAst, FN_TYPES } = require('./ast-walk');
-const { parseEnvSource } = require('./env-exfil-parse');
+const { parseEnvSource, BUDGET_REASONS } = require('./env-exfil-parse');
 const { textEnvSends, TextBudgetError } = require('./env-exfil-text');
 
 const NON_SECRET = new Set(['NODE_ENV', 'PORT', 'HOST', 'HOSTNAME']);
@@ -309,23 +309,38 @@ function textSignal(text) {
 }
 
 /**
+ * Could `text` name the environment at all? The AST reads `env` as an identifier or a string literal, escapes
+ * decoded (`process.\u0065nv`, `process['\145nv']`), so a text with neither the letters `env` nor a backslash
+ * escape (`\u`, `\x`, an octal digit) cannot hold an environment source, however it parses.
+ */
+const mentionsEnvironment = (text) => text.includes('env') || /\\[ux0-7]/.test(text);
+
+/**
  * A fix that adds a NEW environment send (a destination the original never named, or more
  * hostless sends). The AST answer (wide) and the broad text fallback are OR-ed: the screen
  * refuses what either sees.
+ *
+ * The rule, in words. The text check refuses first. A fix text that cannot name the environment adds no
+ * environment send, so the text check is the answer (no parse). Otherwise the fix text is parsed under a
+ * time bound: no send found is clean (the original is never parsed); sends found are compared with the
+ * original's. A fix text that cannot be parsed in time (or is too deep, or too big) is refused when the original did parse (the fix
+ * made it unreadable while it names the environment); when neither parses, it is refused only when the
+ * text signal (environment mentions plus network calls) grew. Unparseable for another reason: signal growth.
  */
 function newEnvSend(before, after) {
   const was = String(before);
+  const now = String(after);
   const hostless = (list) => list.filter((h) => h === null).length;
   const fresh = (oldHosts, nowHosts) => nowHosts.some((h) => h !== null && !was.includes(h)) || hostless(nowHosts) > hostless(oldHosts);
-  let text;
-  try { text = fresh(textEnvSends(was, secretName), textEnvSends(String(after), secretName)); } catch (err) {
+  try { if (fresh(textEnvSends(was, secretName), textEnvSends(now, secretName))) return true; } catch (err) {
     if (err instanceof TextBudgetError) return true; // over budget: refuse, never "safe"
     throw err;
   }
-  const now = sitesOf(after, { wide: true });
-  if (!now.ok) return text || now.reason === 'compiler_budget' || textSignal(String(after)) > textSignal(was);
-  const old = sitesOf(before, { wide: true });
-  return text || fresh(old.sites.map((s) => s.host), now.sites.map((s) => s.host));
+  if (was === now || !mentionsEnvironment(now)) return false;
+  const next = sitesOf(now, { wide: true });
+  if (next.ok) return next.sites.length > 0 && fresh(sitesOf(was, { wide: true }).sites.map((s) => s.host), next.sites.map((s) => s.host));
+  if ((BUDGET_REASONS.has(next.reason) || next.reason === 'too_deep') && sitesOf(was, { wide: true }).ok) return true;
+  return textSignal(now) > textSignal(was);
 }
 
 const SHELL_NET = /(?:^|[|;&(`]|\$\()\s*(?:sudo\s+|env\s+\S+=\S+\s+)*(?:curl|wget|nc|ncat|netcat|socat|telnet|http|https|xh|ftp|scp|sftp|rsync)\b/;
