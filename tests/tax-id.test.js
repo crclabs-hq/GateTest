@@ -27,7 +27,8 @@ test('invalid ids are rejected with a reason (control pair)', () => {
 
 test('reverse-charge note only for cross-border EU/UK VAT', () => {
   assert.match(reverseChargeNote('DE123456789', { sellerCountry: 'NZ' }), /Reverse charge/);
-  assert.match(reverseChargeNote('DE123456789'), /DE123456789/);
+  assert.match(reverseChargeNote('DE123456789', { sellerCountry: 'NZ' }), /DE123456789/);
+  assert.strictEqual(reverseChargeNote('DE123456789'), null, 'unknown seller country fails closed');
   assert.strictEqual(reverseChargeNote('DE123456789', { sellerCountry: 'DE' }), null, 'domestic');
   assert.strictEqual(reverseChargeNote('DE12', { sellerCountry: 'NZ' }), null, 'invalid id');
   assert.strictEqual(reverseChargeNote('51824753556', { country: 'AU', sellerCountry: 'NZ' }), null, 'GST is not reverse charge');

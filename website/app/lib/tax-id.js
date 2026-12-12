@@ -82,7 +82,8 @@ function reverseChargeNote(raw, ctx = {}) {
   const v = validateTaxId(raw, ctx.country);
   if (!v.valid || !v.reverseCharge) return null;
   const seller = typeof ctx.sellerCountry === 'string' ? ctx.sellerCountry.toUpperCase() : '';
-  if (seller && seller === v.country) return null;
+  // An unknown seller country could be a domestic sale: never zero-rate VAT on a guess.
+  if (!seller || seller === v.country) return null;
   return `Reverse charge: VAT to be accounted for by the recipient (customer VAT ID ${v.id}).`;
 }
 

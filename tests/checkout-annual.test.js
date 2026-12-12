@@ -6,7 +6,9 @@ let annual, catalog;
 try {
   annual = require(path.join(lib, 'checkout-annual.js'));
   catalog = require(path.join(lib, 'product-catalog.ts'));
-} catch {
+} catch (err) {
+  // Only a runtime without type stripping may skip; a broken module must fail.
+  if (process.features.typescript || err.code !== 'ERR_UNKNOWN_FILE_EXTENSION' && !(err instanceof SyntaxError)) throw err;
   test('checkout-annual skipped: runtime cannot require .ts (needs Node >= 22.18)', { skip: true }, () => {});
 }
 if (annual) {
@@ -25,7 +27,8 @@ if (annual) {
   });
 
   const base = 'https://example.test';
-  const build = (a) => annual.buildTaxAwareCheckoutParams({ baseUrl: base, ...a });
+  const repoUrl = 'https://github.com/acme/app';
+  const build = (a) => annual.buildTaxAwareCheckoutParams({ baseUrl: base, repoUrl, ...a });
 
   test('subscription params carry tax, tax-id and annual price', () => {
     const r = build({ skuId: 'continuous', annual: true, customerId: 'cus_1' });
@@ -42,12 +45,31 @@ if (annual) {
   });
 
   test('one-time params enable invoice_creation; no customer asks for a billing address', () => {
-    const f = build({ skuId: 'quick', repoUrl: 'https://x/y' }).params;
+    const f = build({ skuId: 'quick' }).params;
     assert.strictEqual(f.get('mode'), 'payment');
     assert.strictEqual(f.get('invoice_creation[enabled]'), 'true');
     assert.strictEqual(f.get('billing_address_collection'), 'required');
     assert.strictEqual(f.get('customer_update[name]'), null);
     assert.strictEqual(f.get('automatic_tax[enabled]'), 'true');
+  });
+
+  test('metadata the paid scan reads is on the session and on the payment or subscription', () => {
+    for (const [skuId, inner] of [['quick', 'payment_intent_data'], ['continuous', 'subscription_data']]) {
+      const f = build({ skuId }).params;
+      for (const at of ['metadata', `${inner}[metadata]`]) {
+        assert.strictEqual(f.get(`${at}[tier]`), skuId);
+        assert.strictEqual(f.get(`${at}[repo_url]`), repoUrl);
+      }
+      assert.strictEqual(f.get('line_items[0][price_data][tax_behavior]'), 'exclusive');
+    }
+  });
+
+  test('a sale that could not be delivered is refused; MCP needs no repository (control)', () => {
+    for (const bad of [undefined, '', 'https://x/y', 'https://github.com/acme', 'https://github.com.evil.test/a/b']) {
+      assert.strictEqual(build({ skuId: 'full', repoUrl: bad }).status, 400, String(bad));
+    }
+    assert.strictEqual(build({ skuId: 'web_scan' }).status, 400, 'no target_url support');
+    assert.strictEqual(build({ skuId: 'mcp', repoUrl: undefined }).ok, true);
   });
 
   test('unsellable inputs are refused (control pair)', () => {
