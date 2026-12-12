@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-10",
+  "updated": "2026-12-13",
   "items": [
     {
       "id": "dns-bought-domains-301",
@@ -699,11 +699,11 @@
     },
     {
       "id": "decision-daily-ai-ceiling",
-      "title": "Decide the daily ceiling for server-key AI calls (D-C; proposed $10/day)",
+      "title": "Set GATETEST_DAILY_API_BUDGET_USD=10 on production (D-C decided $10/day)",
       "since": "2026-10-31",
-      "unblocks": "GT-F.104. Until GATETEST_DAILY_API_BUDGET_USD is set there is no daily ceiling on the automatic callers (website/app/lib/server-spend-guard.js). 2026-11-10T20:25Z: with no ceiling variable set, the restored Overview AI-spend tile (PR 8487) reads as a problem and shows today's spend; the ceiling itself is still unset.",
-      "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in GateTest's own panel at /admin/secrets yourself.",
-      "where": "Reply in session; GateTest /admin/secrets",
+      "unblocks": "GT-F.104. D-C was decided 2026-12-07 ($10/day) and commit 1d10c43b7 made website/app/lib/server-spend-guard.js fail closed when unset (reason: ceiling-unset, zero server-key AI calls, never unlimited). Until GATETEST_DAILY_API_BUDGET_USD=10 is set in /admin/secrets, automatic server-key AI callers remain blocked as NOT CHECKED.",
+      "step": "Set GATETEST_DAILY_API_BUDGET_USD to 10 in GateTest's own panel at /admin/secrets (D-C decided $10/day; unset fails closed with zero server-key AI calls).",
+      "where": "GateTest /admin/secrets",
       "priority": 2,
       "done": false
     },
