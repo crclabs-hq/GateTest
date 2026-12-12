@@ -176,6 +176,20 @@ test.describe("Secrets: sheets trap focus, close on Escape, and no value leaves 
   });
 });
 
+// /admin/launch on the control plane (ADR-015 A18), flag ON (GATETEST_CONSOLE=1). Retargets the retired hn-launch cases: a failed job says Failed, never "no new comments"; an unread thread says Not read.
+const LAUNCH_ON = process.env.GATETEST_ADMIN_PASSWORD && process.env.GATETEST_CONSOLE === "1";
+const launchMetrics = { state: "not_checked", reason: "fixture" };
+const readLaunch = (jobs: unknown[]) => json({ state: "ok", data: { jobs, metrics: launchMetrics } });
+
+async function openLaunch(page: Page, jobs: unknown[]) {
+  const res = await page.request.post("/api/admin/auth", { data: { password: process.env.GATETEST_ADMIN_PASSWORD } });
+  expect(res.status()).toBe(200);
+  await page.addInitScript(() => window.localStorage.setItem("gatetest:hn-launch:storyId", "43210000"));
+  await page.route("**/api/control/launch", (r) => r.fulfill(readLaunch(jobs)));
+  await page.goto("/admin/launch");
+  await expect(page.getByRole("heading", { level: 1, name: "Launch" })).toBeVisible();
+}
+
 test.describe("Integrations, Ops app and Launch keep every honest state", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize(VIEWPORTS[0]);
@@ -222,6 +236,23 @@ test.describe("Integrations, Ops app and Launch keep every honest state", () => 
     await revoke.click();
     await expect(page.getByRole("alert").filter({ hasText: "Could not revoke (HTTP 500)." })).toBeVisible();
   });
+
+  if (LAUNCH_ON) {
+    test("Launch: a failed poll says Failed and never claims there are no new comments", async ({ page }) => {
+      await openLaunch(page, [{ id: 1, kind: "launch_poll", state: "failed", storyId: 43210000, result: null, lastError: "Hacker News did not answer: upstream", createdAt: new Date().toISOString() }]);
+      await expect(page.getByRole("status").filter({ hasText: "Failed: Hacker News did not answer" })).toBeVisible();
+      await expect(page.locator("body")).not.toContainText("No new comments to reply to");
+      await expect(page.locator("body")).not.toContainText("Working: a launch job is queued or running.");
+    });
+
+    test("Launch: a thread never polled says Not read, and polling needs a story and a step-up", async ({ page }) => {
+      await openLaunch(page, []);
+      await expect(page.locator("body")).toContainText("Not read: this thread has not been polled yet");
+      await page.getByLabel("HN item id or URL").fill("");
+      await expect(page.getByRole("button", { name: "Poll thread" })).toBeDisabled();
+      await expect(page.locator("body")).toContainText("Requires operator and step-up");
+    });
+  }
 });
 
 test.describe("each screen fits its column at desktop and phone width", () => {
@@ -253,35 +284,7 @@ test.describe("each screen fits its column at desktop and phone width", () => {
   }
 });
 
-// /admin/launch on the control plane (ADR-015 A18), flag ON (GATETEST_CONSOLE=1). Retargets the retired hn-launch cases: a failed job says Failed, never "no new comments"; an unread thread says Not read.
-const LAUNCH_ON = process.env.GATETEST_ADMIN_PASSWORD && process.env.GATETEST_CONSOLE === "1";
-const launchMetrics = { state: "not_checked", reason: "fixture" };
-const readLaunch = (jobs: unknown[]) => json({ state: "ok", data: { jobs, metrics: launchMetrics } });
-
-async function openLaunch(page: Page, jobs: unknown[]) {
-  const res = await page.request.post("/api/admin/auth", { data: { password: process.env.GATETEST_ADMIN_PASSWORD } });
-  expect(res.status()).toBe(200);
-  await page.addInitScript(() => window.localStorage.setItem("gatetest:hn-launch:storyId", "43210000"));
-  await page.route("**/api/control/launch", (r) => r.fulfill(readLaunch(jobs)));
-  await page.goto("/admin/launch");
-  await expect(page.getByRole("heading", { level: 1, name: "Launch" })).toBeVisible();
-}
-
 if (LAUNCH_ON) {
-  test("Launch: a failed poll says Failed and never claims there are no new comments", async ({ page }) => {
-    await openLaunch(page, [{ id: 1, kind: "launch_poll", state: "failed", storyId: 43210000, result: null, lastError: "Hacker News did not answer: upstream", createdAt: new Date().toISOString() }]);
-    await expect(page.getByRole("status").filter({ hasText: "Failed: Hacker News did not answer" })).toBeVisible();
-    await expect(page.locator("body")).not.toContainText("No new comments to reply to");
-  });
-
-  test("Launch: a thread never polled says Not read, and polling needs a story and a step-up", async ({ page }) => {
-    await openLaunch(page, []);
-    await expect(page.locator("body")).toContainText("Not read: this thread has not been polled yet");
-    await page.getByLabel("HN item id or URL").fill("");
-    await expect(page.getByRole("button", { name: "Poll thread" })).toBeDisabled();
-    await expect(page.locator("body")).toContainText("Requires operator and step-up");
-  });
-
   test("Launch: a finished poll with nothing new may say so, and a queued job shows Working", async ({ page }) => {
     const done = { id: 2, kind: "launch_poll", state: "done", storyId: 43210000, lastError: null, createdAt: new Date().toISOString(), result: { drafts: [], polledAt: "now", storyMeta: { title: "A fixture story" }, stats: { totalCommentsInThread: 3, overPerPollCap: 0 } } };
     await openLaunch(page, [done]);
