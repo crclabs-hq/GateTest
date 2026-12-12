@@ -33,7 +33,7 @@ function makeTgz(dir, name, files) {
   return fs.readFileSync(out);
 }
 
-const ENV_KEYS = () => Object.keys(process.env).filter((k) => /^(MERJAX|GLUECRON|GITHUB|GATETEST|DATABASE|ANTHROPIC)/.test(k));
+const ENV_KEYS = () => Object.keys(process.env).filter((k) => /^(MERJAX|GLUECRON|GITHUB|GATETEST|DATABASE|ANTHROPIC)/.test(k)); // retired-ok: compatibility env names, cleared for the test
 let saved; let runScan; let headTgz; let baseTgz;
 
 before(() => {
@@ -66,7 +66,7 @@ function startMerjax() {
 async function tickOnce(readOptions, tier) {
   const { runWorkerTick } = require('../website/app/lib/scan-worker.js');
   const real = require('../website/app/lib/scan-queue-store.js');
-  const row = { id: 1, event_id: 'e1', repository: 'o/r', sha: SHA, ref: 'refs/heads/main', host: 'gluecron', attempts: 0, status: 'queued', metadata: { tier }, created_at: new Date().toISOString(), ...readOptions };
+  const row = { id: 1, event_id: 'e1', repository: 'o/r', sha: SHA, ref: 'refs/heads/main', host: 'gluecron', attempts: 0, status: 'queued', metadata: { tier }, created_at: new Date().toISOString(), ...readOptions }; // retired-ok: the stored scan_queue host value
   let result;
   const qs = {
     ...real,
