@@ -63,6 +63,7 @@
  */
 
 const crypto = require('crypto');
+const { safeEqual } = require('./github-signature');
 
 const HISTORY_LIMIT = 30;
 
@@ -97,22 +98,6 @@ let _history = [];
  * @property {string} commitSha        7-40 hex chars
  * @property {number} receivedAt       epoch ms — when WE accepted the publish
  */
-
-/**
- * Timing-safe compare of two equal-length strings. Returns false on
- * length mismatch or missing inputs — never throws.
- */
-function safeEqual(a, b) {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  try {
-    return crypto.timingSafeEqual(bufA, bufB);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Verify the X-Internal-Signature header against the raw body using

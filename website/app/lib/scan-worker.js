@@ -17,7 +17,7 @@ const { recordJobOutcome } = require('./dead-repo-guard');
 const { MAX_ATTEMPTS, MERGE_GATE_REASON, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
-const { timingSafeEqual } = require('crypto');
+const { safeEqual } = require('./github-signature');
 const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-history-store');
 const { isDeadlineReadPartial } = require('./gate-verdict');
 const { eventIdArgOf } = require('./gluecron-callback'); // retired-ok: existing module filename
@@ -84,14 +84,6 @@ async function recordDelivery({ queueStore, sql, job, callback, ms, hasSender = 
     }
   }
   return known ? d : undefined;
-}
-
-function safeEqual(a, b) {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
 }
 
 // Continuous-tier diff-size circuit breaker (GT-F.65 / KI #34); enforced in claimAndRunNextJob.
