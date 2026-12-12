@@ -22,10 +22,7 @@ const PARSE_BUDGET_MS = 1200;
 const BUDGET_REASONS = new Set(['compiler_budget', 'parse_timeout']);
 
 class ParseTimeoutError extends Error {
-  constructor() {
-    super('parse_timeout');
-    this.name = 'ParseTimeoutError';
-  }
+  constructor() { super('parse_timeout'); this.name = 'ParseTimeoutError'; }
 }
 
 const OPTS = {
@@ -42,9 +39,7 @@ function jsxParserOf(acorn) {
   return jsxParser;
 }
 
-function checkDeadline(deadline) {
-  if (Date.now() >= deadline) throw new ParseTimeoutError();
-}
+function checkDeadline(deadline) { if (Date.now() >= deadline) throw new ParseTimeoutError(); }
 
 function acornParse(acorn, code, deadline) {
   checkDeadline(deadline);
@@ -78,9 +73,7 @@ function inspectTsAstBudget(ts, code, deadline) {
     if (err instanceof RangeError) return { ok: false, reason: 'compiler_budget' };
     return { ok: false, reason: 'parse_error' };
   }
-  if (Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length > 0) {
-    return { ok: false, reason: 'parse_error' };
-  }
+  if (Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length > 0) return { ok: false, reason: 'parse_error' };
   const stack = [[sf, 0]];
   let nodes = 0;
   let decorators = 0;
@@ -88,13 +81,8 @@ function inspectTsAstBudget(ts, code, deadline) {
     const [node, depth] = stack.pop();
     nodes += 1;
     if ((nodes & 255) === 0) checkDeadline(deadline);
-    if (depth > MAX_COMPILER_AST_DEPTH || nodes > MAX_COMPILER_AST_NODES) {
-      return { ok: false, reason: 'compiler_budget' };
-    }
-    if (typeof ts.isDecorator === 'function' && ts.isDecorator(node)) {
-      decorators += 1;
-      if (decorators > MAX_COMPILER_DECORATORS) return { ok: false, reason: 'compiler_budget' };
-    }
+    if (depth > MAX_COMPILER_AST_DEPTH || nodes > MAX_COMPILER_AST_NODES) return { ok: false, reason: 'compiler_budget' };
+    if (typeof ts.isDecorator === 'function' && ts.isDecorator(node) && ++decorators > MAX_COMPILER_DECORATORS) return { ok: false, reason: 'compiler_budget' };
     node.forEachChild((child) => { stack.push([child, depth + 1]); });
   }
   return { ok: true };
@@ -128,9 +116,7 @@ function compileAndParse(ts, acorn, code, deadline) {
     if (err instanceof RangeError) return { program: null, reason: 'compiler_budget' };
     return { program: null, reason: 'parse_error' };
   }
-  if (Array.isArray(out.diagnostics) && out.diagnostics.some((d) => d && d.category === ts.DiagnosticCategory.Error)) {
-    return { program: null, reason: 'parse_error' };
-  }
+  if (Array.isArray(out.diagnostics) && out.diagnostics.some((d) => d && d.category === ts.DiagnosticCategory.Error)) return { program: null, reason: 'parse_error' };
   const program = acornParse(acorn, out.outputText.replace(/\/\/# sourceMappingURL=.*$/m, ''), deadline);
   if (!program) return { program: null, reason: 'parse_error' };
   try {
@@ -157,88 +143,114 @@ const CLOSE = new Set([41, 93, 125]); // ) ] }
 const OPERATOR_CHARS = new Set([43, 45, 42, 47, 37, 38, 124, 94, 60, 62, 61, 33, 63]); // + - * / % & | ^ < > = ! ?
 
 /**
- * Single-pass O(N) linear pre-parse shape guard shared by the native stripper (`checkOperators: true`)
- * and `ts.createSourceFile` (`checkOperators: false`). Skips comments (`//`, `/*`), single-line quoted
- * strings (`'...'`, `"..."`), and template-literal text segments (outside `${...}`) so comments/strings
- * can neither bypass the guard nor trigger false refusals on JSX attribute strings containing `<`.
- * Rejects bracket nesting above `MAX_NEST`, unbalanced `<` depth above `MAX_ANGLE_RUN` (`;` resets `angle`,
- * non-arrow `>` decrements it, `,` resets only `run`), and (for the stripper) operator runs above `MAX_RUN`.
+ * Short single-line JSX attribute literal (`="x < 5"` / `='x < 5'`) containing at most one `<` and
+ * zero `;(),{}` within 64 chars. Returns the closing-quote index, or -1 otherwise.
+ */
+function shortSafeAttrEnd(code, quotePos) {
+  if (quotePos <= 0 || code.charCodeAt(quotePos - 1) !== 61) return -1; // must follow '='
+  const q = code.charCodeAt(quotePos);
+  const limit = Math.min(code.length, quotePos + 66);
+  let angles = 0;
+  for (let j = quotePos + 1; j < limit; j += 1) {
+    const sc = code.charCodeAt(j);
+    if (sc === q) return j;
+    if (sc === 10 || sc === 13 || sc === 92 || sc === 59 || sc === 44 || OPEN.has(sc) || CLOSE.has(sc)) return -1;
+    if (sc === 60 && ++angles > 1) return -1;
+  }
+  return -1;
+}
+
+/**
+ * Single-pass O(N) fail-closed asymmetric shape guard shared by the native stripper (`checkOperators: true`)
+ * and `ts.createSourceFile` (`checkOperators: false`).
+ *
+ * Fail-closed invariant: NO comment, string, regex, template, or JSX state may ever suppress counting
+ * increments (`<`, `(`, `[`, `{`, operators) across arbitrary spans (only a strictly bounded <=64-char
+ * `="..."` JSX attribute with <=1 `<` and zero `;(),{}` is skipped). Conversely, decrements/resets
+ * (`>`, `)`, `]`, `}`, `;`, `,`) are suppressed while inside comments, quoted strings, or template text,
+ * so comment/string/template tokens can never cancel real depth/angle/operator pressure.
  */
 function withinShapeBudget(code, checkOperators) {
   const run = checkOperators ? new Int32Array(MAX_NEST + 2) : null;
   const angle = new Int32Array(MAX_NEST + 2);
-  const tplBraceDepths = [];
+  const braceKinds = []; // 0 = normal '{', 1 = template '${' (isolated from '(' / '[' so ')' cannot desync)
   let depth = 0;
-  let inTemplateText = false;
+  let maskedDepth = 0;
+  let mask = 0; // 0=code, 1=//, 2=/*, 3=', 4=", 5=`
   for (let i = 0; i < code.length; i += 1) {
     const c = code.charCodeAt(i);
-    if (inTemplateText) {
-      if (c === 92) { i += 1; continue; } // backslash escape
-      if (c === 96) { inTemplateText = false; continue; } // closing `
-      if (c === 36 && code.charCodeAt(i + 1) === 123) { // ${ enters expression
+    if (mask === 0 && (c === 39 || c === 34)) {
+      const attrEnd = shortSafeAttrEnd(code, i);
+      if (attrEnd > 0) { i = attrEnd; continue; }
+    }
+    if (mask === 1) {
+      if (c === 10 || c === 13) { mask = 0; maskedDepth = 0; }
+    } else if (mask === 2) {
+      if (c === 42 && code.charCodeAt(i + 1) === 47) { mask = 0; maskedDepth = 0; i += 1; continue; }
+    } else if (mask === 3 || mask === 4) {
+      if (c === 92) { i += 1; continue; }
+      if (c === (mask === 3 ? 39 : 34) || c === 10 || c === 13) { mask = 0; maskedDepth = 0; continue; }
+    } else if (mask === 5) {
+      if (c === 92) { i += 1; continue; }
+      if (c === 96) { mask = 0; maskedDepth = 0; continue; }
+      if (c === 36 && code.charCodeAt(i + 1) === 123) {
         depth += 1;
         if (depth > MAX_NEST) return false;
         angle[depth] = 0;
         if (run) run[depth] = 0;
-        tplBraceDepths.push(depth);
-        inTemplateText = false;
+        braceKinds.push(1);
+        mask = 0;
+        maskedDepth = 0;
         i += 1;
+        continue;
       }
-      continue;
+    } else {
+      if (c === 47 && (i === 0 || code.charCodeAt(i - 1) !== 92)) {
+        const next = code.charCodeAt(i + 1);
+        if (next === 47) { mask = 1; maskedDepth = 0; i += 1; continue; }
+        if (next === 42) { mask = 2; maskedDepth = 0; i += 1; continue; }
+      } else if (c === 39) { mask = 3; maskedDepth = 0; continue; }
+      else if (c === 34) { mask = 4; maskedDepth = 0; continue; }
+      else if (c === 96) { mask = 5; maskedDepth = 0; continue; }
     }
-    if (c === 47) { // '/' — skip // and /* */ comments
-      const next = code.charCodeAt(i + 1);
-      if (next === 47) { const nl = code.indexOf('\n', i + 2); if (nl < 0) break; i = nl; continue; }
-      if (next === 42) { const end = code.indexOf('*/', i + 2); if (end < 0) break; i = end + 1; continue; }
-    }
-    if (c === 39 || c === 34) { // '...' or "..." (ends at quote or newline so JSX apostrophes stay bounded)
-      for (i += 1; i < code.length; i += 1) {
-        const sc = code.charCodeAt(i);
-        if (sc === 92) { i += 1; continue; }
-        if (sc === c || sc === 10 || sc === 13) break;
-      }
-      continue;
-    }
-    if (c === 96) { inTemplateText = true; continue; } // opening `
     if (c === 60) {
       angle[depth] += 1;
       if (angle[depth] > MAX_ANGLE_RUN) return false;
       if (run) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
-    } else if (c === 62) {
-      if (angle[depth] > 0 && (i === 0 || code.charCodeAt(i - 1) !== 61)) angle[depth] -= 1;
-      if (run) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
-    } else if (run && OPERATOR_CHARS.has(c)) {
+    } else if (OPEN.has(c)) {
+      if (mask === 0) {
+        depth += 1;
+        if (depth > MAX_NEST) return false;
+        angle[depth] = 0;
+        if (run) run[depth] = 0;
+        if (c === 123) braceKinds.push(0);
+      } else if (++maskedDepth > MAX_NEST) return false;
+    } else if (run && c !== 62 && OPERATOR_CHARS.has(c)) {
       run[depth] += 1;
       if (run[depth] > MAX_RUN) return false;
-    } else if (OPEN.has(c)) {
-      depth += 1;
-      if (depth > MAX_NEST) return false;
-      angle[depth] = 0;
-      if (run) run[depth] = 0;
-    } else if (CLOSE.has(c)) {
-      if (c === 125 && tplBraceDepths.length > 0 && tplBraceDepths[tplBraceDepths.length - 1] === depth) {
-        tplBraceDepths.pop();
-        depth = Math.max(0, depth - 1);
-        inTemplateText = true;
-      } else {
-        depth = Math.max(0, depth - 1);
-      }
-    } else if (c === 59) { angle[depth] = 0; if (run) run[depth] = 0; }
-    else if (c === 44 && depth > 0) { if (run) run[depth] = 0; }
-    else if (run && c >= 97 && c <= 122 && !isWord(code.charCodeAt(i - 1))) {
+    } else if (run && c >= 97 && c <= 122 && !isWord(code.charCodeAt(i - 1))) {
       let end = i + 1;
       while (end < code.length && isWord(code.charCodeAt(end))) end += 1;
       if (WORD_OPERATORS.has(code.slice(i, end))) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
       i = end - 1;
+    } else if (mask === 0) {
+      if (c === 62) {
+        if (angle[depth] > 0 && (i === 0 || code.charCodeAt(i - 1) !== 61)) angle[depth] -= 1;
+        if (run) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
+      } else if (CLOSE.has(c)) {
+        depth = Math.max(0, depth - 1);
+        if (c === 125 && braceKinds.length > 0 && braceKinds.pop() === 1) { mask = 5; maskedDepth = 0; }
+      } else if (c === 59) { angle[depth] = 0; if (run) run[depth] = 0; }
+      else if (c === 44 && depth > 0) { if (run) run[depth] = 0; }
+    } else if (CLOSE.has(c) && maskedDepth > 0) {
+      maskedDepth -= 1;
     }
   }
   return true;
 }
 
-/** True when the compiler's size bound holds for `code` (shape/AST/decorator + clock bound the rest). Needs no TypeScript. */
-function withinCompilerBudget(code) {
-  return code.length <= MAX_COMPILER_CHARS;
-}
+/** True when the compiler's size bound holds for `code`. Needs no TypeScript. */
+function withinCompilerBudget(code) { return code.length <= MAX_COMPILER_CHARS; }
 
 function stripAndParse(acorn, code, deadline) {
   checkDeadline(deadline);

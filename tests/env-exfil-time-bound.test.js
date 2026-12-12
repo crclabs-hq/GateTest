@@ -93,7 +93,19 @@ describe('clock bound aborts long parses without vm and leaves nothing behind', 
     const semiCommentAngle = `${PREFIX}(${Array(600).fill('a<b/*;*/').join(',')},a);\n`;
     const strTypeAngle = `${PREFIX}(${Array(600).fill('a<b|">"').join(',')},a);\n`;
     const semiCommentRun = `${PREFIX}const r = a${' == /*;*/ b'.repeat(10000)};\n`;
-    for (const src of [commentAngle, semiCommentAngle, strTypeAngle, semiCommentRun]) {
+    const regexCommentBypass = `${PREFIX}const re = /\\/\\*/;\n(${Array(600).fill('a<b').join(',')},a);\n`;
+    const regexTickBypass = `${PREFIX}const re = /\`/;\n(${Array(600).fill('a<b').join(',')},a);\n`;
+    const regexLineBypass = `${PREFIX.replace(/\n/g, ' ')}const re = /\\/\\//; (${Array(600).fill('a<b').join(',')},a);\n`;
+    const regexQuoteBypass = `${PREFIX.replace(/\n/g, ' ')}const re = /'/; (${Array(600).fill('a<b').join(',')},a);\n`;
+    const jsxCommentBypass = `${PREFIX}const j = <p>/*</p>;\n(${Array(600).fill('a<b').join(',')},a);\nconst k = <p>*/</p>;\n`;
+    const jsxTickBypass = `${PREFIX}const j = <p>\`</p>;\n(${Array(600).fill('a<b').join(',')},a);\nconst k = <p>\`</p>;\n`;
+    const jsxAposBypass = `${PREFIX}const j = <p>don't {(${Array(600).fill('a<b').join(',')},a)}</p>;\n`;
+    const tplMismatchBypass = `${PREFIX}\`\${ ) {} (${Array(600).fill('a<b').join(',')},a);\n`;
+    for (const src of [
+      commentAngle, semiCommentAngle, strTypeAngle, semiCommentRun,
+      regexCommentBypass, regexTickBypass, regexLineBypass, regexQuoteBypass,
+      jsxCommentBypass, jsxTickBypass, jsxAposBypass, tplMismatchBypass,
+    ]) {
       const t = Date.now();
       const r = parseEnvSource(src, { budgetMs: 1200 });
       assert.equal(r.ok, false);
