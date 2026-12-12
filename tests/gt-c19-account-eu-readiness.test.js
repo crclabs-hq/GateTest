@@ -11,7 +11,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { makeTempDir, tempDirEnv } = require('./helpers/tmp-dir');
 const { translateResult } = require('../website/app/lib/cli-engine-runner');
-const { BUDGET_SKIP_REASON } = require('../website/app/lib/gate-verdict');
+const { BUDGET_SKIP_REASON, storedGradeWithheldOf } = require('../website/app/lib/gate-verdict');
+const { customerReason, EU_CARD_REASONS } = require('../website/app/lib/not-checked-copy');
 const { loadAccountEuReadiness } = require('../website/app/lib/account-eu-readiness');
 
 const ROOT = path.join(__dirname, '..');
@@ -52,7 +53,7 @@ function fakeSql(rows, { fail = false, failOn = null } = {}) {
           return mine.sort((a, b) => b.completed_at - a.completed_at).slice(0, q.values[1]).map(({ id, repo_url, completed_at }) => ({ id, repo_url, completed_at }));
         }
         if (failOn === 'second') throw new Error('boom');
-        return mine.filter((r) => r.id === q.values[1]).map(({ status, score, results }) => ({ status, score, results }));
+        return mine.filter((r) => r.id === q.values[1]).map(({ status, score, results }) => (/\bscore\b/.test(q.text) ? { status, score, results } : { status, results }));
       });
     },
   };
@@ -191,5 +192,34 @@ describe('GT-C.19 account EU readiness from the stored scan', () => {
     assert.doesNotMatch(page, /panelRows/);
     const panel = fs.readFileSync(path.join(ROOT, 'website/app/account/EuReadinessPanel.tsx'), 'utf8');
     assert.match(panel, /Not legal advice|data\.report\.notice/);
+  });
+
+  it('the card never reads the stored score: no query selects it, and a stale or incomplete score cannot make a cut scan a pass', async () => {
+    const cut = clean.map((m) => (m.name === 'dockerfile' ? { ...m, status: 'skipped', skipped: BUDGET_SKIP_REASON } : m));
+    for (const score of [100, null, undefined, 0]) {
+      const sql = fakeSql([row(1, ME, cut, { score })]);
+      const r = await loadAccountEuReadiness(sql, ME, { owns });
+      assert.ok(sql.queries.every((q) => !/\bscore\b/.test(q.text)), 'a statement selects scans.score');
+      assert.equal(items(r)['CRA-I.I.2b'].state, 'NOT CHECKED');
+      assert.equal(r.withheld, 'PARTIAL');
+    }
+    const whole = await loadAccountEuReadiness(fakeSql([row(1, ME, clean, { score: null })]), ME, { owns });
+    assert.equal(items(whole)['CRA-I.I.2b'].state, 'PASSED');
+    assert.equal(whole.withheld, null);
+  });
+
+  it('control: the one rule still withholds a null stored score unless the reader says it has none', () => {
+    const rowOf = { status: 'completed', score: null, results: clean };
+    assert.equal(storedGradeWithheldOf(rowOf), 'NOT_CHECKED');
+    assert.equal(storedGradeWithheldOf(rowOf, { scoreless: true }), null);
+    assert.equal(storedGradeWithheldOf({ ...rowOf, results: [] }, { scoreless: true }), 'NOT_CHECKED');
+  });
+
+  it('every reason the card can print is an allow-listed sentence the one helper returns whole; stored text is neutralised', () => {
+    for (const text of Object.values(EU_CARD_REASONS)) assert.equal(customerReason(text), text);
+    assert.equal(customerReason('ANTHROPIC_API_KEY not set at /var/lib/x'), customerReason(undefined));
+    const panel = fs.readFileSync(path.join(ROOT, 'website/app/account/EuReadinessPanel.tsx'), 'utf8');
+    assert.match(panel, /customerReason\(data\.reason\)/);
+    assert.match(panel, /isFindingFilePath\(f\.file\)/);
   });
 });

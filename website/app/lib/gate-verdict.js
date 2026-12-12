@@ -669,7 +669,7 @@ function scoreForStorage(scanResult) {
  *                              whatever number was stored (an empty scan was 100)
  *   - a module skipped for BUDGET_SKIP_REASON  the time budget cut it; all of
  *                              them is NOT_CHECKED, some is PARTIAL
- * Pass `status` when the row has one: a pending or failed row is never "cut".
+ * Pass `status` when the row has one: a pending or failed row is never "cut". `{ scoreless: true }` (a reader that selects no score) skips only the null-score branch.
  * A row whose `results` is missing or unreadable, or whose modules all ran,
  * cannot be told from a full scan and keeps its grade: an old in-memory-
  * fallback or `engine: cli` budget cut that stored no skip mark is not
@@ -679,7 +679,7 @@ function scoreForStorage(scanResult) {
  * @param {{status?: string, score?: number|null, results?: unknown, engine?: string, engineMeta?: object, partial?: object}} row
  * @returns {'PARTIAL'|'NOT_CHECKED'|'REPORT_ONLY'|null}
  */
-function storedGradeWithheldOf(row) {
+function storedGradeWithheldOf(row, { scoreless = false } = {}) {
   if (!row) return null;
   // A pending or failed scan has no score because it has no result, not because
   // it was cut: only a completed row can be a cut one.
@@ -690,7 +690,7 @@ function storedGradeWithheldOf(row) {
   // is PARTIAL, none is NOT_CHECKED, whatever score an older write stored.
   const stampedCrashed = Array.isArray(row.results) ? row.results.filter((m) => m && m.crashed).length : 0;
   if (stampedCrashed > 0) return stampedCrashed === row.results.length ? 'NOT_CHECKED' : 'PARTIAL';
-  if (row.score === null || row.score === undefined) return 'NOT_CHECKED';
+  if (!scoreless && (row.score === null || row.score === undefined)) return 'NOT_CHECKED';
   if (!Array.isArray(row.results)) return null;
   if (row.results.length === 0) return 'NOT_CHECKED';
   const cut = row.results.filter((m) => m && m.skipped === BUDGET_SKIP_REASON).length;
