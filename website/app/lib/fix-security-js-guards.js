@@ -13,7 +13,7 @@
  *     references, environment objects, and network clients.
  */
 
-const { stripStringsAndComments } = require('./source-strip');
+const { stripStringsAndComments } = require('../../../src/core/source-strip');
 
 const MAX_ALIAS_HOPS = 8;
 const SCAN_LIMIT = 8000;

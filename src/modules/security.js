@@ -53,7 +53,7 @@ const {
 } = require('../core/security-fp-evidence');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
-const { scanEnvExfil } = require('../core/env-exfil');
+const { scanEnvExfil } = require('../core/env-exfil-scan');
 const { judgeWebViewFile, MAX_TAG_CHARS } = require('../core/webview-rules');
 const { isIllustrationPath } = require('../core/scan-scope');
 const {

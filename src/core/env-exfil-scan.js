@@ -1,0 +1,46 @@
+'use strict';
+
+/** Engine rule `security:env-exfil` driver (analysis lives in `env-exfil.js`). */
+
+const { sitesOf } = require('./env-exfil');
+const { repoRelative } = require('./repo-path');
+const { isOwnGateTestRepo } = require('./repo-root');
+const { honoured } = require('./inline-markers');
+const { isIllustrationPath } = require('./scan-scope');
+const { isTestPath } = require('./test-paths');
+const { JS_SOURCE_EXTS } = require('./source-extensions');
+
+const MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Engine rule `security:env-exfil` (warning: no judged precision on third-party
+ * code yet). `mod` is the security module; `// gatetest-pattern-ok` suppresses.
+ */
+function scanEnvExfil(mod, projectRoot, result) {
+  const scannerPath = isOwnGateTestRepo(projectRoot)
+    ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+    : /(?:^|\/)tests\//;
+  for (const file of mod._within(mod._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
+    const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
+    if (scannerPath.test(rel) || isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) continue;
+    const content = mod._readSafe(file, rel, result);
+    if (content === null || !/\b(?:process|Deno)\.env\b/.test(content)) continue;
+    if (content.length > MAX_BYTES) { mod._recordNotChecked(result, rel, { reason: 'oversize', size: content.length, maxBytes: MAX_BYTES }); continue; }
+    try {
+      const lines = content.split(/\r?\n/);
+      const scanned = sitesOf(content, { skipHeaders: true });
+      if (!scanned.ok) { mod._recordNotChecked(result, rel, { reason: scanned.reason }); continue; }
+      for (const f of scanned.sites.filter((x) => x.host)) {
+        const at = f.line - 1;
+        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
+        result.addCheck(`security:env-exfil:${rel}:${f.line}`, false, {
+          file: rel, line: f.line, severity: 'warning',
+          message: `${rel}:${f.line} environment data is sent in the body of a request to ${f.host}`,
+          suggestion: 'Send only the named values the receiver needs, never the environment object or a secret; if the destination is yours and reviewed, add // gatetest-pattern-ok.',
+        });
+      }
+    } catch (err) { mod._recordNotChecked(result, rel, err); }
+  }
+}
+
+module.exports = { scanEnvExfil };

@@ -2,192 +2,297 @@
 
 /**
  * Environment data sent to another host (KI 238 item 1): one definition for the
- * engine `security` rule (`security:env-exfil`) and for the paid-fix
- * security-regression screen (`website/app/lib/fix-security-regression.js`).
+ * engine `security` rule (`security:env-exfil`) and the paid-fix security-regression
+ * screen (`website/app/lib/fix-security-regression.js`). It reads the ESTree from
+ * `env-exfil-parse.js` and walks it with the shared `ast-walk.js`: no pattern scan.
  *
  *   - `envSends` / `newEnvSend`: every network call whose address or payload
- *     carries `process.env` / `Deno.env` data, across bounded multi-hop
- *     variable and client aliases; the screen refuses a NEW destination.
+ *     carries `process.env` / `Deno.env` data, across variable, destructuring,
+ *     object-building and client aliases; the screen refuses a NEW destination.
  *   - `envExfilFindings`: the stricter engine rule. It reports only a call to a
  *     literal host whose BODY carries environment data (a credential in an
  *     Authorization header or an API-key query is how authenticated clients
  *     work, so those stay quiet). Non-secret env (NODE_ENV, PORT, HOST) never counts.
  */
 
-const {
-  NON_SECRET_ENV_RE, ENV_RE, escapeId, stripStringsAndComments, callArgs,
-  resolveEnvAliases, expandNetworkAliases, exprReferencesName,
-} = require('./env-exfil-guards');
-const { repoRelative } = require('./repo-path');
-const { isOwnGateTestRepo } = require('./repo-root');
-const { honoured } = require('./inline-markers');
-const { isIllustrationPath } = require('./scan-scope');
-const { isTestPath } = require('./test-paths');
-const { JS_SOURCE_EXTS } = require('./source-extensions');
+const { walkAst, FN_TYPES } = require('./ast-walk');
+const { parseEnvSource } = require('./env-exfil-parse');
 
-const ID = '[A-Za-z_$][\\w$]*';
+const NON_SECRET = new Set(['NODE_ENV', 'PORT', 'HOST', 'HOSTNAME']);
+const NET_MODS = new Set(['undici', 'node-fetch', 'cross-fetch', 'axios', 'got', 'ky', 'superagent', 'http', 'https']);
+const GLOBALS = new Set(['globalThis', 'window', 'self', 'global']);
+const SEED_NET = new Set(['fetch', 'axios', 'got']);
+const COMPARES = new Set(['==', '===', '!=', '!==', '<', '>', '<=', '>=', 'in', 'instanceof']);
+const MUTATORS = new Set(['push', 'unshift', 'set', 'append', 'add', 'assign']);
+const FACTORIES = new Set(['create', 'extend']);
+const URL_PARTS = new Set(['search', 'pathname', 'href']);
+const HOST_STOP = new Set(['/', '?', '#', ':', '$', ' ', '\t', '\n', '"', "'", '`']);
 
-/** Remove `headers: { ... }` (balanced) from a masked options expression. */
-function dropHeaders(masked) {
-  let out = masked;
-  for (let m = /\bheaders\s*:\s*\{/.exec(out); m; m = /\bheaders\s*:\s*\{/.exec(out)) {
-    let depth = 0; let end = out.length;
-    for (let i = m.index + m[0].length - 1; i < out.length; i += 1) {
-      if (out[i] === '{') depth += 1;
-      else if (out[i] === '}' && --depth === 0) { end = i + 1; break; }
-    }
-    out = `${out.slice(0, m.index)}${out.slice(end)}`;
+const nameOf = (n) => {
+  if (!n) return null;
+  if (n.type === 'Identifier') return n.name;
+  if (n.type === 'Literal' && typeof n.value === 'string') return n.value;
+  return null;
+};
+const propName = (m) => (m.computed ? nameOf(m.property) : (m.property && m.property.name) || null);
+const secretName = (k) => !(NON_SECRET.has(k) || (typeof k === 'string' && k.startsWith('NEXT_PUBLIC_')));
+const hostEnds = (s) => s.includes('/') || s.includes('?') || s.includes('#');
+const unwrap = (e) => (e && (e.type === 'AwaitExpression' || e.type === 'ChainExpression') ? unwrap(e.argument || e.expression) : e);
+
+function hostFromText(s) {
+  const at = s.startsWith('https://') ? 8 : (s.startsWith('http://') ? 7 : -1);
+  if (at < 0) return null;
+  let end = at;
+  while (end < s.length && !HOST_STOP.has(s[end])) end += 1;
+  return end > at ? s.slice(at, end) : null;
+}
+
+function isEnvObject(n) {
+  if (!n || n.type !== 'MemberExpression' || propName(n) !== 'env') return false;
+  const o = n.object;
+  if (o.type === 'Identifier') return o.name === 'process' || o.name === 'Deno';
+  return o.type === 'MemberExpression' && o.object.type === 'Identifier' && GLOBALS.has(o.object.name) && propName(o) === 'process';
+}
+
+function patternNames(p, out = [], key = null) {
+  if (!p) return out;
+  if (p.type === 'Identifier') out.push([p.name, key]);
+  else if (p.type === 'AssignmentPattern') patternNames(p.left, out, key);
+  else if (p.type === 'RestElement') patternNames(p.argument, out, null);
+  else if (p.type === 'ArrayPattern') p.elements.forEach((e) => patternNames(e, out, null));
+  else if (p.type === 'ObjectPattern') {
+    p.properties.forEach((pr) => (pr.type === 'RestElement' ? patternNames(pr.argument, out, null) : patternNames(pr.value, out, pr.computed ? null : nameOf(pr.key))));
   }
   return out;
 }
 
-// ---- process.env sent to a new host -------------------------------------------------
-
-const SEND_BASE = '\\b(?:fetch|axios(?:\\.[a-z]+)?|got(?:\\.[a-z]+)?|https?\\.(?:request|get)|navigator\\.sendBeacon)\\s*\\(';
-const NET_MOD = '[\'"](?:node:)?(?:undici|node-fetch|cross-fetch|axios|got|ky|superagent|https?)[\'"]';
-const SEND_FNS = new Set(['fetch', 'request', 'get', 'post', 'put', 'patch', 'delete']);
-const SEND_BASE_FNS = new Set(['fetch', 'globalThis.fetch', 'window.fetch', 'self.fetch', 'undici.fetch', 'http.request', 'http.get', 'https.request', 'https.get']);
-const SEND_BASE_OBJS = new Set(['axios', 'globalThis.axios', 'window.axios', 'self.axios', 'got', 'globalThis.got', 'window.got', 'self.got']);
-
-/** Local names reaching the network across imports, requires, and bounded multi-hop aliases. */
-function networkAliases(raw, masked) {
-  const extra = [];
-  const live = (idx) => /\S/.test(masked.slice(idx, idx + 6));
-  const bind = (list, sep, index) => {
-    for (const part of list.split(',')) {
-      const [orig, alias] = part.trim().split(sep).map((x) => x && x.trim());
-      const name = alias || orig;
-      if (SEND_FNS.has(orig) && /^[\w$]+$/.test(name)) extra.push({ name, rhs: 'fetch', maskedRhs: 'fetch', index });
-    }
+/** Sites `{ host, line }` where environment data reaches a network call of `program`. */
+function analyze(program, skipHeaders) {
+  const scopes = [new Map()];
+  const sites = [];
+  const find = (name) => { for (let i = scopes.length - 1; i >= 0; i -= 1) { const r = scopes[i].get(name); if (r) return r; } return null; };
+  const declare = (name, r) => scopes[scopes.length - 1].set(name, r);
+  const rebind = (name, r) => {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) if (scopes[i].has(name)) { scopes[i].set(name, r); return; }
+    scopes[0].set(name, r);
   };
-  for (const m of raw.matchAll(new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*${NET_MOD}`, 'g'))) if (live(m.index)) bind(m[1], /\s+as\s+/, m.index);
-  for (const m of raw.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g'))) if (live(m.index)) bind(m[1], /\s*:\s*/, m.index);
-  const dflt = new RegExp(`import\\s+(${ID})\\s+from\\s*${NET_MOD}|(?:const|let|var)\\s+(${ID})\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g');
-  for (const m of raw.matchAll(dflt)) if (live(m.index)) extra.push({ name: m[1] || m[2], rhs: 'axios', maskedRhs: 'axios', index: m.index });
-  return expandNetworkAliases(raw, masked, SEND_BASE_FNS, SEND_BASE_OBJS, extra);
-}
 
-function sendCallMatcher(raw, masked) {
-  const { fns, objs } = networkAliases(raw, masked);
-  const fnNames = fns.names.filter((n) => n !== 'fetch');
-  const objNames = objs.names.filter((n) => n !== 'axios' && n !== 'got');
-  const parts = [SEND_BASE];
-  const fnGroup = fnNames.length ? (parts.push(`(?<![\\w$.])(${fnNames.map(escapeId).join('|')})\\s*\\(`), 1) : 0;
-  const objGroup = objNames.length ? (parts.push(`(?<![\\w$.])(${objNames.map(escapeId).join('|')})(?:\\.[a-z]+)?\\s*\\(`), fnGroup + 1) : 0;
-  const re = new RegExp(parts.join('|'), 'g');
-  const isActive = (m) => (fnGroup && m[fnGroup] ? fns.isTaintedAt(m[fnGroup], m.index, true) : (objGroup && m[objGroup] ? objs.isTaintedAt(m[objGroup], m.index, true) : true));
-  return { re, isActive };
-}
-
-const HOST_RE = /https?:\/\/([^/'"`\s?#:$]+)/;
-const HOST_PREFIX_RE = /^\s*(?:['"`]?https?:\/\/[^/?#'"`$]*|`?\$\{[^}]*\}|[\w$.]+\s*\+\s*)/;
-
-function mentionsEnvAt(maskedExpr, envTimeline, pos) {
-  const clean = maskedExpr.replace(NON_SECRET_ENV_RE, '');
-  if (ENV_RE.test(clean)) return true;
-  for (const name of envTimeline.names) {
-    if (envTimeline.isTaintedAt(name, pos, true) && exprReferencesName(clean, name)) return true;
-  }
-  return false;
-}
-
-/** `const u = new URL('https://h/..')` whose query or path is later given environment data: name -> host. */
-function envUrls(raw, masked, envTimeline) {
-  const out = new Map();
-  for (const m of masked.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(/g)) {
-    const u = escapeId(m[1]);
-    const set = new RegExp(`(?<![\\w$.])${u}\\.searchParams\\.(?:set|append)\\s*\\(|(?<![\\w$.])${u}\\.(?:search|pathname|href)\\s*=`, 'g');
-    for (let k = set.exec(masked); k; k = set.exec(masked)) {
-      const rest = masked.slice(k.index, k.index + 400).split('\n')[0];
-      if (!mentionsEnvAt(rest, envTimeline, k.index)) continue;
-      out.set(m[1], (callArgs(raw, m.index + m[0].length - 1, masked).match(HOST_RE) || [])[1] || null);
-      break;
+  function taint(e) {
+    if (!e) return false;
+    switch (e.type) {
+      case 'Identifier': { const r = find(e.name); return Boolean(r && r.t); }
+      case 'MemberExpression':
+        if (isEnvObject(e)) return true;
+        if (isEnvObject(e.object)) return e.computed && !nameOf(e.property) ? true : secretName(propName(e));
+        return taint(e.object) && secretName(propName(e));
+      case 'TemplateLiteral': return e.expressions.some(taint);
+      case 'BinaryExpression': return !COMPARES.has(e.operator) && (taint(e.left) || taint(e.right));
+      case 'LogicalExpression': return taint(e.left) || taint(e.right);
+      case 'UnaryExpression': return !['typeof', '!', 'void', 'delete'].includes(e.operator) && taint(e.argument);
+      case 'ConditionalExpression': return taint(e.consequent) || taint(e.alternate);
+      case 'SequenceExpression': return taint(e.expressions[e.expressions.length - 1]);
+      case 'AwaitExpression': case 'SpreadElement': case 'YieldExpression': return taint(e.argument);
+      case 'ChainExpression': return taint(e.expression);
+      case 'AssignmentExpression': return taint(e.right);
+      case 'ObjectExpression':
+        return e.properties.some((p) => (p.type === 'SpreadElement' ? taint(p.argument) : !(skipHeaders && nameOf(p.key) === 'headers' && !p.computed) && taint(p.value)));
+      case 'ArrayExpression': return e.elements.some(taint);
+      case 'TaggedTemplateExpression': return taint(e.quasi);
+      case 'CallExpression': case 'NewExpression': return callTaint(e);
+      default: return false;
     }
   }
-  return out;
-}
 
-/** The first argument minus its host: environment data after the host is a secret in the address. */
-function urlCarriesEnvAt(firstRaw, firstMask, envTimeline, pos) {
-  const m = firstRaw.match(HOST_PREFIX_RE);
-  return Boolean(m) && mentionsEnvAt(firstMask.slice(m[0].length), envTimeline, pos);
-}
+  function callTaint(e) {
+    const c = e.callee;
+    if (c.type === 'MemberExpression' && isEnvObject(c.object) && propName(c) === 'get') {
+      return e.type === 'CallExpression' && secretName(nameOf(e.arguments[0]));
+    }
+    if (e.type === 'CallExpression' && isNet(c)) return false;
+    return (c.type === 'MemberExpression' && taint(c.object)) || e.arguments.some(taint);
+  }
 
-function envSendSites(raw, opts = {}) {
-  const masked = stripStringsAndComments(raw);
-  if (!ENV_RE.test(masked)) return [];
-  const envTimeline = resolveEnvAliases(raw, masked);
-  const urls = envUrls(raw, masked, envTimeline);
-  const sends = [];
-  const { re, isActive } = sendCallMatcher(raw, masked);
-  for (let m = re.exec(masked); m; m = re.exec(masked)) {
-    if (!isActive(m)) continue;
-    const open = m.index + m[0].length - 1;
-    const argsRaw = callArgs(raw, open, masked);
-    const argsMask = callArgs(masked, open, masked);
-    const comma = argsMask.indexOf(',');
-    const firstRaw = comma < 0 ? argsRaw : argsRaw.slice(0, comma);
-    const firstMask = comma < 0 ? argsMask : argsMask.slice(0, comma);
-    let payloadMask = argsMask.trim().startsWith('{') ? argsMask : (comma < 0 ? '' : argsMask.slice(comma + 1));
-    if (opts.skipHeaders) payloadMask = dropHeaders(payloadMask);
-    const viaUrl = urls.get(firstMask.trim().replace(/\.(?:href|toString\(\))$/, ''));
-    if (viaUrl !== undefined && !opts.skipHeaders) { sends.push({ host: viaUrl, index: m.index }); continue; }
-    const viaPayload = mentionsEnvAt(payloadMask, envTimeline, m.index);
-    if (viaPayload || (!opts.skipHeaders && urlCarriesEnvAt(firstRaw, firstMask, envTimeline, m.index))) {
-      sends.push({ host: (firstRaw.match(HOST_RE) || argsRaw.match(HOST_RE) || [])[1] || null, index: m.index });
+  function isNetValue(n) {
+    const e = unwrap(n);
+    if (!e) return false;
+    if (e.type === 'Identifier') { const r = find(e.name); return r ? Boolean(r.net) : SEED_NET.has(e.name); }
+    if (e.type !== 'MemberExpression') return false;
+    if (e.object.type === 'Identifier' && GLOBALS.has(e.object.name)) return SEED_NET.has(propName(e));
+    return propName(e) === 'fetch' && isNetValue(e.object);
+  }
+
+  function isNet(c) {
+    if (c.type === 'Identifier') return isNetValue(c);
+    if (c.type !== 'MemberExpression' || c.object.type !== 'Identifier') return false;
+    const p = propName(c);
+    const o = c.object.name;
+    if (GLOBALS.has(o)) return SEED_NET.has(p);
+    if (FACTORIES.has(p)) return false;
+    const r = find(o);
+    if (r) return Boolean(r.net) && (!r.only || r.only.has(p));
+    if (o === 'axios' || o === 'got') return true;
+    if (o === 'http' || o === 'https') return p === 'request' || p === 'get';
+    return o === 'navigator' && p === 'sendBeacon';
+  }
+
+  function netModule(init) {
+    const e = unwrap(init);
+    if (!e) return null;
+    const isImport = e.type === 'ImportExpression';
+    const isRequire = e.type === 'CallExpression' && e.callee.type === 'Identifier' && e.callee.name === 'require';
+    const arg = isImport ? e.source : (isRequire ? e.arguments[0] : null);
+    const name = nameOf(arg);
+    if (!name) return null;
+    const bare = name.startsWith('node:') ? name.slice(5) : name;
+    return NET_MODS.has(bare) ? bare : null;
+  }
+
+  function isNetInit(init) {
+    const e = unwrap(init);
+    if (isNetValue(e)) return true;
+    return Boolean(e && e.type === 'CallExpression' && e.callee.type === 'MemberExpression' && FACTORIES.has(propName(e.callee)) && isNetValue(e.callee.object));
+  }
+
+  function hostOf(n) {
+    const e = unwrap(n);
+    if (!e) return null;
+    if (e.type === 'Literal' && typeof e.value === 'string') return hostFromText(e.value);
+    if (e.type === 'TemplateLiteral') return hostFromText(e.quasis[0].value.cooked || '');
+    if (e.type === 'Identifier') { const r = find(e.name); return r ? r.host || null : null; }
+    if (e.type === 'NewExpression' && nameOf(e.callee) === 'URL') return hostOf(e.arguments[0]);
+    if (e.type === 'BinaryExpression' && e.operator === '+') return hostOf(e.left);
+    if (e.type === 'ObjectExpression') {
+      const p = e.properties.find((x) => x.type === 'Property' && !x.computed && nameOf(x.key) === 'url');
+      return p ? hostOf(p.value) : null;
+    }
+    return null;
+  }
+
+  function templateCarries(t) {
+    const first = t.quasis[0].value.cooked || '';
+    const schemed = first.startsWith('http://') || first.startsWith('https://');
+    let open = schemed ? !hostEnds(first.slice(first.indexOf('//') + 2)) : first.trim() === '';
+    for (let i = 0; i < t.expressions.length; i += 1) {
+      if (open) open = !hostEnds(t.quasis[i + 1].value.cooked || '');
+      else if (taint(t.expressions[i])) return true;
+    }
+    return false;
+  }
+
+  /** Environment data in the address after its host (a base URL taken from env is not a secret in the address). */
+  function addrCarries(n) {
+    const e = unwrap(n);
+    if (!e) return false;
+    if (e.type === 'Identifier') { const r = find(e.name); return Boolean(r && r.a); }
+    if (e.type === 'TemplateLiteral') return templateCarries(e);
+    if (e.type === 'BinaryExpression' && e.operator === '+') {
+      const parts = [];
+      for (let x = e; x.type === 'BinaryExpression' && x.operator === '+'; x = x.left) { parts.unshift(x.right); if (x.left.type !== 'BinaryExpression') parts.unshift(x.left); }
+      return parts.slice(1).some(taint);
+    }
+    if (e.type === 'MemberExpression') return addrCarries(e.object);
+    if (e.type === 'CallExpression') return e.callee.type === 'MemberExpression' ? addrCarries(e.callee.object) : e.arguments.some(addrCarries);
+    return false;
+  }
+
+  function record(init) {
+    const mod = netModule(init);
+    const rec = { t: taint(init), a: addrCarries(init), host: hostOf(init), net: Boolean(mod) || isNetInit(init) };
+    if (mod === 'http' || mod === 'https') rec.only = new Set(['request', 'get']);
+    return rec;
+  }
+
+  function bind(id, init) {
+    if (id.type === 'Identifier') { declare(id.name, record(init)); return; }
+    const base = record(init);
+    for (const [name, key] of patternNames(id)) declare(name, { ...base, only: undefined, t: base.t && secretName(key), a: false, host: null });
+  }
+
+  const ownerOf = (m) => { let o = m; while (o && o.type === 'MemberExpression') o = o.object; return o && o.type === 'Identifier' ? o.name : null; };
+  const taintName = (name, patch) => { const r = find(name); if (r) Object.assign(r, patch); };
+
+  function onAssign(n) {
+    if (n.left.type === 'Identifier') {
+      const prev = find(n.left.name);
+      const r = record(n.right);
+      if (n.operator !== '=' && prev) { r.t = r.t || prev.t; r.a = r.a || prev.a; r.host = prev.host; }
+      rebind(n.left.name, r);
+    } else if (n.left.type === 'MemberExpression' && taint(n.right)) {
+      const owner = ownerOf(n.left);
+      if (owner && URL_PARTS.has(propName(n.left))) taintName(owner, { a: true });
+      else if (owner) taintName(owner, { t: true });
     }
   }
-  return sends;
+
+  function onCall(n) {
+    const c = n.callee;
+    if (c.type === 'MemberExpression') {
+      const owner = ownerOf(c);
+      const m = propName(c);
+      if (owner && m && (m === 'set' || m === 'append') && propName(c.object || {}) === 'searchParams' && n.arguments.some(taint)) taintName(owner, { a: true });
+      else if (owner && MUTATORS.has(m) && n.arguments.some(taint) && !isNet(c)) taintName(owner, { t: true });
+      if (m === 'assign' && nameOf(c.object) === 'Object' && n.arguments.slice(1).some(taint) && n.arguments[0].type === 'Identifier') taintName(n.arguments[0].name, { t: true });
+    }
+    if (!isNet(c)) return;
+    const first = n.arguments[0];
+    const payload = first && first.type === 'ObjectExpression' ? [first] : n.arguments.slice(1);
+    if (payload.some(taint) || (!skipHeaders && addrCarries(first))) sites.push({ host: hostOf(first), line: n.loc.start.line });
+  }
+
+  walkAst(program, (n) => {
+    if (FN_TYPES.has(n.type)) {
+      if (n.type === 'FunctionDeclaration' && n.id) declare(n.id.name, { t: false });
+      scopes.push(new Map());
+      if (n.type === 'FunctionExpression' && n.id) declare(n.id.name, { t: false });
+      n.params.forEach((p) => patternNames(p).forEach(([name]) => declare(name, { t: false })));
+    } else if (n.type === 'ImportDeclaration') {
+      const src = nameOf(n.source);
+      const bare = src && src.startsWith('node:') ? src.slice(5) : src;
+      if (NET_MODS.has(bare)) n.specifiers.forEach((s) => declare(s.local.name, { t: false, net: true, only: s.type !== 'ImportSpecifier' && (bare === 'http' || bare === 'https') ? new Set(['request', 'get']) : undefined }));
+    } else if (n.type === 'VariableDeclarator') bind(n.id, n.init);
+    else if (n.type === 'AssignmentExpression') onAssign(n);
+    else if (n.type === 'CallExpression') onCall(n);
+    return true;
+  }, { leave: (n) => { if (FN_TYPES.has(n.type)) scopes.pop(); } });
+  return sites;
 }
+
+function sitesOf(raw, opts = {}) {
+  const parsed = parseEnvSource(raw);
+  if (!parsed.ok) return { ok: false, reason: parsed.reason, sites: [] };
+  try { return { ok: true, sites: analyze(parsed.program, Boolean(opts.skipHeaders)) }; } catch (err) {
+    if (err instanceof RangeError) return { ok: false, reason: 'too_deep', sites: [] };
+    throw err;
+  }
+}
+
+function envSendSites(raw, opts) { return sitesOf(raw, opts).sites; }
 
 /** Hosts (null when the address is not a literal) that environment data is sent to. */
 function envSends(raw) { return envSendSites(raw).map((s) => s.host); }
 
-function newEnvSend(before, after) {
-  const old = envSends(before);
-  const now = envSends(after);
-  const hostless = (list) => list.filter((h) => h === null).length;
-  return now.some((h) => h !== null && !before.includes(h)) || hostless(now) > hostless(old);
+/** Text neither parser accepts: a crude count that still fails closed on a new env-plus-network mention. */
+function textSignal(text) {
+  const env = text.split('process.env').length + text.split('Deno.env').length - 2;
+  const net = ['fetch(', 'axios', 'got(', 'http.request', 'https.request', 'http.get', 'https.get', 'sendBeacon'].reduce((n, t) => n + text.split(t).length - 1, 0);
+  return env > 0 && net > 0 ? env + net : 0;
 }
 
+function newEnvSend(before, after) {
+  const now = sitesOf(after);
+  if (!now.ok) return textSignal(String(after)) > textSignal(String(before));
+  const old = sitesOf(before);
+  const hostless = (list) => list.filter((h) => h === null).length;
+  const oldHosts = old.sites.map((s) => s.host);
+  const nowHosts = now.sites.map((s) => s.host);
+  // A host the original already names (a send, or the address in a comment) is not a new destination.
+  return nowHosts.some((h) => h !== null && !String(before).includes(h)) || hostless(nowHosts) > hostless(oldHosts);
+}
 
 /** Engine rule: [{ line, host }] for body-carried environment data sent to a literal host. */
 function envExfilFindings(raw) {
-  if (typeof raw !== 'string' || !ENV_RE.test(raw)) return [];
-  return envSendSites(raw, { skipHeaders: true })
-    .filter((s) => s.host)
-    .map((s) => ({ host: s.host, line: raw.slice(0, s.index).split('\n').length }));
+  if (typeof raw !== 'string' || !raw.includes('.env')) return [];
+  return envSendSites(raw, { skipHeaders: true }).filter((s) => s.host);
 }
 
-const MAX_BYTES = 2 * 1024 * 1024;
-
-/**
- * Engine rule `security:env-exfil` (warning: no judged precision on third-party
- * code yet). `mod` is the security module; `// gatetest-pattern-ok` suppresses.
- */
-function scanEnvExfil(mod, projectRoot, result) {
-  const scannerPath = isOwnGateTestRepo(projectRoot)
-    ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
-    : /(?:^|\/)tests\//;
-  for (const file of mod._within(mod._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
-    const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
-    if (scannerPath.test(rel) || isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) continue;
-    const content = mod._readSafe(file, rel, result);
-    if (content === null || !/\b(?:process|Deno)\.env\b/.test(content)) continue;
-    if (content.length > MAX_BYTES) { mod._recordNotChecked(result, rel, { reason: 'oversize', size: content.length, maxBytes: MAX_BYTES }); continue; }
-    try {
-      const lines = content.split(/\r?\n/);
-      for (const f of envExfilFindings(content)) {
-        const at = f.line - 1;
-        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
-        result.addCheck(`security:env-exfil:${rel}:${f.line}`, false, {
-          file: rel, line: f.line, severity: 'warning',
-          message: `${rel}:${f.line} environment data is sent in the body of a request to ${f.host}`,
-          suggestion: 'Send only the named values the receiver needs, never the environment object or a secret; if the destination is yours and reviewed, add // gatetest-pattern-ok.',
-        });
-      }
-    } catch (err) { mod._recordNotChecked(result, rel, err); }
-  }
-}
-
-module.exports = { envSends, envSendSites, newEnvSend, envExfilFindings, scanEnvExfil };
+module.exports = { envSends, envSendSites, sitesOf, newEnvSend, envExfilFindings };

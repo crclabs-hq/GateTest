@@ -51,7 +51,7 @@ const {
   callArgs,
   liveText,
   resolveFunctionCtorAliases,
-} = require('../../../src/core/env-exfil-guards');
+} = require('./fix-security-js-guards');
 
 const MAX_CHARS = 2000000;
 const ENGINE_BUDGET_MS = 4000;
