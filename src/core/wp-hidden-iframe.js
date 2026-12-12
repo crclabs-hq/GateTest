@@ -1,135 +1,18 @@
 'use strict';
 
 /**
- * HTML/CSS hidden-iframe detector extracted from `src/modules/wp-malware-patterns.js`
+ * CSS hidden-iframe style evaluator extracted from `src/modules/wp-malware-patterns.js`
  * (KI #260 / GT-F.263).
  *
- * Quote-aware HTML attribute tokenizer + linear-time CSS declaration, comment,
- * escape, numeric dimension, calc(), transform, clip/clip-path, and off-screen
- * position evaluator, paired with benign-frame evidence checks (same-origin /
- * closed-noscript Tag Manager beacon).
+ * Linear-time CSS comment/escape/declaration parsing with fail-closed CSS Cascade
+ * validation, numeric dimension/calc() evaluation, transform/scale/translate,
+ * clip/clip-path, filter/opacity, and off-screen positioning checks.
  */
-
-const NAMED_ENTITIES = { amp: '&', AMP: '&', lt: '<', LT: '<', gt: '>', GT: '>', quot: '"', QUOT: '"', apos: "'", colon: ':', sol: '/', bsol: '\\', Tab: '\t', NewLine: '\n', nbsp: '\u00a0' };
-const UNKNOWN_ENTITY = '\u0001';
-
-function decodeEntities(v) {
-  return v.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([A-Za-z][A-Za-z0-9]*));?/g, (all, dec, hex, name) => {
-    if (dec || hex) {
-      const cp = dec ? parseInt(dec, 10) : parseInt(hex, 16);
-      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\ufffd';
-    }
-    if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, name)) return NAMED_ENTITIES[name];
-    return all.endsWith(';') ? UNKNOWN_ENTITY : all;
-  });
-}
-
-// Tokenise `<iframe ...>` starting at `index`: quoted, single-quoted and
-// unquoted values; first occurrence of a name wins. null = unterminated/over cap.
-const MAX_TAG_SCAN = 32768;
-let parseBudget = { html: null, left: 0 };
-
-function parseIframeAttrs(html, index) {
-  if (parseBudget.html !== html) parseBudget = { html, left: html.length * 4 + 1048576 };
-  if (parseBudget.left <= 0) return null;
-  const spent = { i: index };
-  const parsed = scanIframeTag(html, index, spent);
-  parseBudget.left -= Math.max(spent.i - index, 1);
-  return parsed;
-}
-
-function scanIframeTag(html, index, spent) {
-  let i = index + '<iframe'.length;
-  const limit = Math.min(html.length, i + MAX_TAG_SCAN);
-  const attrs = {};
-  while (i < limit) {
-    spent.i = i;
-    while (i < limit && /[\s/]/.test(html[i])) i += 1;
-    spent.i = i;
-    if (html[i] === '>') return { attrs, end: i };
-    let name = '';
-    while (i < limit && !/[\s=>/]/.test(html[i])) name += html[i++];
-    while (i < limit && /\s/.test(html[i])) i += 1;
-    let value = '';
-    if (html[i] === '=') {
-      i += 1;
-      while (i < limit && /\s/.test(html[i])) i += 1;
-      const q = html[i];
-      if (q === '"' || q === "'") {
-        const close = html.indexOf(q, i + 1);
-        if (close < 0 || close >= limit) { spent.i = close < 0 ? html.length : close; return null; }
-        value = html.slice(i + 1, close);
-        i = close + 1;
-      } else {
-        while (i < limit && !/[\s>]/.test(html[i])) value += html[i++];
-      }
-    }
-    if (name) {
-      const key = name.toLowerCase();
-      if (!Object.prototype.hasOwnProperty.call(attrs, key)) attrs[key] = value;
-    }
-  }
-  spent.i = i;
-  return null;
-}
-
-// One linear pass per page: comment / script spans and <noscript> / </noscript> tags.
-const INERT_OR_NOSCRIPT = /<!--[\s\S]*?(?:-->|$)|<script\b[\s\S]*?(?:<\/script\s*>|$)|<(\/?)noscript\b/gi;
-let pageCache = { html: null, inert: [], tags: [] };
-
-function indexPage(html) {
-  if (pageCache.html === html) return pageCache;
-  const inert = [];
-  const tags = [];
-  INERT_OR_NOSCRIPT.lastIndex = 0;
-  let m;
-  while ((m = INERT_OR_NOSCRIPT.exec(html))) {
-    if (m[0].length === 0) { INERT_OR_NOSCRIPT.lastIndex += 1; continue; }
-    if (m[0][1] === '!' || /^<script/i.test(m[0])) inert.push([m.index, m.index + m[0].length]);
-    else tags.push({ pos: m.index, close: m[1] === '/' });
-  }
-  pageCache = { html, inert, tags };
-  return pageCache;
-}
-
-function lastAtOrBefore(arr, x, key) {
-  let lo = 0; let hi = arr.length - 1; let found = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (key(arr[mid]) <= x) { found = mid; lo = mid + 1; } else hi = mid - 1;
-  }
-  return found;
-}
-
-function insideClosedNoscript(html, index) {
-  const { inert, tags } = indexPage(html);
-  const k = lastAtOrBefore(inert, index, (e) => e[0]);
-  if (k >= 0 && index < inert[k][1]) return false;
-  const t = lastAtOrBefore(tags, index, (e) => e.pos);
-  return t >= 0 && !tags[t].close && t + 1 < tags.length && tags[t + 1].close;
-}
-
-function isBenignHiddenIframe(html, index, baseHost) {
-  const parsed = parseIframeAttrs(html, index);
-  if (!parsed) return false;
-  const { attrs } = parsed;
-  if (Object.prototype.hasOwnProperty.call(attrs, 'srcdoc')) return false;
-  const src = decodeEntities(attrs.src === undefined ? '' : attrs.src).trim();
-  if (!src || /[\\\t\n\r\u0001]/.test(src)) return false;
-  let url;
-  try { url = new URL(src, `https://${baseHost || 'invalid.invalid'}/`); } catch { return false; }
-  if (!/^https?:$/.test(url.protocol)) return false;
-  const host = url.hostname.toLowerCase();
-  if (baseHost && host === baseHost.toLowerCase()) return true;
-  if (host === 'www.googletagmanager.com' && url.pathname === '/ns.html') {
-    return insideClosedNoscript(html, index);
-  }
-  return false;
-}
 
 const HIDDEN_KEYWORD = /(?:^|[;\s])(?:display\s*:\s*none|visibility\s*:\s*hidden)/i;
 const STYLE_DIM = /(?:^|[;\s])(?:width|height)\s*:\s*([^;]*)/gi;
 const DIM_VALUE = /^\s*([+-]?)(\d+\.?\d*|\.\d+)(?:e([+-]?\d+))?\s*([a-z%]*)/i;
+const CALC_OPERAND_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z%]*$/i;
 const OFFSCREEN_PX = -1000;
 
 function stripCssComments(style) {
@@ -168,20 +51,21 @@ function evalCalc(raw) {
   if (!m || /[*/]/.test(m[1])) return null;
   const tokens = m[1].trim().split(/\s+/);
   if (tokens.length === 0 || tokens.length % 2 === 0) return null;
-  let sum = 0;
-  let unit = null;
-  let sign = 1;
+  let sum = 0; let unit = null; let sign = 1;
   for (let i = 0; i < tokens.length; i += 1) {
     if (i % 2 === 1) {
       if (tokens[i] !== '+' && tokens[i] !== '-') return null;
       sign = tokens[i] === '-' ? -1 : 1;
       continue;
     }
-    const num = tokens[i].length <= 24 ? parseNum(tokens[i]) : null;
+    const num = tokens[i].length <= 24 && CALC_OPERAND_RE.test(tokens[i]) ? parseNum(tokens[i]) : null;
     if (!num) return null;
-    if (num.n !== 0) {
+    if (num.unit !== '') {
       if (unit !== null && unit !== num.unit) return null;
       unit = num.unit;
+    } else if (num.n !== 0) {
+      if (unit !== null && unit !== '') return null;
+      unit = '';
     }
     sum += sign * num.n;
   }
@@ -238,14 +122,24 @@ function splitValues(raw) {
 }
 
 const LENGTH_UNIT = /^(?:%|px|em|rem|ex|ch|vw|vh|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|cap|lh|rlh)$/;
+const RELATIVE_UNITS = /^(?:em|rem|ex|ch|vw|vh|vmin|vmax)$/;
+
+function farNegative(raw, percent = false) {
+  const v = parseNumOrCalc(raw || '');
+  if (!v) return false;
+  if (v.unit === 'px') return v.n <= OFFSCREEN_PX;
+  if (v.unit === '%') return percent && v.n <= -1000;
+  return RELATIVE_UNITS.test(v.unit) && v.n <= -100;
+}
+
 function validInsetToken(tok) {
   const t = tok.trim().toLowerCase();
   if (t.includes('\\')) return false;
   if (t === 'auto') return true;
   const calc = /^calc\(\s*([^()\s]+)\s*\)$/.exec(t);
+  if (!calc && /^calc\(/.test(t)) return farNegative(t, true);
   const term = calc ? calc[1] : t;
-  if (!calc && /^calc\(/.test(t)) return false;
-  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z%]*$/.test(term)) return false;
+  if (!CALC_OPERAND_RE.test(term)) return false;
   const v = parseNum(term);
   return !!v && (v.unit === '' ? v.n === 0 : LENGTH_UNIT.test(v.unit));
 }
@@ -268,34 +162,81 @@ function expandInset(name, value) {
   return [['top', t], ['right', r], ['bottom', b], ['left', l]];
 }
 
-const RELATIVE_UNITS = /^(?:em|rem|ex|ch|vw|vh|vmin|vmax)$/;
-function farNegative(raw, percent = false) {
-  const v = parseNumOrCalc(raw || '');
-  if (!v) return false;
-  if (v.unit === 'px') return v.n <= OFFSCREEN_PX;
-  if (v.unit === '%') return percent && v.n <= -1000;
-  return RELATIVE_UNITS.test(v.unit) && v.n <= -100;
-}
-
+const argList = (s) => s.trim().split(/[\s,]+/).filter(Boolean);
 const OFFSET_PROPS = new Set(['left', 'top', 'right', 'bottom', 'margin-left', 'margin-top']);
 const FULL_NUM_PCT_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%?$/i;
+const POSITION_RE = /^(?:static|relative|absolute|fixed|sticky)$/i;
+const FILTER_FN_RE = /^(?:blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia|url)\([^()]*\)$/i;
+const TRANSFORM_FN_RE = /^(?:matrix|matrix3d|translate|translate3d|translatex|translatey|translatez|scale|scale3d|scalex|scaley|scalez|rotate|rotate3d|rotatex|rotatey|rotatez|skew|skewx|skewy|perspective)\([^()]*\)$/i;
+const CLIP_BOX_RE = /^(?:margin-box|border-box|padding-box|content-box|fill-box|stroke-box|view-box)$/i;
+const CLIP_SHAPE_FN_RE = /^(?:inset|circle|ellipse|polygon|path|rect|xywh|shape|url)\([^()]*\)$/i;
+
+function validNumPct(tok) {
+  if (FULL_NUM_PCT_RE.test(tok)) return true;
+  const v = evalCalc(tok);
+  return v !== null && (v.unit === '' || v.unit === '%');
+}
+
+function validTranslateToken(tok) {
+  const t = tok.trim().toLowerCase();
+  if (!t || t === 'auto') return false;
+  if (validInsetToken(t)) return true;
+  const v = evalCalc(t);
+  return v !== null && (v.unit === '' ? v.n === 0 : LENGTH_UNIT.test(v.unit));
+}
+
+function validClipRect(value) {
+  const m = /^rect\(([^()]*)\)$/i.exec(value);
+  if (!m) return false;
+  const args = argList(m[1]);
+  return args.length === 4 && args.every((a) => {
+    if (/^auto$/i.test(a)) return true;
+    if (!CALC_OPERAND_RE.test(a)) return false;
+    const v = parseNum(a);
+    return !!v && (v.unit === '' ? v.n === 0 : LENGTH_UNIT.test(v.unit));
+  });
+}
+
+function validClipPath(value) {
+  if (/^none$/i.test(value)) return true;
+  const vals = splitValues(value);
+  if (vals.length < 1 || vals.length > 2) return false;
+  let shapes = 0; let boxes = 0;
+  for (const t of vals) {
+    if (CLIP_SHAPE_FN_RE.test(t)) shapes += 1;
+    else if (CLIP_BOX_RE.test(t)) boxes += 1;
+    else return false;
+  }
+  return shapes <= 1 && boxes <= 1;
+}
+
 function validDeclarationValue(k, value) {
   if (!value) return false;
-  if (k === 'opacity') return FULL_NUM_PCT_RE.test(value) || evalCalc(value) !== null;
+  if (k === 'position') return POSITION_RE.test(value);
+  if (k === 'opacity') return validNumPct(value);
   if (k === 'visibility') return /^(?:visible|hidden|collapse)$/i.test(value);
-  if (k === 'transform') return /^none$/i.test(value) || /[a-z][a-z0-9-]*\([^()]*\)/i.test(value);
+  if (k === 'filter') {
+    if (/^none$/i.test(value)) return true;
+    const vals = splitValues(value);
+    return vals.length > 0 && vals.every((t) => FILTER_FN_RE.test(t));
+  }
+  if (k === 'transform') {
+    if (/^none$/i.test(value)) return true;
+    const vals = splitValues(value);
+    return vals.length > 0 && vals.every((t) => TRANSFORM_FN_RE.test(t));
+  }
   if (k === 'scale') {
     if (/^none$/i.test(value)) return true;
     const vals = splitValues(value);
-    return vals.length > 0 && vals.every((a) => FULL_NUM_PCT_RE.test(a) || evalCalc(a) !== null);
+    return vals.length >= 1 && vals.length <= 3 && vals.every(validNumPct);
   }
   if (k === 'translate') {
     if (/^none$/i.test(value)) return true;
     const vals = splitValues(value);
-    return vals.length > 0 && vals.every((a) => validInsetToken(a) || farNegative(a));
+    return vals.length >= 1 && vals.length <= 3 && vals.every(validTranslateToken);
   }
-  if (k === 'clip-path') return /^none$/i.test(value) || /[a-z][a-z0-9-]*\([^()]*\)/i.test(value);
-  if (k === 'clip') return /^auto$/i.test(value) || /^rect\([^()]*\)$/i.test(value);
+  if (k === 'clip-path') return validClipPath(value);
+  if (k === 'clip') return /^auto$/i.test(value) || validClipRect(value);
   if (OFFSET_PROPS.has(k)) return validInsetToken(value) || farNegative(value, true);
   return true;
 }
@@ -318,8 +259,6 @@ function lastDeclarations(style) {
   }
   return decls;
 }
-
-const argList = (s) => s.trim().split(/[\s,]+/).filter(Boolean);
 
 const tinyScale = (a) => {
   const v = parseNumOrCalc(a);
@@ -359,7 +298,7 @@ function transformHides(value) {
       if ((f === 'scale3d' || f === 'scale' ? args.slice(0, 2) : args.slice(0, 1)).some(tinyScale)) return true;
     } else if (f.startsWith('matrix')) {
       if (matrixCollapses(f, args)) return true;
-    } else if ((f === 'translate' || f === 'translate3d' ? args.slice(0, 2) : args.slice(0, 1)).some(farNegative)) {
+    } else if ((f === 'translate' || f === 'translate3d' ? args.slice(0, 2) : args.slice(0, 1)).some((a) => farNegative(a))) {
       return true;
     }
   }
@@ -478,13 +417,4 @@ function styleHidesFrame(rawStyle) {
   return [style, decoded].some((v) => keywordOrDimHides(v) || declarationsHide(lastDeclarations(v)));
 }
 
-function isHiddenIframe(html, index) {
-  const parsed = parseIframeAttrs(html, index);
-  if (!parsed) return true;
-  const { attrs } = parsed;
-  if (Object.prototype.hasOwnProperty.call(attrs, 'hidden')) return true;
-  if (attrs.style !== undefined && styleHidesFrame(decodeEntities(attrs.style))) return true;
-  return ['width', 'height'].some((k) => attrs[k] !== undefined && isTinyDimension(attrs[k]));
-}
-
-module.exports = { isHiddenIframe, isBenignHiddenIframe };
+module.exports = { styleHidesFrame, isTinyDimension };
