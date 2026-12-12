@@ -75,7 +75,10 @@ test('api-health: a failed request (no status) is reported with its URL in messa
   ), [{ path: '/api/down', method: 'GET' }]);
   assert.equal(broken.passed, false);
   assert.match(broken.message, /https:\/\/example\.com\/api\/down/);
-  assert.match(broken.message, /ECONNRESET/);
+  assert.match(broken.message, /request failed/);
+  // The sentence is authored; the raw transport error is the check's diagnostic (src/core/diagnostic.js).
+  assert.doesNotMatch(broken.message, /ECONNRESET/);
+  assert.match(broken.diagnostic, /ECONNRESET/);
   assert.ok(broken.details.some((d) => d.url.endsWith('/api/down')));
 });
 
