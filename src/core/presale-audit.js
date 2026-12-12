@@ -63,18 +63,46 @@ function hasIncompleteStoredModules(modules) {
   });
 }
 
-/** True when a report/scanResult carries partial, unparsed, crashed, unread, or non-CLI-fallback honesty signals. */
+function isDiffScoped(d) {
+  if (!d) return false;
+  if (d === true) return true;
+  if (typeof d === 'string') return d.trim().toLowerCase() !== 'full';
+  if (!isPlainObj(d)) return true;
+  if (String(d.scope || '').trim().toLowerCase() === 'diff' || Number(d.filesNotChecked) > 0) return true;
+  return String(d.scope || '').trim().toLowerCase() !== 'full' && Object.keys(d).length > 0;
+}
+
+/** True when a report/scanResult carries partial, diff-scoped, unparsed, crashed, unread, or non-CLI-fallback honesty signals. */
 function hasIncompleteReportSignals(report) {
   if (!isPlainObj(report)) return true;
   if (report.notChecked === true || report.coverageTruncated === true || report.nothingChecked === true
     || report.budgetLimited === true || Boolean(report.interrupted)) return true;
+  if (Boolean(report.error) || String(report.status || '').trim().toLowerCase() === 'failed') return true;
   if (typeof report.unparsedFiles === 'number' && report.unparsedFiles > 0) return true;
   if (Array.isArray(report.unparsedFiles) && report.unparsedFiles.length > 0) return true;
   if (report.readCoverage && Number(report.readCoverage.unread) > 0) return true;
-  const gate = String((report.engineMeta && report.engineMeta.gateStatus) || report.gateStatus || '').trim().toUpperCase();
+  if (isDiffScoped(report.diffScope)) return true;
+  if ((report.budget && Number(report.budget.deferredCount) > 0) || Number(report.budgetDeferredCount) > 0) return true;
+  if (report.coverage && report.coverage.truncated === true) return true;
+  if (report.partial && INCOMPLETE_GATE_STATUSES.has(String(report.partial.status || '').trim().toUpperCase())) return true;
+  if (report.changedAllRead === false || (report.changedAllRead === null && report.changedSetUnknown === true)) return true;
+  if (report.totalModules === 0) return true;
+  const em = isPlainObj(report.engineMeta) ? report.engineMeta : null;
+  if (em) {
+    if (isDiffScoped(em.diffScope)) return true;
+    if (em.workspaceTruncated === true || em.resultTruncated === true || em.interrupted === true) return true;
+    if (em.coverage && em.coverage.truncated === true) return true;
+    if (em.budget && Number(em.budget.deferredCount) > 0) return true;
+    if (Array.isArray(em.deferred) && em.deferred.length > 0) return true;
+    if (em.crashed && Number(em.crashed.count) > 0) return true;
+    if (Boolean(em.error)) return true;
+    if (Array.isArray(em.modulesNotChecked) && em.modulesNotChecked.length > 0) return true;
+    if (Array.isArray(em.modulesRequested) && em.modulesRequested.length > 0) return true;
+  }
+  const gate = String((em && em.gateStatus) || report.gateStatus || '').trim().toUpperCase();
   if (INCOMPLETE_GATE_STATUSES.has(gate)) return true;
   if (typeof report.engine === 'string' && report.engine.trim() !== '' && report.engine !== 'cli') return true;
-  if (Array.isArray(report.modules) && hasIncompleteStoredModules(report.modules)) return true;
+  if (Array.isArray(report.modules) && (report.modules.length === 0 || hasIncompleteStoredModules(report.modules))) return true;
   return false;
 }
 
@@ -89,6 +117,8 @@ function severityCountsFromReport(report) {
   if (!Array.isArray(report.findings)) return { critical: null, high: null };
   const totalIssues = asCount(report.totalIssues);
   if (totalIssues !== null && report.findings.length < totalIssues) return { critical: null, high: null };
+  if (isPlainObj(report.findingSummary) && asCount(report.findingSummary.total) !== null
+    && report.findingSummary.total > report.findings.length) return { critical: null, high: null };
   const tally = { critical: 0, high: 0 };
   for (const f of report.findings) {
     if (!f || typeof f !== 'object') return { critical: null, high: null };
@@ -99,10 +129,10 @@ function severityCountsFromReport(report) {
   return tally;
 }
 
-/** Encode per-module summary for scan_history.module_summary JSONB, attaching _severity only when checked & complete. */
+/** Encode per-module summary for scan_history.module_summary JSONB, attaching _severity only when checked & non-empty complete. */
 function encodeModuleSummary(modules, severity) {
   const list = Array.isArray(modules) ? modules : [];
-  if (!hasSeverityCounts(severity) || hasIncompleteStoredModules(list)) return list;
+  if (!Array.isArray(modules) || list.length === 0 || !hasSeverityCounts(severity) || hasIncompleteStoredModules(list)) return list;
   return { modules: list, _severity: { critical: severity.critical, high: severity.high } };
 }
 
@@ -171,7 +201,10 @@ function burndownFromHistoryRows(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return computeBurndown([]);
   return computeBurndown(rows.map((r) => {
     const ms = r && r.module_summary;
-    const sev = hasIncompleteStoredModules(ms) ? { critical: null, high: null } : extractSeverityFromModuleSummary(ms);
+    const mods = storedModulesOf(ms);
+    const sev = (mods.length > 0 && !hasIncompleteStoredModules(mods))
+      ? extractSeverityFromModuleSummary(ms)
+      : { critical: null, high: null };
     return { scannedAt: r && (r.scanned_at ?? r.scannedAt), ...sev };
   }));
 }

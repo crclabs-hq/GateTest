@@ -157,7 +157,7 @@ async function saveScanResult(opts) {
   const reportObj = report && typeof report === 'object' ? { ...report, totalIssues: report.totalIssues ?? totalIssues } : null;
   const sevInput = severity ? (reportObj ? { ...reportObj, severity } : severity)
     : (reportObj || (summary || findings || critical !== undefined || high !== undefined ? { critical, high, summary, findings, totalIssues } : null));
-  const modsComplete = moduleSummary.length === 0 || (completenessOfStoredModules(moduleSummary).state === 'complete' && !hasIncompleteStoredModules(modules));
+  const modsComplete = moduleSummary.length > 0 && completenessOfStoredModules(moduleSummary).state === 'complete' && !hasIncompleteStoredModules(modules);
   const json = JSON.stringify(encodeModuleSummary(moduleSummary, modsComplete ? severityCountsFromReport(sevInput) : null));
   const stored = storedVisibilityAt(visibility, visibilityObservedAt);
   if (tenant !== null) {

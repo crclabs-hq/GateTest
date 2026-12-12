@@ -158,6 +158,25 @@ pgSuite('GT-C.24 presale burn-down & tenant RLS on real PostgreSQL 16 (poolMax=1
     assert.equal(afterCrashed.status, 'CHECKED');
     assert.equal(afterCrashed.rescans[1].status, 'NOT CHECKED');
     assert.equal(afterCrashed.cleared, false);
+
+    // Zero-module saveScanResult & diff-scoped PR scan MUST omit _severity and NEVER mark cleared: true.
+    const diffRepo = 'https://github.com/founder/diff-and-empty';
+    await historyStore.saveScanResult({
+      sql: appSql, repoUrl: diffRepo, tier: 'full', totalIssues: 0, totalModules: 0, modules: [],
+      severity: { critical: 0, high: 0 }, tenantId: TENANT_A,
+    });
+    await historyStore.recordCompletedScan({
+      sql: appSql, repoUrl: diffRepo, tier: 'full',
+      scanResult: {
+        totalIssues: 0, totalModules: 2, duration: 300, modules: modsClean, findings: [], engine: 'cli',
+        engineMeta: { diffScope: { scope: 'diff', filesNotChecked: 120 } },
+      },
+      tenantId: TENANT_A,
+    });
+    const diffBurn = await historyStore.getPresaleBurndownForRepo(appSql, diffRepo, TENANT_A);
+    assert.equal(diffBurn.status, 'NOT CHECKED');
+    assert.equal(diffBurn.checkedCount, 0);
+    assert.equal(diffBurn.cleared, false);
   });
 
   it('legacy scans without _severity read NOT CHECKED (never 0, never cleared)', async () => {

@@ -199,30 +199,60 @@ describe('GT-C.24 severity persistence in module_summary & reader compatibility'
       modules: [{ name: 'sec', status: 'passed', issues: 0 }],
     }), { critical: 0, high: 0 });
     // Incomplete / honesty failure controls
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, unparsedFiles: 1 }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, unparsedFiles: ['broken.js'] }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, readCoverage: { unread: 2 } }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, engineMeta: { gateStatus: 'PARTIAL' } }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, engineMeta: { gateStatus: 'NOT_CHECKED' } }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, gateStatus: 'PARTIAL' }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, engine: 'runTier' }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, engine: 'unavailable' }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [{ severity: 'low' }], totalIssues: 2 }), NONE);
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 5 }), NONE);
+    const cleanBase = { engine: 'cli', totalIssues: 0, totalModules: 1, unparsedFiles: 0, findings: [], modules: [{ name: 'sec', status: 'passed', issues: 0 }] };
+    assert.deepEqual(severityCountsFromReport(cleanBase), { critical: 0, high: 0 });
+    for (const [label, patch] of [
+      ['unparsedFiles number', { unparsedFiles: 1 }],
+      ['unparsedFiles array', { unparsedFiles: ['broken.js'] }],
+      ['readCoverage.unread', { readCoverage: { unread: 2 } }],
+      ['engineMeta.gateStatus PARTIAL', { engineMeta: { gateStatus: 'PARTIAL' } }],
+      ['engineMeta.gateStatus NOT_CHECKED', { engineMeta: { gateStatus: 'NOT_CHECKED' } }],
+      ['gateStatus PARTIAL', { gateStatus: 'PARTIAL' }],
+      ['engine runTier', { engine: 'runTier' }],
+      ['engine unavailable', { engine: 'unavailable' }],
+      ['findings < totalIssues', { findings: [{ severity: 'low' }], totalIssues: 2 }],
+      ['empty findings w/ totalIssues', { findings: [], totalIssues: 5 }],
+      ['findingSummary.total > findings.length', { findings: [{ severity: 'low' }], findingSummary: { total: 501 } }],
+      ['engineMeta.diffScope', { engineMeta: { diffScope: { scope: 'diff', filesNotChecked: 40 } } }],
+      ['report.diffScope', { diffScope: { base: 'main', changed: ['a.js'] } }],
+      ['engineMeta.budget.deferredCount', { engineMeta: { budget: { deferredCount: 2 } } }],
+      ['report.budget.deferredCount', { budget: { deferredCount: 1 } }],
+      ['report.budgetDeferredCount', { budgetDeferredCount: 1 }],
+      ['engineMeta.deferred', { engineMeta: { deferred: ['mutation'] } }],
+      ['engineMeta.workspaceTruncated', { engineMeta: { workspaceTruncated: true } }],
+      ['engineMeta.coverage.truncated', { engineMeta: { coverage: { truncated: true } } }],
+      ['report.coverage.truncated', { coverage: { truncated: true } }],
+      ['engineMeta.resultTruncated', { engineMeta: { resultTruncated: true } }],
+      ['engineMeta.crashed.count', { engineMeta: { crashed: { count: 1 } } }],
+      ['engineMeta.error', { engineMeta: { error: 'boom' } }],
+      ['report.error', { error: 'clone failed' }],
+      ['status failed', { status: 'failed' }],
+      ['engineMeta.interrupted', { engineMeta: { interrupted: true } }],
+      ['engineMeta.modulesNotChecked', { engineMeta: { modulesNotChecked: ['secrets'] } }],
+      ['engineMeta.modulesRequested', { engineMeta: { modulesRequested: ['security'] } }],
+      ['partial.status PARTIAL', { partial: { status: 'PARTIAL' } }],
+      ['changedAllRead false', { changedAllRead: false }],
+      ['changedSetUnknown', { changedAllRead: null, changedSetUnknown: true }],
+      ['zero modules array', { modules: [] }],
+      ['totalModules 0', { totalModules: 0 }],
+    ]) {
+      assert.deepEqual(severityCountsFromReport({ ...cleanBase, ...patch }), NONE, label);
+    }
     for (const badSev of ['', 'error', 'blocking', 'fatal', 'held', undefined]) {
       assert.deepEqual(severityCountsFromReport({ findings: [{ severity: badSev }] }), NONE, `severity=${String(badSev)}`);
     }
     assert.deepEqual(severityCountsFromReport({ critical: -1, high: 2 }), NONE);
-    // Partial/crashed stored modules in burndownFromHistoryRows override even a present _severity
-    const poisoned = burndownFromHistoryRows([{
-      scanned_at: '2026-12-08T10:00:00Z',
-      module_summary: {
-        modules: [{ name: 'sec', status: 'passed', issues: 0 }, { name: 'deps', status: 'skipped', issues: 0, skipped: BUDGET_SKIP_REASON }],
-        _severity: { critical: 0, high: 0 },
-      },
-    }]);
-    assert.equal(poisoned.status, 'NOT CHECKED');
-    assert.equal(poisoned.cleared, false);
+    // Zero-module encodeModuleSummary and malformed/empty-module burndown rows MUST fail closed to NOT CHECKED
+    assert.equal(Array.isArray(encodeModuleSummary([], { critical: 0, high: 0 })), true);
+    for (const ms of [
+      { modules: [{ name: 'sec', status: 'passed', issues: 0 }, { name: 'deps', status: 'skipped', issues: 0, skipped: BUDGET_SKIP_REASON }], _severity: { critical: 0, high: 0 } },
+      { modules: [], _severity: { critical: 0, high: 0 } },
+      { modules: 'corrupt', _severity: { critical: 0, high: 0 } },
+    ]) {
+      const b = burndownFromHistoryRows([{ scanned_at: '2026-12-08T10:00:00Z', module_summary: ms }]);
+      assert.equal(b.status, 'NOT CHECKED');
+      assert.equal(b.cleared, false);
+    }
   });
 
   it('encodeModuleSummary persists _severity when checked and omits it when absent (never fabricates 0)', () => {
