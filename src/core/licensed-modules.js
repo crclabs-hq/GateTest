@@ -14,7 +14,7 @@
 
 const licenseClient = require('./license-client');
 const { siteUrl } = require('./site-url');
-const { allPackEntitlements } = require('./paid-packs');
+const { allPackEntitlements, licenceEntitlements } = require('./paid-packs');
 const { LICENSED_MODULES, isLicensed, entitlementFor } = require('./licensed-modules-catalog');
 
 const KEY_ENV_VAR = 'GATETEST_API_KEY';
@@ -105,19 +105,23 @@ async function resolveEntitlements({ env = process.env, hosted, fetch, baseUrl, 
   const key = env && typeof env[KEY_ENV_VAR] === 'string' ? env[KEY_ENV_VAR].trim() : '';
   const offlineToken = env && typeof env[licenseClient.OFFLINE_TOKEN_ENV_VAR] === 'string'
     ? env[licenseClient.OFFLINE_TOKEN_ENV_VAR].trim() : '';
+  // A purchased pack licence (signed, offline-verifiable) grants its one pack on top of any key.
+  const licensed = licenceEntitlements(env);
   if (key || offlineToken) {
     const verdict = await licenseClient.verify(key, { fetch, baseUrl, env, now });
     if (verdict.ok) {
       const source = verdict.source === 'offline_token' ? 'offline_token' : 'key';
       return {
-        entitlements: new Set(verdict.entitlements),
+        entitlements: new Set([...verdict.entitlements, ...licensed]),
         source,
         notChecked: null,
         ...(verdict.grace ? { grace: true, warning: verdict.warning || null } : {}),
       };
     }
+    if (licensed.size) return { entitlements: licensed, source: 'pack_licence', notChecked: null };
     return none(`No-Slop Gate: ${verdict.reason.replace(/^not checked: /, '')}`, verdict.reason);
   }
+  if (licensed.size) return { entitlements: licensed, source: 'pack_licence', notChecked: null };
   return none(NOT_CHECKED_NO_KEY);
 }
 

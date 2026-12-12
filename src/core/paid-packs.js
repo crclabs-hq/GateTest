@@ -20,6 +20,11 @@
  */
 
 const { siteUrl } = require('./site-url');
+const { verifyDsseStatement } = require('./dsse-envelope');
+const { PACK_LICENCE_PREDICATE_TYPE } = require('./pack-licence');
+
+const LICENCE_ENV_VAR = 'GATETEST_PACK_LICENCE';
+const LICENCE_KEY_ENV_VAR = 'GATETEST_ENTITLEMENT_PUBLIC_KEY';
 
 /** Every pack id the catalog sells (one per `packs/<id>`). Add a sold pack here and in the catalog. */
 const PACK_IDS = Object.freeze([
@@ -54,6 +59,27 @@ function allPackEntitlements() {
 }
 
 /**
+ * The entitlements a purchased pack licence grants: the signed DSSE statement the
+ * fulfilment webhook issues (account_entitlements.licence, pack-licence.js), read
+ * from GATETEST_PACK_LICENCE (JSON) and verified offline against
+ * GATETEST_ENTITLEMENT_PUBLIC_KEY. Absent, malformed, unsigned, or naming an
+ * unknown pack grants nothing (the run stays NOT CHECKED), never an error.
+ * @returns {Set<string>}
+ */
+function licenceEntitlements(env = process.env) {
+  const raw = env && typeof env[LICENCE_ENV_VAR] === 'string' ? env[LICENCE_ENV_VAR].trim() : '';
+  const pem = env && typeof env[LICENCE_KEY_ENV_VAR] === 'string' ? env[LICENCE_KEY_ENV_VAR] : '';
+  if (!raw || !pem) return new Set();
+  try {
+    const r = verifyDsseStatement(JSON.parse(raw), pem, { predicateType: PACK_LICENCE_PREDICATE_TYPE });
+    const id = r.ok && r.predicate ? r.predicate.packId : null;
+    return isPaidPack(id) ? new Set([PAID_PACKS[id]]) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+/**
  * The one plain line printed when a paid pack lacks its entitlement.
  * @param {string} packId
  * @param {string|null} [reason] why a supplied key did not count, when one was supplied
@@ -71,5 +97,7 @@ module.exports = {
   isPaidPack,
   packEntitlement,
   allPackEntitlements,
+  licenceEntitlements,
+  LICENCE_ENV_VAR,
   packNotCheckedLine,
 };
