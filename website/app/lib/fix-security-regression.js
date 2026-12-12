@@ -43,6 +43,7 @@ const { TestResult } = require('../../../src/core/runner');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
 const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('../../../src/core/auth-signal-vocabulary');
 const { newEnvSend, shellEnvSend } = require('../../../src/core/env-exfil');
+const { isCompilerGap } = require('../../../src/core/env-exfil-scan');
 const { moduleLabel } = require('./module-label');
 const { classifyFixFile, modulesForPath } = require('./fix-security-languages');
 const {
@@ -84,7 +85,7 @@ async function engineFindings(relPath, content, modules) {
       const result = new TestResult(id, { projectRoot: root });
       await new Module().run(result, { projectRoot: root });
       for (const c of result.checks) {
-        if (c.notChecked && c.reasonKind === 'compiler-unavailable') { compilerGap = true; continue; }
+        if (isCompilerGap(c)) { compilerGap = true; continue; }
         if (c.notChecked || (!c.passed && /:not-checked(?::|$)/i.test(c.name || ''))) {
           notChecked = true;
           continue;

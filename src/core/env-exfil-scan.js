@@ -12,6 +12,13 @@ const { JS_SOURCE_EXTS } = require('./source-extensions');
 
 const MAX_BYTES = 2 * 1024 * 1024;
 
+const COMPILER_GAP_PREFIX = 'security:env-exfil-not-checked:';
+
+/** Is `check` the compiler gap below? One definition: the paid-fix screen reads it to tell this gap from a failure it cannot cover. */
+function isCompilerGap(check) {
+  return Boolean(check && check.notChecked && check.reasonKind === 'tool-missing' && String(check.name || '').startsWith(COMPILER_GAP_PREFIX));
+}
+
 /**
  * No TypeScript compiler to read a TSX or decorated file: NOT CHECKED, said plainly. The check is not
  * named `security:not-checked:*`, so it does not mark the module's other scans as unexamined, and
@@ -19,8 +26,8 @@ const MAX_BYTES = 2 * 1024 * 1024;
  * this gap from a failure it cannot cover.
  */
 function recordCompilerGap(result, rel) {
-  result.addCheck(`security:env-exfil-not-checked:${rel}`, false, {
-    severity: 'info', notChecked: true, file: rel, reasonKind: 'compiler-unavailable',
+  result.addCheck(`${COMPILER_GAP_PREFIX}${rel}`, false, {
+    severity: 'info', notChecked: true, file: rel, reasonKind: 'tool-missing',
     message: `${rel} not checked by security:env-exfil: it needs the TypeScript compiler (TSX or decorators), which is not installed here.`,
   });
 }
@@ -57,4 +64,4 @@ function scanEnvExfil(mod, projectRoot, result) {
   }
 }
 
-module.exports = { scanEnvExfil };
+module.exports = { scanEnvExfil, isCompilerGap };
