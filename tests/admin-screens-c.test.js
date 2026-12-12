@@ -88,6 +88,10 @@ describe('Launch: empty is only claimed after a finished poll of THIS thread (pa
   const model = require('./control-harness').loadControl('app/lib/control/launch-shared.ts');
   const job = (o = {}) => ({ kind: model.POLL_KIND, state: 'done', storyId: 43210000, result: { drafts: [] }, ...o });
   const claims = (jobs, story, over = {}) => model.mayClaimNoNewComments({ ...model.pollsOfStory(jobs, story), visibleCount: 0, busy: false, ...over });
+  // The old hook reset five fields on a story change. The page keeps none of them: drafts, title, stats and the
+  // reading all come from the newest finished poll OF THE STORY IN THE BOX, so they cannot outlive it.
+  const reading = (jobs, story) => model.pollsOfStory(jobs, story).poll?.result;
+  const oldThread = job({ result: { drafts: [{ commentId: 7 }], storyMeta: { title: 'Old thread' }, stats: { totalCommentsInThread: 9 }, polledAt: '2026-11-17T01:00:00Z' } });
 
   it('the page asks mayClaimNoNewComments about the story in the box, and an unread thread says "Not read"', () => {
     assert.match(src, /\{mayClaimNoNewComments\(\{ latest, poll: polled, visibleCount: drafts\.length, busy \}\) \?/);
@@ -99,6 +103,12 @@ describe('Launch: empty is only claimed after a finished poll of THIS thread (pa
     assert.equal(claims([job()], '43210000'), true, 'anti-vacuity: a successful poll of the watched story may claim empty');
     assert.deepEqual(model.pollsOfStory([job()], '99999999'), { latest: undefined, poll: undefined });
     assert.equal(claims([job()], '99999999'), false, 'the new thread has not been read: no claim');
+    // What the old hook reset field by field is now absent by construction: nothing of the old thread is read for the new story.
+    assert.equal(reading([oldThread], '43210000').drafts.length, 1, 'anti-vacuity: the watched story shows its own drafts, title and stats');
+    assert.equal(reading([oldThread], '99999999')?.drafts, undefined, 'no old drafts under the new story');
+    assert.equal(reading([oldThread], '99999999')?.storyMeta, undefined, 'no old title under the new story');
+    assert.equal(reading([oldThread], '99999999')?.stats, undefined, 'no old stats under the new story');
+    assert.equal(reading([oldThread], 'not a story'), undefined, 'a box that names no story reads nothing');
   });
 
   it('CONTROL: a successful poll of the NEW story then reads as read, and a failed one never does', () => {
@@ -108,7 +118,27 @@ describe('Launch: empty is only claimed after a finished poll of THIS thread (pa
     assert.equal(claims(polledNew, '99999999', { busy: true }), false, 'not while a poll is in flight');
     assert.equal(claims(polledNew, '99999999', { visibleCount: 1 }), false, 'not with a draft showing');
     assert.equal(claims(polledNew, ''), false, 'not with nothing watched');
+    assert.equal(claims([job({ storyId: 99999999, state: 'running', result: null }), ...polledNew], '99999999'), false, 'not while the newest poll of this story has not finished');
   });
+
+  it('the page derives drafts, title and stats from that one reading and keeps no copy that could go stale', () => {
+    assert.match(src, /const poll = polled\?\.result as/);
+    assert.match(src, /\(poll\?\.drafts \?\? \[\]\)/);
+    assert.match(src, /poll\.storyMeta\?\.title/);
+    assert.match(src, /poll\.stats\?\.totalCommentsInThread/);
+    assert.doesNotMatch(src, /setDrafts|setStoryMeta|setStats|setLastPolledAt/, 'a stored copy is what a story change had to reset');
+  });
+
+  it('a late answer for the old story cannot appear under the new one, and cannot hide the new one', () => {
+    const lateOld = job({ id: 3, result: { drafts: [{ commentId: 8 }] } });
+    const newDone = job({ id: 2, storyId: 99999999, result: { drafts: [{ commentId: 9 }] } });
+    assert.equal(model.pollsOfStory([lateOld], '99999999').latest, undefined, 'the old answer is not the new thread\'s latest');
+    assert.equal(reading([lateOld, newDone], '99999999').drafts[0].commentId, 9, 'the new story shows its own poll though the old one is newer');
+    assert.equal(reading([lateOld, newDone], '43210000').drafts[0].commentId, 8, 'CONTROL: the old story still shows its own');
+    assert.equal(claims([job({ storyId: 99999999, state: 'failed', result: null }), lateOld], '43210000'), true, 'a failure of the new story does not unread the old one');
+    assert.equal(claims([lateOld, job({ id: 4, kind: model.DRAFT_KIND, storyId: 99999999 })], '99999999'), false, 'a draft job is not a poll of the story');
+  });
+
   it('a failed job is shown as failed with its reason, never as an empty thread', () => {
     assert.match(src, /latest\?\.state === "failed" \? `Failed: \$\{latest\.lastError/);
   });
