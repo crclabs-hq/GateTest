@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { loadTypeScript, resetParserLoaderCache } = require('../src/core/js-parser-loader');
-const { parseEnvSource } = require('../src/core/env-exfil-parse');
+const { parseEnvSource, BUDGET_REASONS } = require('../src/core/env-exfil-parse');
 const { newEnvSend, sitesOf } = require('../src/core/env-exfil');
 const { screenSecurityRegressions } = require('../website/app/lib/fix-security-regression');
 const SecurityModule = require('../src/modules/security');
@@ -35,12 +35,12 @@ async function withoutTypeScript(fn) {
 const decorated = (n) => `const a = process.env.X;\n@C()\nclass A {\n${'  @Input() a: string = t;\n'.repeat(n)}}\n`;
 
 describe('F1: the compiler path is bounded and fails closed', { skip: !HAS_TS && 'typescript not resolvable' }, () => {
-  it('a decorator-heavy hostile file is refused for budget (the clock) in well under the text budget', () => {
+  it('a decorator-heavy hostile file is refused for budget in well under the text budget', () => {
     const src = decorated(5000);
     const t = Date.now();
     const parsed = parseEnvSource(src);
     assert.equal(parsed.ok, false);
-    assert.equal(parsed.reason, 'parse_timeout');
+    assert.ok(BUDGET_REASONS.has(parsed.reason), `expected budget reason, got ${parsed.reason}`);
     assert.equal(newEnvSend('const a = 1;', src), true, 'the screen refuses what it cannot bound');
     assert.ok(Date.now() - t < 4000, `took ${Date.now() - t} ms`);
   });

@@ -5,29 +5,39 @@
  * JSX through `acorn-jsx`, TypeScript types stripped by the shared helper, then the TypeScript compiler
  * for TSX and decorators. A text neither parser accepts is `{ ok: false }`, never an empty pass (the
  * callers say "not checked"). Reasons: `compiler_unavailable` (no typescript to load), `compiler_budget`
- * (too big for the compiler), `parse_timeout` (the time bound below), `parse_error`, `parser_unavailable`.
+ * (too big or too deep/decorator-heavy for the compiler), `parse_timeout` (the wall-clock bound below),
+ * `parse_error`, `parser_unavailable`.
  *
- * Cost is bounded by the clock, not by counting source shapes (counting failed three audits): acorn and
- * the TypeScript compiler run inside `vm.Script#runInContext({ timeout })`, which terminates synchronous
- * JS, host calls included. The vm is a time limit only, not an isolation boundary: the function runs with full
- * host access, and the safety is that it is only our own function there, never the scanned source. Measured on Node 22
- * (2026-12-13): a terminated compile leaves no state behind (the next parse equals a fresh process's),
- * but the native type stripper is wasm that leaks about 9 MB of linear memory per terminated call and is
- * poisoned for good by repeated stack overflows. It is therefore never terminated: it only sees input up
- * to MAX_STRIP_CHARS (its worst measured shape, a long `else if` chain, is quadratic: 0.2 s at 128 KB), and
- * after any stripper failure a canary call proves it still works, else it is retired for the process.
+ * Cost is bounded without `vm` or code execution of any kind:
+ * - Acorn enforces the wall-clock deadline directly inside `onToken` (throwing `ParseTimeoutError`).
+ * - The native TypeScript type stripper (`stripTypeScriptWithSourceMap`) only sees input up to
+ *   `MAX_STRIP_CHARS` and `shallowEnoughToStrip`, and after any failure a canary call (`stripperStillWorks`)
+ *   retires it for the process if its wasm instance was damaged.
+ * - Before invoking `ts.transpileModule`, `inspectTsAstBudget` runs `ts.createSourceFile` (linear O(N) parse)
+ *   and walks the AST iteratively (zero recursion) to reject pathological depth, node count, or decorator
+ *   amplification (`compiler_budget`) and enforce the wall-clock deadline (`parse_timeout`). A `before`
+ *   transformer enforces the same deadline during emit.
  */
 
-const vm = require('vm');
 const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const MAX_COMPILER_CHARS = 512 * 1024;
+const MAX_COMPILER_AST_DEPTH = 1000;
+const MAX_COMPILER_AST_NODES = 120000;
+const MAX_COMPILER_DECORATORS = 200;
 const MAX_STRIP_CHARS = 128 * 1024;
-/** Wall-clock for one text (one `newEnvSend` parses at most two: about 3 s worst case, a few ms to tens of ms for real files). */
+/** Wall-clock for one text (one `newEnvSend` parses at most two: a few ms to tens of ms for real files). */
 const PARSE_BUDGET_MS = 1200;
 /** Reasons that mean "too costly to read", as opposed to "cannot be read". */
 const BUDGET_REASONS = new Set(['compiler_budget', 'parse_timeout']);
+
+class ParseTimeoutError extends Error {
+  constructor() {
+    super('parse_timeout');
+    this.name = 'ParseTimeoutError';
+  }
+}
 
 const OPTS = {
   ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true,
@@ -43,42 +53,94 @@ function jsxParserOf(acorn) {
   return jsxParser;
 }
 
-function acornParse(acorn, code) {
+function checkDeadline(deadline) {
+  if (Date.now() >= deadline) throw new ParseTimeoutError();
+}
+
+function acornParse(acorn, code, deadline) {
+  checkDeadline(deadline);
+  let tokens = 0;
+  const onToken = () => { if ((++tokens & 255) === 0 && Date.now() >= deadline) throw new ParseTimeoutError(); };
   for (const parser of [acorn, jsxParserOf(acorn)]) {
     if (!parser) continue;
     for (const sourceType of ['module', 'script']) {
-      try { return parser.parse(code, { ...OPTS, sourceType }); } catch (err) { if (!(err instanceof SyntaxError)) throw err; }
+      checkDeadline(deadline);
+      try { return parser.parse(code, { ...OPTS, sourceType, onToken }); } catch (err) {
+        if (err instanceof ParseTimeoutError) throw err;
+        if (!(err instanceof SyntaxError)) throw err;
+      }
     }
   }
   return null;
 }
 
-const jobContext = vm.createContext({ job: null });
-const jobScript = new vm.Script('job()');
+/**
+ * Iterative AST budget check on `ts.createSourceFile` before lowering/emitting:
+ * stops deep binary/comma/else-if trees and decorator-amplification bombs in milliseconds
+ * without recursion or `vm`.
+ */
+function inspectTsAstBudget(ts, code, deadline) {
+  checkDeadline(deadline);
+  let sf;
+  try {
+    sf = ts.createSourceFile('x.tsx', code, ts.ScriptTarget.ES2022, false, ts.ScriptKind.TSX);
+  } catch (err) {
+    if (err instanceof RangeError) return { ok: false, reason: 'compiler_budget' };
+    return { ok: false, reason: 'parse_error' };
+  }
+  const stack = [[sf, 0]];
+  let nodes = 0;
+  let decorators = 0;
+  while (stack.length > 0) {
+    const [node, depth] = stack.pop();
+    nodes += 1;
+    if ((nodes & 255) === 0) checkDeadline(deadline);
+    if (depth > MAX_COMPILER_AST_DEPTH || nodes > MAX_COMPILER_AST_NODES) {
+      return { ok: false, reason: 'compiler_budget' };
+    }
+    if (typeof ts.isDecorator === 'function' && ts.isDecorator(node)) {
+      decorators += 1;
+      if (decorators > MAX_COMPILER_DECORATORS) return { ok: false, reason: 'compiler_budget' };
+    }
+    node.forEachChild((child) => { stack.push([child, depth + 1]); });
+  }
+  return { ok: true };
+}
 
-/** Run `fn` for at most `ms` of wall-clock: `{ value }`, or `{ timedOut: true }`. Errors `fn` throws pass through. */
-function bounded(fn, ms) {
-  if (ms <= 0) return { timedOut: true };
-  jobContext.job = fn;
-  try { return { value: jobScript.runInContext(jobContext, { timeout: Math.max(1, Math.floor(ms)) }) }; } catch (err) {
-    if (err && err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') return { timedOut: true };
-    throw err;
-  } finally { jobContext.job = null; }
+function deadlineTransformer(ts, deadline) {
+  return (context) => (root) => {
+    let seen = 0;
+    const visit = (node) => {
+      if ((++seen & 255) === 0) checkDeadline(deadline);
+      return ts.visitEachChild(node, visit, context);
+    };
+    return ts.visitNode(root, visit);
+  };
 }
 
 /** TSX and decorators: the TypeScript compiler drops types and lowers decorators, keeping JSX; locations map back by source map. */
-function compileAndParse(ts, acorn, code) {
+function compileAndParse(ts, acorn, code, deadline) {
+  const budget = inspectTsAstBudget(ts, code, deadline);
+  if (!budget.ok) return { program: null, reason: budget.reason };
   let out;
   try {
-    out = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.Preserve, sourceMap: true, inlineSources: false }, fileName: 'x.tsx' });
-  } catch (err) { if (err instanceof RangeError) throw err; return null; }
-  const program = acornParse(acorn, out.outputText.replace(/\/\/# sourceMappingURL=.*$/m, ''));
-  if (!program) return null;
+    out = ts.transpileModule(code, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.Preserve, sourceMap: true, inlineSources: false },
+      fileName: 'x.tsx',
+      transformers: { before: [deadlineTransformer(ts, deadline)] },
+    });
+  } catch (err) {
+    if (err instanceof ParseTimeoutError) throw err;
+    if (err instanceof RangeError) return { program: null, reason: 'compiler_budget' };
+    return { program: null, reason: 'parse_error' };
+  }
+  const program = acornParse(acorn, out.outputText.replace(/\/\/# sourceMappingURL=.*$/m, ''), deadline);
+  if (!program) return { program: null, reason: 'parse_error' };
   try {
     const SourceMap = require('module').SourceMap;
     if (typeof SourceMap === 'function' && out.sourceMapText) remapAstLocations(program, new SourceMap(JSON.parse(out.sourceMapText)), code);
   } catch { /* error-ok: an unmappable location keeps the generated line; the parse itself succeeded */ }
-  return program;
+  return { program };
 }
 
 let stripperRetired = false;
@@ -102,7 +164,8 @@ const OPERATOR_CHARS = new Set([43, 45, 42, 47, 37, 38, 124, 94, 60, 62, 61, 33,
  * deep nesting overflows the stripper's wasm stack, and a couple of overflows damage it for the whole process. This
  * walks the raw text once: nesting depth, and the operator characters and operator words (`else`, `in`, `instanceof`, `as`) at one bracket level between
  * `;` (an array or call separator `,` also starts a new run). It only guards an accelerator: it is deliberately
- * not what makes parsing safe (the clock and `stripperStillWorks` do), so a miss costs a retired stripper, not a pass.
+ * not what makes parsing safe (`inspectTsAstBudget`, `onToken` deadline, and `stripperStillWorks` do), so a miss
+ * costs a retired stripper, not a pass.
  */
 function shallowEnoughToStrip(code) {
   const run = new Int32Array(MAX_NEST + 2);
@@ -131,42 +194,47 @@ function shallowEnoughToStrip(code) {
   return true;
 }
 
-/** True when the compiler's size bound holds for `code` (the clock bounds the rest). Needs no TypeScript. */
+/** True when the compiler's size bound holds for `code` (AST depth/node/decorator + clock bound the rest). Needs no TypeScript. */
 function withinCompilerBudget(code) {
   return code.length <= MAX_COMPILER_CHARS;
 }
 
 function stripAndParse(acorn, code, deadline) {
+  checkDeadline(deadline);
   const stripped = stripTypeScriptWithSourceMap(code);
   if (!stripped.ok && stripped.reason !== 'parser_unavailable' && !stripperStillWorks()) stripperRetired = true;
   if (!stripped.ok) return { stripped, program: null };
-  const r = bounded(() => acornParse(acorn, stripped.code), deadline - Date.now());
-  return { stripped, program: r.value || null, timedOut: Boolean(r.timedOut) };
+  const program = acornParse(acorn, stripped.code, deadline);
+  return { stripped, program };
 }
 
 function parseEnvSource(code, opts = {}) {
   if (typeof code !== 'string') return { ok: false, reason: 'invalid_source' };
   const acorn = loadAcorn();
   if (!acorn) return { ok: false, reason: 'parser_unavailable' };
-  const deadline = Date.now() + (opts.budgetMs || PARSE_BUDGET_MS);
-  const timeout = { ok: false, reason: 'parse_timeout' };
-  const plain = bounded(() => acornParse(acorn, code), deadline - Date.now());
-  if (plain.timedOut) return timeout;
-  if (plain.value) return { ok: true, program: plain.value };
-  let stripped = { ok: false, reason: 'parse_error' };
-  if (code.length <= MAX_STRIP_CHARS && !stripperRetired && shallowEnoughToStrip(code)) {
-    const via = stripAndParse(acorn, code, deadline);
-    if (via.timedOut) return timeout;
-    if (via.program) return { ok: true, program: via.program };
-    stripped = via.stripped;
+  const budgetMs = opts.budgetMs !== undefined ? opts.budgetMs : PARSE_BUDGET_MS;
+  if (budgetMs <= 0) return { ok: false, reason: 'parse_timeout' };
+  const deadline = Date.now() + budgetMs;
+  try {
+    const plain = acornParse(acorn, code, deadline);
+    if (plain) return { ok: true, program: plain };
+    let stripped = { ok: false, reason: 'parse_error' };
+    if (code.length <= MAX_STRIP_CHARS && !stripperRetired && shallowEnoughToStrip(code)) {
+      const via = stripAndParse(acorn, code, deadline);
+      if (via.program) return { ok: true, program: via.program };
+      stripped = via.stripped;
+    }
+    const ts = loadTypeScript();
+    if (!ts) return { ok: false, reason: 'compiler_unavailable' };
+    if (!withinCompilerBudget(code)) return { ok: false, reason: 'compiler_budget' };
+    const compiled = compileAndParse(ts, acorn, code, deadline);
+    if (compiled.program) return { ok: true, program: compiled.program };
+    if (compiled.reason && BUDGET_REASONS.has(compiled.reason)) return { ok: false, reason: compiled.reason };
+    return { ok: false, reason: stripped.ok ? 'parse_error' : (stripped.reason || 'parse_error') };
+  } catch (err) {
+    if (err instanceof ParseTimeoutError) return { ok: false, reason: 'parse_timeout' };
+    throw err;
   }
-  const ts = loadTypeScript();
-  if (!ts) return { ok: false, reason: 'compiler_unavailable' };
-  if (!withinCompilerBudget(code)) return { ok: false, reason: 'compiler_budget' };
-  const compiled = bounded(() => compileAndParse(ts, acorn, code), deadline - Date.now());
-  if (compiled.timedOut) return timeout;
-  if (compiled.value) return { ok: true, program: compiled.value };
-  return { ok: false, reason: stripped.ok ? 'parse_error' : (stripped.reason || 'parse_error') };
 }
 
-module.exports = { parseEnvSource, withinCompilerBudget, runBounded: bounded, BUDGET_REASONS, PARSE_BUDGET_MS };
+module.exports = { parseEnvSource, withinCompilerBudget, BUDGET_REASONS, PARSE_BUDGET_MS };
