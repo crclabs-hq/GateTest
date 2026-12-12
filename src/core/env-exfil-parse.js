@@ -9,7 +9,8 @@
  *
  * Cost is bounded by the clock, not by counting source shapes (counting failed three audits): acorn and
  * the TypeScript compiler run inside `vm.Script#runInContext({ timeout })`, which terminates synchronous
- * JS, host calls included. Only our own function runs there, never the scanned source. Measured on Node 22
+ * JS, host calls included. The vm is a time limit only, not an isolation boundary: the function runs with full
+ * host access, and the safety is that it is only our own function there, never the scanned source. Measured on Node 22
  * (2026-12-13): a terminated compile leaves no state behind (the next parse equals a fresh process's),
  * but the native type stripper is wasm that leaks about 9 MB of linear memory per terminated call and is
  * poisoned for good by repeated stack overflows. It is therefore never terminated: it only sees input up

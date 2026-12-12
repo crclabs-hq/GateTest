@@ -5,7 +5,7 @@
  * the one idiom that cannot run scanned text is told apart from every shape that can.
  *
  * Quiet only when every `.runIn*()` receiver is a `const` identifier bound exactly once, never assigned, from
- * `new vm.Script('<one plain string literal>')`, the vm binding is used for nothing but `vm.Script` and
+ * `new vm.Script('<one bare zero-argument call of a plain identifier, e.g. job()>')`, the vm binding is used for nothing but `vm.Script` and
  * `vm.createContext`, and no other vm route (compileFunction, SourceTextModule, SyntheticModule, cachedData,
  * importModuleDynamically) appears. Anything not resolvable, or a file acorn cannot parse that mentions a vm route, is flagged.
  */
@@ -69,6 +69,17 @@ const isRequireVm = (n) => n && n.type === 'CallExpression' && n.callee.type ===
   && n.arguments.length === 1 && n.arguments[0].type === 'Literal' && VM_NAMES.has(n.arguments[0].value);
 const isStringLiteral = (n) => n && n.type === 'Literal' && typeof n.value === 'string';
 
+// The one trusted script text: a bare zero-argument call of one plain identifier (the shipped idiom is `job()`).
+// An allow-list, never a deny-list of bad text; the names below are evaluators or loaders, refused even then.
+const BARE_CALL = /^[ \t]*([A-Za-z_$][\w$]*)[ \t]*\([ \t]*\)[ \t]*;?[ \t]*$/;
+const EVALUATORS = new Set(['eval', 'Function', 'AsyncFunction', 'GeneratorFunction', 'AsyncGeneratorFunction', 'require', 'import', 'process',
+  'constructor', 'globalThis', 'global', 'self', 'window', 'Reflect', 'Object', 'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'WebAssembly', '__proto__', 'prototype']);
+function isTrustedScriptText(n) {
+  if (!isStringLiteral(n)) return false;
+  const m = BARE_CALL.exec(n.value);
+  return Boolean(m) && !EVALUATORS.has(m[1]);
+}
+
 /** The names bound to the vm module; `null` when the module is reached any way this judge cannot follow. */
 function vmBindings(all) {
   const names = new Set();
@@ -90,12 +101,12 @@ const isAssigned = (all, name) => all.some(({ node: n }) => {
   return n.type === 'UpdateExpression' && n.argument.type === 'Identifier' && n.argument.name === name;
 });
 
-/** Is `name` a const bound once from `new vm.Script('<literal>')`? */
+/** Is `name` a const bound once from `new vm.Script('<bare identifier call>')`? */
 function isFixedScript(all, counts, vms, name) {
   if (counts.get(name) !== 1 || isAssigned(all, name)) return false;
   const decl = all.find(({ node: n, parent }) => n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && n.id.name === name && parent && parent.kind === 'const');
   const init = decl && decl.node.init;
-  return Boolean(init && init.type === 'NewExpression' && init.arguments.length === 1 && isStringLiteral(init.arguments[0])
+  return Boolean(init && init.type === 'NewExpression' && init.arguments.length === 1 && isTrustedScriptText(init.arguments[0])
     && init.callee.type === 'MemberExpression' && !init.callee.computed && init.callee.object.type === 'Identifier'
     && vms.has(init.callee.object.name) && init.callee.property.name === 'Script');
 }
@@ -121,7 +132,10 @@ function vmRunsCode(source) {
     if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && vms.has(n.object.name)) return true;
     if (n.type === 'MemberExpression' && !n.computed && /^runIn/.test(n.property.name)) {
       if (n.object.type !== 'Identifier' || !isFixedScript(all, counts, vms, n.object.name)) return true;
+      // Only a direct call keeps its receiver: `.call(other)`, `.apply`, `.bind`, `Reflect.apply(s.runInContext, ...)` and a bare reference rebind `this`.
+      if (!(parent && parent.type === 'CallExpression' && parent.callee === n)) return true;
     }
+    if (n.type === 'ObjectPattern' && n.properties.some((p) => p.type === 'Property' && (p.computed || /^runIn/.test(p.key.name || String(p.key.value))))) return true;
     if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && isFixedScript(all, counts, vms, n.object.name)) return true;
   }
   return false;

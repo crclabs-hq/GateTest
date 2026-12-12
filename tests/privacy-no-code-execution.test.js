@@ -228,6 +228,17 @@ describe('privacy: "the hosted engine does not execute your code"', () => {
       sourceTextModule: HEAD + 'const m = new vm.SourceTextModule(src);\n',
       inline: HEAD + 'new vm.Script(src).runInThisContext();\n',
       scriptOptions: HEAD + "const s = new vm.Script('job()', { importModuleDynamically: loader });\ns.runInContext(ctx);\n",
+      literalEval: HEAD + "const s = new vm.Script('eval(job)');\ns.runInContext(vm.createContext({ job: src }));\n",
+      literalFunctionCall: HEAD + "const s = new vm.Script('Function(job)()');\ns.runInThisContext();\n",
+      literalRequire: HEAD + "const s = new vm.Script('require(job)');\ns.runInThisContext();\n",
+      literalNewFunction: HEAD + "new vm.Script('new Function(job)()').runInThisContext();\n",
+      literalCtorChain: HEAD + "const s = new vm.Script('job.constructor.constructor(job)()');\ns.runInThisContext();\n",
+      literalThisCtor: HEAD + "const s = new vm.Script('this.constructor.constructor(\"return process\")()');\ns.runInThisContext();\n",
+      literalBareEval: HEAD + "const s = new vm.Script('eval()');\ns.runInThisContext();\n",
+      callRebind: HEAD + "const s = new vm.Script('job()');\nconst o = new vm.Script(src);\ns.runInContext.call(o, ctx);\n",
+      reflectApply: HEAD + "const s = new vm.Script('job()');\nconst o = new vm.Script(src);\nReflect.apply(s.runInContext, o, [ctx]);\n",
+      destructuredMethod: HEAD + "const s = new vm.Script('job()');\nconst { runInContext } = s;\nrunInContext(ctx);\n",
+      bracketRequire: "require('vm')['runInNewContext'](src);\n",
       unparseable: HEAD + "const s = new vm.Script('job()');\ns.runInContext(ctx) @@@\n",
     };
     for (const [name, src] of Object.entries(flagged)) assert.ok(executionVectors(src).includes('vm runs code'), `${name} must be flagged`);
