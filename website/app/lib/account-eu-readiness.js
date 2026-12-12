@@ -38,7 +38,7 @@ async function loadAccountEuReadiness(sql, rawEmail, deps = {}) {
     const report = euReadinessFromStoredModules(full.results);
     const withheld = storedGradeWithheldOf({ status: full.status, score: full.score, results: full.results }); // the number is never shown, only the rule's answer
     if (withheld) for (const sc of Object.values(report.scorecards)) for (const i of sc.items) if (i.state === 'PASSED') { i.state = 'NOT CHECKED'; i.reasons.push('this scan is not a full pass, so no item is shown as passed'); }
-    const basis = { repo: String(row.repo_url).replace(/\/\/[^/@]*@/, '//'), scanId: String(row.id), completedAt: new Date(row.completed_at).toISOString(), commit: null, commitNote: 'The stored hosted result does not record a commit.' };
+    const basis = { repo: String(row.repo_url).replace(/\/\/[^/]*@/, '//'), scanId: String(row.id), completedAt: new Date(row.completed_at).toISOString(), commit: null, commitNote: 'The stored hosted result does not record a commit.' };
     return { state: 'ready', report, withheld, basis };
   }
   return { state: 'not_checked', reason: R.notOwned };

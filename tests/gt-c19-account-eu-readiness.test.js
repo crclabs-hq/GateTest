@@ -215,8 +215,11 @@ describe('GT-C.19 account EU readiness from the stored scan', () => {
   });
 
   it('a userinfo in the stored repository URL is not printed', async () => {
-    const r = await loadAccountEuReadiness(fakeSql([row(1, ME, clean, { repo_url: 'https://tok:secret@github.com/acme/widget' })]), ME, { owns });
-    assert.equal(r.basis.repo, 'https://github.com/acme/widget');
+    for (const [raw, shown] of [['https://tok:secret@github.com/acme/widget', 'https://github.com/acme/widget'], ['https://user:p@ss@github.com/a/b', 'https://github.com/a/b'],
+      ['git@github.com:a/b', 'git@github.com:a/b'], ['https://github.com/a@b/c', 'https://github.com/a@b/c']]) {
+      const r = await loadAccountEuReadiness(fakeSql([row(1, ME, clean, { repo_url: raw })]), ME, { owns });
+      assert.equal(r.basis.repo, shown, raw);
+    }
   });
 
   it('every reason the card can print is an allow-listed sentence the one helper returns whole; stored text is neutralised', () => {
@@ -225,5 +228,7 @@ describe('GT-C.19 account EU readiness from the stored scan', () => {
     const panel = fs.readFileSync(path.join(ROOT, 'website/app/account/EuReadinessPanel.tsx'), 'utf8');
     assert.match(panel, /customerReason\(data\.reason\)/);
     assert.match(panel, /isFindingFilePath\(f\.file\)/);
+    assert.match(panel, /This scan is not a full pass, so no item is shown as passed\. Problems it did find are still listed\./);
+    assert.doesNotMatch(panel, /data\.withheld\.toLowerCase/);
   });
 });

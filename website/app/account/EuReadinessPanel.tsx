@@ -27,7 +27,7 @@ export default async function EuReadinessPanel({ email }: { email: string | null
     <section className="glass-card rp-card cp-card" aria-labelledby="eu-readiness-h">
       <h2 id="eu-readiness-h" className="cp-title" data-size="md">EU AI Act and EU CRA readiness</h2>
       <p className="cp-foot">Based on <code>{data.basis.repo}</code>, scanned {data.basis.completedAt.slice(0, 10)}. {data.basis.commitNote} {data.report.notice}</p>
-      {data.withheld && <PanelMessage tone="found">This scan was partial ({data.withheld.toLowerCase().replace("_", " ")}); items that depend on a module that did not run are not checked.</PanelMessage>}
+      {data.withheld && <PanelMessage tone="found">This scan is not a full pass, so no item is shown as passed. Problems it did find are still listed.</PanelMessage>}
       {Object.values(data.report.scorecards).map((c) => (
         <ul key={c.name} className="cp-links" aria-label={`${c.name}, ${c.regulation}`}>
           {c.items.map((i) => (
