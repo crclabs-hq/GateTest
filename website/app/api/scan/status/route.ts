@@ -167,9 +167,13 @@ export async function GET(req: NextRequest) {
         const ciFix = await loadCiFixNotice(sql, scan.repo_url);
         const ran = verdictFields.engineMeta?.budget?.ran;
         const token = req.cookies?.get?.("gatetest_customer")?.value;
-        if (dbStatus === "completed" && token) {
-          const { accountFromToken } = require("@/app/lib/verified-account") as { accountFromToken: (t: string, s: string) => { state: string; email?: string; login?: string | null } };
-          await recordStatusViewed(sql, { viewer: accountFromToken(token, process.env.SESSION_SECRET || ""), scan, fallbackScanId: scanId, req });
+        if (dbStatus === "completed" && verdictFields.checked !== "not_checked" && token) {
+          try {
+            const { accountFromToken } = require("@/app/lib/verified-account") as { accountFromToken: (t: string, s: string) => { state: string; email?: string; login?: string | null } };
+            await recordStatusViewed(sql, { viewer: accountFromToken(token, process.env.SESSION_SECRET || ""), scan, fallbackScanId: scanId, req });
+          } catch (evErr) { // error-ok — evidence logging must never degrade status lookup to 503
+            console.warn("[api/scan/status] evidence write failed:", evErr instanceof Error ? evErr.message : String(evErr));
+          }
         }
 
         return NextResponse.json({

@@ -190,7 +190,7 @@ function authorizeStatusViewer({ viewer, scan, fallbackScanId, hmacSecret } = {}
   const viewerEmail = viewer.email.trim().toLowerCase();
   if (!viewerEmail.includes('@')) return null;
   const ownerEmail = scan && typeof scan.customer_email === 'string' ? scan.customer_email.trim().toLowerCase() : '';
-  if (ownerEmail && ownerEmail !== viewerEmail) return null;
+  if (!ownerEmail || ownerEmail !== viewerEmail) return null;
   const actor = resolveCustomerActor({
     email: viewerEmail,
     login: viewer.login,

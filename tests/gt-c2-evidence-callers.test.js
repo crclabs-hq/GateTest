@@ -169,25 +169,24 @@ describe('GT-C.2 pure payload builders, actor binding & privacy rules (control p
     assert.equal(ok.action, EVIDENCE_ACTIONS.REPORT_VIEWED);
   });
 
-  it('enforces verified session and owner-email match in authorizeStatusViewer', () => {
+  it('enforces verified session, non-null owner email, and exact owner match in authorizeStatusViewer', () => {
     const scan = { id: 'scan-1', session_id: 'cs_1', customer_email: ALICE, repo_url: REPO };
+    const aliceViewer = { state: 'verified', email: ALICE, login: 'alice' };
     assert.equal(payloads.authorizeStatusViewer({ viewer: { state: 'signed_out' }, scan }), null);
     assert.equal(payloads.authorizeStatusViewer({ viewer: { state: 'unverified', login: 'alice' }, scan }), null);
     assert.equal(payloads.authorizeStatusViewer({ viewer: { state: 'verified', email: BOB, login: 'bob' }, scan }), null);
+    // Negative controls: NULL or empty customer_email on scan row MUST fail closed (never stamp unrelated viewer).
+    assert.equal(payloads.authorizeStatusViewer({ viewer: aliceViewer, scan: { ...scan, customer_email: null } }), null);
+    assert.equal(payloads.authorizeStatusViewer({ viewer: aliceViewer, scan: { ...scan, customer_email: '' } }), null);
 
-    const okNoHmac = payloads.authorizeStatusViewer({
-      viewer: { state: 'verified', email: ALICE, login: 'alice' }, scan, hmacSecret: '',
-    });
+    const okNoHmac = payloads.authorizeStatusViewer({ viewer: aliceViewer, scan, hmacSecret: '' });
     assert.deepEqual(okNoHmac, { actor: 'customer:alice', email: ALICE });
     assert.ok(!okNoHmac.actor.includes('@'), 'actor must never contain raw email');
-
-    const okWithHmac = payloads.authorizeStatusViewer({
-      viewer: { state: 'verified', email: ALICE, login: 'alice' }, scan, hmacSecret: TEST_HMAC,
-    });
+    const okWithHmac = payloads.authorizeStatusViewer({ viewer: aliceViewer, scan, hmacSecret: TEST_HMAC });
     assert.match(okWithHmac.actor, /^customer:[0-9a-f]{32}$/);
   });
 
-  it('classifies failureOrigin honestly (external_access vs gatetest_fault) and never crashes on broken DB', async () => {
+  it('classifies failureOrigin honestly and never throws on broken DB or throwing getDb getter', async () => {
     assert.equal(payloads.failureOriginOfScanResult({ error: 'Invalid repository URL' }), 'external_access');
     assert.equal(payloads.failureOriginOfScanResult({ notCheckedReason: 'git-host:credential_rejected' }), 'external_access');
     assert.equal(payloads.failureOriginOfScanResult({ notCheckedReason: 'git-host:server_credential_rejected' }), 'gatetest_fault');
@@ -195,8 +194,11 @@ describe('GT-C.2 pure payload builders, actor binding & privacy rules (control p
 
     const brokenSql = () => { throw new Error('db down'); };
     brokenSql.transaction = async () => { throw new Error('db down'); };
-    const res = await hooks.recordScanStarted(brokenSql, { scanId: 's-err', tier: 'full' });
-    assert.equal(res, null);
+    const throwingProvider = { getDb: () => { throw new Error('DATABASE_URL is not set'); } };
+    assert.equal(await hooks.recordScanStarted(brokenSql, { scanId: 's-err', tier: 'full' }), null);
+    assert.equal(await hooks.recordScanStarted(throwingProvider, { scanId: 's-err', tier: 'full' }), null);
+    assert.equal(await hooks.recordScanCompleted(throwingProvider, { scanId: 's-err', tier: 'full', result: {} }), null);
+    assert.equal(await hooks.recordReportViewed(throwingProvider, { actor: 'customer:alice', scanId: 's-err', channel: 'web_ui' }), null);
   });
 });
 
@@ -275,7 +277,15 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain (control pairs)', 
     assert.equal(runOut.skipped, false);
     assert.equal(runOut.result.status, 'complete');
 
-    // 2. Deliver report email via weekly-digest.js (capture provider) -> records REPORT_EMAIL_DELIVERED.
+    // 2. Deliver report email via weekly-digest.js (capture provider).
+    // Negative control: even with a scan_history row present, omitting opts.scanId writes NEITHER repoUrl NOR scan_history.id.
+    const { hashRepoUrl } = require('../website/app/lib/scan-history-store');
+    await sql`INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules) VALUES (${hashRepoUrl(REPO)}, 'full', 2, 2)`;
+    const noIdOut = await sendRepoDigest({ repoUrl: REPO, customerEmail: ALICE, sql });
+    assert.equal(noIdOut.email.ok, true);
+    const emailRowsBefore = await sql`SELECT resource_id FROM audit_log WHERE action = ${EVIDENCE_ACTIONS.REPORT_EMAIL_DELIVERED}`;
+    assert.equal(emailRowsBefore.length, 0, 'omitting opts.scanId must write neither repoUrl nor scan_history.id');
+    // Positive control: explicit opts.scanId records REPORT_EMAIL_DELIVERED cleanly.
     const emailOut = await sendRepoDigest({ repoUrl: REPO, customerEmail: ALICE, sql, scanId });
     assert.equal(emailOut.email.ok, true, `expected capture email ok, got: ${JSON.stringify(emailOut.email)}`);
     assert.ok(emailOut.email.id);
@@ -437,22 +447,21 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain (control pairs)', 
       scanId: apiScanId, tier: 'full', result: { modules: [{ name: 'syntax', status: 'passed' }], totalIssues: 0 },
     });
 
-    const v1Route = loadTsRoute('app/api/v1/scans/[id]/route.ts', {
+    const makeV1Route = (resultJson) => loadTsRoute('app/api/v1/scans/[id]/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, status: (init && init.status) || 200 }) }, NextRequest: class {} },
-      '@/app/lib/api-key': {
-        authenticateApiKey: async () => ({ ok: true, key: { id: 'key_42' } }),
-        recordApiCall: async () => {},
-      },
+      '@/app/lib/api-key': { authenticateApiKey: async () => ({ ok: true, key: { id: 'key_42' } }), recordApiCall: async () => {} },
       '@/app/lib/db': { getDb: () => sql },
       '@/app/lib/scan-queue-store': {
-        getScanByEventId: async () => ({
-          status: 'done', triggered_by: 'api_key:key_42', metadata: { url: REPO, suite: 'full' },
-          result_json: { findings: [], summary: { errors: 0, warnings: 0, info: 0, modulesRun: 1, durationMs: 50 } },
-        }),
+        getScanByEventId: async () => ({ status: 'done', triggered_by: 'api_key:key_42', metadata: { url: REPO, suite: 'full' }, result_json: resultJson }),
         publicStatusFor: () => 'completed',
       },
     });
-    const res = await v1Route.GET({}, { params: Promise.resolve({ id: apiScanId }) });
+    // Negative control: a budget-cut scan with checked === "not_checked" MUST NOT record REPORT_VIEWED.
+    const ncId = 'scn_c2_api_not_checked';
+    assert.equal((await makeV1Route({ engineMeta: { gateStatus: 'NOT_CHECKED' }, findings: [] }).GET({}, { params: Promise.resolve({ id: ncId }) })).status, 200);
+    assert.equal((await loadScanEvidence(sql, ncId)).events.length, 0);
+
+    const res = await makeV1Route({ findings: [], summary: { errors: 0, warnings: 0, info: 0, modulesRun: 1, durationMs: 50 } }).GET({}, { params: Promise.resolve({ id: apiScanId }) });
     assert.equal(res.status, 200);
 
     // Forbidden privacy keys fail closed without writing to PostgreSQL.

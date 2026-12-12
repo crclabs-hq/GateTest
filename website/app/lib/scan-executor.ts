@@ -963,13 +963,15 @@ export async function runScanJob(params: {
     return { skipped: true, reason: `${claimed.state === "refused" ? "already_claimed" : "claim_not_checked"}:${claimed.reason ?? ""}` };
   }
   const evidenceScanId = scanId || sessionId || jobId;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const evidence = require("./scan-evidence-hooks") as {
-    recordScanStarted: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
-    recordScanCompleted: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
-    recordScanFailed: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
+  const emitEvidence = async (fn: "recordScanStarted" | "recordScanCompleted" | "recordScanFailed", o: Record<string, unknown>) => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      await (require("./scan-evidence-hooks") as Record<string, (s: unknown, a: Record<string, unknown>) => Promise<unknown>>)[fn]({ getDb }, o);
+    } catch (evErr) { // error-ok — evidence logging must never abort a scan or claim settlement
+      console.warn("[GateTest] evidence write failed:", evErr instanceof Error ? evErr.message : String(evErr));
+    }
   };
-  await evidence.recordScanStarted(getDb(), { scanId: evidenceScanId, tier, target: repoUrl, email: customerEmail });
+  await emitEvidence("recordScanStarted", { scanId: evidenceScanId, tier, target: repoUrl, email: customerEmail });
 
   // Stamp the job id (support / dispute defence); the claim above is the lock.
   try {
@@ -1114,9 +1116,7 @@ export async function runScanJob(params: {
 
   // Settle the claim: a delivered scan spends the purchase, a recorded failure frees it for a retry.
   const delivered = result.status === "complete" && !result.error;
-  await (delivered
-    ? evidence.recordScanCompleted(getDb(), { scanId: evidenceScanId, tier, result, target: repoUrl, email: customerEmail })
-    : evidence.recordScanFailed(getDb(), { scanId: evidenceScanId, tier, result, notReadable, target: repoUrl, email: customerEmail }));
+  await emitEvidence(delivered ? "recordScanCompleted" : "recordScanFailed", { scanId: evidenceScanId, tier, result, notReadable, target: repoUrl, email: customerEmail });
   try {
     const sql = getDb();
     if (delivered) await paidClaims.complete(sql, { sessionId, kind: "scan" });

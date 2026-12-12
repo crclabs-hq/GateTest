@@ -178,12 +178,16 @@ async function sendRepoDigest(opts) {
         dashboardUrl:   digest.dashboardUrl,
         unsubscribeUrl: digest.unsubscribeUrl,
       });
-      if (results.email && results.email.ok === true) {
-        const evidenceScanId = opts.scanId || (rows[0] && rows[0].id != null ? String(rows[0].id) : repoUrl);
-        await recordReportEmailDelivered(sql, { scanId: evidenceScanId, providerMessageId: results.email.id, email: customerEmail, target: repoUrl });
-      }
     } catch (e) {
       results.email = { ok: false, error: e.message };
+    }
+    const explicitScanId = typeof opts.scanId === 'string' ? opts.scanId.trim() : '';
+    if (results.email && results.email.ok === true && explicitScanId) {
+      try {
+        await recordReportEmailDelivered(sql, { scanId: explicitScanId, providerMessageId: results.email.id, email: customerEmail, target: repoUrl });
+      } catch (e) { // error-ok — email already delivered; evidence failure never alters delivery status
+        console.warn('[weekly-digest] evidence write failed:', e && e.message ? e.message : String(e));
+      }
     }
   }
 

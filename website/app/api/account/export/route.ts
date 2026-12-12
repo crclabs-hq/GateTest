@@ -30,7 +30,9 @@ export async function GET(req: NextRequest) {
     const sql = getDb();
     const plan = await exporter.planExport(account, format, sql, { withTenantTransaction });
     if (plan.status !== 200) return NextResponse.json(plan.body, { status: plan.status, headers: NO_STORE });
-    await recordAccountExportDownloaded(sql, { account, scanIds: plan.scanIds, format, req });
+    try { await recordAccountExportDownloaded(sql, { account, scanIds: plan.scanIds, format, req }); } catch (evErr) { // error-ok — evidence logging must never fail a completed export
+      console.warn("[api/account/export] evidence write failed:", evErr instanceof Error ? evErr.message : String(evErr));
+    }
     const payload = Buffer.isBuffer(plan.body) ? new Uint8Array(plan.body) : JSON.stringify(plan.body, null, 2);
     return new NextResponse(payload, {
       status: 200,
