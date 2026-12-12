@@ -37,7 +37,8 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
 
   // Stripe as documented: the first answer for an Idempotency-Key (success OR failure) is saved and replayed for 24 h.
   function stripe() {
-    const st = { items: [], posts: [], saved: new Map(), mode: 'ok', status: 'active' };
+    const st = { items: [], posts: [], saved: new Map(), mode: 'ok', status: 'active', hold: 0 };
+    const waiting = []; // hold = N: no POST is answered until N have arrived, so N requests really overlap
     const execute = async () => {
       const mode = st.mode;
       await new Promise((r) => setImmediate(r));
@@ -57,6 +58,10 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
       if (method === 'GET') return { data: st.items.slice() };
       const key = opts.idempotencyKey;
       st.posts.push(key);
+      if (st.hold > 0) {
+        st.hold -= 1;
+        if (st.hold > 0) await new Promise((r) => waiting.push(r)); else waiting.splice(0).forEach((r) => r());
+      }
       if (!st.saved.has(key)) st.saved.set(key, execute());
       const r = await st.saved.get(key);
       if (r.fail) { if (r.fail.status === 409) st.saved.delete(key); throw r.fail; } // a 409 is not saved: nothing executed
@@ -92,7 +97,7 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
   it('concurrent duplicates that both see the decline move the generation once; the next try bills once', async (t) => {
     if (skip(t)) return;
     await seed('dup-dec', 'sub_dup_dec');
-    const st = stripe(); st.mode = 'decline';
+    const st = stripe(); st.mode = 'decline'; st.hold = 3;
     const rs = await Promise.all([add(st, 'dup-dec'), add(st, 'dup-dec'), add(st, 'dup-dec')]);
     assert.ok(rs.every((r) => r.status === 502));
     assert.equal(new Set(st.posts).size, 1, 'duplicates shared one key');
@@ -100,6 +105,21 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
     st.mode = 'ok';
     assert.equal((await add(st, 'dup-dec')).status, 200);
     assert.equal(st.items.length, 1);
+  });
+
+  it('a request that starts after the decline moved the key is a retry: its own key, its own bump, and still one bill', async (t) => {
+    if (skip(t)) return;
+    await seed('late-dec', 'sub_late_dec');
+    const st = stripe(); st.mode = 'decline'; st.hold = 2;
+    await Promise.all([add(st, 'late-dec'), add(st, 'late-dec')]);
+    assert.equal(await gen('late-dec'), 1);
+    assert.equal((await add(st, 'late-dec')).status, 502);
+    assert.equal(new Set(st.posts).size, 2, 'the late request did not replay the first decline');
+    assert.equal(await gen('late-dec'), 2, 'one bump per declined generation');
+    st.mode = 'ok';
+    const both = await Promise.all([add(st, 'late-dec'), add(st, 'late-dec')]);
+    assert.ok(both.some((r) => r.status === 200), JSON.stringify(both));
+    assert.equal(st.items.length, 1, 'billed once across every decline and retry');
   });
 
   for (const mode of ['lost', 'conflict', 'server', 'bare']) {
