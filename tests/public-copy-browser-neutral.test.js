@@ -72,7 +72,7 @@ const SCOPE_FILES = [
   'website/app/lib/mcp-remote-modules.json',
   'website/app/lib/scan-finding-translate.js',
   'website/app/lib/engine-models.js',
-  'website/app/lib/nuclear-diagnoser.js',
+  'src/core/nuclear-diagnoser.js',
   'website/app/lib/pr-composer.js',
   'website/app/lib/cross-finding-correlator.js',
   'website/app/lib/executive-summary.js',
