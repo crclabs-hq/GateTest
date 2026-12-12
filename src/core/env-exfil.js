@@ -118,13 +118,14 @@ function analyzeOnce(program, skipHeaders, wide, seed) {
     const e = unwrap(n);
     if (!e) return false;
     if (e.type === 'Identifier') { const r = find(e.name); return r ? Boolean(r.net) : SEED_NET.has(e.name); }
+    if (e.type === 'CallExpression') return e.callee.type === 'MemberExpression' && propName(e.callee) === 'bind' && isNetValue(e.callee.object);
     if (e.type !== 'MemberExpression') return false;
     if (e.object.type === 'Identifier' && GLOBALS.has(e.object.name)) return SEED_NET.has(propName(e));
     return propName(e) === 'fetch' && isNetValue(e.object);
   }
 
   function isNet(c) {
-    if (c.type === 'Identifier') return isNetValue(c);
+    if (c.type === 'Identifier' || c.type === 'CallExpression') return isNetValue(c);
     if (c.type !== 'MemberExpression' || c.object.type !== 'Identifier') return false;
     const p = propName(c);
     const o = c.object.name;
@@ -322,7 +323,7 @@ function newEnvSend(before, after) {
     throw err;
   }
   const now = sitesOf(after, { wide: true });
-  if (!now.ok) return text || textSignal(String(after)) > textSignal(was);
+  if (!now.ok) return text || now.reason === 'compiler_budget' || textSignal(String(after)) > textSignal(was);
   const old = sitesOf(before, { wide: true });
   return text || fresh(old.sites.map((s) => s.host), now.sites.map((s) => s.host));
 }

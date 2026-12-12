@@ -79,10 +79,12 @@ async function engineFindings(relPath, content, modules) {
     const counts = new Map();
     const labels = new Map();
     let notChecked = false;
+    let compilerGap = false;
     for (const { id, Module } of active) {
       const result = new TestResult(id, { projectRoot: root });
       await new Module().run(result, { projectRoot: root });
       for (const c of result.checks) {
+        if (c.notChecked && c.reasonKind === 'compiler-unavailable') { compilerGap = true; continue; }
         if (c.notChecked || (!c.passed && /:not-checked(?::|$)/i.test(c.name || ''))) {
           notChecked = true;
           continue;
@@ -93,7 +95,7 @@ async function engineFindings(relPath, content, modules) {
         labels.set(key, id);
       }
     }
-    return { counts, labels, notChecked };
+    return { counts, labels, notChecked, compilerGap };
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -283,7 +285,8 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
     );
     modules = newEngineModules(b, a);
     if (modules.length) classes.push('new-finding');
-    afterNotChecked = Boolean(a && a.notChecked);
+    // A file only the compiler can read: the screen's own text fallback (`newEnvSend`, below) covers it for JS/TS, so it is not withheld for that alone.
+    afterNotChecked = Boolean(a && (a.notChecked || (a.compilerGap && !profile.jsHeuristics)));
   } catch {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-unavailable'] };
   }

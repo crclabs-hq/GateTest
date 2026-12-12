@@ -13,6 +13,19 @@ const { JS_SOURCE_EXTS } = require('./source-extensions');
 const MAX_BYTES = 2 * 1024 * 1024;
 
 /**
+ * No TypeScript compiler to read a TSX or decorated file: NOT CHECKED, said plainly. The check is not
+ * named `security:not-checked:*`, so it does not mark the module's other scans as unexamined, and
+ * its `reasonKind` lets the paid-fix screen (which runs its own text fallback over the same file) tell
+ * this gap from a failure it cannot cover.
+ */
+function recordCompilerGap(result, rel) {
+  result.addCheck(`security:env-exfil-not-checked:${rel}`, false, {
+    severity: 'info', notChecked: true, file: rel, reasonKind: 'compiler-unavailable',
+    message: `${rel} not checked by security:env-exfil: it needs the TypeScript compiler (TSX or decorators), which is not installed here.`,
+  });
+}
+
+/**
  * Engine rule `security:env-exfil` (warning: no judged precision on third-party
  * code yet). `mod` is the security module; `// gatetest-pattern-ok` suppresses.
  */
@@ -29,6 +42,7 @@ function scanEnvExfil(mod, projectRoot, result) {
     try {
       const lines = content.split(/\r?\n/);
       const scanned = sitesOf(content, { skipHeaders: true });
+      if (!scanned.ok && scanned.reason === 'compiler_unavailable') { recordCompilerGap(result, rel); continue; }
       if (!scanned.ok) { mod._recordNotChecked(result, rel, { reason: scanned.reason }); continue; }
       for (const f of scanned.sites.filter((x) => x.host)) {
         const at = f.line - 1;

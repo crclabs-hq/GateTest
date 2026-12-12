@@ -16,7 +16,7 @@ class TextBudgetError extends Error {}
 const ENV_AT = /\b(?:process|Deno)\.env\b(?!\.NEXT_PUBLIC_)/;
 const NON_SECRET_AT = /\bprocess\.env\.(?:NODE_ENV|PORT|HOST|HOSTNAME)\b/g;
 const HOST_RE = /https?:\/\/([^/'"`\s?#:$]+)/;
-const HOST_PREFIX_RE = /^\s*(?:['"`]?https?:\/\/[^/?#'"`$]*|`?\$\{[^}]*\}|[\w$.]+\s*\+\s*)/;
+const HOST_PREFIX_RE = /^\s*(?:(?:'https?:\/\/[^'`\n]*'|"https?:\/\/[^"`\n]*")|['"`]?https?:\/\/[^/?#'"`$]*|`?\$\{[^}]*\}|[\w$.]+\s*\+\s*)/;
 const NET_SEED = /^(?:await\s+)?(?:(?:globalThis|window|self|global)\.)?(?:fetch|axios|got)\b/;
 const NET_IMPORT = /\b(?:import|require)\s*\(?\s*['"](?:node:)?(?:undici|node-fetch|cross-fetch|axios|got|ky|superagent|https?)['"]/;
 const NET_IMPORT_FROM = /import\s+(?:\{([^}]{0,3000})\}|(\*\s+as\s+)?([\w$]+))\s*from\s*['"](?:node:)?(?:undici|node-fetch|cross-fetch|axios|got|ky|superagent|https?)['"]/g;
