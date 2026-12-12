@@ -195,7 +195,6 @@ function skuDrift(s, stated) {
   if (stated.priceCents !== undefined && stated.priceCents !== s.priceCents) bad.push(`price ${stated.priceCents} != ${s.priceCents}`);
   return bad;
 }
-const KNOWN = { web_scan: 'Website Scan — Full Report', wp_health: 'WordPress Health Check — Full Report' };
 describe('names, tax code, price ids and copy follow the catalog', () => {
   it('control: skuDrift flags a planted wrong name or price and passes the real one', () => {
     const s = cat.sku('quick');
@@ -203,14 +202,11 @@ describe('names, tax code, price ids and copy follow the catalog', () => {
     assert.equal(skuDrift(s, { name: 'Quick Scan Pro' }).length, 1);
     assert.equal(skuDrift(s, { priceCents: s.priceCents + 100 }).length, 1);
   });
-  it('checkout TIERS names equal the catalog names; known drift is pinned and must shrink', () => {
-    // checkout-tiers.ts is a zero-touch file (G1): these two checkout names still differ from the catalog.
-    // Owner fix: name: sku("<id>").name in checkout-tiers.ts, then delete the entry (a fixed entry fails below).
+  it('checkout TIERS names equal the catalog names (strict: no allowed drift)', () => {
     for (const [key, t] of Object.entries(TIERS)) {
       const s = cat.ALL_SKUS.find((x) => x.checkoutTier === key);
       assert.deepEqual(skuDrift(s, { priceCents: t.priceInCents }), [], key);
-      if (KNOWN[key]) { assert.equal(t.name, KNOWN[key], `${key} drift changed or was fixed: update KNOWN`); assert.notEqual(t.name, s.name); }
-      else assert.deepEqual(skuDrift(s, { name: t.name }), [], key);
+      assert.deepEqual(skuDrift(s, { name: t.name }), [], key);
     }
   });
   it('the Terms price table reads only tier names and prices the catalog holds (read-only; legal copy is owner-only)', () => {
@@ -234,7 +230,7 @@ describe('names, tax code, price ids and copy follow the catalog', () => {
       const f = facts.find((x) => x.id === `price.${key}`);
       const s = cat.ALL_SKUS.find((x) => x.checkoutTier === key);
       assert.ok(f, `no support fact price.${key}`);
-      assert.ok(f.names.includes(KNOWN[key] ? TIERS[key].name : s.name), `${key} fact lacks its checkout name (catalog: ${s.name})`);
+      assert.ok(f.names.includes(s.name), `${key} fact lacks its checkout name (catalog: ${s.name})`);
       assert.ok(f.claims.includes(`money:${s.priceCents / 100}`), `${key} fact states another price`);
     }
     assert.ok(!facts.find((x) => x.id === 'price.quick').claims.includes('money:119'), 'control: a stale claim is absent');
