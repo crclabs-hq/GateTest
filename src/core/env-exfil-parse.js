@@ -2,34 +2,26 @@
 
 /**
  * ESTree parse for `src/core/env-exfil.js` without `vm` or code execution: acorn (+ `acorn-jsx`) with
- * `onToken` deadline, TypeScript compiler guarded by a zero-mask raw-`<` + size budget, iterative AST
- * depth/node/decorator limits, syntactic `parseDiagnostics`, and a `before` deadline transformer. Only
- * when `typescript` is unavailable does it fall back to Node's native TS stripper, guarded by zero-mask,
- * zero-decrement total open/operator caps + canary. Unparseable or over-budget files always return
- * `{ ok: false, reason }` (three-state honesty).
+ * `onToken` deadline, TypeScript compiler guarded by a zero-mask size + raw-`<` cap, O(N) `ts.createScanner`
+ * pre-screen (blocking exponential `async[`/`async(`/`a<{[` and quadratic `<`-speculation bombs), iterative
+ * AST depth/node/decorator/diagnostic limits, and a `before` deadline transformer. Only when `typescript` is
+ * unavailable does it fall back to Node's native TS stripper under strict zero-mask total caps + canary.
  */
 
 const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
 
 const MAX_COMPILER_CHARS = 512 * 1024;
-const MAX_COMPILER_LT = 2500;
-const MAX_TS_LT = 500;
-const MAX_COMPILER_AST_DEPTH = 600;
-const MAX_COMPILER_AST_NODES = 60000;
-const MAX_COMPILER_DECORATORS = 200;
-const MAX_COMPILER_DIAGNOSTICS = 200;
-const MAX_STRIP_CHARS = 128 * 1024;
-const MAX_STRIP_OPENS = 250;
-const MAX_STRIP_OPS = 300;
+const MAX_COMPILER_LT = 2500, MAX_TS_LT = 500, MAX_COMPILER_TOKENS = 40000, MAX_COMPILER_LT_PRODUCT = 8000000;
+const MAX_COMPILER_ASYNC_SPEC = 10, MAX_COMPILER_OPEN_LT = 10, MAX_COMMENT_ASYNC = 6;
+const MAX_COMPILER_AST_DEPTH = 600, MAX_COMPILER_AST_NODES = 60000, MAX_COMPILER_DECORATORS = 200, MAX_COMPILER_DIAGNOSTICS = 200;
+const MAX_STRIP_CHARS = 128 * 1024, MAX_STRIP_OPENS = 250, MAX_STRIP_OPS = 300, MAX_STRIP_WORDS = 400, MAX_STRIP_LT = 6;
 /** Wall-clock for one text (one `newEnvSend` parses at most two: a few ms to tens of ms for real files). */
 const PARSE_BUDGET_MS = 1200;
 /** Reasons that mean "too costly to read", as opposed to "cannot be read". */
 const BUDGET_REASONS = new Set(['compiler_budget', 'parse_timeout']);
 
-class ParseTimeoutError extends Error {
-  constructor() { super('parse_timeout'); this.name = 'ParseTimeoutError'; }
-}
+class ParseTimeoutError extends Error { constructor() { super('parse_timeout'); this.name = 'ParseTimeoutError'; } }
 
 const OPTS = {
   ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true,
@@ -37,11 +29,8 @@ const OPTS = {
 };
 
 let jsxParser;
-/** acorn extended with JSX (`acorn-jsx`, which the eslint dependency already installs); null when absent. */
 function jsxParserOf(acorn) {
-  if (jsxParser === undefined) {
-    try { jsxParser = acorn.Parser.extend(require('acorn-jsx')()); } catch { jsxParser = null; }
-  }
+  if (jsxParser === undefined) { try { jsxParser = acorn.Parser.extend(require('acorn-jsx')()); } catch { jsxParser = null; } }
   return jsxParser;
 }
 
@@ -72,21 +61,58 @@ function countLt(code) {
   return lt;
 }
 
-/**
- * Zero-mask, zero-reset size + raw-`<` bound for `ts.createSourceFile`: blocks high-`<` quadratic
- * backtracking before parsing without any hand-rolled lexer state.
- */
+/** Zero-mask, zero-reset size + raw-`<` bound for `ts.createSourceFile`. */
 function withinCompilerBudget(code) {
   return code.length <= MAX_COMPILER_CHARS && countLt(code) <= MAX_COMPILER_LT;
 }
 
-/**
- * Pre-parse budget + iterative AST depth/node/decorator check on `ts.createSourceFile` before
- * lowering/emitting: stops `<` backtracking, deep expression/type/paren trees, decorator bombs,
- * and syntactic error recovery in milliseconds without recursion or `vm`.
- */
+/** O(N) non-recursive `ts.createScanner` pre-screen blocking exponential `async[`/`async(`/`a<{[` and quadratic `<` bombs. */
+function scanTsTokenBudget(ts, code, isTsx, deadline, depth = 0, st = { tokens: 0, ltTokens: 0, openLt: 0, asyncSpec: 0 }) {
+  const SK = ts.SyntaxKind;
+  const sc = ts.createScanner(ts.ScriptTarget.Latest, false, isTsx ? ts.LanguageVariant.JSX : ts.LanguageVariant.Standard, code);
+  let scanned = 0, prev = 0, k;
+  while ((k = sc.scan()) !== SK.EndOfFileToken) {
+    if ((++scanned & 255) === 0) checkDeadline(deadline);
+    const unterminated = typeof sc.isUnterminated === 'function' && sc.isUnterminated();
+    const isText = k === SK.SingleLineCommentTrivia || k === SK.MultiLineCommentTrivia || k === SK.StringLiteral
+      || k === SK.NoSubstitutionTemplateLiteral || k === SK.TemplateHead || k === SK.TemplateMiddle || k === SK.TemplateTail;
+    if (isText || unterminated) {
+      const s = sc.getTokenPos();
+      let e = sc.getTokenEnd();
+      if (unterminated) { const nl = code.indexOf('\n', s); e = nl === -1 ? code.length : nl; }
+      if (e - s > 10) {
+        let rawLt = 0, rawOpen = 0, brace = -1, ac = 0, p = s;
+        for (let i = s; i < e; i += 1) {
+          const c = code.charCodeAt(i);
+          if (c === 60) { rawLt += 1; if (++rawOpen > MAX_COMPILER_OPEN_LT) return false; }
+          else if (c === 62 && rawOpen > 0) rawOpen -= 1;
+          else if (c === 123 && brace === -1) brace = i;
+        }
+        while ((p = code.indexOf('async', p)) !== -1 && p < e) { if (++ac > MAX_COMMENT_ASYNC) return false; p += 5; }
+        if (unterminated && rawLt > MAX_COMPILER_OPEN_LT) return false;
+        if (isTsx && depth < 2 && brace !== -1 && (rawLt > 3 || ac > 3)) {
+          if (!scanTsTokenBudget(ts, code.slice(brace + 1, e), true, deadline, depth + 1, st)) return false;
+        }
+      }
+    }
+    if (k === SK.WhitespaceTrivia || k === SK.NewLineTrivia || k === SK.SingleLineCommentTrivia
+      || k === SK.MultiLineCommentTrivia || k === SK.ShebangTrivia) continue;
+    if (++st.tokens > MAX_COMPILER_TOKENS) return false;
+    if (k === SK.LessThanToken) { st.ltTokens += 1; if (++st.openLt > MAX_COMPILER_OPEN_LT) return false; }
+    else if (k === SK.GreaterThanToken && st.openLt > 0) st.openLt -= 1;
+    if (st.ltTokens > 0 && st.ltTokens * st.tokens > MAX_COMPILER_LT_PRODUCT) return false;
+    if (prev === SK.AsyncKeyword && (k === SK.OpenBracketToken || k === SK.OpenParenToken)) {
+      if (++st.asyncSpec > MAX_COMPILER_ASYNC_SPEC) return false;
+    }
+    prev = k;
+  }
+  return true;
+}
+
+/** Pre-parse token pre-screen + iterative AST depth/node/decorator/diagnostic check on `ts.createSourceFile`. */
 function inspectTsAstBudget(ts, code, fileName, scriptKind, deadline) {
   checkDeadline(deadline);
+  if (!scanTsTokenBudget(ts, code, scriptKind === ts.ScriptKind.TSX, deadline)) return { ok: false, reason: 'compiler_budget' };
   let sf;
   try {
     sf = ts.createSourceFile(fileName, code, ts.ScriptTarget.ES2022, false, scriptKind);
@@ -98,8 +124,7 @@ function inspectTsAstBudget(ts, code, fileName, scriptKind, deadline) {
     return { ok: false, reason: 'compiler_budget', retryTs: true };
   }
   const stack = [[sf, 0]];
-  let nodes = 0;
-  let decorators = 0;
+  let nodes = 0, decorators = 0;
   while (stack.length > 0) {
     const [node, depth] = stack.pop();
     nodes += 1;
@@ -115,10 +140,7 @@ function inspectTsAstBudget(ts, code, fileName, scriptKind, deadline) {
 function deadlineTransformer(ts, deadline) {
   return (context) => (root) => {
     let seen = 0;
-    const visit = (node) => {
-      if ((++seen & 255) === 0) checkDeadline(deadline);
-      return ts.visitEachChild(node, visit, context);
-    };
+    const visit = (node) => { if ((++seen & 255) === 0) checkDeadline(deadline); return ts.visitEachChild(node, visit, context); };
     return ts.visitNode(root, visit);
   };
 }
@@ -149,7 +171,7 @@ function compileWithKind(ts, acorn, code, fileName, scriptKind, deadline) {
   return { program };
 }
 
-/** TypeScript / TSX / decorators: tries TSX first, then TS (for `<T>(x) => ...` / `<T>x` syntax) when raw `< <= MAX_TS_LT`. */
+/** TypeScript / TSX / decorators: tries TSX first, then TS (for `<T>(x) => ...` / `<T>x`) when raw `< <= MAX_TS_LT`. */
 function compileAndParse(ts, acorn, code, deadline) {
   if (code.length > MAX_COMPILER_CHARS) return { program: null, reason: 'compiler_budget' };
   const lt = countLt(code);
@@ -157,11 +179,10 @@ function compileAndParse(ts, acorn, code, deadline) {
   const first = compileWithKind(ts, acorn, code, 'x.tsx', ts.ScriptKind.TSX, deadline);
   if (first.program || !first.retryTs || lt > MAX_TS_LT) return first;
   const second = compileWithKind(ts, acorn, code, 'x.ts', ts.ScriptKind.TS, deadline);
-  return second.program ? second : first;
+  return second.program || BUDGET_REASONS.has(second.reason) ? second : first;
 }
 
 let stripperRetired = false;
-/** After a stripper failure: does a trivial strip still work? When not, the wasm instance is damaged for the whole process. */
 function stripperStillWorks() {
   const r = stripTypeScriptWithSourceMap('const a: number = 1;');
   return r.ok && /const a\s+= 1;/.test(r.code);
@@ -169,30 +190,57 @@ function stripperStillWorks() {
 
 const STRIP_OPENS = new Set([40, 91, 123, 60, 96]); // ( [ { < `
 const STRIP_OPS = new Set([43, 45, 42, 47, 37, 38, 124, 94, 33, 126, 63, 58, 61, 46, 44, 62]); // + - * / % & | ^ ! ~ ? : = . , >
-const STRIP_WORDS = new Set(['else', 'in', 'instanceof', 'as', 'satisfies', 'typeof', 'void', 'delete', 'await', 'yield', 'new', 'keyof', 'readonly', 'infer', 'unique']);
 const isAsciiWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
 
 /**
- * Zero-mask, zero-decrement, zero-reset total-count bound for Node's native WASM TS stripper
- * (used only when `typescript` is unavailable). Caps raw opens (<= 250) and raw operators/keywords
- * (<= 300) across the entire buffer so WASM stack overflow is unreachable regardless of syntax tricks.
+ * Zero-mask, zero-reset single-pass classifier for the no-TypeScript WASM stripper fallback:
+ * returns 'ok' only for small WASM-safe inputs, 'compiler_budget' for hostile shapes, and
+ * 'compiler_unavailable' for ordinary medium TS files so compiler-less hosts record a gap honestly.
  */
-function withinStripperTotalBudget(code) {
-  if (code.length > MAX_STRIP_CHARS) return false;
-  let opens = 0;
-  let ops = 0;
+function classifyStripperInput(code) {
+  if (code.length > MAX_STRIP_CHARS) return 'compiler_budget';
+  let opens = 0, ops = 0, words = 0, lt = 0, openLt = 0, maxOpenLt = 0, ltBrace = 0;
+  let lineLen = 0, maxLineLen = 0, asyncSpec = 0, repeatRun = 0, maxRepeat = 0, prevWord = '';
   for (let i = 0; i < code.length; i += 1) {
     const c = code.charCodeAt(i);
-    if (STRIP_OPENS.has(c)) { if (++opens > MAX_STRIP_OPENS) return false; }
-    else if (STRIP_OPS.has(c)) { if (++ops > MAX_STRIP_OPS) return false; }
-    else if (c >= 97 && c <= 122 && (i === 0 || !isAsciiWord(code.charCodeAt(i - 1)))) {
+    if (c === 10 || c === 13) { if (lineLen > maxLineLen) maxLineLen = lineLen; lineLen = 0; continue; }
+    lineLen += 1;
+    if (STRIP_OPENS.has(c)) {
+      opens += 1;
+      if (c === 60) {
+        lt += 1;
+        if (++openLt > maxOpenLt) maxOpenLt = openLt;
+        let j = i + 1;
+        while (j < code.length && code.charCodeAt(j) <= 32) j += 1;
+        const nc = code.charCodeAt(j);
+        if (nc === 123 || nc === 91 || nc === 40) ltBrace += 1;
+      }
+      prevWord = '';
+    } else if (STRIP_OPS.has(c)) {
+      ops += 1;
+      if (c === 62 && openLt > 0) openLt -= 1;
+      prevWord = '';
+    } else if (isAsciiWord(c)) {
       let end = i + 1;
       while (end < code.length && isAsciiWord(code.charCodeAt(end))) end += 1;
-      if (STRIP_WORDS.has(code.slice(i, end)) && ++ops > MAX_STRIP_OPS) return false;
+      const w = code.slice(i, end);
+      words += 1;
+      if (w === prevWord) { if (++repeatRun > maxRepeat) maxRepeat = repeatRun; } else { prevWord = w; repeatRun = 1; }
+      if (w === 'async') {
+        let j = end;
+        while (j < code.length && code.charCodeAt(j) <= 32) j += 1;
+        if (code.charCodeAt(j) === 91 || code.charCodeAt(j) === 40) asyncSpec += 1;
+      }
       i = end - 1;
-    }
+    } else if (c > 32) prevWord = '';
   }
-  return true;
+  if (lineLen > maxLineLen) maxLineLen = lineLen;
+  if (maxLineLen > 8000 || opens > 1200 || ops > 4000 || words > 8000 || lt > 600
+    || maxOpenLt > MAX_COMPILER_OPEN_LT || ltBrace > 8 || maxRepeat > 12 || asyncSpec > MAX_COMPILER_ASYNC_SPEC) {
+    return 'compiler_budget';
+  }
+  if (opens <= MAX_STRIP_OPENS && ops <= MAX_STRIP_OPS && words <= MAX_STRIP_WORDS && lt <= MAX_STRIP_LT) return 'ok';
+  return 'compiler_unavailable';
 }
 
 function stripAndParse(acorn, code, deadline) {
@@ -223,7 +271,8 @@ function parseEnvSource(code, opts = {}) {
       if (compiled.program) return { ok: true, program: compiled.program };
       return { ok: false, reason: compiled.reason || 'parse_error' };
     }
-    if (!withinStripperTotalBudget(code)) return { ok: false, reason: 'compiler_budget' };
+    const cls = classifyStripperInput(code);
+    if (cls !== 'ok') return { ok: false, reason: cls };
     if (stripperRetired) return { ok: false, reason: 'compiler_unavailable' };
     const via = stripAndParse(acorn, code, deadline);
     if (via.program) return { ok: true, program: via.program };
