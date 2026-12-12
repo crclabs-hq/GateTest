@@ -10,9 +10,22 @@ const { runWpPresubmit } = require('../src/core/wp-presubmit');
 const { presubmitFindings } = require('../src/core/wp-presubmit-rules');
 
 const FIX = path.join(__dirname, 'fixtures');
-const BAD = path.join(FIX, 'wp-presubmit-rejections', 'rejectme');
+const BAD_SRC = path.join(FIX, 'wp-presubmit-rejections', 'rejectme');
 const CLEAN = path.join(FIX, 'wp-presubmit-clean', 'cleanplug');
 const BIN = path.resolve(__dirname, '..', 'bin', 'gatetest.js');
+
+// The deliberately bad PHP is stored as *.php.fixture so our own self-scan does not read it as
+// project code; each run materialises it as a real plugin in a private temp dir.
+function materialise(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+    const to = path.join(dest, e.name.replace(/\.fixture$/, ''));
+    if (e.isDirectory()) materialise(path.join(src, e.name), to);
+    else fs.copyFileSync(path.join(src, e.name), to);
+  }
+  return dest;
+}
+const BAD = materialise(BAD_SRC, path.join(makeTempDir('gt-wpr-bad-'), 'rejectme'));
 
 // Each documented rejection reason: [rule id, file, line, guideline fragment, found by].
 const REASONS = [
