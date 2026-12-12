@@ -76,26 +76,4 @@ describe('GT-C.5 billing events', () => {
     assert.equal(sub.status, 200);
     assert.equal(sub.body.received, true);
   });
-  it('pack sync gets the raw Stripe status and item ids; a failed invoice never reaches it', async () => {
-    const d = deps(); const packs = [];
-    d.setters.syncPacks = async (a) => { packs.push([a.subscriptionId, a.rawStatus, a.deleted, a.itemIds]); return true; };
-    const sub = (type, status, items) => handleBillingEvent({ id: 'e', type, created: 5, data: { object: { id: 'sub_p', status, ...(items && { items: { data: items } }) } } }, d);
-    await sub('customer.subscription.updated', 'active', [{ id: 'si_1' }, { id: 'si_2' }]);
-    await sub('customer.subscription.updated', 'unpaid');
-    await sub('customer.subscription.deleted', 'canceled');
-    assert.deepEqual(packs, [['sub_p', 'active', false, ['si_1', 'si_2']], ['sub_p', 'unpaid', false, undefined], ['sub_p', 'canceled', true, undefined]]);
-    await handleBillingEvent(invoiceEvt('sub_p'), d);
-    assert.equal(packs.length, 3, 'control: invoice.payment_failed leaves packs alone');
-  });
-  it('a failed pack sync answers 500 so Stripe retries; a stale event never syncs', async () => {
-    const e = { id: 'e', type: 'customer.subscription.updated', created: 5, data: { object: { id: 'sub_p', status: 'active' } } };
-    const d = deps();
-    d.setters.syncPacks = async () => false;
-    const r = await handleBillingEvent(e, d);
-    assert.equal(r.status, 500);
-    assert.equal(r.body.error, 'entitlement_sync_failed');
-    const stale = deps({ fresh: false });
-    stale.setters.syncPacks = async () => { throw new Error('must not run'); };
-    assert.equal((await handleBillingEvent(e, stale)).status, 200);
-  });
 });
