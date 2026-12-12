@@ -1,27 +1,16 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import {
-  getAllBlogSlugs,
-  getBlogPostBySlug,
-  getRelatedPosts,
-} from "../blog-catalog";
-import {
-  contentMetadata,
-  blogPostingSchema,
-  faqSchema,
-  breadcrumbSchema,
-  jsonLd,
-} from "../../lib/seo/schema";
+import { getAllBlogSlugs, getBlogPostBySlug, getRelatedPosts } from "../blog-catalog";
+import { contentMetadata, blogPostingSchema, faqSchema, breadcrumbSchema, jsonLd } from "../../lib/seo/schema";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
+import { ArticleBreadcrumb, FaqSection } from "../../components/site/ContentArticleParts";
 import siteStats from "../../data/site-stats.json";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { PaidOnly, ScanCta } from "@/app/components/ScanCta";
 
-interface PageParams {
-  params: Promise<{ slug: string }>;
-}
+interface PageParams { params: Promise<{ slug: string }> }
 
 export function generateStaticParams(): { slug: string }[] {
   return getAllBlogSlugs().map((slug) => ({ slug }));
@@ -46,11 +35,7 @@ export default async function BlogPostPage({ params }: PageParams) {
   if (!post) notFound();
 
   const related = getRelatedPosts(slug, 2);
-  const crumbs = [
-    { name: "GateTest", path: "/" },
-    { name: "Blog", path: "/blog" },
-    { name: post.title },
-  ];
+  const crumbs = [{ name: "GateTest", path: "/" }, { name: "Blog", path: "/blog" }, { name: post.title }];
 
   return (
     <main>
@@ -58,15 +43,7 @@ export default async function BlogPostPage({ params }: PageParams) {
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(faqSchema(post.faqs)) }} />
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema(crumbs)) }} />
 
-      <div className="section-alt relative z-10 -mb-8">
-        <nav aria-label="Breadcrumb" className="mx-auto max-w-7xl px-6 pt-6 flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">GateTest</Link>
-          <span aria-hidden="true">/</span>
-          <Link href="/blog" className="hover:text-foreground transition-colors">Blog</Link>
-          <span aria-hidden="true">/</span>
-          <span className="text-foreground-secondary truncate max-w-screen-60">{post.title}</span>
-        </nav>
-      </div>
+      <ArticleBreadcrumb sectionLabel="Blog" sectionHref="/blog" current={post.title} truncateCurrent />
 
       <PageHero
         eyebrow={
@@ -111,16 +88,7 @@ export default async function BlogPostPage({ params }: PageParams) {
         </article>
       </Section>
 
-      <Section alt narrow title="Frequently asked questions">
-        <div className="space-y-4">
-          {post.faqs.map((f) => (
-            <div key={f.q} className="card p-5">
-              <h3 className="text-foreground font-semibold mb-2 leading-snug">{f.q}</h3>
-              <p className="text-foreground-secondary text-sm leading-relaxed">{f.a}</p>
-            </div>
-          ))}
-        </div>
-      </Section>
+      <FaqSection faqs={post.faqs} />
 
       <Section narrow>
         <div className="rounded-2xl border border-accent/20 bg-accent/5 p-8 text-center">

@@ -29,6 +29,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { readJsonBody } from "@/app/lib/json-body";
+import { readBoundedFormData } from "@/app/lib/bounded-form-body";
 import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
@@ -52,46 +53,6 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60; // WP scans are HTTP-probe-bound; 60s is plenty
 const MAX_BODY_BYTES = 128 * 1024; // Covers max web-scan-auth (10 x 4 KiB headers + 4 KiB cookie + URL) with >2x headroom
-
-async function readBoundedFormUrl(
-  req: NextRequest,
-  contentType: string,
-  maxBytes: number,
-): Promise<{ ok: true; url: string } | { ok: false; status: 400 | 413 }> {
-  const clHeader = req.headers?.get?.("content-length");
-  if (clHeader !== null && clHeader !== undefined && clHeader !== "") {
-    const declared = Number(clHeader);
-    if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, status: 413 };
-  }
-  try {
-    if (req.body && typeof req.body.getReader === "function") {
-      const reader = req.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          try { await reader.cancel(); } catch { /* error-ok: stream may already be closed */ }
-          return { ok: false, status: 413 };
-        }
-        chunks.push(value);
-      }
-      const all = new Uint8Array(total);
-      let at = 0;
-      for (const c of chunks) { all.set(c, at); at += c.byteLength; }
-      const form = await new Response(all, {
-        headers: { "content-type": contentType || "application/x-www-form-urlencoded" },
-      }).formData();
-      return { ok: true, url: String(form.get("url") || "") };
-    }
-    const form = await req.formData();
-    return { ok: true, url: String(form.get("url") || "") };
-  } catch {
-    return { ok: false, status: 400 };
-  }
-}
 
 interface WpScanRequest {
   url?: string;
@@ -132,14 +93,14 @@ export async function POST(req: NextRequest) {
     body = read.body as WpScanRequest;
     url = body.url;
   } else {
-    const formRead = await readBoundedFormUrl(req, contentType, MAX_BODY_BYTES);
+    const formRead = await readBoundedFormData(req, { maxBytes: MAX_BODY_BYTES });
     if (!formRead.ok) {
       return NextResponse.json(
         { error: formRead.status === 413 ? "Request body too large" : "Invalid form body" },
         { status: formRead.status }
       );
     }
-    url = formRead.url;
+    url = String(formRead.formData.get("url") || "");
   }
 
   // Server-side authority on fullReport — NEVER trust body.fullReport.
