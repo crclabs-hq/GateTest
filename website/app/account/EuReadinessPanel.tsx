@@ -6,23 +6,15 @@ const { loadAccountEuReadiness } = require("@/app/lib/account-eu-readiness") as 
 
 interface Finding { id: string; file: string | null; line: number | null }
 interface Item { id: string; cite: string; title: string; state: string; reasons: string[]; evidence: { findings: Finding[] } }
-interface Card { name: string; regulation: string; items: Item[] }
-interface Loaded {
-  state: "ready" | "not_checked"; reason?: string; withheld?: string | null;
-  basis?: { repo: string; completedAt: string; commitNote: string };
-  report?: { notice: string; scorecards: Record<string, Card> };
-}
+interface Loaded { state: "ready" | "not_checked"; reason?: string; withheld?: string | null; basis?: { repo: string; completedAt: string; commitNote: string }; report?: { notice: string; scorecards: Record<string, { name: string; regulation: string; items: Item[] }> } }
 
 const where = (f: Finding) => (f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : "");
 
 /** The EU AI Act and EU CRA readiness card on /account: the signed-in account's latest finished scan of a repository it owns, judged by the engine builder. */
 export default async function EuReadinessPanel({ email }: { email: string | null }) {
   let data: Loaded;
-  try {
-    data = email ? await loadAccountEuReadiness(getDb(), email) : { state: "not_checked", reason: "Your e-mail is not verified, so no scan is read." };
-  } catch { // error-ok: shown as NOT CHECKED below, never an empty pass
-    data = { state: "not_checked", reason: "Your scans could not be read, so nothing is shown as passed." };
-  }
+  try { data = email ? await loadAccountEuReadiness(getDb(), email) : { state: "not_checked", reason: "Your e-mail is not verified, so no scan is read." }; }
+  catch { data = { state: "not_checked", reason: "Your scans could not be read, so nothing is shown as passed." }; } // error-ok: shown as NOT CHECKED below
   if (data.state !== "ready" || !data.report || !data.basis) {
     return (
       <StateCard kind="notChecked" title="EU readiness: not checked">
