@@ -28,18 +28,20 @@ const { keyIdForPublicKey, safeHexEqual } = require('./dsse-envelope');
 
 const BURNDOWN_FILE = 'presale-burndown.json';
 const BURNDOWN_SCHEMA = 1;
-const PRESALE_SIGNING_KEY_ENVS = Object.freeze([
-  'GATETEST_DATAROOM_SIGNING_KEY',
-  'DATAROOM_SIGNING_KEY',
-  'ATTESTATION_PRIVATE_KEY',
-  'ATTESTATION_SIGNING_KEY',
+const PRESALE_SIGNING_KEY_PAIRS = Object.freeze([
+  Object.freeze({ privateEnv: 'GATETEST_DATAROOM_SIGNING_KEY', publicEnv: 'GATETEST_DATAROOM_PUBLIC_KEY' }),
+  Object.freeze({ privateEnv: 'DATAROOM_SIGNING_KEY', publicEnv: 'DATAROOM_PUBLIC_KEY' }),
+  Object.freeze({ privateEnv: 'ATTESTATION_PRIVATE_KEY', publicEnv: 'ATTESTATION_PUBLIC_KEY' }),
+  Object.freeze({ privateEnv: 'ATTESTATION_SIGNING_KEY', publicEnv: 'ATTESTATION_PUBLIC_KEY' }),
 ]);
-const PRESALE_PUBLIC_KEY_ENVS = Object.freeze([
-  'GATETEST_DATAROOM_PUBLIC_KEY',
-  'DATAROOM_PUBLIC_KEY',
-  'ATTESTATION_PUBLIC_KEY',
-]);
+const PRESALE_SIGNING_KEY_ENVS = Object.freeze(PRESALE_SIGNING_KEY_PAIRS.map((p) => p.privateEnv));
+const PRESALE_PUBLIC_KEY_ENVS = Object.freeze([...new Set(PRESALE_SIGNING_KEY_PAIRS.map((p) => p.publicEnv))]);
 const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]+-----[\s\S]+-----END [A-Z0-9 ]+-----/;
+const KNOWN_FINDING_SEVERITIES = new Set([
+  'critical', 'high', 'medium', 'moderate', 'low', 'warning', 'warn', 'info', 'informational', 'note',
+]);
+const INCOMPLETE_GATE_STATUSES = new Set(['PARTIAL', 'NOT_CHECKED', 'NOT CHECKED', 'INCOMPLETE']);
+const COMPLETE_MODULE_STATUSES = new Set(['passed', 'pass', 'failed', 'fail']);
 
 const asCount = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const hasSeverityCounts = (c) => Boolean(c && typeof c === 'object' && asCount(c.critical) !== null && asCount(c.high) !== null);
@@ -50,30 +52,57 @@ function parseJsonMaybe(v) {
   try { return JSON.parse(v); } catch { return null; } // error-ok: unreadable JSON falls closed to NOT CHECKED
 }
 
-/** Severity counts from a report: explicit summary counts, else a tally of findings[].severity. */
+/** True when any stored module entry did not run cleanly (skipped, crashed, notChecked, or unknown status). */
+function hasIncompleteStoredModules(modules) {
+  const list = storedModulesOf(modules);
+  if (list.length === 0) return false;
+  return list.some((m) => {
+    if (!m || typeof m !== 'object') return true;
+    const s = typeof m.status === 'string' ? m.status.trim().toLowerCase() : '';
+    return !COMPLETE_MODULE_STATUSES.has(s) || Boolean(m.crashed || m.skipped || m.notChecked);
+  });
+}
+
+/** True when a report/scanResult carries partial, unparsed, crashed, unread, or non-CLI-fallback honesty signals. */
+function hasIncompleteReportSignals(report) {
+  if (!isPlainObj(report)) return true;
+  if (report.notChecked === true || report.coverageTruncated === true || report.nothingChecked === true
+    || report.budgetLimited === true || Boolean(report.interrupted)) return true;
+  if (typeof report.unparsedFiles === 'number' && report.unparsedFiles > 0) return true;
+  if (Array.isArray(report.unparsedFiles) && report.unparsedFiles.length > 0) return true;
+  if (report.readCoverage && Number(report.readCoverage.unread) > 0) return true;
+  const gate = String((report.engineMeta && report.engineMeta.gateStatus) || report.gateStatus || '').trim().toUpperCase();
+  if (INCOMPLETE_GATE_STATUSES.has(gate)) return true;
+  if (typeof report.engine === 'string' && report.engine.trim() !== '' && report.engine !== 'cli') return true;
+  if (Array.isArray(report.modules) && hasIncompleteStoredModules(report.modules)) return true;
+  return false;
+}
+
+/** Severity counts from a report: explicit summary counts, else a tally of findings[].severity. Fails closed on incomplete scans. */
 function severityCountsFromReport(report) {
-  if (!report || typeof report !== 'object' || Array.isArray(report)) return { critical: null, high: null };
+  if (!isPlainObj(report) || hasIncompleteReportSignals(report)) return { critical: null, high: null };
   for (const cand of [report.severity, report.summary, report.counts, report]) {
     if (isPlainObj(cand) && asCount(cand.critical) !== null && asCount(cand.high) !== null) {
       return { critical: cand.critical, high: cand.high };
     }
   }
   if (!Array.isArray(report.findings)) return { critical: null, high: null };
-  if (report.findings.length === 0 && asCount(report.totalIssues) > 0) return { critical: null, high: null };
+  const totalIssues = asCount(report.totalIssues);
+  if (totalIssues !== null && report.findings.length < totalIssues) return { critical: null, high: null };
   const tally = { critical: 0, high: 0 };
   for (const f of report.findings) {
-    const sev = String((f && f.severity) || '').toLowerCase();
+    if (!f || typeof f !== 'object') return { critical: null, high: null };
+    const sev = typeof f.severity === 'string' ? f.severity.trim().toLowerCase() : '';
+    if (!KNOWN_FINDING_SEVERITIES.has(sev)) return { critical: null, high: null };
     if (sev === 'critical' || sev === 'high') tally[sev] += 1;
-    // 3-level CLI vocabulary ('error') carries no critical/high split: refuse rather than fabricate zero.
-    else if (sev === 'error') return { critical: null, high: null };
   }
   return tally;
 }
 
-/** Encode per-module summary for scan_history.module_summary JSONB, attaching _severity only when checked. */
+/** Encode per-module summary for scan_history.module_summary JSONB, attaching _severity only when checked & complete. */
 function encodeModuleSummary(modules, severity) {
   const list = Array.isArray(modules) ? modules : [];
-  if (!hasSeverityCounts(severity)) return list;
+  if (!hasSeverityCounts(severity) || hasIncompleteStoredModules(list)) return list;
   return { modules: list, _severity: { critical: severity.critical, high: severity.high } };
 }
 
@@ -132,17 +161,19 @@ function computeBurndown(history) {
   if (checked.length < 2) trend = 'baseline';
   else if (last.total < first) trend = 'down';
   else if (last.total > first) trend = 'up';
-  const cleared = last.critical === 0 && last.high === 0;
+  const latest = rescans[rescans.length - 1];
+  const cleared = latest.status === 'CHECKED' && latest.critical === 0 && latest.high === 0;
   return { status: 'CHECKED', rescans, checkedCount: checked.length, trend, cleared };
 }
 
 /** Map raw scan_history rows ({ scanned_at|scannedAt, module_summary }) into a presale burn-down. */
 function burndownFromHistoryRows(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return computeBurndown([]);
-  return computeBurndown(rows.map((r) => ({
-    scannedAt: r && (r.scanned_at ?? r.scannedAt),
-    ...extractSeverityFromModuleSummary(r && r.module_summary),
-  })));
+  return computeBurndown(rows.map((r) => {
+    const ms = r && r.module_summary;
+    const sev = hasIncompleteStoredModules(ms) ? { critical: null, high: null } : extractSeverityFromModuleSummary(ms);
+    return { scannedAt: r && (r.scanned_at ?? r.scannedAt), ...sev };
+  }));
 }
 
 /** Load tenant-scoped scan_history rows via injected getRepoHistory and compute the presale burn-down. */
@@ -199,27 +230,23 @@ function validateEd25519KeyPair(privateKeyPem, publicKeyPem) {
  */
 function resolvePresaleSigningKey(env = process.env) {
   const srcEnv = env && typeof env === 'object' ? env : {};
-  let source = null;
+  let matched = null;
   let rawPriv = '';
-  for (const name of PRESALE_SIGNING_KEY_ENVS) {
-    if (typeof srcEnv[name] === 'string' && srcEnv[name].trim()) {
-      source = name;
-      rawPriv = srcEnv[name];
+  for (const pair of PRESALE_SIGNING_KEY_PAIRS) {
+    if (typeof srcEnv[pair.privateEnv] === 'string' && srcEnv[pair.privateEnv].trim()) {
+      matched = pair;
+      rawPriv = srcEnv[pair.privateEnv];
       break;
     }
   }
-  if (!source) {
-    return { ok: false, reason: `no Ed25519 presale signing key configured (set ${PRESALE_SIGNING_KEY_ENVS[0]})` };
+  if (!matched) {
+    return { ok: false, reason: `no Ed25519 presale signing key configured (set ${PRESALE_SIGNING_KEY_PAIRS[0].privateEnv})` };
   }
-  let rawPub;
-  for (const name of PRESALE_PUBLIC_KEY_ENVS) {
-    if (typeof srcEnv[name] === 'string' && srcEnv[name].trim()) {
-      rawPub = srcEnv[name];
-      break;
-    }
-  }
+  const rawPub = typeof srcEnv[matched.publicEnv] === 'string' && srcEnv[matched.publicEnv].trim()
+    ? srcEnv[matched.publicEnv]
+    : undefined;
   const validated = validateEd25519KeyPair(rawPriv, rawPub);
-  return validated.ok ? { ...validated, source } : validated;
+  return validated.ok ? { ...validated, source: matched.privateEnv } : validated;
 }
 
 const write = (dir, name, body) => fs.writeFileSync(path.join(dir, name), `${JSON.stringify(body, null, 2)}\n`);
@@ -273,6 +300,8 @@ module.exports = {
   PRESALE_SIGNING_KEY_ENVS,
   PRESALE_PUBLIC_KEY_ENVS,
   hasSeverityCounts,
+  hasIncompleteStoredModules,
+  hasIncompleteReportSignals,
   severityCountsFromReport,
   encodeModuleSummary,
   storedModulesOf,

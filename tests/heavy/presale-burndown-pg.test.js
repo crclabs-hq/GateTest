@@ -136,6 +136,28 @@ pgSuite('GT-C.24 presale burn-down & tenant RLS on real PostgreSQL 16 (poolMax=1
     assert.equal(regressed.status, 'CHECKED');
     assert.equal(regressed.trend, 'up');
     assert.equal(regressed.cleared, false);
+
+    // Partial/crashed latest scan after a clean scan MUST NOT report cleared: true.
+    const cleanRepo = 'https://github.com/founder/clean-then-partial';
+    const c1 = await historyStore.saveScanResult({
+      sql: appSql, repoUrl: cleanRepo, tier: 'full', totalIssues: 0, totalModules: 2, modules: modsClean,
+      report: { engine: 'cli', findings: [], totalIssues: 0, unparsedFiles: 0 }, tenantId: TENANT_A,
+    });
+    const c2 = await historyStore.recordCompletedScan({
+      sql: appSql, repoUrl: cleanRepo, tier: 'full',
+      scanResult: {
+        totalIssues: 0, totalModules: 2, duration: 400,
+        modules: [{ name: 'security', status: 'passed', issues: 0 }, { name: 'lint', status: 'failed', issues: 0, crashed: 'OOM' }],
+        findings: [],
+      },
+      tenantId: TENANT_A,
+    });
+    await withTenantQuery(appSql, TENANT_A, (tx) => tx`UPDATE scan_history SET scanned_at = '2026-12-08T10:00:00Z' WHERE id = ${c1.id}`);
+    await withTenantQuery(appSql, TENANT_A, (tx) => tx`UPDATE scan_history SET scanned_at = '2026-12-09T10:00:00Z' WHERE id = ${c2.id}`);
+    const afterCrashed = await historyStore.getPresaleBurndownForRepo(appSql, cleanRepo, TENANT_A, null);
+    assert.equal(afterCrashed.status, 'CHECKED');
+    assert.equal(afterCrashed.rescans[1].status, 'NOT CHECKED');
+    assert.equal(afterCrashed.cleared, false);
   });
 
   it('legacy scans without _severity read NOT CHECKED (never 0, never cleared)', async () => {

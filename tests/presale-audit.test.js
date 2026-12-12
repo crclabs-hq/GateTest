@@ -58,6 +58,21 @@ describe('presale burn-down', () => {
     assert.equal(computeBurndown([{ scannedAt: '2026-12-01T00:00:00Z' }]).status, 'NOT CHECKED');
     assert.equal(computeBurndown([]).status, 'NOT CHECKED');
   });
+  it('control: clean rescan 1 followed by NOT CHECKED rescan 2 MUST NOT report cleared: true', () => {
+    const cleanThenUnknown = computeBurndown([
+      { scannedAt: '2026-12-08T10:00:00Z', critical: 0, high: 0 },
+      { scannedAt: '2026-12-09T10:00:00Z', critical: null, high: null },
+    ]);
+    assert.equal(cleanThenUnknown.status, 'CHECKED');
+    assert.equal(cleanThenUnknown.rescans[1].status, 'NOT CHECKED');
+    assert.equal(cleanThenUnknown.cleared, false);
+
+    const cleanThenClean = computeBurndown([
+      { scannedAt: '2026-12-08T10:00:00Z', critical: 0, high: 0 },
+      { scannedAt: '2026-12-09T10:00:00Z', critical: 0, high: 0 },
+    ]);
+    assert.equal(cleanThenClean.cleared, true);
+  });
   it('severityCountsFromReport tallies findings and refuses a report without them', () => {
     assert.deepEqual(severityCountsFromReport({ findings: [{ severity: 'critical' }, { severity: 'HIGH' }, { severity: 'low' }] }), { critical: 1, high: 1 });
     assert.deepEqual(severityCountsFromReport({}), { critical: null, high: null });
@@ -157,6 +172,15 @@ describe('GT-C.24 resolvePresaleSigningKey validation controls', () => {
     const mismatch = resolvePresaleSigningKey({ GATETEST_DATAROOM_SIGNING_KEY: keys.privateKeyPem, GATETEST_DATAROOM_PUBLIC_KEY: otherKeys.publicKeyPem });
     assert.equal(mismatch.ok, false);
     assert.match(mismatch.reason, /does not match/);
+
+    // Cross-family isolation: Key A in GATETEST_DATAROOM_SIGNING_KEY must not collide with Key B in ATTESTATION_PUBLIC_KEY.
+    const crossFamily = resolvePresaleSigningKey({
+      GATETEST_DATAROOM_SIGNING_KEY: keys.privateKeyPem,
+      ATTESTATION_PUBLIC_KEY: otherKeys.publicKeyPem,
+    });
+    assert.equal(crossFamily.ok, true);
+    assert.equal(crossFamily.source, 'GATETEST_DATAROOM_SIGNING_KEY');
+    assert.equal(crossFamily.keyId, keys.keyId);
   });
 });
 
@@ -164,14 +188,41 @@ describe('GT-C.24 severity persistence in module_summary & reader compatibility'
   beforeEach(() => ledger.at(16));
   afterEach(() => ledger.reset());
 
-  it('severityCountsFromReport accepts explicit counts, refuses CLI error-only findings and empty findings with totalIssues > 0', () => {
+  it('severityCountsFromReport fails closed on unparsed, partial, truncated, fallback-engine, or unknown-severity reports', () => {
+    const NONE = { critical: null, high: null };
     assert.deepEqual(severityCountsFromReport({ critical: 2, high: 3 }), { critical: 2, high: 3 });
     assert.deepEqual(severityCountsFromReport({ severity: { critical: 0, high: 0 } }), { critical: 0, high: 0 });
     assert.deepEqual(severityCountsFromReport({ summary: { critical: 1, high: 4 } }), { critical: 1, high: 4 });
-    assert.deepEqual(severityCountsFromReport({ findings: [{ severity: 'error', blocking: true }] }), { critical: null, high: null });
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 5 }), { critical: null, high: null });
-    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0 }), { critical: 0, high: 0 });
-    assert.deepEqual(severityCountsFromReport({ critical: -1, high: 2 }), { critical: null, high: null });
+    // Positive control: complete clean CLI scan -> { critical: 0, high: 0 }
+    assert.deepEqual(severityCountsFromReport({
+      engine: 'cli', totalIssues: 0, unparsedFiles: 0, findings: [],
+      modules: [{ name: 'sec', status: 'passed', issues: 0 }],
+    }), { critical: 0, high: 0 });
+    // Incomplete / honesty failure controls
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, unparsedFiles: 1 }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, unparsedFiles: ['broken.js'] }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, readCoverage: { unread: 2 } }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, engineMeta: { gateStatus: 'PARTIAL' } }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, engineMeta: { gateStatus: 'NOT_CHECKED' } }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, gateStatus: 'PARTIAL' }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, engine: 'runTier' }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0, engine: 'unavailable' }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [{ severity: 'low' }], totalIssues: 2 }), NONE);
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 5 }), NONE);
+    for (const badSev of ['', 'error', 'blocking', 'fatal', 'held', undefined]) {
+      assert.deepEqual(severityCountsFromReport({ findings: [{ severity: badSev }] }), NONE, `severity=${String(badSev)}`);
+    }
+    assert.deepEqual(severityCountsFromReport({ critical: -1, high: 2 }), NONE);
+    // Partial/crashed stored modules in burndownFromHistoryRows override even a present _severity
+    const poisoned = burndownFromHistoryRows([{
+      scanned_at: '2026-12-08T10:00:00Z',
+      module_summary: {
+        modules: [{ name: 'sec', status: 'passed', issues: 0 }, { name: 'deps', status: 'skipped', issues: 0, skipped: BUDGET_SKIP_REASON }],
+        _severity: { critical: 0, high: 0 },
+      },
+    }]);
+    assert.equal(poisoned.status, 'NOT CHECKED');
+    assert.equal(poisoned.cleared, false);
   });
 
   it('encodeModuleSummary persists _severity when checked and omits it when absent (never fabricates 0)', () => {
@@ -243,11 +294,20 @@ describe('GT-C.24 severity persistence in module_summary & reader compatibility'
     await historyStore.saveScanResult({ sql, repoUrl, tier: 'full', totalIssues: 7, totalModules: 2, modules: [{ name: 'sec', status: 'failed', issues: 7 }], critical: 2, high: 5, tenantId: 'founder@acme.test' });
     await historyStore.recordCompletedScan({ sql, repoUrl, tier: 'full', scanResult: { totalIssues: 0, totalModules: 2, duration: 400, modules: [{ name: 'sec', status: 'passed', issues: 0 }], findings: [] }, tenantId: 'founder@acme.test' });
 
-    const burn = await historyStore.getPresaleBurndownForRepo(sql, repoUrl, 'FOUNDER@ACME.TEST');
+    const burn = await historyStore.getPresaleBurndownForRepo(sql, repoUrl, 'FOUNDER@ACME.TEST', null);
     assert.equal(burn.status, 'CHECKED');
     assert.equal(burn.trend, 'down');
     assert.equal(burn.cleared, true);
     assert.deepEqual(burn.rescans.map((r) => r.total), [7, 0]);
+
+    // Subsequent partial/truncated/CLI-error scan MUST omit _severity and flip cleared -> false!
+    await historyStore.saveScanResult({ sql, repoUrl, tier: 'full', totalIssues: 5, totalModules: 2, modules: [{ name: 'sec', status: 'failed', issues: 5 }], report: { findings: [] }, tenantId: 'founder@acme.test' });
+    await historyStore.recordCompletedScan({ sql, repoUrl, tier: 'full', scanResult: { totalIssues: 0, totalModules: 2, duration: 200, modules: [{ name: 'sec', status: 'passed', issues: 0 }, { name: 'deps', status: 'skipped', issues: 0, skipped: BUDGET_SKIP_REASON }], findings: [] }, tenantId: 'founder@acme.test' });
+    assert.equal(Array.isArray(storedRows[storedRows.length - 1].module_summary), true);
+    assert.equal(Array.isArray(storedRows[storedRows.length - 2].module_summary), true);
+    const afterPartial = await historyStore.getPresaleBurndownForRepo(sql, repoUrl, 'founder@acme.test');
+    assert.equal(afterPartial.cleared, false);
+    assert.equal(afterPartial.rescans[afterPartial.rescans.length - 1].status, 'NOT CHECKED');
 
     const other = await historyStore.getPresaleBurndownForRepo(sql, repoUrl, 'other@rival.test');
     assert.equal(other.status, 'NOT CHECKED');

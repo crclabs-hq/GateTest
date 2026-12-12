@@ -25,7 +25,7 @@ const crypto = require('crypto');
 const { assertSchema, requireSchema } = require('./migrate/require-schema');
 const { completenessOf } = require('./health-score');
 const { normalizeTenantId, withTenantQuery } = require('./tenant-rls');
-const { severityCountsFromReport, encodeModuleSummary, storedModulesOf, loadPresaleBurndown } = require('../../../src/core/presale-audit');
+const { severityCountsFromReport, encodeModuleSummary, storedModulesOf, loadPresaleBurndown, hasIncompleteStoredModules } = require('../../../src/core/presale-audit');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 const TENANT_RLS_SCHEMA_VERSION = 16;
@@ -154,8 +154,11 @@ async function saveScanResult(opts) {
 
   await ensureScanHistoryTable(sql);
 
-  const sevInput = severity || report || (summary || findings || critical !== undefined || high !== undefined ? { critical, high, summary, findings, totalIssues } : null);
-  const json = JSON.stringify(encodeModuleSummary(moduleSummary, severityCountsFromReport(sevInput)));
+  const reportObj = report && typeof report === 'object' ? { ...report, totalIssues: report.totalIssues ?? totalIssues } : null;
+  const sevInput = severity ? (reportObj ? { ...reportObj, severity } : severity)
+    : (reportObj || (summary || findings || critical !== undefined || high !== undefined ? { critical, high, summary, findings, totalIssues } : null));
+  const modsComplete = moduleSummary.length === 0 || (completenessOfStoredModules(moduleSummary).state === 'complete' && !hasIncompleteStoredModules(modules));
+  const json = JSON.stringify(encodeModuleSummary(moduleSummary, modsComplete ? severityCountsFromReport(sevInput) : null));
   const stored = storedVisibilityAt(visibility, visibilityObservedAt);
   if (tenant !== null) {
     await assertSchema(TENANT_RLS_SCHEMA_VERSION);
@@ -257,7 +260,7 @@ async function listScanHistoryForTenant(sql, tenantId, limit = 20) {
 
 /** Tenant-scoped presale burn-down (GT-C.24): reads scan_history via RLS and delegates to presale-audit. */
 async function getPresaleBurndownForRepo(sql, repoUrl, ownerEmail, opts = {}) {
-  return loadPresaleBurndown({ sql, repoUrl, ownerEmail, limit: opts.limit, getRepoHistory });
+  return loadPresaleBurndown({ sql, repoUrl, ownerEmail, limit: opts && opts.limit, getRepoHistory });
 }
 
 /**
