@@ -86,7 +86,7 @@ async function findStripeCustomersByEmail(sql, email) {
 }
 
 /** Default Stripe transport — form-encoded POST, same shape as checkout's. */
-function defaultStripeRequest(method, path, body) {
+function defaultStripeRequest(method, path, body, { idempotencyKey } = {}) {
   const key = process.env.STRIPE_SECRET_KEY;
   return new Promise((resolve, reject) => {
     if (!key) { reject(new Error('STRIPE_SECRET_KEY not set')); return; }
@@ -99,6 +99,7 @@ function defaultStripeRequest(method, path, body) {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/x-www-form-urlencoded',
         ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}),
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
     }, (res) => {
       const chunks = [];
@@ -107,7 +108,10 @@ function defaultStripeRequest(method, path, body) {
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString());
           if (res.statusCode >= 200 && res.statusCode < 300) resolve(parsed);
-          else reject(new Error(parsed.error?.message || `Stripe HTTP ${res.statusCode}`));
+          else { // status, type and code let a caller tell a definite refusal from an unknown outcome; never the key or the request body
+            const e = parsed.error || {};
+            reject(Object.assign(new Error(e.message || `Stripe HTTP ${res.statusCode}`), { status: res.statusCode, type: typeof e.type === 'string' ? e.type : undefined, code: typeof e.code === 'string' ? e.code : undefined }));
+          }
         } catch {
           reject(new Error(`Stripe HTTP ${res.statusCode}`));
         }

@@ -105,6 +105,7 @@ const HELP = `
     gatetest wp-presubmit <dir|zip>  WordPress.org pre-submit check: file:line, guideline and fix per rejection reason
     gatetest verify-report <file>    Check a report's signature + findings digest
     gatetest eu-readiness [dir]      EU CRA + AI Act readiness signals (not legal advice)
+    gatetest mute-log [--json]       List the mute audit log (who, when, rule, reason) + chain check; --recover repairs a torn tail
     gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
     gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
@@ -159,6 +160,8 @@ const HELP = `
                                      nothing. <id> is the module:rule id
                                      .gatetestignore uses. See
                                      'gatetest report-fp --help'.
+    gatetest import-suppressions [--dry-run] [--json] [--expires-days N]
+                                     Import .snyk, .semgrepignore, Sonar mutes as expiring until= lines (default 90 days, 1-365)
     gatetest baseline --init        Onboarding wizard: scans, captures
                                      .gatetest/baseline.json, and prints the
                                      per-module count, the .gatetest.json
@@ -609,12 +612,11 @@ async function main() {
   // Subcommand routing (backwards-compatible).
   //   gatetest sweep [...]   → run the Bible's pre-merge sweep locally
   //   gatetest replay <url>  → reproduce a failing GitHub Actions run locally
-  //   gatetest scan  [...]   → alias for the default scan flow ("scan" is consumed)
   //   gatetest <other>       → not a subcommand: fall through to flag parsing
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'eu-readiness', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'wp-presubmit', 'import-suppressions', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'eu-readiness', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'wp-presubmit', 'import-suppressions', 'mute-log', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
@@ -622,10 +624,8 @@ async function main() {
   }
   if (first === 'gitlab-mr-note') process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
   if (first === 'wp-presubmit') process.exit(require('../src/core/wp-presubmit').main(rawArgs.slice(1)));
-  if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').run(process.cwd(), { dryRun: rawArgs.includes('--dry-run'), json: rawArgs.includes('--json') }); console.log(r.text); process.exit(r.code); } // GT-C.25
-  if (first === 'pre-commit') {
-    process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
-  }
+  if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').runCli(process.cwd(), rawArgs.slice(1)); console.log(r.text); process.exit(r.code); } // GT-C.25
+  if (first === 'pre-commit') process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
   if (first === 'eu-readiness') process.exit(require('../src/core/eu-readiness').runEuReadinessCommand(rawArgs.slice(1))); // GT-C.19
   if (first === 'verify-report') {
     // gatetest verify-report <report.json> [--key <key>]
@@ -660,7 +660,7 @@ async function main() {
     process.exit(code);
   }
   // Subcommands that are one module's `main(args)` (including audit front door and verify-release).
-  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli', 'evidence-bundle': '../src/core/evidence-bundle-cli' };
+  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli', 'evidence-bundle': '../src/core/evidence-bundle-cli', 'mute-log': '../src/core/mute-log-cli' };
   if (first === 'usage') { // the customer usage meter (GET /api/v1/usage); no key: one line, exit 2
     process.exit((await require('./gatetest-usage').main(rawArgs.slice(1))) || 0);
   }

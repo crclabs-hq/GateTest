@@ -183,17 +183,7 @@ export function expectRows(sql: Sql, want: RowCount = { atLeast: 1 }) {
   };
 }
 
-/** JSON with sorted keys: the same value always serialises to the same bytes (hashes depend on it). */
-export function stableStringify(v: unknown): string {
-  if (v === undefined || v === null) return "null";
-  if (Array.isArray(v)) return `[${v.map(stableStringify).join(",")}]`;
-  if (typeof v === "object") {
-    const o = v as Record<string, unknown>;
-    const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(v);
-}
+export { stableStringify } from "./canonical";
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
