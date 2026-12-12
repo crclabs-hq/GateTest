@@ -315,6 +315,8 @@ describe('no reader of scans.score is left outside the rule', () => {
     'website/app/lib/control/jobs/scans-triage.ts',
     // GT-C.26: the badge routes read through this one reader, so they no longer list here themselves; it is the one reader (storedGradeWithheldOf decides whether a stored score may be shown)
     'website/app/lib/badge-verdict.js',
+    // GT-C.19: the EU card never prints the number; it asks storedGradeWithheldOf and shows no item as passed when the rule withholds
+    'website/app/lib/account-eu-readiness.js',
   ]);
   // Writers and non-readers that name `score` and `scans` together.
   const NOT_READERS = new Set(['website/app/lib/scan-claim.js', 'website/app/api/db/init/route.ts']);

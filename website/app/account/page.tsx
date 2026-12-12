@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { sessionAccount } from "@/app/lib/verified-account";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { siteUrl } from "@/app/lib/site-url";
 import ClientsSection from "./ClientsSection";
-import { PanelHead, PanelShell, StateCard } from "@/app/components/panel/PanelParts";
+import { PanelHead, PanelShell, SkeletonRows, StateCard } from "@/app/components/panel/PanelParts";
+import EuReadinessPanel from "./EuReadinessPanel";
 import { AccountCatalog } from "@/app/components/AccountCatalog";
 import { loadAccountCatalog } from "@/app/lib/account-catalog-load";
-import { panelRows } from "../../../src/core/eu-readiness";
 import { AccountDataActions } from "./data/AccountDataActions";
 import { AccountCancelAction } from "./data/AccountCancelAction";
 
@@ -84,11 +85,9 @@ export default async function AccountIndexPage() {
       ) : (
         <AccountCatalog groups={catalog.groups} salesPaused={catalog.salesPaused} hasSubscription={catalog.hasSubscription} supportEmail={catalog.supportEmail} credits={catalog.credits} />
       )}
-      <div className="glass-card rp-card cp-card">
-        <ul className="cp-links" aria-label="EU CRA and EU AI Act readiness">
-          {panelRows().map((r: { id: string; group: string; title: string; cite: string; state: string }) => (<li key={r.id}><b>{r.title}</b><span className="d">{r.group}, {r.cite}: {r.state === "NOT CHECKED" ? "Not checked (run gatetest eu-readiness)" : r.state}</span></li>))}
-        </ul>
-      </div>
+      <Suspense fallback={<SkeletonRows rows={5} label="Loading EU readiness" />}>
+        <EuReadinessPanel email={account.state === "verified" ? account.email : null} />
+      </Suspense>
       <AccountDataActions />
       <AccountCancelAction />
       <ClientsSection />
