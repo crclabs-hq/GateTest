@@ -7,17 +7,20 @@ import { siteUrl, SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 import { suiteOfPack, maPack, sku, priceLine, usd } from "@/app/lib/product-catalog.ts";
 
+/** Sandbox checkout for a pack's catalog SKU (the /api/checkout `sku` path, GT-C.6); the sale mode in the catalog decides whether it opens. */
+const checkoutHref = (skuId: string) => `/checkout?sku=${encodeURIComponent(skuId)}`;
+
 /** What a pack costs and how it is sold, from the one catalog (lib/product-catalog.ts). */
 function offerFor(packId: string): ChooserPack["offer"] {
   const suite = suiteOfPack(packId);
   if (suite) {
     const line = `Part of the ${suite.name} suite: one monthly price covers every pack in it. Not on sale yet.`;
-    return { price: priceLine(suite), line, cta: "Join the list", subject: `${suite.name} suite waitlist` };
+    return { price: priceLine(suite), line, cta: "Join the list", subject: `${suite.name} suite waitlist`, checkoutHref: checkoutHref(suite.id) };
   }
   const ma = maPack(packId);
   if (!ma) return undefined;
   const line = `Per engagement, quoted. Both M&A packs together are ${usd(sku("ma-bundle").priceCents)}.`;
-  return { price: usd(ma.priceCents), line, cta: "Talk to us", subject: ma.name };
+  return { price: usd(ma.priceCents), line, cta: "Talk to us", subject: ma.name, checkoutHref: checkoutHref(ma.id) };
 }
 
 export const metadata: Metadata = withDefaultOgImage({

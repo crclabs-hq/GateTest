@@ -27,7 +27,7 @@ export interface ChooserPack {
   reports: string[];
   specimens: Specimen[];
   /** Price and how it is sold, from lib/product-catalog.ts. */
-  offer?: { price: string; line: string; cta: string; subject: string };
+  offer?: { price: string; line: string; cta: string; subject: string; checkoutHref?: string };
 }
 
 /** Four answers, told by shape as well as colour (DESIGN.md section 4). */
@@ -182,6 +182,15 @@ export default function PackPlate({ pack, idPrefix, measuredAt, contactEmail }: 
       >
         {pack.offer?.cta ?? "Ask about this audit"}
       </a>
+      {pack.offer?.checkoutHref ? (
+        <a
+          className="ml-4 text-[15px] text-[var(--ink)] underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]"
+          href={pack.offer.checkoutHref}
+          data-pack-checkout={pack.id}
+        >
+          Go to checkout
+        </a>
+      ) : null}
     </article>
   );
 }
