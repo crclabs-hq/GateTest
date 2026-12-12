@@ -69,12 +69,18 @@ function withOptionalPii(base, pii, { hmacSecret } = {}) {
   return out;
 }
 
-const NOT_RUN_STATUSES = new Set(['skipped', 'pending', 'running', 'error', 'timeout']);
+const NOT_RUN_STATUSES = new Set(['skipped', 'pending', 'running', 'error', 'timeout', 'not_checked', 'deferred']);
 
 function isModuleNotRun(m) {
   if (!m || typeof m !== 'object') return true;
-  if (Boolean(m.skipped) || Boolean(m.crashed)) return true;
+  if (Boolean(m.skipped) || Boolean(m.crashed) || Boolean(m.notChecked)) return true;
   return typeof m.status === 'string' && NOT_RUN_STATUSES.has(m.status.toLowerCase());
+}
+
+function isRanModule(m) {
+  if (isModuleNotRun(m)) return false;
+  const st = typeof m.status === 'string' ? m.status.toLowerCase() : '';
+  return st === 'passed' || st === 'failed';
 }
 
 function verdictOfScanResult(result) {
@@ -82,14 +88,19 @@ function verdictOfScanResult(result) {
   const gate = result.engineMeta && typeof result.engineMeta.gateStatus === 'string'
     ? result.engineMeta.gateStatus.trim().toUpperCase()
     : '';
-  if (gate === 'NOT_CHECKED' || result.notChecked) return 'NOT_CHECKED';
+  const rc = result.readCoverage && typeof result.readCoverage === 'object' ? result.readCoverage : null;
+  const rcIntended = rc ? Number(rc.intended) || 0 : 0;
+  const rcUnread = rc ? Number(rc.unread) || 0 : 0;
+  if (gate === 'NOT_CHECKED' || result.notChecked || (rcIntended > 0 && rcUnread >= rcIntended)) return 'NOT_CHECKED';
   const mods = Array.isArray(result.modules) ? result.modules : [];
   if (mods.length === 0) return 'NOT_CHECKED';
-  const ranCount = mods.filter((m) => !isModuleNotRun(m) && (m.status === 'passed' || m.status === 'failed')).length;
-  if (ranCount === 0) return 'NOT_CHECKED';
-  if (gate === 'PARTIAL' || ranCount < mods.length || result.coverageTruncated) return 'PARTIAL';
-  if (gate) return gate;
-  return (Number(result.totalIssues) || 0) > 0 ? 'BLOCKED' : 'PASSED';
+  const ranMods = mods.filter(isRanModule);
+  if (ranMods.length === 0) return 'NOT_CHECKED';
+  const hasBlocking = gate === 'BLOCKED' || (Number(result.totalIssues) || 0) > 0 || ranMods.some((m) => String(m.status).toLowerCase() === 'failed');
+  if (hasBlocking) return 'BLOCKED';
+  const isPartial = gate === 'PARTIAL' || ranMods.length < mods.length || Boolean(result.coverageTruncated) || rcUnread > 0;
+  if (isPartial) return 'PARTIAL';
+  return gate || 'PASSED';
 }
 
 function isDeliveredScanResult(result) {
@@ -115,7 +126,7 @@ function isCheckedStoredScan(scan) {
       : Array.isArray(results.results)
         ? results.results
         : null;
-  if (mods !== null) return mods.some((m) => !isModuleNotRun(m));
+  if (mods !== null) return mods.some(isRanModule);
   return Array.isArray(results.findings) && results.findings.length > 0;
 }
 
@@ -149,6 +160,8 @@ function buildScanStartedEvent({ scanId, tier, target, email, hmacSecret } = {})
 function buildScanCompletedEvent({ scanId, tier, result, target, email, hmacSecret } = {}) {
   const resourceId = normalizeScanId(scanId);
   if (!resourceId) return null;
+  const verdict = verdictOfScanResult(result);
+  if (verdict === 'NOT_CHECKED') return null;
   const modulesCount = Array.isArray(result && result.modules)
     ? result.modules.length
     : (Number.isFinite(result && result.totalModules) ? result.totalModules : 0);
@@ -159,7 +172,7 @@ function buildScanCompletedEvent({ scanId, tier, result, target, email, hmacSecr
     resourceType: 'scan',
     resourceId,
     metadata: withOptionalPii(
-      { tier: typeof tier === 'string' ? tier : undefined, verdict: verdictOfScanResult(result), modulesCount, findingsCount },
+      { tier: typeof tier === 'string' ? tier : undefined, verdict, modulesCount, findingsCount },
       { target, email },
       { hmacSecret },
     ),

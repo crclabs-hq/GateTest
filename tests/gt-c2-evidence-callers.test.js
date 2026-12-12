@@ -140,27 +140,42 @@ describe('GT-C.2 pure payload builders, actor binding & privacy rules (control p
 
     const brokenSql = () => { throw new Error('db down'); };
     brokenSql.transaction = async () => { throw new Error('db down'); };
-    const throwingProvider = { getDb: () => { throw new Error('DATABASE_URL is not set'); } };
+    let getDbCalls = 0;
+    const throwingProvider = { getDb: () => { getDbCalls += 1; throw new Error('DATABASE_URL is not set'); } };
     assert.equal(await hooks.recordScanStarted(brokenSql, { scanId: 's-err', tier: 'full' }), null);
     assert.equal(await hooks.recordScanStarted(throwingProvider, { scanId: 's-err', tier: 'full' }), null);
-    assert.equal(await hooks.recordScanCompleted(throwingProvider, { scanId: 's-err', tier: 'full', result: {} }), null);
+    assert.equal(await hooks.recordScanCompleted(throwingProvider, { scanId: 's-err', tier: 'full', result: { modules: [{ name: 'security', status: 'passed' }], totalIssues: 0 } }), null);
     assert.equal(await hooks.recordReportViewed(throwingProvider, { actor: 'customer:alice', scanId: 's-err', channel: 'web_ui' }), null);
+    assert.equal(getDbCalls, 3, 'all 3 hooks must reach and safely catch throwing getDb()');
   });
 
-  it('three-state honesty: verdictOfScanResult never returns PASSED on empty/all-skipped/all-crashed results', () => {
+  it('three-state honesty: readCoverage, BLOCKED>PARTIAL precedence, fail-closed buildScanCompletedEvent & isCheckedStoredScan', () => {
     for (const nc of [
       {}, { modules: [] }, { modules: [{ name: 'a', status: 'skipped' }] },
       { modules: [{ name: 'a', status: 'failed', crashed: 'timed out' }] },
       { modules: [{ name: 'a', status: 'passed', skipped: 'budget' }] },
       { modules: [{ name: 'a', status: 'passed' }], engineMeta: { gateStatus: 'NOT_CHECKED' } },
+      { modules: [{ name: 'a', status: 'passed' }], readCoverage: { intended: 5, unread: 5 } },
     ]) {
       assert.equal(payloads.verdictOfScanResult(nc), 'NOT_CHECKED');
       assert.equal(payloads.isDeliveredScanResult({ status: 'complete', ...nc }), false);
+      assert.equal(payloads.buildScanCompletedEvent({ scanId: 's-nc', tier: 'full', result: nc }), null);
+      assert.equal(payloads.buildScanOutcomeEvent({ scanId: 's-nc', tier: 'full', result: { status: 'complete', ...nc } }).action, EVIDENCE_ACTIONS.SCAN_FAILED);
     }
+    // PARTIAL on partial readCoverage or skipped module when clean; BLOCKED always outranks PARTIAL.
+    assert.equal(payloads.verdictOfScanResult({ modules: [{ name: 'a', status: 'passed' }], readCoverage: { intended: 5, unread: 1 }, totalIssues: 0 }), 'PARTIAL');
     assert.equal(payloads.verdictOfScanResult({ modules: [{ name: 'a', status: 'passed' }, { name: 'b', status: 'skipped' }], totalIssues: 0 }), 'PARTIAL');
+    assert.equal(payloads.verdictOfScanResult({ modules: [{ name: 'a', status: 'passed' }, { name: 'b', status: 'skipped' }], totalIssues: 1, engineMeta: { gateStatus: 'BLOCKED' } }), 'BLOCKED');
     assert.equal(payloads.verdictOfScanResult({ modules: [{ name: 'a', status: 'passed' }], totalIssues: 0 }), 'PASSED');
     assert.equal(payloads.verdictOfScanResult({ modules: [{ name: 'a', status: 'failed', issues: 2 }], totalIssues: 2 }), 'BLOCKED');
     assert.equal(payloads.isDeliveredScanResult({ status: 'complete', modules: [{ name: 'a', status: 'passed' }], totalIssues: 0 }), true);
+    // isCheckedStoredScan positive allowlist control pair.
+    for (const badMod of [{ name: 'sec', status: 'not_checked' }, { name: 'sec', status: 'deferred' }, { name: 'sec', notChecked: 'budget' }, {}]) {
+      assert.equal(payloads.isCheckedStoredScan({ id: 's1', status: 'completed', results: [badMod] }), false);
+    }
+    for (const okMod of [{ name: 'sec', status: 'passed' }, { name: 'sec', status: 'failed' }]) {
+      assert.equal(payloads.isCheckedStoredScan({ id: 's1', status: 'completed', results: [okMod] }), true);
+    }
   });
 });
 
