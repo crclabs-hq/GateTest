@@ -176,3 +176,89 @@ describe('the runner reports measured usage', () => {
     assert.deepEqual([body.runId, body.headSha, body.inputTokens], [9, SHA, 0], 'a run with no AI call still reports, with zero');
   });
 });
+
+describe('dispatch to a workflow that predates the reconcile inputs', () => {
+  const UNEXPECTED = JSON.stringify({ message: 'Unexpected inputs provided: ["reconcile_url", "reconcile_token"]' });
+  let realFetch; let calls; let sql; let dispatch;
+  beforeEach(() => {
+    process.env.CRON_SECRET = 'cron-secret'; process.env.GATETEST_GITHUB_TOKEN = 'operator'; process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    sql = withLedger(); calls = []; realFetch = global.fetch;
+    ({ POST: dispatch } = loadRoute('website/app/api/scan/ci-fix/route.ts', {}));
+  });
+  afterEach(() => { global.fetch = realFetch; });
+  const answer = (...replies) => {
+    global.fetch = async (url, init) => { calls.push(JSON.parse(init.body).inputs); const r = replies[Math.min(calls.length, replies.length) - 1]; return { status: r[0], text: async () => r[1] || '' }; };
+  };
+  const go = () => dispatch(req({ repository: 'o/r', runId: 9, headSha: SHA }, 'cron-secret'));
+
+  it('422 unexpected inputs then 204: dispatched, exactly two calls, the second without the two inputs, booked once', async () => {
+    answer([422, UNEXPECTED], [204]);
+    assert.equal((await go()).status, 200);
+    assert.equal(calls.length, 2);
+    assert.ok('reconcile_token' in calls[0]);
+    assert.deepEqual(Object.keys(calls[1]).sort(), ['head_branch', 'head_sha', 'run_id', 'target_repo', 'workflow_name']);
+    assert.equal(sql.rows.length, 1);
+  });
+  it('another 422 (a missing ref) is not retried: one call, refused, nothing booked', async () => {
+    answer([422, JSON.stringify({ message: 'No ref found for: main' })]);
+    const res = await go();
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).reason, 'dispatch_http_422');
+    assert.equal(calls.length, 1);
+    assert.equal(sql.rows.length, 0);
+  });
+  it('422 unexpected inputs twice: refused after exactly two calls, nothing booked', async () => {
+    answer([422, UNEXPECTED], [422, UNEXPECTED]);
+    assert.equal((await go()).status, 502);
+    assert.equal(calls.length, 2);
+    assert.equal(sql.rows.length, 0);
+  });
+  it('control: 204 first is one call that carries the reconcile inputs', async () => {
+    answer([204]);
+    assert.equal((await go()).status, 200);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].reconcile_url && calls[0].reconcile_token);
+    assert.equal(sql.rows.length, 1);
+  });
+  it('the token is never logged on the retry path', async () => {
+    const lines = [];
+    mock.method(console, 'error', (...a) => lines.push(a.join(' '))); mock.method(console, 'log', (...a) => lines.push(a.join(' ')));
+    const warn = []; console.warn.mock.restore(); mock.method(console, 'warn', (...a) => warn.push(a.join(' ')));
+    answer([422, UNEXPECTED], [204]);
+    await go();
+    assert.ok(warn.some((l) => /stays on the dispatch estimate/.test(l)));
+    assert.ok(![...lines, ...warn].some((l) => l.includes(spend.reconcileToken('cron-secret', 9, SHA))));
+  });
+});
+
+describe('a leaked run token can only add one bounded booking', () => {
+  let POST;
+  beforeEach(() => { process.env.CRON_SECRET = 'cron-secret'; ({ POST } = loadRoute('website/app/api/scan/ci-fix/reconcile/route.ts', {})); });
+  it('usage above any real run is not_checked and books nothing; the largest believable report books a bounded shortfall', async () => {
+    const sql = withLedger();
+    const token = spend.reconcileToken('cron-secret', 9, SHA);
+    const huge = await POST(req({ runId: 9, headSha: SHA, inputTokens: 1e9, outputTokens: 1e9 }, token));
+    assert.equal(huge.status, 422);
+    assert.equal((await huge.json()).reason, 'actual_usage_implausible');
+    assert.equal(sql.rows.length, 0);
+    const max = await POST(req({ runId: 9, headSha: SHA, inputTokens: spend.CI_FIX_MAX_REPORTED_INPUT_TOKENS, outputTokens: spend.CI_FIX_MAX_REPORTED_OUTPUT_TOKENS }, token));
+    assert.equal(max.status, 200);
+    assert.equal(sql.rows.length, 1);
+  });
+});
+
+describe('the run token never reaches the fixer\'s child processes', () => {
+  it('runMetered takes it out of process.env before the fixer runs; the report still uses it', async () => {
+    const { spawnSync } = require('node:child_process');
+    process.env.CI_FIX_RECONCILE_URL = 'https://example.test/r'; process.env.CI_FIX_RECONCILE_TOKEN = 'secret-run-token';
+    process.env.WORKFLOW_RUN_ID = '9'; process.env.CI_FIX_HEAD_SHA = SHA;
+    let seen; let auth;
+    try {
+      await spend.runMetered(async () => {
+        seen = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.env.CI_FIX_RECONCILE_TOKEN)+String(process.env.CI_FIX_RECONCILE_URL))'], { encoding: 'utf-8' }).stdout;
+      }, process.env, () => {}, async (u, i) => { auth = i.headers.Authorization; return { ok: true, status: 200 }; });
+    } finally { for (const k of ['CI_FIX_RECONCILE_URL', 'CI_FIX_RECONCILE_TOKEN', 'WORKFLOW_RUN_ID', 'CI_FIX_HEAD_SHA']) delete process.env[k]; }
+    assert.equal(seen, 'undefinedundefined');
+    assert.equal(auth, 'Bearer secret-run-token');
+  });
+});

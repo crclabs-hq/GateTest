@@ -12,6 +12,11 @@ const CI_FIX_MAX_ATTEMPTS = 3;
 const CI_FIX_ESTIMATED_INPUT_TOKENS = CI_FIX_MAX_ATTEMPTS * 8000;
 const CI_FIX_ESTIMATED_OUTPUT_TOKENS = CI_FIX_MAX_ATTEMPTS * 4096;
 
+// A runner can report at most this much for one run (twice the worst case): anything above is
+// not believed, so a leaked run token can only ever add one bounded booking.
+const CI_FIX_MAX_REPORTED_INPUT_TOKENS = 2 * CI_FIX_ESTIMATED_INPUT_TOKENS;
+const CI_FIX_MAX_REPORTED_OUTPUT_TOKENS = 2 * CI_FIX_ESTIMATED_OUTPUT_TOKENS;
+
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : null);
 
 /**
@@ -30,6 +35,9 @@ async function reconcileServerSpend({
   const aOut = num(actualOutputTokens);
   if (aIn === null || aOut === null) {
     return { status: 'not_checked', reason: 'actual-usage-missing', bookedUsd: 0, overEstimateUsd: 0 };
+  }
+  if (aIn > CI_FIX_MAX_REPORTED_INPUT_TOKENS || aOut > CI_FIX_MAX_REPORTED_OUTPUT_TOKENS) {
+    return { status: 'not_checked', reason: 'actual-usage-implausible', bookedUsd: 0, overEstimateUsd: 0 };
   }
   const eIn = num(estimatedInputTokens) || 0;
   const eOut = num(estimatedOutputTokens) || 0;
@@ -86,10 +94,13 @@ async function postRunnerUsage({ url, token, runId, headSha, usage, fetchImpl = 
  * own result untouched; reporting never changes it and never throws.
  */
 async function runMetered(runFixer, env, log, fetchImpl) {
+  // The run token is for this process only: take it out of the environment the fixer's children inherit.
+  const report = { url: env.CI_FIX_RECONCILE_URL, token: env.CI_FIX_RECONCILE_TOKEN };
+  delete env.CI_FIX_RECONCILE_URL; delete env.CI_FIX_RECONCILE_TOKEN;
   const { result, usage } = await runWithAiUsageMeter(async (snapshot) => ({ result: await runFixer(), usage: snapshot() }));
-  if (env.CI_FIX_RECONCILE_URL) {
+  if (report.url) {
     const out = await postRunnerUsage({
-      url: env.CI_FIX_RECONCILE_URL, token: env.CI_FIX_RECONCILE_TOKEN,
+      url: report.url, token: report.token,
       runId: env.WORKFLOW_RUN_ID, headSha: env.CI_FIX_HEAD_SHA, usage, fetchImpl,
     });
     log(out.status === 'reconciled' ? 'spend reconciled' : `spend not checked: ${out.reason} (the dispatch estimate stays booked)`);
@@ -99,5 +110,5 @@ async function runMetered(runFixer, env, log, fetchImpl) {
 
 module.exports = {
   CI_FIX_ESTIMATED_INPUT_TOKENS, CI_FIX_ESTIMATED_OUTPUT_TOKENS,
-  reconcileServerSpend, reconcileToken, tokenMatches, postRunnerUsage, runMetered,
+  CI_FIX_MAX_REPORTED_INPUT_TOKENS, CI_FIX_MAX_REPORTED_OUTPUT_TOKENS, reconcileServerSpend, reconcileToken, tokenMatches, postRunnerUsage, runMetered,
 };

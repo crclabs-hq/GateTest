@@ -266,42 +266,34 @@ export async function POST(req: NextRequest) {
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
     }),
-    callModelFn: async () => {
+    callModelFn: async ({ signal }: { signal?: AbortSignal }) => {
+      const send = (inputs: Record<string, string>) => fetch(
+        `${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE_WORKFLOW_FILE}/dispatches`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+          body: JSON.stringify({ ref: "main", inputs }),
+          signal,
+        }
+      );
+      const base = { target_repo: repository, run_id: String(runId), head_sha: headSha, head_branch: headBranch, workflow_name: workflowName };
       try {
-        const dispatchRes = await fetch(
-          `${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE_WORKFLOW_FILE}/dispatches`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              Accept: "application/vnd.github+json",
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              ref: "main",
-              inputs: {
-                target_repo:   repository,
-                run_id:        String(runId),
-                head_sha:      headSha,
-                head_branch:   headBranch,
-                workflow_name: workflowName,
-                reconcile_url:   `${siteUrl()}/api/scan/ci-fix/reconcile`,
-                reconcile_token: reconcileToken(cronSecret, runId, headSha),
-              },
-            }),
-          }
-        );
+        let dispatchRes = await send({ ...base, reconcile_url: `${siteUrl()}/api/scan/ci-fix/reconcile`, reconcile_token: reconcileToken(cronSecret, runId, headSha) });
+        let text = "";
+        if (dispatchRes.status !== 204) text = await dispatchRes.text().catch(() => "");
+        // A workflow that predates the reconcile inputs answers 422 "Unexpected inputs": retry ONCE without them.
+        // Any other 422 (a missing ref, say) is not retried. The estimate then stays this run's booking.
+        if (dispatchRes.status === 422 && /unexpected inputs?/i.test(text)) {
+          console.warn("[ci-fix] workflow does not declare the reconcile inputs; retrying once without them (this run's spend stays on the dispatch estimate)");
+          dispatchRes = await send(base);
+          text = dispatchRes.status === 204 ? "" : await dispatchRes.text().catch(() => "");
+        }
         dispatchStatus = dispatchRes.status;
         if (dispatchRes.status !== 204) {
-          const text = await dispatchRes.text().catch(() => "");
           console.error(`[ci-fix] workflow_dispatch failed (${dispatchRes.status}):`, text.slice(0, 300));
           throw new Error(`dispatch_http_${dispatchRes.status}`);
         }
-        return {
-          tokensIn: totalInputTokens,
-          tokensOut: totalOutputTokens,
-          actualCents: estimatedCents,
-        };
+        return { tokensIn: totalInputTokens, tokensOut: totalOutputTokens, actualCents: estimatedCents };
       } catch (err) { // error-ok — a non-204 or network failure releases the reservation below
         if (dispatchStatus === null) {
           console.error("[ci-fix] workflow_dispatch unreachable:", err instanceof Error ? err.name : "error");
