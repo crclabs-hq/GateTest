@@ -457,9 +457,9 @@ Files to review:
 
   _getRecentChanges(projectRoot) {
     try {
-      const { stdout } = this._exec('git diff --name-only HEAD~5 2>/dev/null || git diff --name-only HEAD 2>/dev/null', {
-        cwd: projectRoot,
-      });
+      let res = this._execFile('git', ['diff', '--name-only', 'HEAD~5'], { cwd: projectRoot });
+      if (res.exitCode !== 0) res = this._execFile('git', ['diff', '--name-only', 'HEAD'], { cwd: projectRoot });
+      const stdout = res.stdout || '';
 
       return stdout.trim().split(/\r?\n/)
         .filter(f => f && this._isReviewableFile(f))

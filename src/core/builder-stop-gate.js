@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { isTestPath, testSubjectStem } = require('./test-paths');
 const { isSafeRevision, resolveDiffBase } = require('./diff-base');
 const { maskSource } = require('./source-strip');
@@ -184,7 +184,7 @@ function readGitDiff(repoRoot, baseRef) {
   if (baseRef !== undefined && baseRef !== null && baseRef !== '' && !isSafeRevision(baseRef)) {
     return { ok: false, reason: `Unsafe git baseRef: ${String(baseRef).slice(0, 60)}` };
   }
-  const runGit = (args, maxBuffer) => gitSync(args, { hosted: false, cwd: repoRoot, encoding: 'utf8', maxBuffer, stdio: ['ignore', 'pipe', 'pipe'] });
+  const runGit = (args, maxBuffer) => safeGitSync(args, repoRoot, { hosted: false, encoding: 'utf8', maxBuffer, stdio: ['ignore', 'pipe', 'pipe'] });
   let targetRef = null;
   if (baseRef) {
     try { targetRef = runGit(['merge-base', baseRef, 'HEAD']).trim(); } catch { targetRef = null; }

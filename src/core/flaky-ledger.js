@@ -38,7 +38,7 @@
  */
 
 const crypto = require('crypto');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const persistentMemory = require('./persistent-memory');
 const { artifactsDisabled } = require('./report-paths');
 const { TRUST, TRUST_ENV, scopedTrust } = require('./trust-context');
@@ -176,11 +176,11 @@ function testKey(pathSegments) {
  */
 function currentCommit(projectRoot, hosted = false) {
   try {
-    // `hosted`: git goes through the hosted guard and a scrubbed env (GT-3.11).
-    const opts = { hosted, cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 };
-    const head = gitSync(['rev-parse', '--short=7', 'HEAD'], opts).trim();
+    // `hosted`: git goes through safe-git + hosted guard and a scrubbed env (GT-3.11 / KI #219).
+    const opts = { hosted, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 };
+    const head = safeGitSync(['rev-parse', '--short=7', 'HEAD'], projectRoot, opts).trim();
     if (!/^[0-9a-f]{7,}$/.test(head)) return null;
-    const dirty = gitSync(['status', '--porcelain', '--', '.', ':(exclude).gatetest'], opts).trim();
+    const dirty = safeGitSync(['status', '--porcelain', '--', '.', ':(exclude).gatetest'], projectRoot, opts).trim();
     return dirty ? null : head;
   } catch {
     return null; // error-ok — no git, no claim about "the same commit"
