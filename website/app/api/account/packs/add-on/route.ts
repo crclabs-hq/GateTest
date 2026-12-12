@@ -17,13 +17,15 @@ export async function POST(req: NextRequest) {
   if (salesPaused()) return NextResponse.json(salesPausedBody(), { status: 503, headers: H });
   if (!csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused.", code: "invalid_request" }, { status: 403, headers: H });
   const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
-  const { accountFromToken } = require("@/app/lib/verified-account");
+  const { accountFromToken, emailNotVerified } = require("@/app/lib/verified-account");
   const { addPackToSubscription } = require("@/app/lib/pack-addon");
   const { defaultStripeRequest } = require("@/app/lib/billing-portal");
   const who = accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "");
-  if (who.state === "signed_out" || !who.login) return NextResponse.json({ error: "Sign in to add a pack.", code: "sign_in_required" }, { status: 401, headers: H });
+  if (who.state === "signed_out") return NextResponse.json({ error: "Sign in to add a pack.", code: "sign_in_required" }, { status: 401, headers: H });
+  if (who.state === "unverified") return emailNotVerified();
+  if (!who.login) return NextResponse.json({ error: "Sign in to add a pack.", code: "sign_in_required" }, { status: 401, headers: H });
   let body: { sku?: unknown; subscriptionId?: unknown };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400, headers: H }); }
-  const r = await addPackToSubscription({ sku: body.sku, account: who.login, customerEmail: who.state === "verified" ? who.email : undefined, subscriptionId: body.subscriptionId, sql: getDb(), stripeRequest: defaultStripeRequest });
+  const r = await addPackToSubscription({ sku: body.sku, account: who.login, customerEmail: who.email, subscriptionId: body.subscriptionId, sql: getDb(), stripeRequest: defaultStripeRequest });
   return NextResponse.json(r.body, { status: r.status, headers: H });
 }

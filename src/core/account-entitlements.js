@@ -29,7 +29,8 @@ function normalizeEmail(input) {
 
 /** Customer e-mail from a Stripe Checkout session (top-level or customer_details), normalised or null. */
 function sessionCustomerEmail(session) {
-  return normalizeEmail(session && (session.customer_email || (session.customer_details && session.customer_details.email)));
+  if (!session || typeof session !== 'object') return null;
+  return normalizeEmail(session.customer_email) || normalizeEmail(session.customer_details && session.customer_details.email);
 }
 
 function requireSql(sql) {
@@ -188,7 +189,7 @@ function refusalBody(refusal) {
 }
 
 module.exports = {
-  PACK_PRODUCT, SIGNING_ENV, normalizeAccountScope, sessionCustomerEmail, grantEntitlement, revokeBySubscription, listActivePacks, hasEntitlement,
+  PACK_PRODUCT, SIGNING_ENV, normalizeAccountScope, normalizeEmail, sessionCustomerEmail, grantEntitlement, revokeBySubscription, listActivePacks, hasEntitlement,
   packsForSku, isPackSession, fulfilPackCheckout, handlePackCheckout, revokeOnCancel,
   buildPackCheckoutParams, packConsentTenant, refusalBody,
 };

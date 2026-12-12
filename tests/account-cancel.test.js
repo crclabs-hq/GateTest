@@ -163,4 +163,14 @@ describe('account cancel via the billing portal', () => {
       await assert.rejects(() => openCancelPortal(db, 'mine@example.com', async () => ({ url: 'https://billing.stripe.test/p/ok' }), 'https://gatetest.test'), { code });
     }
   });
+
+  it('sessionCustomerEmail falls back past whitespace customer_email and add-on route requires verified e-mail', () => {
+    const { sessionCustomerEmail } = require('../src/core/account-entitlements');
+    assert.strictEqual(sessionCustomerEmail({ customer_email: '   ', customer_details: { email: 'FallBack@Acme.test' } }), 'fallback@acme.test');
+    assert.strictEqual(sessionCustomerEmail({ customer_email: 'Top@Acme.test', customer_details: { email: 'other@acme.test' } }), 'top@acme.test');
+    assert.strictEqual(sessionCustomerEmail({ customer_email: '   ' }), null);
+    const addonRoute = fs.readFileSync(path.join(__dirname, '../website/app/api/account/packs/add-on/route.ts'), 'utf8');
+    assert.match(addonRoute, /emailNotVerified\(\)/);
+    assert.ok(addonRoute.indexOf('emailNotVerified()') < addonRoute.indexOf('addPackToSubscription('));
+  });
 });

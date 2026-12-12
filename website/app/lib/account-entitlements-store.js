@@ -17,6 +17,19 @@ async function listActiveSubscriptions(sql, accountScope) {
   return rows.map((r) => r.stripe_subscription_id);
 }
 
+/** Distinct live subscription ids behind this account's active entitlements owned by this verified e-mail. */
+async function listOwnedActiveSubscriptions(sql, accountScope, customerEmail) {
+  if (typeof sql !== 'function') throw new Error('sql is required');
+  const scope = core.normalizeAccountScope(accountScope);
+  const email = core.normalizeEmail(customerEmail);
+  if (!scope || !email) return [];
+  const rows = await sql`SELECT DISTINCT stripe_subscription_id FROM account_entitlements
+    WHERE account_scope = ${scope} AND LOWER(customer_email) = ${email}
+      AND status = 'active' AND stripe_subscription_id IS NOT NULL
+    ORDER BY stripe_subscription_id`;
+  return rows.map((r) => r.stripe_subscription_id);
+}
+
 /** True when every pack is already active for this account: the one "already owned" rule (add-on and cart). */
 async function ownsAllPacks(sql, accountScope, packs) {
   const active = await core.listActivePacks(sql, accountScope);
@@ -25,7 +38,7 @@ async function ownsAllPacks(sql, accountScope, packs) {
 
 module.exports = {
   ownsAllPacks,
-  normalizeAccountScope: core.normalizeAccountScope, grantEntitlement: core.grantEntitlement,
+  normalizeAccountScope: core.normalizeAccountScope, normalizeEmail: core.normalizeEmail, grantEntitlement: core.grantEntitlement,
   revokeBySubscription: core.revokeBySubscription, listActivePacks: core.listActivePacks,
-  hasEntitlement: core.hasEntitlement, listActiveSubscriptions,
+  hasEntitlement: core.hasEntitlement, listActiveSubscriptions, listOwnedActiveSubscriptions,
 };

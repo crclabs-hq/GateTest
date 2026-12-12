@@ -195,11 +195,12 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
   after(() => { gate.useAdapterForTests(null); if (pg && pg.available) pg.stop(); });
   beforeEach(() => { calls.length = 0; live.length = 0; });
   const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
-  const add = (account, extra = {}) => addPackToSubscription({ sku: 'appsec-cloud', account, sql: pg.sql, stripeRequest: stripe, catalog: open, env: {}, log: { error() {} }, ...extra });
+  const emailOf = (a) => (a ? `${a}@test.example` : '');
+  const add = (account, extra = {}) => addPackToSubscription({ sku: 'appsec-cloud', account, customerEmail: emailOf(account), sql: pg.sql, stripeRequest: stripe, catalog: open, env: {}, log: { error() {} }, ...extra });
 
   it('adds an item to the account\'s own subscription with an immediate prorated invoice and grants the packs, idempotently', async (t) => {
     if (skip(t)) return;
-    await store.grantEntitlement(pg.sql, { accountScope: 'addon-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_a1', stripeSubscriptionId: 'sub_addon_co' });
+    await store.grantEntitlement(pg.sql, { accountScope: 'addon-co', customerEmail: emailOf('addon-co'), packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_a1', stripeSubscriptionId: 'sub_addon_co' });
     const r = await add('addon-co');
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const post = calls.find((c) => c[0] === 'POST');
@@ -219,8 +220,8 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
 
   it('refuses another account\'s subscription id (403) and an account with no subscription (404): no POST to Stripe', async (t) => {
     if (skip(t)) return;
-    await store.grantEntitlement(pg.sql, { accountScope: 'owner-a', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_o1', stripeSubscriptionId: 'sub_owner_a' });
-    await store.grantEntitlement(pg.sql, { accountScope: 'owner-b', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_o2', stripeSubscriptionId: 'sub_owner_b' });
+    await store.grantEntitlement(pg.sql, { accountScope: 'owner-a', customerEmail: emailOf('owner-a'), packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_o1', stripeSubscriptionId: 'sub_owner_a' });
+    await store.grantEntitlement(pg.sql, { accountScope: 'owner-b', customerEmail: emailOf('owner-b'), packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_o2', stripeSubscriptionId: 'sub_owner_b' });
     assert.equal((await add('owner-b', { subscriptionId: 'sub_owner_a' })).body.code, 'addon_foreign_subscription');
     assert.equal((await add('nobody')).body.code, 'addon_no_subscription');
     assert.equal((await add('')).status, 401);
@@ -250,7 +251,7 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
 
   it('two concurrent add-on requests bill once: every POST carries the same Idempotency-Key and the grants are not doubled', async (t) => {
     if (skip(t)) return;
-    await store.grantEntitlement(pg.sql, { accountScope: 'race-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_rc', stripeSubscriptionId: 'sub_race' });
+    await store.grantEntitlement(pg.sql, { accountScope: 'race-co', customerEmail: emailOf('race-co'), packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_rc', stripeSubscriptionId: 'sub_race' });
     const st = statefulStripe();
     const rs = await Promise.all([add('race-co', { stripeRequest: st.request }), add('race-co', { stripeRequest: st.request })]);
     assert.ok(rs.every((r) => r.status === 200 || r.status === 409), JSON.stringify(rs.map((r) => r.status)));
@@ -264,7 +265,7 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
 
   it('a retry after a failed grant finds the existing item and makes no second POST', async (t) => {
     if (skip(t)) return;
-    await store.grantEntitlement(pg.sql, { accountScope: 'retry-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_rt', stripeSubscriptionId: 'sub_retry' });
+    await store.grantEntitlement(pg.sql, { accountScope: 'retry-co', customerEmail: emailOf('retry-co'), packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_rt', stripeSubscriptionId: 'sub_retry' });
     const st = statefulStripe();
     const failing = new Proxy(pg.sql, { apply: (target, thisArg, args) => (String(args[0] && args[0][0]).includes('INSERT INTO account_entitlements') ? Promise.reject(new Error('db down')) : Reflect.apply(target, thisArg, args)) });
     const first = await add('retry-co', { stripeRequest: st.request, sql: failing });
@@ -276,7 +277,7 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
     assert.ok(await grantsFor('retry-co') > 0);
   });
 
-  const seedSub = (a, sub) => store.grantEntitlement(pg.sql, { accountScope: a, packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: `cs_${a}`, stripeSubscriptionId: sub });
+  const seedSub = (a, sub) => store.grantEntitlement(pg.sql, { accountScope: a, customerEmail: emailOf(a), packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: `cs_${a}`, stripeSubscriptionId: sub });
 
   it('refuses a subscription that is not active or trialing (past_due, unpaid, paused, canceled): no POST, no grant; trialing is accepted (control)', async (t) => {
     if (skip(t)) return;
@@ -322,7 +323,7 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
 
   it('a SKU with no lookup key makes zero Stripe calls', async (t) => {
     if (skip(t)) return;
-    await store.grantEntitlement(pg.sql, { accountScope: 'nokey-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_nk', stripeSubscriptionId: 'sub_nokey' });
+    await store.grantEntitlement(pg.sql, { accountScope: 'nokey-co', customerEmail: emailOf('nokey-co'), packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_nk', stripeSubscriptionId: 'sub_nokey' });
     const nokey = { ...open, ALL_SKUS: open.ALL_SKUS.map((x) => (x.id === 'appsec-cloud' ? { ...x, stripeLookupKey: undefined } : x)) };
     const r = await add('nokey-co', { catalog: nokey });
     assert.equal(r.status, 502);
@@ -331,11 +332,30 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
 
   it('a Stripe price that disagrees with the catalog adds nothing (fail closed)', async (t) => {
     if (skip(t)) return;
-    await store.grantEntitlement(pg.sql, { accountScope: 'drift-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_d1', stripeSubscriptionId: 'sub_drift' });
+    await store.grantEntitlement(pg.sql, { accountScope: 'drift-co', customerEmail: emailOf('drift-co'), packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_d1', stripeSubscriptionId: 'sub_drift' });
     const drift = async (m, p, b) => { calls.push([m, p, b]); return { data: [{ id: 'p', unit_amount: 1, recurring: { interval: 'month' } }] }; };
     const r = await add('drift-co', { stripeRequest: drift });
     assert.equal(r.status, 502);
     assert.equal(calls.filter((c) => c[0] === 'POST').length, 0);
+  });
+
+  it('security control pair: login-colliding attacker and legacy NULL-email rows are refused with zero Stripe calls; verified owner succeeds', async (t) => {
+    if (skip(t)) return;
+    await store.grantEntitlement(pg.sql, { accountScope: 'shared-alice', customerEmail: 'alice@victim.test', stripeCustomerId: 'cus_VICTIM_ADDON', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_va1', stripeSubscriptionId: 'sub_victim_addon' });
+    await store.grantEntitlement(pg.sql, { accountScope: 'legacy-alice', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_leg1', stripeSubscriptionId: 'sub_legacy_addon' });
+    const attack = await add('shared-alice', { customerEmail: 'alice@attacker.test' });
+    assert.equal(attack.status, 404);
+    assert.equal(attack.body.code, 'addon_no_subscription');
+    const attackSub = await add('shared-alice', { customerEmail: 'alice@attacker.test', subscriptionId: 'sub_victim_addon' });
+    assert.equal(attackSub.status, 404);
+    const legacy = await add('legacy-alice', { customerEmail: 'alice@attacker.test' });
+    assert.equal(legacy.status, 404);
+    assert.equal(calls.length, 0, 'zero Stripe calls for colliding attacker or legacy NULL-email row');
+    assert.equal(await grantsFor('shared-alice'), 0);
+    assert.equal(await grantsFor('legacy-alice'), 0);
+    const owner = await add('shared-alice', { customerEmail: 'alice@victim.test' });
+    assert.equal(owner.status, 200, JSON.stringify(owner.body));
+    assert.ok(await grantsFor('shared-alice') > 0);
   });
 });
 
