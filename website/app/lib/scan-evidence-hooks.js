@@ -2,7 +2,10 @@
 
 /** Thin server-side wrappers around `recordEvidenceEvent(..., { safe: true })` (GT-C.2). */
 const { recordEvidenceEvent } = require('./refund-evidence-ledger');
+const { clientIp } = require('../../../lib/client-ip');
 const p = require('../../../src/core/scan-evidence-payloads');
+
+const withIp = (o) => (o && !o.ip && o.req ? { ...o, ip: clientIp(o.req) } : o);
 
 async function emitSafe(sqlOrProvider, buildFn, opts = {}) {
   try {
@@ -25,9 +28,9 @@ module.exports = {
   recordReportEmailDelivered: (sql, o) => emitSafe(sql, p.buildReportEmailDeliveredEvent, o),
   recordReportViewed: (sql, o) => emitSafe(sql, (x) => p.buildReportAccessEvent({ ...x, action: p.EVIDENCE_ACTIONS.REPORT_VIEWED }), o),
   recordReportDownloaded: (sql, o) => emitSafe(sql, (x) => p.buildReportAccessEvent({ ...x, action: p.EVIDENCE_ACTIONS.REPORT_DOWNLOADED }), o),
-  recordStatusViewed: (sql, o) => emitSafe(sql, p.buildStatusViewedEvent, o),
+  recordStatusViewed: (sql, o) => emitSafe(sql, (x) => p.buildStatusViewedEvent(withIp(x)), o),
   recordAccountExportDownloaded: async (sql, o) => {
-    try { const out = []; for (const ev of p.buildAccountExportDownloadedEvents(o)) out.push(await emitSafe(sql, () => ev, o)); return out; }
+    try { const out = []; for (const ev of p.buildAccountExportDownloadedEvents(withIp(o))) out.push(await emitSafe(sql, () => ev, o)); return out; }
     catch (err) { console.warn('[scan-evidence] export write failed:', err && err.message ? err.message : String(err)); return []; } // error-ok
   },
 };

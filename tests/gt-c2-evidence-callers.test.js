@@ -47,7 +47,7 @@ function loadScanExecutorWithSql(sql, { repoFiles, engineResult, loadError } = {
     './db': { getDb: () => sql },
     './paid-session': { decidePaidSession: () => ({ ok: true, targetKey: 'github.com/acme/widget' }) },
     './paid-session-claims': { claim: async () => ({ state: 'won', attempts: 1 }), complete: async () => true, release: async () => true },
-    './gluecron-client': {
+    './gluecron-client': { // retired-ok: compatibility filename imported by website/app/lib/scan-executor.ts
       resolveRepoAuth: async () => ({ token: '', source: 'anonymous' }),
       loadRepoFiles: async () => {
         if (loadError) throw loadError;

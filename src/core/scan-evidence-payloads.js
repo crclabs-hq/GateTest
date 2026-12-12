@@ -231,13 +231,11 @@ function buildReportAccessEvent({ action, actor, scanId, channel, format, email,
   };
 }
 
-function extractRequestPii(req) {
+function extractRequestPii(req, ip) {
   const headers = req && req.headers && typeof req.headers.get === 'function' ? req.headers : null;
-  if (!headers) return { ip: undefined, userAgent: undefined };
-  const xff = headers.get('x-forwarded-for');
-  const rawIp = xff ? xff.split(',')[0].trim() : (headers.get('x-real-ip') || '').trim();
-  const userAgent = (headers.get('user-agent') || '').trim();
-  return { ip: rawIp || undefined, userAgent: userAgent || undefined };
+  const resolvedIp = typeof ip === 'string' && ip.trim() && ip.trim() !== 'unknown' ? ip.trim() : undefined;
+  const userAgent = headers ? (headers.get('user-agent') || '').trim() : '';
+  return { ip: resolvedIp, userAgent: userAgent || undefined };
 }
 
 function authorizeStatusViewer({ viewer, scan, fallbackScanId, hmacSecret } = {}) {
@@ -255,10 +253,10 @@ function authorizeStatusViewer({ viewer, scan, fallbackScanId, hmacSecret } = {}
   return actor ? { actor, email: viewerEmail } : null;
 }
 
-function buildStatusViewedEvent({ viewer, scan, fallbackScanId, req, hmacSecret } = {}) {
+function buildStatusViewedEvent({ viewer, scan, fallbackScanId, req, ip: rawIp, hmacSecret } = {}) {
   const auth = authorizeStatusViewer({ viewer, scan, fallbackScanId, hmacSecret });
   if (!auth) return null;
-  const { ip, userAgent } = extractRequestPii(req);
+  const { ip, userAgent } = extractRequestPii(req, rawIp);
   const scanId = (scan && scan.id) || fallbackScanId;
   return buildReportAccessEvent({
     action: EVIDENCE_ACTIONS.REPORT_VIEWED, actor: auth.actor, scanId, channel: 'web_ui',
@@ -266,9 +264,9 @@ function buildStatusViewedEvent({ viewer, scan, fallbackScanId, req, hmacSecret 
   });
 }
 
-function buildAccountExportDownloadedEvents({ account, scanIds, format, req, hmacSecret } = {}) {
+function buildAccountExportDownloadedEvents({ account, scanIds, format, req, ip: rawIp, hmacSecret } = {}) {
   if (!account || account.state !== 'verified' || !Array.isArray(scanIds) || scanIds.length === 0) return [];
-  const { ip, userAgent } = extractRequestPii(req);
+  const { ip, userAgent } = extractRequestPii(req, rawIp);
   const events = [];
   for (const scanId of scanIds.slice(0, 50)) {
     const actor = resolveCustomerActor({ email: account.email, login: account.login, sessionId: scanId, hmacSecret });
