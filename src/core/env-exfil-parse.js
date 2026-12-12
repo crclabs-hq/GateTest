@@ -1,25 +1,11 @@
 'use strict';
 
 /**
- * ESTree parse for the environment-send rule (`src/core/env-exfil.js`): acorn through the shared loader,
- * JSX through `acorn-jsx`, TypeScript types stripped by the shared helper, then the TypeScript compiler
- * for TSX and decorators. A text neither parser accepts is `{ ok: false }`, never an empty pass (the
- * callers say "not checked"). Reasons: `compiler_unavailable` (no typescript to load), `compiler_budget`
- * (too big, too deep, or too angle/decorator-heavy for the compiler), `parse_timeout` (the wall-clock
- * bound below), `parse_error`, `parser_unavailable`.
- *
- * Cost is bounded without `vm` or code execution of any kind:
- * - Acorn enforces the wall-clock deadline directly inside `onToken` (throwing `ParseTimeoutError`).
- * - The native TypeScript type stripper (`stripTypeScriptWithSourceMap`) only sees input up to
- *   `MAX_STRIP_CHARS` and `withinShapeBudget(code, true)`, and after any failure a canary call (`stripperStillWorks`)
- *   retires it for the process if its wasm instance was damaged.
- * - Before invoking `ts.createSourceFile`, `withinShapeBudget(code, false)` runs an O(N) linear scan
- *   rejecting pathological bracket depth (`> MAX_NEST`) and `<`-operator runs (`> MAX_ANGLE_RUN`) that
- *   otherwise trigger quadratic backtracking inside TypeScript's parser.
- * - `inspectTsAstBudget` rejects any syntactic `parseDiagnostics` (three-state honesty: unparseable TS
- *   never silently emits empty JS as `ok: true`), then walks the AST iteratively (zero recursion) to cap
- *   depth, node count, decorator amplification, and wall-clock time; `ts.transpileModule` also enforces
- *   `reportDiagnostics: true` and a `before` deadline transformer.
+ * ESTree parse for `src/core/env-exfil.js` without `vm` or code execution: acorn (+ `acorn-jsx`) with
+ * `onToken` deadline, native TS stripper guarded by `withinShapeBudget(code, true)` + canary, and
+ * TypeScript compiler guarded by `withinShapeBudget(code, false)`, syntactic `parseDiagnostics`,
+ * iterative AST depth/node/decorator limits, and a `before` deadline transformer. Unparseable or
+ * over-budget files always return `{ ok: false, reason }` (three-state honesty).
  */
 
 const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
@@ -172,16 +158,48 @@ const OPERATOR_CHARS = new Set([43, 45, 42, 47, 37, 38, 124, 94, 60, 62, 61, 33,
 
 /**
  * Single-pass O(N) linear pre-parse shape guard shared by the native stripper (`checkOperators: true`)
- * and `ts.createSourceFile` (`checkOperators: false`). Rejects bracket nesting above `MAX_NEST` and
- * `<`-operator runs above `MAX_ANGLE_RUN` at one bracket level between `;`/`,`, and (for the stripper)
- * general operator runs above `MAX_RUN`.
+ * and `ts.createSourceFile` (`checkOperators: false`). Skips comments (`//`, `/*`), single-line quoted
+ * strings (`'...'`, `"..."`), and template-literal text segments (outside `${...}`) so comments/strings
+ * can neither bypass the guard nor trigger false refusals on JSX attribute strings containing `<`.
+ * Rejects bracket nesting above `MAX_NEST`, unbalanced `<` depth above `MAX_ANGLE_RUN` (`;` resets `angle`,
+ * non-arrow `>` decrements it, `,` resets only `run`), and (for the stripper) operator runs above `MAX_RUN`.
  */
 function withinShapeBudget(code, checkOperators) {
   const run = checkOperators ? new Int32Array(MAX_NEST + 2) : null;
   const angle = new Int32Array(MAX_NEST + 2);
+  const tplBraceDepths = [];
   let depth = 0;
+  let inTemplateText = false;
   for (let i = 0; i < code.length; i += 1) {
     const c = code.charCodeAt(i);
+    if (inTemplateText) {
+      if (c === 92) { i += 1; continue; } // backslash escape
+      if (c === 96) { inTemplateText = false; continue; } // closing `
+      if (c === 36 && code.charCodeAt(i + 1) === 123) { // ${ enters expression
+        depth += 1;
+        if (depth > MAX_NEST) return false;
+        angle[depth] = 0;
+        if (run) run[depth] = 0;
+        tplBraceDepths.push(depth);
+        inTemplateText = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (c === 47) { // '/' — skip // and /* */ comments
+      const next = code.charCodeAt(i + 1);
+      if (next === 47) { const nl = code.indexOf('\n', i + 2); if (nl < 0) break; i = nl; continue; }
+      if (next === 42) { const end = code.indexOf('*/', i + 2); if (end < 0) break; i = end + 1; continue; }
+    }
+    if (c === 39 || c === 34) { // '...' or "..." (ends at quote or newline so JSX apostrophes stay bounded)
+      for (i += 1; i < code.length; i += 1) {
+        const sc = code.charCodeAt(i);
+        if (sc === 92) { i += 1; continue; }
+        if (sc === c || sc === 10 || sc === 13) break;
+      }
+      continue;
+    }
+    if (c === 96) { inTemplateText = true; continue; } // opening `
     if (c === 60) {
       angle[depth] += 1;
       if (angle[depth] > MAX_ANGLE_RUN) return false;
@@ -197,8 +215,15 @@ function withinShapeBudget(code, checkOperators) {
       if (depth > MAX_NEST) return false;
       angle[depth] = 0;
       if (run) run[depth] = 0;
-    } else if (CLOSE.has(c)) depth = Math.max(0, depth - 1);
-    else if (c === 59) { angle[depth] = 0; if (run) run[depth] = 0; }
+    } else if (CLOSE.has(c)) {
+      if (c === 125 && tplBraceDepths.length > 0 && tplBraceDepths[tplBraceDepths.length - 1] === depth) {
+        tplBraceDepths.pop();
+        depth = Math.max(0, depth - 1);
+        inTemplateText = true;
+      } else {
+        depth = Math.max(0, depth - 1);
+      }
+    } else if (c === 59) { angle[depth] = 0; if (run) run[depth] = 0; }
     else if (c === 44 && depth > 0) { if (run) run[depth] = 0; }
     else if (run && c >= 97 && c <= 122 && !isWord(code.charCodeAt(i - 1))) {
       let end = i + 1;

@@ -87,6 +87,19 @@ describe('clock bound aborts long parses without vm and leaves nothing behind', 
     const bigJsx = `${PREFIX}export function T() { return (<table><tbody>${'<tr><td>ok</td></tr>'.repeat(200)}</tbody></table>); }\n`;
     assert.equal(parseEnvSource(bigJsx).ok, true, '200-row JSX table (800+ < chars) must parse cleanly');
     assert.equal(newEnvSend(bigJsx, `${bigJsx}// touched\n`), false);
+    const attrJsx = `${PREFIX}export function T() { return (<table><tbody>${'<tr><td title="x < 5">ok</td></tr>'.repeat(350)}</tbody></table>); }\n`;
+    assert.equal(parseEnvSource(attrJsx).ok, true, '350-row JSX table with < inside attribute strings must parse cleanly');
+    const commentAngle = `${PREFIX}(${Array(600).fill('a<b/*>*/').join(',')},a);\n`;
+    const semiCommentAngle = `${PREFIX}(${Array(600).fill('a<b/*;*/').join(',')},a);\n`;
+    const strTypeAngle = `${PREFIX}(${Array(600).fill('a<b|">"').join(',')},a);\n`;
+    const semiCommentRun = `${PREFIX}const r = a${' == /*;*/ b'.repeat(10000)};\n`;
+    for (const src of [commentAngle, semiCommentAngle, strTypeAngle, semiCommentRun]) {
+      const t = Date.now();
+      const r = parseEnvSource(src, { budgetMs: 1200 });
+      assert.equal(r.ok, false);
+      assert.ok(BUDGET_REASONS.has(r.reason), `expected budget reason, got ${r.reason}`);
+      assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+    }
   });
   it('a normal parse right after budget refusals equals a parse in a fresh process (compiler and stripper paths)', { skip: !HAS_TS && 'typescript not resolvable' }, () => {
     const cases = [
