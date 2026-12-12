@@ -305,10 +305,11 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
 
 // ---- model text: fenced, inline and indented code ------------------------------------
 
-const FENCE_EXT = {
-  ts: '.ts', typescript: '.ts', tsx: '.tsx', py: '.py', python: '.py', sh: '.sh', bash: '.sh', shell: '.sh', zsh: '.sh',
-  console: '.sh', 'shell-session': '.sh', rb: '.rb', ruby: '.rb', php: '.php', go: '.go', rs: '.rs', rust: '.rs', java: '.java',
-};
+const FENCE_EXT = Object.fromEntries([
+  ['.ts', 'ts typescript'], ['.tsx', 'tsx'], ['.py', 'py python'], ['.sh', 'sh bash shell zsh console shell-session'],
+  ['.rb', 'rb ruby'], ['.php', 'php'], ['.go', 'go'], ['.rs', 'rs rust'], ['.java', 'java'],
+].flatMap(([ext, tags]) => tags.split(' ').map((t) => [t, ext])));
+const SCREEN_BUDGET_MS = 20000;
 const CODE_WITHHELD = '[code sample withheld: it did not pass the security check]';
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
 const INLINE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
@@ -352,25 +353,27 @@ async function fenceOk(part) {
 }
 
 /** Replace every code block or span in `text` that fails the screen (or could not be screened) with a notice. */
-async function screenDiagnosisText(text) {
+async function screenDiagnosisText(text, deadline = Date.now() + SCREEN_BUDGET_MS) {
   const out = [];
+  const late = () => Date.now() > deadline; // over the overall budget: code is withheld, never passed unscreened
   for (const part of codeParts(text)) {
-    if (part.kind === 'fence') out.push((await fenceOk(part)) ? part.text : CODE_WITHHELD);
-    else if (part.kind === 'indent') out.push(snippetUnsafe(part.body) ? CODE_WITHHELD : part.text);
-    else out.push(part.text.replace(INLINE_SPAN, (m, _t, code) => (snippetUnsafe(code) ? CODE_WITHHELD : m)));
+    if (part.kind === 'fence') out.push(!late() && (await fenceOk(part)) ? part.text : CODE_WITHHELD);
+    else if (part.kind === 'indent') out.push(late() || snippetUnsafe(part.body) ? CODE_WITHHELD : part.text);
+    else out.push(part.text.replace(INLINE_SPAN, (m, _t, code) => (late() || snippetUnsafe(code) ? CODE_WITHHELD : m)));
   }
   return out.join('\n');
 }
 
 /** Screen every text field of each successful diagnosis ({ ok, diagnosis }), in place. */
 async function screenDiagnoses(diagnoses) {
+  const deadline = Date.now() + SCREEN_BUDGET_MS;
   for (const d of diagnoses) {
     if (!d || !d.ok || !d.diagnosis) continue;
     const fields = d.diagnosis;
     for (const key of Object.keys(fields)) {
-      if (typeof fields[key] === 'string') fields[key] = await screenDiagnosisText(fields[key]);
+      if (typeof fields[key] === 'string') fields[key] = await screenDiagnosisText(fields[key], deadline);
       else if (fields[key] && typeof fields[key] === 'object') {
-        for (const k of Object.keys(fields[key])) if (typeof fields[key][k] === 'string') fields[key][k] = await screenDiagnosisText(fields[key][k]);
+        for (const k of Object.keys(fields[key])) if (typeof fields[key][k] === 'string') fields[key][k] = await screenDiagnosisText(fields[key][k], deadline);
       }
     }
   }
@@ -378,11 +381,12 @@ async function screenDiagnoses(diagnoses) {
 
 /** A guidance reply passes when its commands pass as a script and no text field holds withheld code. */
 async function guidanceReplyOk(parsed) {
+  const deadline = Date.now() + SCREEN_BUDGET_MS;
   const g = parsed && typeof parsed === 'object' ? parsed : {};
   const strs = (v) => (Array.isArray(v) ? v : [v]).filter((x) => typeof x === 'string');
   const commands = strs(g.commands).join('\n');
   if (commands && !(await screenSecurityRegressions('', `${commands}\n`, 'guidance-commands.sh')).ok) return false;
-  for (const text of [...strs(g.title), ...strs(g.why), ...strs(g.steps)]) if ((await screenDiagnosisText(text)) !== text.replace(/\r\n/g, '\n')) return false;
+  for (const text of [...strs(g.title), ...strs(g.why), ...strs(g.steps)]) if ((await screenDiagnosisText(text, deadline)) !== text.replace(/\r\n/g, '\n')) return false;
   return true;
 }
 
