@@ -17,6 +17,7 @@ const GO_SEQUENCES = Object.freeze({
   m: Object.freeze({ id: 'modules', href: '/admin/modules', label: 'Modules', stage: 'Stage 2' }),
   t: Object.freeze({ id: 'triad', href: '/admin/triad', label: 'Triad', stage: 'Stage 3' }),
   n: Object.freeze({ id: 'tenants', href: '/admin/tenants', label: 'Tenants', stage: 'Stage 3' }),
+  l: Object.freeze({ id: 'launch', href: '/admin/launch', label: 'Launch', stage: null }),
   s: Object.freeze({ id: 'security', href: '/admin/security', label: 'Security', stage: 'Stage 1' }),
 });
 
