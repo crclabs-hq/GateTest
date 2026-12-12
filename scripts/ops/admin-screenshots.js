@@ -69,7 +69,7 @@ const PAGES = [
   { path: '/admin/integrations/tallrig', name: 'integrations-tallrig' },
   { path: '/admin/secrets', name: 'secrets' },
   { path: '/admin/devices', name: 'devices' },
-  { path: '/admin/launch', name: 'launch' },
+  { path: '/admin/hn-launch', name: 'launch' },
 ];
 
 const VIEWPORTS = [
