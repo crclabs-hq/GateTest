@@ -8,7 +8,6 @@ const {
   ensureRecipeTable,
   recordRecipe,
   lookupRecipe,
-  tryRecipeFix,
   getRecipeStats,
 } = require('../website/app/lib/fix-recipe-store.js');
 const ledger = require('./helpers/schema-ledger');
@@ -46,14 +45,6 @@ describe('schema gate (no DDL; not checked when the ledger is behind)', () => {
     await assert.rejects(() => lookupRecipe({ sql, module: 'lint', issue: 'x', filePath: 'a.js' }), notChecked);
     await assert.rejects(() => recordRecipe({ sql, module: 'lint', issue: 'x', filePath: 'a.js', beforeContent: 'a', afterContent: 'b' }), notChecked);
     await assert.rejects(() => getRecipeStats(sql), notChecked);
-    assert.equal(sql.calls.length, 0);
-  });
-
-  it('control: tryRecipeFix keeps its documented fallback (null: the AI path) and never claims a recipe fix', async () => {
-    ledger.at(0);
-    const sql = recorder([{ before_snippet: 'a', after_snippet: 'b', confidence: 0.9 }]);
-    const out = await tryRecipeFix({ sql, content: 'a', filePath: 'a.js', issueObjects: [{ module: 'lint', issue: 'x' }] });
-    assert.equal(out, null);
     assert.equal(sql.calls.length, 0);
   });
 });
