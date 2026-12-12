@@ -16,7 +16,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { getComplianceMapping, hasExplicitMapping } = require('./compliance-mappings');
 const { TSC_CRITERIA, criterionById } = require('./soc2-tsc-catalog');
@@ -315,8 +315,8 @@ function collectHostEvidence(hostEvidenceOpt, repoRoot, opts = {}) {
     let gitInfo = null;
     if (repoRoot) {
       try {
-        const gitOpts = { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], hosted: Boolean(opts.hosted) };
-        gitInfo = { head: gitSync(['rev-parse', 'HEAD'], gitOpts).trim(), branch: gitSync(['rev-parse', '--abbrev-ref', 'HEAD'], gitOpts).trim() };
+        const gitOpts = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], hosted: Boolean(opts.hosted) };
+        gitInfo = { head: safeGitSync(['rev-parse', 'HEAD'], repoRoot, gitOpts).trim(), branch: safeGitSync(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot, gitOpts).trim() };
       } catch (err) {
         notChecked.push({ source: 'host-evidence:auto', path: '.git', reason: `git-unavailable:${err && err.code ? err.code : 'not-a-git-repo'}` });
       }

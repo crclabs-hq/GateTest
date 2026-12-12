@@ -298,10 +298,10 @@ function resolvePrBaseRef(env) {
 
 /** Uncommitted and untracked files are part of the change under scan (no line restriction). */
 function includeWorkingTree(scope, projectRoot) {
-  const { gitSync } = require('./hosted-mode');
+  const { safeGitSync } = require('./safe-git');
   const run = (args) => {
     try {
-      return gitSync(args, { hosted: false, cwd: projectRoot, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
+      return safeGitSync(args, projectRoot, { hosted: false, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
       return '';
     }

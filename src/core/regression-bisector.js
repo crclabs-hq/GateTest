@@ -11,11 +11,11 @@
  * module and never touches the paid scan+fix engine.
  */
 
-const { execFileSync } = require('child_process');
+const { safeGitSync } = require('./safe-git');
 
 function runGit(args, cwd) {
   try {
-    const stdout = execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const stdout = safeGitSync(args, cwd, { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     return { ok: true, stdout };
   } catch (err) {
     const stderr = err && err.stderr ? String(err.stderr).trim() : '';

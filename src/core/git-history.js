@@ -19,7 +19,8 @@
  * pass that main blocked).
  */
 
-const { gitSync, isHosted } = require('./hosted-mode');
+const { isHosted } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const {
   HISTORY_CHECKS,
   MIN_HISTORY_DEPTH,
@@ -41,9 +42,8 @@ const PROBE_TIMEOUT_MS = 10000;
  */
 function historyDepth(projectRoot, opts = {}) {
   try {
-    const out = gitSync(['rev-list', `--max-count=${MIN_HISTORY_DEPTH}`, 'HEAD'], {
+    const out = safeGitSync(['rev-list', `--max-count=${MIN_HISTORY_DEPTH}`, 'HEAD'], projectRoot, {
       hosted: opts.hosted === true,
-      cwd: projectRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: PROBE_TIMEOUT_MS,
@@ -68,9 +68,8 @@ function historyDepth(projectRoot, opts = {}) {
  */
 function hasUncommittedChange(projectRoot, opts = {}) {
   try {
-    const out = gitSync(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'], {
+    const out = safeGitSync(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'], projectRoot, {
       hosted: opts.hosted === true,
-      cwd: projectRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: PROBE_TIMEOUT_MS,
