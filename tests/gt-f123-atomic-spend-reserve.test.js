@@ -9,7 +9,7 @@
  *   2. Settle with lower actualCostUsd refunds unused headroom immediately.
  *   3. Handler throw or explicit release returns headroom (zero budget leak).
  *   4. Unreadable ledger / misconfigured ceiling fails closed with notChecked: true.
- *   5. BYOK is a zero-DB no-op; unset ceiling allows AND still meters usage.
+ *   5. BYOK is a zero-DB no-op; an unset ceiling is refused (D-C).
  *   6. Real production callers (aiReview, hn-reply drafter, forensic second-opinion)
  *      serialize concurrently under the ceiling and release on failure.
  */
@@ -233,7 +233,7 @@ describe('[GT-F.123] Atomic server spend reservation primitives', () => {
       assert.equal(paidSql.queries.length, 0, 'paid run never touches DB');
     }
 
-    // Negative controls: unpaid server key fails closed on "0" and meters on unset ceiling.
+    // Negative controls: unpaid server key fails closed on "0" and is refused on an unset ceiling (D-C).
     process.env.GATETEST_DAILY_API_BUDGET_USD = '0';
     const unpaidBad = await guard.reserveServerSpend({ sql: makeLedgerSql(), feature: '/api/chat', estimatedCostUsd: 1, now: T0 });
     assert.equal(unpaidBad.allowed, false);
@@ -245,10 +245,9 @@ describe('[GT-F.123] Atomic server spend reservation primitives', () => {
       { sql: uncfgSql, feature: '/api/chat', model: CHEAP_MODEL, estimatedCostUsd: 1, now: T0, extractUsage: () => ({ inputTokens: 1000, outputTokens: 200 }) },
       async () => 'uncfg-ok',
     );
-    assert.equal(uncfg.allowed, true);
-    assert.equal(uncfg.reservation.reason, 'not-configured');
-    assert.equal(uncfg.settlement.recorded, true, 'unset ceiling still records spend in usage_events');
-    assert.equal(uncfgSql.rows.length, 1);
+    assert.equal(uncfg.allowed, false, 'D-C: an unset ceiling is not checked, never unlimited');
+    assert.equal(uncfg.reservation.reason, 'ceiling-unset');
+    assert.equal(uncfgSql.rows.length, 0);
   });
 
   it('ACTUAL COST PARSING & MEMORY SETTLE RETRY: null/""/false never coerce to $0; failed settle preserves reservation', async () => {

@@ -33,8 +33,9 @@
  * `true` is a guaranteed no-op, independent of what any call site forgets.
  *
  * Fail-closed rules (never silently spend past a configured ceiling):
- *   - `GATETEST_DAILY_API_BUDGET_USD` unset/empty → guard disabled entirely
- *     (`allowed: true, reason: 'not-configured'`).
+ *   - `GATETEST_DAILY_API_BUDGET_USD` unset/empty → NOT CHECKED, zero server-key
+ *     AI calls (`allowed: false, reason: 'ceiling-unset'`; D-C, 2026-12-07:
+ *     blank is never "unlimited"; the decided value is $10 a day).
  *   - Set but not a positive number → `allowed: false, reason: 'misconfigured'`.
  *   - Set and valid, but no way to read today's spend (no `sql` and no
  *     `DATABASE_URL`, or the ledger query throws) → `allowed: false,
@@ -81,15 +82,14 @@ function toMicros(usd) {
   return Number.isFinite(n) && n > 0 ? Math.round(n * 1e6) : 0;
 }
 
-/** Parse GATETEST_DAILY_API_BUDGET_USD. Empty/unset is "off", not zero. */
+/** Parse GATETEST_DAILY_API_BUDGET_USD. Empty/unset is `unset` (refused), never "no ceiling". */
 function parseCeilingUsd() {
-  // off-by-default: 2026-11-19 money on our key (class d): unset means no ceiling, and the ceiling amount is Craig's decision
   const raw = process.env.GATETEST_DAILY_API_BUDGET_USD;
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  if (!trimmed) return { configured: false };
+  if (!trimmed) return { valid: false, unset: true };
   const n = Number(trimmed);
-  if (!Number.isFinite(n) || n <= 0) return { configured: true, valid: false };
-  return { configured: true, valid: true, usd: n };
+  if (!Number.isFinite(n) || n <= 0) return { valid: false };
+  return { valid: true, usd: n };
 }
 
 /** Build a sql client from DATABASE_URL, or null if that isn't possible. */
@@ -112,12 +112,9 @@ function tryDefaultSql() {
 async function checkServerSpend({ sql, now = new Date() } = {}) {
   const ceiling = parseCeilingUsd();
 
-  if (!ceiling.configured) {
-    return { allowed: true, spentMicros: 0, ceilingMicros: null, reason: 'not-configured' };
-  }
   if (!ceiling.valid) {
-    // Fail closed — an unparsable ceiling must not be read as "no ceiling".
-    return { allowed: false, spentMicros: 0, ceilingMicros: null, reason: 'misconfigured' };
+    // Fail closed — an unset or unparsable ceiling must not be read as "no ceiling".
+    return { allowed: false, spentMicros: 0, ceilingMicros: null, reason: ceiling.unset ? 'ceiling-unset' : 'misconfigured' };
   }
 
   const ceilingMicros = toMicros(ceiling.usd);
@@ -147,6 +144,7 @@ async function checkServerSpend({ sql, now = new Date() } = {}) {
 // was NOT CHECKED, the deterministic work still ran (Forbidden #25).
 const NOT_CHECKED = {
   'daily-budget-reached': { code: 'daily_budget_reached', message: 'not checked: daily AI budget reached' },
+  'ceiling-unset': { code: 'budget_ceiling_unset', message: 'not checked: daily AI budget ceiling is not set' },
   misconfigured: { code: 'budget_misconfigured', message: 'not checked: daily AI budget is misconfigured' },
   'ledger-unavailable': { code: 'budget_ledger_unavailable', message: 'not checked: daily AI budget could not be read' },
   'tier-budget-exceeded': { code: 'tier_budget_exceeded', message: 'not checked: tier AI budget cap reached' },
