@@ -29,6 +29,8 @@ async function redeemAuditCredit({ sku, target, account, sql, enqueue, catalog =
   if (!repo) return refuse(400, 'audit_target_invalid');
   const url = typeof target === 'string' ? target.trim() : '';
   let credit = null;
+  // The credit goes back before the refusal says it is kept; if it cannot be restored the answer says so instead.
+  const giveBack = async (status, code) => (await refundLogged(credits, sql, scope, credit.id, log) ? refuse(status, code) : refuse(500, 'audit_credit_refund_failed'));
   try {
     credit = await credits.spendCredit(sql, scope, s.id, 'credit-');
     if (!credit) return refuse(409, 'audit_no_credit');
@@ -38,15 +40,13 @@ async function redeemAuditCredit({ sku, target, account, sql, enqueue, catalog =
       sha: crypto.createHash('sha1').update(url).digest('hex'), host: 'api', triggeredBy: `account:${scope}`.slice(0, 120),
       metadata: { url, suite: s.checkoutTier, tier: s.checkoutTier, scanId, creditId: credit.id, account: scope, paid: true, source: CREDIT_SOURCE }, sql,
     });
-    if (enq && enq.quota && enq.quota.allowed === false) {
-      await refundLogged(credits, sql, scope, credit.id, log);
-      return refuse(429, 'audit_queue_busy');
-    }
+    if (enq && enq.quota && enq.quota.allowed === false) return giveBack(429, 'audit_queue_busy');
+    // A falsy result or a duplicate event id means NO scan was queued for this target: never report queued.
+    if (!enq || enq.duplicate || enq.notChecked || !enq.id) return giveBack(502, 'audit_queue_failed');
     return out(200, { queued: true, scanId, audit: s.id, spent: 1 });
   } catch (err) {
     log.error('[audit-redeem] failed', { error: err instanceof Error ? err.message : 'unknown' });
-    if (credit) await refundLogged(credits, sql, scope, credit.id, log);
-    return refuse(502, 'audit_queue_failed');
+    return credit ? giveBack(502, 'audit_queue_failed') : refuse(502, 'audit_queue_failed');
   }
 }
 

@@ -35,7 +35,7 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
 };
 
 const accountEntitlements = require("../../../../src/core/account-entitlements");
-const { buildCartCheckoutParams } = require("@/app/lib/pack-checkout");
+const { buildCartCheckoutParams, ownedRecurringRefusal } = require("@/app/lib/pack-checkout");
 const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
 const { accountFromToken } = require("@/app/lib/verified-account");
 const productCatalog = require("@/app/lib/product-catalog");
@@ -128,11 +128,15 @@ export async function POST(req: NextRequest) {
     const account = who.state === "signed_out" ? "" : who.login || "";
     if (Array.isArray(input.skus)) {
       const cart = buildCartCheckoutParams({ skus: input.skus, account, baseUrl: BASE_URL, catalog: productCatalog });
-      if (!cart.ok) return NextResponse.json({ error: cart.error, code: cart.code || "invalid_request" }, { status: cart.status });
+      if (!cart.ok) return NextResponse.json(cart.body, { status: cart.status });
+      const owned = await ownedRecurringRefusal({ skuIds: input.skus, scope: cart.scope, sql: getDb(), catalog: productCatalog });
+      if (owned) return NextResponse.json(owned.body, { status: owned.status });
       return gatedSession(req, () => `checkout:${cart.scope}`, "cart", new URLSearchParams(cart.params), input.consentReceiptId);
     }
     const built = accountEntitlements.buildPackCheckoutParams({ skuId: input.sku, account, baseUrl: BASE_URL, catalog: productCatalog });
     if (!built.ok) return NextResponse.json(accountEntitlements.refusalBody(built), { status: built.status });
+    const ownedSku = await ownedRecurringRefusal({ skuIds: [input.sku], scope: built.scope, sql: getDb(), catalog: productCatalog });
+    if (ownedSku) return NextResponse.json(ownedSku.body, { status: ownedSku.status });
     return gatedSession(req, () => `checkout:${built.scope}`, String(input.sku), new URLSearchParams(built.params), input.consentReceiptId);
   }
 

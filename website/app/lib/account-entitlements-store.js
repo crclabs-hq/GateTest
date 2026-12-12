@@ -17,7 +17,14 @@ async function listActiveSubscriptions(sql, accountScope) {
   return rows.map((r) => r.stripe_subscription_id);
 }
 
+/** True when every pack is already active for this account: the one "already owned" rule (add-on and cart). */
+async function ownsAllPacks(sql, accountScope, packs) {
+  const active = await core.listActivePacks(sql, accountScope);
+  return packs.length > 0 && packs.every((p) => active.includes(p));
+}
+
 module.exports = {
+  ownsAllPacks,
   normalizeAccountScope: core.normalizeAccountScope, grantEntitlement: core.grantEntitlement,
   revokeBySubscription: core.revokeBySubscription, listActivePacks: core.listActivePacks,
   hasEntitlement: core.hasEntitlement, listActiveSubscriptions,

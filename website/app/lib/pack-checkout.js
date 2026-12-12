@@ -13,6 +13,7 @@
 const core = require('../../../src/core/account-entitlements');
 const { REPO_AUDIT_TIERS } = require('./audit-credit-tier');
 const { API_ERROR_COPY } = require('./api-error');
+const store = require('./account-entitlements-store');
 
 const { PACK_PRODUCT, normalizeAccountScope } = core;
 function loadCatalog() { return require('./product-catalog.ts'); }
@@ -27,7 +28,7 @@ const MAX_CART_SKUS = 12;
 /** Kinds a cart may hold: packs, bundles and suites (fulfilled as entitlements) and one-time audits. */
 const CART_KINDS = new Set(['ma-pack', 'ma-bundle', 'pack-suite', 'audit']);
 
-function refuse(status, code) { return { ok: false, status, code, error: API_ERROR_COPY[code] }; }
+function refuse(status, code) { const error = API_ERROR_COPY[code]; return { ok: false, status, code, error, body: { error, code } }; }
 
 /** Validate a cart's SKU ids against the catalog; the catalog is the only source of price and interval. */
 function resolveCart(skus, catalog) {
@@ -84,4 +85,18 @@ function buildCartCheckoutParams({ skus, account, baseUrl, catalog = loadCatalog
   return { ok: true, scope, params: p.toString(), mode: recurring ? 'subscription' : 'payment', packs, skus: cart.items.map((s) => s.id) };
 }
 
-module.exports = { buildPackCheckoutParams, buildCartCheckoutParams, resolveCart, MAX_CART_SKUS, CART_KINDS_LIST: [...CART_KINDS] };
+/**
+ * Refuse selling a recurring pack the account already owns (it would bill twice): the same ownership rule and
+ * code as the add-on route. Fails closed (503) when ownership cannot be read. Returns a refusal or null.
+ */
+async function ownedRecurringRefusal({ skuIds, scope, sql, catalog = loadCatalog() }) {
+  try {
+    for (const id of skuIds) {
+      const s = catalog.ALL_SKUS.find((x) => x.id === id);
+      if (s && s.interval && await store.ownsAllPacks(sql, scope, packsForSku(id, catalog) || [])) return refuse(409, 'pack_already_owned');
+    }
+    return null;
+  } catch { /* error-ok: refused below, nothing is sold when ownership is unreadable */ return refuse(503, 'database_unavailable'); }
+}
+
+module.exports = { ownedRecurringRefusal, buildPackCheckoutParams, buildCartCheckoutParams, resolveCart, MAX_CART_SKUS, CART_KINDS_LIST: [...CART_KINDS] };

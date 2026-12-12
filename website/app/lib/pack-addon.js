@@ -8,7 +8,8 @@
  * from the one catalog; the Stripe price found by lookup key must match the catalog amount and
  * interval or nothing is added (fail closed on drift). Fulfilment goes through the same entitlement
  * grant path as checkout, idempotent per (account, pack, add-on item). The create carries a deterministic
- * Idempotency-Key and is preceded by a re-read of the subscription's items (no double billing). Never throws.
+ * Idempotency-Key and is preceded by a re-read of the subscription's items (no double billing). The proration is invoiced
+ * at once (always_invoice + error_if_incomplete): a declined payment creates nothing and grants nothing. Never throws.
  */
 const crypto = require('node:crypto');
 const store = require('./account-entitlements-store');
@@ -35,28 +36,37 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
     const owned = await store.listActiveSubscriptions(sql, scope);
     if (!owned.length) return refuse(404, 'addon_no_subscription');
     if (subscriptionId !== undefined && !owned.includes(subscriptionId)) return refuse(403, 'addon_foreign_subscription');
-    const active = await store.listActivePacks(sql, scope);
-    if (packs.every((p) => active.includes(p))) return refuse(409, 'pack_already_owned');
+    if (await store.ownsAllPacks(sql, scope, packs)) return refuse(409, 'pack_already_owned');
     const target = subscriptionId === undefined ? owned[0] : subscriptionId;
     const found = await stripeRequest('GET', `/v1/prices?${new URLSearchParams({ 'lookup_keys[0]': s.stripeLookupKey, active: 'true', limit: '1' })}`);
     const price = found && Array.isArray(found.data) ? found.data[0] : null;
     if (!price || price.unit_amount !== s.priceCents || !price.recurring || price.recurring.interval !== s.interval) {
       return refuse(502, 'pack_unavailable');
     }
+    // Only a live subscription takes an add-on; a past_due, unpaid or paused one is refused before any Stripe write.
+    const sub = await stripeRequest('GET', `/v1/subscriptions/${encodeURIComponent(target)}`);
+    if (!sub || (sub.status !== 'active' && sub.status !== 'trialing')) return refuse(409, 'addon_subscription_inactive');
     // Re-read the subscription's items first: a retry after a failed grant (or a racing request that already
     // created the item) finds it here and grants on it, so the customer is never billed twice for one add-on.
-    const existing = await stripeRequest('GET', `/v1/subscription_items?${new URLSearchParams({ subscription: target, limit: '100' })}`);
-    let item = existing && Array.isArray(existing.data) ? existing.data.find((i) => i && i.price && i.price.id === price.id) : null;
-    if (!item) {
-      const idempotencyKey = `addon-${crypto.createHash('sha256').update(`${scope}|${s.id}|${target}`).digest('hex').slice(0, 40)}`;
-      item = await stripeRequest('POST', '/v1/subscription_items', new URLSearchParams({
-        subscription: target, price: price.id, quantity: '1', proration_behavior: 'create_prorations',
-        'metadata[product]': PACK_PRODUCT, 'metadata[sku]': s.id, 'metadata[account]': scope,
-      }).toString(), { idempotencyKey });
+    const listItems = async () => { const r = await stripeRequest('GET', `/v1/subscription_items?${new URLSearchParams({ subscription: target, limit: '100' })}`); return r && Array.isArray(r.data) ? r.data : []; };
+    const baseKey = `addon-${crypto.createHash('sha256').update(`${scope}|${s.id}|${target}`).digest('hex').slice(0, 40)}`;
+    // Invoiced at once and refused (402, nothing created) when the payment fails, so a pack is granted only after the money is collected.
+    const create = (salt) => stripeRequest('POST', '/v1/subscription_items', new URLSearchParams({
+      subscription: target, price: price.id, quantity: '1', proration_behavior: 'always_invoice', payment_behavior: 'error_if_incomplete',
+      'metadata[product]': PACK_PRODUCT, 'metadata[sku]': s.id, 'metadata[account]': scope,
+    }).toString(), { idempotencyKey: baseKey + salt });
+    let item = (await listItems()).find((i) => i && i.price && i.price.id === price.id) || null;
+    // Stripe replays a key's saved answer for 24 h, even for an item removed since: grant only on an item the subscription still holds,
+    // else create once more under a key salted with the stale id.
+    for (let salt = ''; !item;) {
+      const made = await create(salt);
+      if (!made || typeof made.id !== 'string') break;
+      if ((await listItems()).some((i) => i && i.id === made.id)) item = made;
+      else if (salt) break; else salt = `-${made.id}`;
     }
     if (!item || typeof item.id !== 'string') return refuse(502, 'addon_failed');
     const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
-    return done.status === 200 ? out(200, { added: s.id, subscriptionItem: item.id, granted: done.body.granted, prorated: true }) : refuse(done.status, 'addon_failed');
+    return done.status === 200 ? out(200, { added: s.id, subscriptionItem: item.id, granted: done.body.granted, prorated: true, invoiced: true }) : refuse(done.status, 'addon_failed');
   } catch (err) {
     log.error('[pack-addon] failed', { error: err instanceof Error ? err.message : 'unknown' });
     return refuse(502, 'addon_failed');

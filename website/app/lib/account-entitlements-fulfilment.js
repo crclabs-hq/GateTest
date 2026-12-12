@@ -30,6 +30,12 @@ function packsForSession(meta, catalog) {
   return ids.length ? ids : null;
 }
 
+/** Packs a one-time SKU in the session unlocks: they outlive the subscription, so cancelling it must not revoke them. */
+function oneTimePacksOf(meta, catalog) {
+  const ids = skuIdsOf(meta).filter((id) => { const k = catalog.ALL_SKUS.find((x) => x.id === id); return k && !k.interval; });
+  return new Set(ids.flatMap((id) => packsForSku(id, catalog) || []));
+}
+
 /** One-time audit SKUs in the session (each becomes one audit credit, GT-C.8). */
 function auditSkusOf(meta, catalog = loadCatalog()) {
   if (typeof meta.skus !== 'string' || !meta.skus) return []; // only a cart (metadata.skus) sells audits
@@ -44,14 +50,17 @@ async function fulfilPackCheckout({ session, sql, env = process.env, catalog, lo
   const packs = packsForSession(meta, catalog);
   const auditSkus = auditSkusOf(meta, catalog);
   if ((!packs || !packs.length) && !auditSkus.length) return { status: 200, body: { received: true, note: 'unknown_pack_sku' } };
+  const cat = catalog || loadCatalog();
+  const oneTime = oneTimePacksOf(meta, cat);
   const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
   const key = env[SIGNING_ENV];
   const granted = [];
   const credited = [];
   try {
     for (const packId of packs || []) {
-      const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId }, key) : null;
-      await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: String(meta.sku || meta.skus || ''), stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, licence });
+      const boundTo = oneTime.has(packId) ? null : subscriptionId; // a one-time pack in a mixed cart is not tied to the subscription
+      const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId: boundTo }, key) : null;
+      await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: String(meta.sku || meta.skus || ''), stripeSessionId: session.id, stripeSubscriptionId: boundTo, licence });
       granted.push(packId);
     }
     for (const sku of auditSkus) {

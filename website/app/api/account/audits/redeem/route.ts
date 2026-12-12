@@ -4,7 +4,6 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { csrfOk } from "@/app/lib/password-auth-http";
-import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 import { getDb } from "@/app/lib/db";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +12,7 @@ export const runtime = "nodejs";
 const H = { "Cache-Control": "no-store" };
 
 export async function POST(req: NextRequest) {
-  if (salesPaused()) return NextResponse.json(salesPausedBody(), { status: 503, headers: H });
+  // No sales-pause check: a pause stops new purchases, never the use of an audit already paid for.
   if (!csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused.", code: "invalid_request" }, { status: 403, headers: H });
   const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
   const { accountFromToken } = require("@/app/lib/verified-account");

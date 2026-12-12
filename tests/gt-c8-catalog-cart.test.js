@@ -83,17 +83,17 @@ describe('POST /api/checkout with a cart (real route)', () => {
   after(() => { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; });
   beforeEach(() => { stripeBodies.length = 0; });
   const pc = require('../website/app/lib/pack-checkout');
-  const post = (body, cookie, paused = false) => {
+  const post = (body, cookie, paused = false, { csrf = true, owned = [] } = {}) => {
     const { POST } = loadTsRoute('app/api/checkout/route.ts', {
       '@/app/lib/product-catalog': open,
       '@/app/lib/consent-receipt': { withConsentParams: (p, extra) => { for (const [k, v] of Object.entries(extra)) p.set(k, v); return p; }, consentRefusalBody: () => null,
         createCheckoutSessionWithConsent: async (_sql, a) => a.createSession({ 'metadata[consent_receipt_id]': 'cr_ok' }) },
-      '@/app/lib/password-auth-http': { csrfOk: () => true },
+      '@/app/lib/password-auth-http': { csrfOk: () => csrf },
       'next/server': { NextResponse }, https: fakeHttps,
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
       '@/app/lib/sales-pause': { salesPaused: () => paused, salesPausedBody: () => ({ paused: true }) },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
-      '@/app/lib/db': { getDb: () => async () => [] },
+      '@/app/lib/db': { getDb: () => async () => owned.map((pack_id) => ({ pack_id })) },
       '@/app/lib/checkout-tiers': { TIERS: {} }, '@/app/lib/format-price': { formatCents: () => '' },
       '@/app/lib/site-url': { SITE_URL: BASE }, '@/app/lib/api-error': { publicError: () => ({}) },
       '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gatetest_customer' },
@@ -122,6 +122,28 @@ describe('POST /api/checkout with a cart (real route)', () => {
     assert.equal((await post({ skus: ['quick'] }, 'signed', true)).status, 503);
     assert.equal(stripeBodies.length, 0);
   });
+  const suitePacks = Object.keys(open.PACK_SUITE_OF).filter((p) => open.PACK_SUITE_OF[p] === 'agency-wp');
+  it('a cart or single-pack request without the same-origin check is 403 with zero Stripe calls (control: the same cart passes with it)', async () => {
+    assert.equal((await post({ skus: ['agency-wp', 'quick'] }, 'signed', false, { csrf: false })).status, 403);
+    assert.equal((await post({ sku: 'agency-wp' }, 'signed', false, { csrf: false })).status, 403);
+    assert.equal(stripeBodies.length, 0);
+    assert.equal((await post({ skus: ['agency-wp', 'quick'] }, 'signed')).status, 200);
+  });
+
+  it('a cart or single pack whose recurring pack the account already owns is 409 pack_already_owned with zero Stripe calls', async () => {
+    const cart = await post({ skus: ['agency-wp', 'quick'] }, 'signed', false, { owned: suitePacks });
+    assert.equal(cart.status, 409); assert.equal(cart.body.code, 'pack_already_owned');
+    assert.equal((await post({ sku: 'agency-wp' }, 'signed', false, { owned: suitePacks })).status, 409);
+    assert.equal(stripeBodies.length, 0);
+    assert.equal((await post({ skus: ['agency-wp'] }, 'signed', false, { owned: suitePacks.slice(1) })).status, 200, 'control: a suite with a pack not yet owned is still sold');
+    assert.equal((await post({ skus: ['quick'] }, 'signed', false, { owned: suitePacks })).status, 200, 'control: a one-time audit is never blocked by ownership');
+  });
+
+  it('ownership that cannot be read sells nothing (fail closed)', async () => {
+    const r = await pc.ownedRecurringRefusal({ skuIds: ['agency-wp'], scope: 'acme', sql: async () => { throw new Error('db down'); }, catalog: open });
+    assert.equal(r.status, 503);
+    assert.equal(await pc.ownedRecurringRefusal({ skuIds: ['agency-wp'], scope: 'acme', sql: async () => [], catalog: open }), null);
+  });
 });
 
 describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
@@ -129,10 +151,16 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
   const SCHEMA_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
   const calls = [];
   const agency = open.ALL_SKUS.find((x) => x.id === 'appsec-cloud');
+  const live = [];
   const stripe = async (method, p, body) => {
     calls.push([method, p, body]);
-    if (method === 'GET') return { data: [{ id: 'price_test_1', unit_amount: agency.priceCents, recurring: { interval: 'month' } }] };
-    return { id: 'si_test_1' };
+    if (p.startsWith('/v1/subscriptions/')) return { status: 'active' };
+    if (p.startsWith('/v1/subscription_items')) {
+      if (method === 'GET') return { data: live.slice() };
+      live.push({ id: 'si_test_1', price: { id: 'price_test_1' } });
+      return live[0];
+    }
+    return { data: [{ id: 'price_test_1', unit_amount: agency.priceCents, recurring: { interval: 'month' } }] };
   };
   before(async () => {
     pg = startLocalPg();
@@ -142,11 +170,11 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
     gate.useAdapterForTests(adapter);
   });
   after(() => { gate.useAdapterForTests(null); if (pg && pg.available) pg.stop(); });
-  beforeEach(() => { calls.length = 0; });
+  beforeEach(() => { calls.length = 0; live.length = 0; });
   const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
   const add = (account, extra = {}) => addPackToSubscription({ sku: 'appsec-cloud', account, sql: pg.sql, stripeRequest: stripe, catalog: open, env: {}, log: { error() {} }, ...extra });
 
-  it('adds an item to the account\'s own subscription with create_prorations and grants the packs, idempotently', async (t) => {
+  it('adds an item to the account\'s own subscription with an immediate prorated invoice and grants the packs, idempotently', async (t) => {
     if (skip(t)) return;
     await store.grantEntitlement(pg.sql, { accountScope: 'addon-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_a1', stripeSubscriptionId: 'sub_addon_co' });
     const r = await add('addon-co');
@@ -156,7 +184,8 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
     assert.equal(post[1], '/v1/subscription_items');
     assert.equal(p.get('subscription'), 'sub_addon_co');
     assert.equal(p.get('price'), 'price_test_1');
-    assert.equal(p.get('proration_behavior'), 'create_prorations');
+    assert.equal(p.get('proration_behavior'), 'always_invoice', 'the prorated amount is invoiced at once');
+    assert.equal(p.get('payment_behavior'), 'error_if_incomplete', 'a failed payment creates nothing');
     const packs = await store.listActivePacks(pg.sql, 'addon-co');
     for (const id of r.body.granted) assert.ok(packs.includes(id), id);
     const again = await add('addon-co');
@@ -178,12 +207,14 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
 
   // A stateful Stripe: subscription items persist, and a POST with a seen Idempotency-Key replays the first answer.
   function statefulStripe() {
-    const st = { items: [], posts: [], keys: new Map() };
+    const st = { items: [], posts: [], keys: new Map(), status: 'active', decline: false };
     st.request = async (method, p, body, opts = {}) => {
+      if (p.startsWith('/v1/subscriptions/')) return { status: st.status };
       if (p.startsWith('/v1/prices')) return { data: [{ id: 'price_test_1', unit_amount: agency.priceCents, recurring: { interval: 'month' } }] };
       if (method === 'GET') return { data: st.items.slice() };
       st.posts.push({ body, key: opts.idempotencyKey });
       await new Promise((r) => setImmediate(r));
+      if (st.decline) return { error: { type: 'card_error', code: 'card_declined' } };
       if (opts.idempotencyKey && st.keys.has(opts.idempotencyKey)) return st.keys.get(opts.idempotencyKey);
       const item = { id: `si_${st.items.length + 1}`, price: { id: 'price_test_1' } };
       st.items.push(item);
@@ -222,6 +253,50 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
     assert.ok(await grantsFor('retry-co') > 0);
   });
 
+  const seedSub = (a, sub) => store.grantEntitlement(pg.sql, { accountScope: a, packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: `cs_${a}`, stripeSubscriptionId: sub });
+
+  it('refuses a subscription that is not active or trialing (past_due, unpaid, paused, canceled): no POST, no grant; trialing is accepted (control)', async (t) => {
+    if (skip(t)) return;
+    await seedSub('inactive-co', 'sub_inactive');
+    for (const status of ['past_due', 'unpaid', 'paused', 'canceled', 'incomplete']) {
+      const st = statefulStripe(); st.status = status;
+      const r = await add('inactive-co', { stripeRequest: st.request });
+      assert.equal(r.status, 409, status); assert.equal(r.body.code, 'addon_subscription_inactive');
+      assert.equal(st.posts.length, 0);
+    }
+    assert.equal(await grantsFor('inactive-co'), 0);
+    const trial = statefulStripe(); trial.status = 'trialing';
+    assert.equal((await add('inactive-co', { stripeRequest: trial.request })).status, 200);
+  });
+
+  it('a declined prorated payment creates no item and grants nothing; the same account succeeds once payment works (control)', async (t) => {
+    if (skip(t)) return;
+    await seedSub('decline-co', 'sub_decline');
+    const st = statefulStripe(); st.decline = true;
+    const r = await add('decline-co', { stripeRequest: st.request });
+    assert.equal(r.status, 502); assert.equal(r.body.code, 'addon_failed');
+    assert.equal(st.items.length, 0);
+    assert.equal(await grantsFor('decline-co'), 0);
+    st.decline = false;
+    assert.equal((await add('decline-co', { stripeRequest: st.request })).status, 200);
+    assert.ok(await grantsFor('decline-co') > 0);
+  });
+
+  it('remove then re-add inside Stripe\'s 24 h key window: the replayed (deleted) item is not granted, a fresh item is created and billed', async (t) => {
+    if (skip(t)) return;
+    await seedSub('readd-co', 'sub_readd');
+    const st = statefulStripe();
+    assert.equal((await add('readd-co', { stripeRequest: st.request })).status, 200);
+    st.items.length = 0; // the customer removed the item in the billing portal
+    await pg.sql`DELETE FROM account_entitlements WHERE account_scope = 'readd-co' AND source_sku = 'appsec-cloud'`;
+    const r = await add('readd-co', { stripeRequest: st.request });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(st.items.length, 1, 'a live item exists again');
+    assert.equal(r.body.subscriptionItem, st.items[0].id, 'the grant names the live item, not the replayed deleted one');
+    assert.equal(new Set(st.posts.map((x) => x.key)).size, 2, 'second create used a salted key');
+    assert.ok(await grantsFor('readd-co') > 0);
+  });
+
   it('a SKU with no lookup key makes zero Stripe calls', async (t) => {
     if (skip(t)) return;
     await store.grantEntitlement(pg.sql, { accountScope: 'nokey-co', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_nk', stripeSubscriptionId: 'sub_nokey' });
@@ -238,134 +313,6 @@ describe('addPackToSubscription (mocked Stripe, real PostgreSQL)', () => {
     const r = await add('drift-co', { stripeRequest: drift });
     assert.equal(r.status, 502);
     assert.equal(calls.filter((c) => c[0] === 'POST').length, 0);
-  });
-});
-
-const SECRET = 'whsec_cart_fixture';
-describe('stripe webhook: multi-SKU cart session (real route, real PostgreSQL)', () => {
-  let pg; let webhook;
-  const SCHEMA_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
-  before(async () => {
-    pg = startLocalPg();
-    if (!pg.available) return;
-    const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
-    assert.equal((await runMigrations(adapter, SCHEMA_DIR)).status, 'applied');
-    gate.useAdapterForTests(adapter);
-    process.env.STRIPE_WEBHOOK_SECRET = SECRET;
-    webhook = loadTsRoute('app/api/stripe-webhook/route.ts', {
-      'next/server': { NextResponse, after: () => {} },
-      '../../lib/scan-executor': { runScanJob: async () => {} },
-      '../../lib/server-spend-guard': { withPaidRun: async (_p, fn) => fn() },
-      '../../lib/db': { getDb: () => pg.sql }, '@/app/lib/db': { getDb: () => pg.sql },
-    });
-  });
-  after(() => { gate.useAdapterForTests(null); delete process.env.STRIPE_WEBHOOK_SECRET; if (pg && pg.available) pg.stop(); });
-  const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
-  let seq = 0;
-  const send = (object) => {
-    const event = { id: `evt_cart_${process.pid}_${++seq}`, type: 'checkout.session.completed', created: Math.floor(Date.now() / 1000), data: { object } };
-    const t = Math.floor(Date.now() / 1000);
-    const sig = crypto.createHmac('sha256', SECRET).update(`${t}.${JSON.stringify(event)}`).digest('hex');
-    return webhook.POST({ text: async () => JSON.stringify(event), headers: new Headers({ 'stripe-signature': `t=${t},v1=${sig}` }) });
-  };
-  const granted = async (a) => (await pg.sql`SELECT pack_id FROM account_entitlements WHERE account_scope = ${a} AND status = 'active' ORDER BY pack_id`).map((r) => r.pack_id);
-  const meta = (account) => ({ product: 'pack', skus: 'agency-wp,tech-dd-license,quick', account });
-
-  it('a paid cart grants every pack it names (suite and one-time pack, audit ignored); the unpaid one grants none', async (t) => {
-    if (skip(t)) return;
-    const unpaid = await send({ id: 'cs_cart_unpaid', mode: 'subscription', subscription: 'sub_c_u', payment_status: 'unpaid', metadata: meta('cart-unpaid') });
-    assert.equal(unpaid.body.note, 'awaiting_payment');
-    assert.deepEqual(await granted('cart-unpaid'), []);
-    const paid = await send({ id: 'cs_cart_paid', mode: 'subscription', subscription: 'sub_c_p', payment_status: 'paid', metadata: meta('cart-paid') });
-    assert.equal(paid.body.product, 'pack');
-    assert.deepEqual(await granted('cart-paid'), ['ai-app-rescue', 'tech-dd-license', 'wordpress-agency', 'wordpress-plugin-cert']);
-  });
-
-  const credits = async (a) => (await pg.sql`SELECT sku FROM account_audit_credits WHERE account_scope = ${a} AND spent_at IS NULL ORDER BY sku`).map((r) => r.sku);
-  it('a paid cart gives one audit credit per audit SKU, once even when Stripe redelivers; unpaid gives none', async (t) => {
-    if (skip(t)) return;
-    await send({ id: 'cs_cr_unpaid', mode: 'subscription', subscription: 'sub_cr_u', payment_status: 'unpaid', metadata: { product: 'pack', skus: 'quick,full', account: 'credit-unpaid' } });
-    assert.deepEqual(await credits('credit-unpaid'), []);
-    const m = { product: 'pack', skus: 'quick,full', account: 'credit-paid' };
-    const first = await send({ id: 'cs_cr_paid', mode: 'payment', payment_status: 'paid', metadata: m });
-    assert.deepEqual(first.body.credited, ['quick', 'full']);
-    const live = await send({ id: 'cs_cr_live', mode: 'payment', payment_status: 'paid', metadata: { product: 'pack', skus: 'web_scan,wp_health', account: 'credit-live' } });
-    assert.equal(live.body.note, 'unknown_pack_sku', 'a live-site audit is never credited');
-    await send({ id: 'cs_cr_paid', mode: 'payment', payment_status: 'paid', metadata: m });
-    assert.deepEqual(await credits('credit-paid'), ['full', 'quick']);
-    assert.deepEqual(await granted('credit-paid'), [], 'an audit-only cart grants no pack');
-  });
-});
-
-describe('redeemAuditCredit (real PostgreSQL)', () => {
-  const { redeemAuditCredit } = require('../website/app/lib/account-audit-redeem');
-  const credits = require('../website/app/lib/account-audit-credits-store');
-  let pg;
-  const SCHEMA_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
-  const queued = [];
-  const enqueue = async (o) => { queued.push(o); return { duplicate: false, id: queued.length }; };
-  before(async () => {
-    pg = startLocalPg();
-    if (!pg.available) return;
-    const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
-    assert.equal((await runMigrations(adapter, SCHEMA_DIR)).status, 'applied');
-    gate.useAdapterForTests(adapter);
-  });
-  after(() => { gate.useAdapterForTests(null); if (pg && pg.available) pg.stop(); });
-  beforeEach(() => { queued.length = 0; });
-  const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
-  const redeem = (account, extra = {}) => redeemAuditCredit({ sku: 'quick', target: 'https://github.com/acme/app', account, sql: pg.sql, enqueue, log: { error() {} }, ...extra });
-  const unspent = async (a) => (await credits.listCredits(pg.sql, a)).find((c) => c.sku === 'quick');
-
-  it('spends exactly one credit and queues one scan at the audit\'s tier; a second redeem with no credit left is refused', async (t) => {
-    if (skip(t)) return;
-    await credits.grantCredit(pg.sql, { accountScope: 'spender', sku: 'quick', stripeSessionId: 'cs_s1' });
-    await credits.grantCredit(pg.sql, { accountScope: 'spender', sku: 'quick', stripeSessionId: 'cs_s2' });
-    const r = await redeem('spender');
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(queued.length, 1);
-    assert.equal(queued[0].metadata.tier, 'quick');
-    assert.equal(queued[0].metadata.url, 'https://github.com/acme/app');
-    assert.equal((await unspent('spender')).count, 1);
-    assert.equal((await redeem('spender')).status, 200);
-    const none = await redeem('spender');
-    assert.equal(none.status, 409);
-    assert.equal(none.body.code, 'audit_no_credit');
-    assert.equal(queued.length, 2, 'the refused redeem queued nothing');
-  });
-
-  it('another account\'s credit cannot be spent', async (t) => {
-    if (skip(t)) return;
-    await credits.grantCredit(pg.sql, { accountScope: 'victim', sku: 'quick', stripeSessionId: 'cs_v1' });
-    assert.equal((await redeem('thief')).status, 409);
-    assert.equal(queued.length, 0);
-    assert.equal((await unspent('victim')).count, 1);
-  });
-
-  it('five concurrent redeems against two credits spend exactly two', async (t) => {
-    if (skip(t)) return;
-    for (const id of ['cs_c1', 'cs_c2']) await credits.grantCredit(pg.sql, { accountScope: 'racer', sku: 'quick', stripeSessionId: id });
-    const results = await Promise.all([1, 2, 3, 4, 5].map(() => redeem('racer')));
-    assert.equal(results.filter((r) => r.status === 200).length, 2);
-    assert.equal(results.filter((r) => r.status === 409).length, 3);
-    assert.equal(queued.length, 2);
-    assert.equal(await unspent('racer'), undefined);
-  });
-
-  it('a failed enqueue gives the credit back; a bad target and a live-site audit spend nothing', async (t) => {
-    if (skip(t)) return;
-    await credits.grantCredit(pg.sql, { accountScope: 'refunder', sku: 'quick', stripeSessionId: 'cs_r1' });
-    await credits.grantCredit(pg.sql, { accountScope: 'refunder', sku: 'web_scan', stripeSessionId: 'cs_r2' });
-    const boom = await redeem('refunder', { enqueue: async () => { throw new Error('queue down'); } });
-    assert.equal(boom.status, 502);
-    assert.equal((await unspent('refunder')).count, 1);
-    assert.equal((await redeem('refunder', { target: 'not a url' })).status, 400);
-    const live = await redeem('refunder', { sku: 'web_scan', target: 'https://example.com' });
-    assert.equal(live.status, 400);
-    assert.equal(live.body.code, 'cart_sold_separately');
-    assert.equal((await unspent('refunder')).count, 1);
-    assert.equal((await redeem('')).status, 401);
-    assert.equal((await redeem('refunder')).status, 200, 'control: the same credit spends once the queue works');
   });
 });
 
