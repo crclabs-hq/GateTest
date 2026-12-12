@@ -127,8 +127,8 @@ const TIER_ALIASES = Object.freeze({
   full: ['Full Scan'],
   scan_fix: ['Scan + Fix', 'Scan+Fix', 'Scan and Fix'],
   nuclear: ['Forensic Scan', 'Forensic', 'Nuclear'],
-  web_scan: ['Website Scan', 'website full report'],
-  wp_health: ['WordPress Health Check', 'WordPress full report'],
+  web_scan: ['Website Scan — Full Report', 'Website Scan', 'website full report'],
+  wp_health: ['WordPress Health Check — Full Report', 'WordPress Health Check', 'WordPress full report'],
   continuous: ['Continuous'],
   mcp: ['GateTest MCP', 'hosted MCP'],
 });

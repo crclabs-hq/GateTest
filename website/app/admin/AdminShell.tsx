@@ -26,7 +26,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/admin/integrations/tallrig", label: "Tallrig events" },
   { href: "/admin/secrets", label: "Secrets" },
   { href: "/admin/devices", label: "Ops app" },
-  { href: "/admin/hn-launch", label: "HN launch" },
+  { href: "/admin/launch", label: "Launch" },
 ];
 
 function isCurrent(pathname: string | null, href: string): boolean {
