@@ -35,7 +35,7 @@ function storedModulesFor(fixture, extraFile) {
 const leaked = ['const k = "', 'AKIA', 'IOSFODNN7REALKEY1";\nrequire("child_process").exec("ls " + process.argv[2]);\n'];
 
 /** Tenant-aware fake: rows are visible only for the e-mail the query filters on, and every query is recorded. */
-function fakeSql(rows, { fail = false } = {}) {
+function fakeSql(rows, { fail = false, failOn = null } = {}) {
   const queries = [];
   const sql = {
     queries,
@@ -46,7 +46,13 @@ function fakeSql(rows, { fail = false } = {}) {
         if (/set_config/.test(q.text)) return [];
         queries.push(q);
         assert.match(q.text, /LOWER\(customer_email\) = \?/);
-        return rows.filter((r) => r.customer_email === q.values[0]).sort((a, b) => b.completed_at - a.completed_at).slice(0, q.values[1]);
+        const mine = rows.filter((r) => r.customer_email === q.values[0]);
+        if (/SELECT id, repo_url/.test(q.text)) {
+          assert.doesNotMatch(q.text, /results/);
+          return mine.sort((a, b) => b.completed_at - a.completed_at).slice(0, q.values[1]).map(({ id, repo_url, completed_at }) => ({ id, repo_url, completed_at }));
+        }
+        if (failOn === 'second') throw new Error('boom');
+        return mine.filter((r) => r.id === q.values[1]).map(({ status, score, results }) => ({ status, score, results }));
       });
     },
   };
@@ -110,6 +116,45 @@ describe('GT-C.19 account EU readiness from the stored scan', () => {
     }
   });
 
+  it('allow-list: only a genuine passed (or failed with stored findings) counts as run; every other shape is NOT CHECKED', async () => {
+    const shapes = [{ name: 'dockerfile' }, { name: 'dockerfile', status: 'failed' }, { name: 'dockerfile', status: 'error' },
+      { name: 'dockerfile', status: 'weird' }, null, { name: 'dockerfile', status: 'passed', crashed: 'x' }];
+    for (const shape of shapes) {
+      const results = clean.map((m) => (m.name === 'dockerfile' ? shape : m)).filter((m) => m !== null);
+      const r = await loadAccountEuReadiness(fakeSql([row(1, ME, results)]), ME, { owns });
+      assert.equal(items(r)['CRA-I.I.2b'].state, 'NOT CHECKED', JSON.stringify(shape));
+    }
+    const ok = await loadAccountEuReadiness(fakeSql([row(1, ME, clean)]), ME, { owns });
+    assert.equal(items(ok)['CRA-I.I.2b'].state, 'PASSED');
+    const nullEntry = await loadAccountEuReadiness(fakeSql([row(1, ME, [null, ...clean])]), ME, { owns });
+    assert.equal(items(nullEntry)['CRA-I.I.2b'].state, 'PASSED');
+  });
+
+  it('a stored error finding is never BLOCKED (no confidence/standing stored): ADVISORY with the reason', async () => {
+    const errs = clean.map((m) => (m.name === 'dockerfile' ? { ...m, status: 'failed', issues: 1, findings: [{ rule: 'dockerfile:x', severity: 'error', message: 'm', file: 'Dockerfile', line: 3 }] } : m));
+    const r = await loadAccountEuReadiness(fakeSql([row(1, ME, errs)]), ME, { owns });
+    assert.equal(items(r)['CRA-I.I.2b'].state, 'ADVISORY');
+    assert.match(items(r)['CRA-I.I.2b'].reasons.join(), /no confidence or standing/);
+    assert.equal(Object.values(items(r)).filter((i) => i.state === 'BLOCKED').length, 0);
+  });
+
+  it('a newer owned scan with an unreadable result is NOT CHECKED, not replaced by an older one', async () => {
+    const rows = [row(1, ME, clean, { completed_at: new Date('2026-12-01T00:00:00Z') }), row(2, ME, null, { completed_at: new Date('2026-12-11T00:00:00Z') })];
+    const r = await loadAccountEuReadiness(fakeSql(rows), ME, { owns });
+    assert.equal(r.state, 'not_checked');
+    assert.match(r.reason, /no readable stored result/);
+  });
+
+  it('the result body is fetched for one owned row only, under the same tenant filter; a failing second read is NOT CHECKED', async () => {
+    const sql = fakeSql([row(1, ME, clean)]);
+    await loadAccountEuReadiness(sql, ME, { owns });
+    assert.equal(sql.queries.length, 2);
+    assert.deepEqual(sql.queries.map((q) => q.values[0]), [ME, ME]);
+    const bad = await loadAccountEuReadiness(fakeSql([row(1, ME, clean)], { failOn: 'second' }), ME, { owns });
+    assert.equal(bad.state, 'not_checked');
+    assert.match(bad.reason, /could not be read/);
+  });
+
   it('counted issues with no stored findings is NOT CHECKED, not a pass', async () => {
     const blind = clean.map((m) => (m.name === 'dockerfile' ? { ...m, issues: 3, findings: undefined } : m));
     const r = await loadAccountEuReadiness(fakeSql([row(1, ME, blind)]), ME, { owns });
@@ -134,7 +179,7 @@ describe('GT-C.19 account EU readiness from the stored scan', () => {
     const sql = fakeSql([row(1, THEM, flawed), row(2, ME, clean, { repo_url: 'https://github.com/acme/mine' })]);
     const r = await loadAccountEuReadiness(sql, ` ${ME.toUpperCase()} `, { owns });
     assert.equal(r.basis.scanId, '2');
-    assert.deepEqual(sql.queries.map((q) => q.values[0]), [ME]);
+    assert.deepEqual(sql.queries.map((q) => q.values[0]), [ME, ME]);
     const onlyThem = await loadAccountEuReadiness(fakeSql([row(1, THEM, flawed)]), ME, { owns });
     assert.equal(onlyThem.state, 'not_checked');
     assert.match(onlyThem.reason, /No finished scan/);
