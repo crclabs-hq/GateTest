@@ -20,11 +20,10 @@
  */
 
 const { siteUrl } = require('./site-url');
-const { verifyDsseStatement } = require('./dsse-envelope');
-const { PACK_LICENCE_PREDICATE_TYPE } = require('./pack-licence');
+const { verifyPackLicence } = require('./pack-licence');
+const { PUBLIC_KEY_ENV_VAR, parseEntitlementPublicKeys } = require('./license-client');
 
 const LICENCE_ENV_VAR = 'GATETEST_PACK_LICENCE';
-const LICENCE_KEY_ENV_VAR = 'GATETEST_ENTITLEMENT_PUBLIC_KEY';
 
 /** Every pack id the catalog sells (one per `packs/<id>`). Add a sold pack here and in the catalog. */
 const PACK_IDS = Object.freeze([
@@ -59,34 +58,79 @@ function allPackEntitlements() {
 }
 
 /**
- * The entitlements a purchased pack licence grants: the signed DSSE statement the
- * fulfilment webhook issues (account_entitlements.licence, pack-licence.js), read
- * from GATETEST_PACK_LICENCE (JSON) and verified offline against
- * GATETEST_ENTITLEMENT_PUBLIC_KEY. Absent, malformed, unsigned, or naming an
- * unknown pack grants nothing (the run stays NOT CHECKED), never an error.
+ * Resolve purchased pack licence(s) from GATETEST_PACK_LICENCE (a single signed
+ * DSSE statement or a JSON array of DSSE statements issued by pack-licence.js)
+ * verified offline against GATETEST_ENTITLEMENT_PUBLIC_KEY (raw PEM, single-line
+ * escaped-`\n` PEM, or JSON `{ keyId: pem }` rotation map).
+ *
+ * Absent grants nothing with `reason: null`. Explicitly supplied but invalid
+ * (missing/bad key, malformed JSON, bad signature, wrong predicateType, tampered
+ * subject, or unknown packId) grants nothing for the invalid entry and surfaces
+ * a clear `reason` so callers can report why the licence was not honoured.
+ *
+ * @param {Record<string,string|undefined>} [env]
+ * @returns {{ entitlements: Set<string>, reason: string|null }}
+ */
+function resolvePackLicence(env = process.env) {
+  const raw = env && typeof env[LICENCE_ENV_VAR] === 'string' ? env[LICENCE_ENV_VAR].trim() : '';
+  if (!raw) return { entitlements: new Set(), reason: null };
+
+  const keyCfg = parseEntitlementPublicKeys(env && env[PUBLIC_KEY_ENV_VAR]);
+  if (!keyCfg.ok) return { entitlements: new Set(), reason: `not checked: ${keyCfg.reason}` };
+  const keys = keyCfg.keysById || keyCfg.single;
+  if (!keys || (keys instanceof Map && keys.size === 0)) {
+    return { entitlements: new Set(), reason: 'not checked: entitlement public key not configured' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch { // error-ok — malformed licence JSON is reported as not checked, never a throw
+    return { entitlements: new Set(), reason: 'not checked: pack licence is malformed JSON' };
+  }
+
+  const envelopes = Array.isArray(parsed)
+    ? parsed
+    : (parsed && typeof parsed === 'object' ? [parsed] : null);
+  if (!envelopes || envelopes.length === 0) {
+    return { entitlements: new Set(), reason: 'not checked: pack licence must be a signed DSSE object or non-empty array' };
+  }
+
+  const entitlements = new Set();
+  let firstError = null;
+  for (const envelope of envelopes) {
+    const verdict = verifyPackLicence(envelope, keys);
+    if (!verdict.ok) {
+      if (!firstError) firstError = `not checked: pack licence rejected (${verdict.reason})`;
+      continue;
+    }
+    const id = verdict.predicate.packId;
+    if (!isPaidPack(id)) {
+      if (!firstError) firstError = 'not checked: pack licence names an unknown pack';
+      continue;
+    }
+    entitlements.add(PAID_PACKS[id]);
+  }
+  return { entitlements, reason: firstError };
+}
+
+/**
+ * Convenience view returning just the verified entitlement set from GATETEST_PACK_LICENCE.
+ * @param {Record<string,string|undefined>} [env]
  * @returns {Set<string>}
  */
 function licenceEntitlements(env = process.env) {
-  const raw = env && typeof env[LICENCE_ENV_VAR] === 'string' ? env[LICENCE_ENV_VAR].trim() : '';
-  const pem = env && typeof env[LICENCE_KEY_ENV_VAR] === 'string' ? env[LICENCE_KEY_ENV_VAR] : '';
-  if (!raw || !pem) return new Set();
-  try {
-    const r = verifyDsseStatement(JSON.parse(raw), pem, { predicateType: PACK_LICENCE_PREDICATE_TYPE });
-    const id = r.ok && r.predicate ? r.predicate.packId : null;
-    return isPaidPack(id) ? new Set([PAID_PACKS[id]]) : new Set();
-  } catch {
-    return new Set();
-  }
+  return resolvePackLicence(env).entitlements;
 }
 
 /**
  * The one plain line printed when a paid pack lacks its entitlement.
  * @param {string} packId
- * @param {string|null} [reason] why a supplied key did not count, when one was supplied
+ * @param {string|null} [reason] why a supplied key or licence did not count, when one was supplied
  */
 function packNotCheckedLine(packId, reason) {
   const why = reason ? ` (${String(reason).replace(/^not checked: /, '')})` : '';
-  return `NOT CHECKED: the ${packId} audit pack needs a GateTest licence key with the ${entitlementForPackId(packId)} entitlement${why}. Get one at ${siteUrl('/pricing')} and set GATETEST_API_KEY.`;
+  return `NOT CHECKED: the ${packId} audit pack needs a GateTest licence key with the ${entitlementForPackId(packId)} entitlement${why}. Get one at ${siteUrl('/pricing')} and set GATETEST_API_KEY or ${LICENCE_ENV_VAR}.`;
 }
 
 module.exports = {
@@ -97,6 +141,7 @@ module.exports = {
   isPaidPack,
   packEntitlement,
   allPackEntitlements,
+  resolvePackLicence,
   licenceEntitlements,
   LICENCE_ENV_VAR,
   packNotCheckedLine,

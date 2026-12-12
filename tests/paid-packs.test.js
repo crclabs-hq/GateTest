@@ -1,8 +1,8 @@
 'use strict';
 /**
- * Paid audit packs (ADR-035 stage 4): the registry, the CLI gate and the
- * licence-key path. The shipped registry is EMPTY until Craig approves a price,
- * so the gate is exercised through the `paidPacks` test seam with a real pack id.
+ * Paid audit packs (ADR-035 stage 4, GT-S.28): the catalog-derived PAID_PACKS
+ * registry, the CLI gate, and the licence-key / pack-licence path. Gate unit
+ * tests also exercise the `paidPacks` test seam with a real pack id.
  */
 
 const { describe, it } = require('node:test');
@@ -153,6 +153,8 @@ describe('the CLI process', () => {
   it('control: a shipped pack with no key exits 2 NOT CHECKED and names the licence key', () => {
     const env = { ...process.env, ...tempDirEnv(makeTempDir('gt-paid-cli-')) };
     delete env.GATETEST_API_KEY;
+    delete env.GATETEST_OFFLINE_ENTITLEMENT_TOKEN;
+    delete env.GATETEST_PACK_LICENCE;
     const res = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'gatetest-audit.js'), target(), `--profile=${PACK}`, '--format=json'], { cwd: ROOT, encoding: 'utf8', env });
     assert.strictEqual(res.status, 2);
     assert.match(res.stderr, /NOT CHECKED.*licence key/);

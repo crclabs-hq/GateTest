@@ -45,12 +45,20 @@ describe('entitlement gate on the shipped registry (control pair)', () => {
   });
 });
 
-describe('/packs links each pack to checkout', () => {
-  it('page.tsx sets checkoutHref from the catalog sku and PackPlate renders it', () => {
+describe('/packs renders from the canonical catalog without dead-end checkout links', () => {
+  it('page.tsx derives offers from product-catalog.ts and emits no /checkout?sku= link while packs are waitlist or contact', () => {
     const page = fs.readFileSync(path.join(ROOT, 'website/app/packs/page.tsx'), 'utf8');
     const plate = fs.readFileSync(path.join(ROOT, 'website/app/packs/PackPlate.tsx'), 'utf8');
-    assert.equal((page.match(/checkoutHref: checkoutHref\(/g) || []).length, 2);
-    assert.match(page, /s\.sale === "checkout" \? `\/checkout\?sku=/, 'only a SKU the catalog sells at checkout gets a checkout link');
-    assert.match(plate, /pack\.offer\?\.checkoutHref \?\? `mailto:/, 'a waitlist or contact SKU keeps the mail CTA (Boss Rule 1)');
+    assert.match(page, /from "@\/app\/lib\/product-catalog\.ts"/, 'reads pack pricing and sale mode from the canonical catalog');
+    assert.match(page, /suiteOfPack\(/);
+    assert.match(page, /maPack\(/);
+    assert.doesNotMatch(page, /\/checkout\?sku=/, '/checkout reads ?tier=, not ?sku=; no dead-end ?sku= link until checkout supports pack SKUs and Boss Rule 1');
+    assert.doesNotMatch(plate, /\/checkout\?sku=/);
+    for (const id of PACK_IDS) {
+      const target = cat.suiteOfPack(id) || cat.maPack(id);
+      assert.ok(target, `${id} must resolve to a catalog suite or M&A SKU`);
+      assert.ok(target.sale === 'waitlist' || target.sale === 'contact', `${id} stays waitlist/contact until Boss Rule 1 (got ${target.sale})`);
+    }
+    assert.match(plate, /href=\{`mailto:\$\{contactEmail\}\?subject=/, 'waitlist and contact SKUs keep honest mailto CTAs');
   });
 });

@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -19,8 +19,11 @@ const {
 } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { runPackAudit, parseCliArgs } = require(AUDIT_BIN);
-require('../src/core/licensed-modules').grantFirstParty();
+const { grantFirstParty, _revokeFirstParty } = require('../src/core/licensed-modules');
 const FIRST_PARTY_BIN = path.join(REPO_ROOT, 'scripts', 'lib', 'first-party-audit-cli.js');
+
+before(() => grantFirstParty());
+after(() => _revokeFirstParty());
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-wp-agency-'));

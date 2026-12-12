@@ -14,7 +14,7 @@
 
 const licenseClient = require('./license-client');
 const { siteUrl } = require('./site-url');
-const { allPackEntitlements, licenceEntitlements } = require('./paid-packs');
+const { allPackEntitlements, resolvePackLicence } = require('./paid-packs');
 const { LICENSED_MODULES, isLicensed, entitlementFor } = require('./licensed-modules-catalog');
 
 const KEY_ENV_VAR = 'GATETEST_API_KEY';
@@ -86,7 +86,7 @@ function none(notChecked, keyReason = null) {
  * @param {Function} [args.fetch] test seam for the verifier call
  * @param {string} [args.baseUrl]
  * @param {number|string|Date} [args.now] test seam for offline token clock evaluation
- * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'offline_token'|'first-party'|'none', notChecked: string|null }>}
+ * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'offline_token'|'pack_licence'|'first-party'|'none', notChecked: string|null, keyReason?: string|null }>}
  */
 async function resolveEntitlements({ env = process.env, hosted, fetch, baseUrl, now } = {}) {
   const opts = hosted || {};
@@ -105,24 +105,31 @@ async function resolveEntitlements({ env = process.env, hosted, fetch, baseUrl, 
   const key = env && typeof env[KEY_ENV_VAR] === 'string' ? env[KEY_ENV_VAR].trim() : '';
   const offlineToken = env && typeof env[licenseClient.OFFLINE_TOKEN_ENV_VAR] === 'string'
     ? env[licenseClient.OFFLINE_TOKEN_ENV_VAR].trim() : '';
-  // A purchased pack licence (signed, offline-verifiable) grants its one pack on top of any key.
-  const licensed = licenceEntitlements(env);
+  // A purchased pack licence (signed, offline-verifiable) grants its pack(s) on top of any key.
+  const packLic = resolvePackLicence(env);
   if (key || offlineToken) {
     const verdict = await licenseClient.verify(key, { fetch, baseUrl, env, now });
     if (verdict.ok) {
       const source = verdict.source === 'offline_token' ? 'offline_token' : 'key';
       return {
-        entitlements: new Set([...verdict.entitlements, ...licensed]),
+        entitlements: new Set([...verdict.entitlements, ...packLic.entitlements]),
         source,
         notChecked: null,
+        ...(packLic.reason ? { keyReason: packLic.reason } : {}),
         ...(verdict.grace ? { grace: true, warning: verdict.warning || null } : {}),
       };
     }
-    if (licensed.size) return { entitlements: licensed, source: 'pack_licence', notChecked: null };
-    return none(`No-Slop Gate: ${verdict.reason.replace(/^not checked: /, '')}`, verdict.reason);
+    const notChecked = `No-Slop Gate: ${verdict.reason.replace(/^not checked: /, '')}`;
+    const keyReason = packLic.reason ? `${verdict.reason}; ${packLic.reason}` : verdict.reason;
+    if (packLic.entitlements.size) {
+      return { entitlements: packLic.entitlements, source: 'pack_licence', notChecked, keyReason };
+    }
+    return none(notChecked, keyReason);
   }
-  if (licensed.size) return { entitlements: licensed, source: 'pack_licence', notChecked: null };
-  return none(NOT_CHECKED_NO_KEY);
+  if (packLic.entitlements.size) {
+    return { entitlements: packLic.entitlements, source: 'pack_licence', notChecked: NOT_CHECKED_NO_KEY, keyReason: packLic.reason };
+  }
+  return none(NOT_CHECKED_NO_KEY, packLic.reason);
 }
 
 module.exports = { grantFirstParty, isFirstPartyGranted, _revokeFirstParty, allEntitlements, LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, requiredLicensedModules, resolveEntitlements };

@@ -195,7 +195,7 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
 });
 
 describe('packs/cloud-iac-supply-chain — CLI end-to-end with SARIF 2.1.0 + Ed25519 DSSE attestation', () => {
-  it('runs bin/gatetest-audit.js --profile=cloud-iac-supply-chain --format=md,html,json,sarif --attest and verifies SARIF + DSSE offline', () => {
+  it('runs first-party-audit-cli.js (bin/gatetest-audit.js) --profile=cloud-iac-supply-chain --format=md,html,json,sarif --attest and verifies SARIF + DSSE offline', () => {
     withTempDir((tmp) => {
       const fixtureDir = path.join(tmp, 'cli-hardened');
       const outDir = path.join(tmp, 'audit-out');

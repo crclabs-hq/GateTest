@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -118,7 +118,9 @@ describe('packs/mergers-dataroom — M&A control pairs & four-state honesty', ()
 
 describe('packs/mergers-dataroom — review repairs (read-only review 2026-11-29)', () => {
   const { runPackAudit } = require('../bin/gatetest-audit');
-require('../src/core/licensed-modules').grantFirstParty();
+  const { grantFirstParty, _revokeFirstParty } = require('../src/core/licensed-modules');
+  before(() => grantFirstParty());
+  after(() => _revokeFirstParty());
   const REDOS = "'use strict';\nconst re = /(a+)+$/;\nmodule.exports = { re };\n";
   const sarifOf = (dir) => {
     const r = runPackAudit([dir, '--profile=mergers-dataroom', '--format=sarif']);
