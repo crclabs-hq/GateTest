@@ -10,13 +10,22 @@ const { hasPngMagic, parsePngDimensions } = require('../../src/core/ide-extensio
 const { withCallTimeout } = require('../lib/playwright-call-timeout');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const DEFAULT_MANIFEST_PATH = path.join(REPO_ROOT, 'docs', 'design', 'reference-screenshots.json');
 const NAV_TIMEOUT_MS = 30000;
 const ACTION_TIMEOUT_MS = 15000;
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
+const ALLOWED_MANIFEST_STATUSES = new Set(['not_captured_in_ci', 'captured']);
+const ALLOWED_SURFACES = new Set(['customer', 'admin']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const DEFAULT_VIEWPORTS = Object.freeze([
   Object.freeze({ name: 'desktop', width: 1440, height: 900 }),
   Object.freeze({ name: 'mobile', width: 390, height: 844 }),
 ]);
+
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isPosInt = (n) => typeof n === 'number' && Number.isInteger(n) && n > 0;
 
 const emptyByRule = () => Object.fromEntries(UI_TASTE_RULES.map((r) => [r.id, 0]));
 const normalizeRoute = (r) => {
@@ -56,7 +65,7 @@ function validateBaseUrl(raw) {
 function parseArgs(argv) {
   const opts = {
     target: 'website/app/components', routes: [], changedFiles: [], baseUrl: null,
-    outDir: path.join(REPO_ROOT, 'artifacts', 'ui-screenshots'), referenceDir: null, json: false, help: false,
+    outDir: path.join(REPO_ROOT, 'artifacts', 'ui-screenshots'), referenceDir: null, manifest: null, json: false, help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -75,6 +84,8 @@ function parseArgs(argv) {
     else if (a.startsWith('--out-dir=')) opts.outDir = path.resolve(a.slice(10));
     else if (a === '--reference-dir') opts.referenceDir = path.resolve(next());
     else if (a.startsWith('--reference-dir=')) opts.referenceDir = path.resolve(a.slice(16));
+    else if (a === '--manifest') opts.manifest = next();
+    else if (a.startsWith('--manifest=')) opts.manifest = a.slice(11);
     else if (a === '--route') { const r = normalizeRoute(next()); if (r) opts.routes.push(r); }
     else if (a.startsWith('--route=')) { const r = normalizeRoute(a.slice(8)); if (r) opts.routes.push(r); }
     else if (a === '--routes') opts.routes.push(...next().split(',').map(normalizeRoute).filter(Boolean));
@@ -139,6 +150,134 @@ function defaultLoadPlaywright(repoRoot = REPO_ROOT, requireFn = require) {
     }
   }
   return { status: 'unavailable', pw: null, error: null };
+}
+
+function readManifestRegularUtf8(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch (err) {
+    const code = err && err.code;
+    if (code === 'ENOENT') return { ok: false, reason: 'manifest_not_found' };
+    if (code === 'ELOOP' || code === 'EMLINK') return { ok: false, reason: 'manifest_symlink_refused' };
+    return { ok: false, reason: code || 'manifest_unreadable' };
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { ok: false, reason: 'manifest_not_regular_file' };
+    if (st.size > MAX_MANIFEST_BYTES) return { ok: false, reason: 'manifest_too_large' };
+    return { ok: true, text: fs.readFileSync(fd, 'utf8') };
+  } catch (err) {
+    return { ok: false, reason: (err && err.code) || 'manifest_unreadable' };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function validateReferenceManifestSchema(data, repoRoot = REPO_ROOT) {
+  const findings = [];
+  const push = (code, message) => findings.push({ code, message });
+  if (!isPlainObject(data)) return { valid: false, findings: [{ code: 'invalid_manifest_root', message: 'Manifest root must be a JSON object' }], viewports: [], routes: [] };
+  if (data.schemaVersion !== 1) push('invalid_schema_version', 'schemaVersion must be 1');
+  if (!ALLOWED_MANIFEST_STATUSES.has(data.status)) push('invalid_manifest_status', `status must be one of: ${[...ALLOWED_MANIFEST_STATUSES].join(', ')}`);
+  const viewports = [];
+  if (!Array.isArray(data.viewports) || data.viewports.length === 0) {
+    push('missing_viewports', 'viewports must be a non-empty array');
+  } else {
+    const seenNames = new Set();
+    const seenWidths = new Set();
+    for (const vp of data.viewports) {
+      if (!isPlainObject(vp) || typeof vp.name !== 'string' || !vp.name.trim() || !isPosInt(vp.width) || !isPosInt(vp.height)) {
+        push('invalid_viewport', 'Each viewport must declare non-empty name and positive integer width/height');
+        continue;
+      }
+      if (seenNames.has(vp.name) || seenWidths.has(vp.width)) push('duplicate_viewport', `Duplicate viewport "${vp.name}" (${vp.width})`);
+      seenNames.add(vp.name);
+      seenWidths.add(vp.width);
+      viewports.push({ name: vp.name.trim(), width: vp.width, height: vp.height });
+    }
+    for (const reqVp of DEFAULT_VIEWPORTS) {
+      if (!viewports.some((v) => v.width === reqVp.width && v.height === reqVp.height)) {
+        push('missing_required_viewport', `Required viewport ${reqVp.width}x${reqVp.height} (${reqVp.name}) missing`);
+      }
+    }
+  }
+  const routes = [];
+  if (!Array.isArray(data.routes) || data.routes.length === 0) {
+    push('missing_routes', 'routes must be a non-empty array');
+  } else {
+    const seenRoutes = new Set();
+    for (const entry of data.routes) {
+      if (!isPlainObject(entry)) { push('invalid_route_entry', 'Each route entry must be an object'); continue; }
+      const norm = normalizeRoute(entry.route);
+      if (!norm || norm !== entry.route) push('invalid_route', `Route "${entry.route}" must be a normalized path starting with "/"`);
+      else if (seenRoutes.has(norm)) push('duplicate_route', `Duplicate route "${norm}"`);
+      else seenRoutes.add(norm);
+      const expectedSlug = norm ? routeSlug(norm) : null;
+      if (expectedSlug && entry.slug !== expectedSlug) push('invalid_slug', `Route "${norm}" slug "${entry.slug}" must equal "${expectedSlug}"`);
+      if (!ALLOWED_SURFACES.has(entry.surface)) push('invalid_surface', `Route "${entry.route}" surface must be customer or admin`);
+      if (!ALLOWED_MANIFEST_STATUSES.has(entry.status)) push('invalid_route_status', `Route "${entry.route}" has invalid status "${entry.status}"`);
+      if (data.status === 'captured' && entry.status !== 'captured') push('manifest_status_inconsistent', `Top-level status is "captured" but route "${entry.route}" is "${entry.status}"`);
+      if (!isPlainObject(entry.expectedCaptures)) {
+        push('missing_expected_captures', `Route "${entry.route}" missing expectedCaptures map`);
+      } else if (expectedSlug) {
+        for (const vp of viewports) {
+          const want = `${expectedSlug}-${vp.width}.png`;
+          if (entry.expectedCaptures[vp.name] !== want) push('invalid_expected_capture', `Route "${entry.route}" expectedCaptures.${vp.name} must be "${want}"`);
+        }
+      }
+      if (entry.designFrames !== undefined) {
+        if (!isPlainObject(entry.designFrames)) {
+          push('invalid_design_frames', `Route "${entry.route}" designFrames must be an object`);
+        } else {
+          for (const [k, rel] of Object.entries(entry.designFrames)) {
+            if (typeof rel !== 'string' || !rel || rel.startsWith('/') || rel.includes('\\') || rel.split('/').includes('..')) {
+              push('invalid_design_frame_path', `Route "${entry.route}" designFrames.${k} must be a safe relative path`);
+            } else if (!fs.existsSync(path.join(repoRoot, rel))) {
+              push('missing_design_frame', `Route "${entry.route}" designFrames.${k} does not exist: ${rel}`);
+            }
+          }
+        }
+      }
+      if (norm) routes.push({ route: norm, slug: entry.slug, surface: entry.surface, status: entry.status, expectedCaptures: entry.expectedCaptures });
+    }
+  }
+  return { valid: findings.length === 0, findings, viewports, routes };
+}
+
+function loadReferenceManifest(manifestPath = DEFAULT_MANIFEST_PATH, repoRoot = REPO_ROOT) {
+  const resolved = path.resolve(manifestPath);
+  const read = readManifestRegularUtf8(resolved);
+  if (!read.ok) {
+    return { status: 'not_checked', schemaValid: false, manifestStatus: null, reason: read.reason, manifestPath: resolved, viewports: [], routes: [], findings: [] };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(read.text);
+  } catch (err) {
+    return {
+      status: 'blocked', schemaValid: false, manifestStatus: null, reason: 'invalid_manifest_json', manifestPath: resolved, viewports: [], routes: [],
+      findings: [{ code: 'invalid_manifest_json', message: `Malformed manifest JSON: ${err.message}` }],
+    };
+  }
+  const check = validateReferenceManifestSchema(parsed, repoRoot);
+  if (!check.valid) {
+    return {
+      status: 'blocked', schemaValid: false, manifestStatus: parsed.status || null, reason: 'invalid_manifest_schema', manifestPath: resolved,
+      viewports: check.viewports, routes: check.routes, findings: check.findings,
+    };
+  }
+  const anyUncaptured = parsed.status !== 'captured' || check.routes.some((r) => r.status !== 'captured');
+  return {
+    status: anyUncaptured ? 'not_checked' : 'passed',
+    schemaValid: true,
+    manifestStatus: parsed.status,
+    reason: anyUncaptured ? 'not_captured_in_ci' : null,
+    manifestPath: resolved,
+    viewports: check.viewports,
+    routes: check.routes,
+    findings: [],
+  };
 }
 
 function verifyReferencePng(referenceDir, fileName) {
@@ -217,17 +356,36 @@ async function runScreenshotStage({ baseUrl, routes, outDir, referenceDir = null
 }
 
 async function runVerify(opts, deps = {}) {
+  const cwd = deps.cwd || process.cwd();
   const fromFiles = resolveRoutesFromFiles(opts.changedFiles);
-  const routes = [...new Set([...(opts.routes || []), ...fromFiles.routes])];
-  const taste = runTasteStage(opts.target, deps.cwd || process.cwd());
+  const explicitRoutes = [...new Set([...(opts.routes || []), ...fromFiles.routes])];
+  const useManifest = Boolean(opts.manifest) || explicitRoutes.length === 0;
+  let manifest = null;
+  if (useManifest) {
+    const manifestPath = opts.manifest ? path.resolve(cwd, opts.manifest) : DEFAULT_MANIFEST_PATH;
+    manifest = loadReferenceManifest(manifestPath, deps.repoRoot || REPO_ROOT);
+  }
+  const routes = explicitRoutes.length > 0 ? explicitRoutes : (manifest && manifest.schemaValid ? manifest.routes.map((r) => r.route) : []);
+  const viewports = deps.viewports || (manifest && manifest.schemaValid && manifest.viewports.length > 0 ? manifest.viewports : DEFAULT_VIEWPORTS);
+  const taste = runTasteStage(opts.target, cwd);
   const screenshots = await runScreenshotStage({
     baseUrl: opts.baseUrl, routes, outDir: opts.outDir, referenceDir: opts.referenceDir,
-    viewports: deps.viewports || DEFAULT_VIEWPORTS, loadPlaywrightFn: deps.loadPlaywrightFn || defaultLoadPlaywright,
+    viewports, loadPlaywrightFn: deps.loadPlaywrightFn || defaultLoadPlaywright,
   });
   let status = 'passed';
-  if (taste.status === 'blocked' || screenshots.status === 'blocked') status = 'blocked';
-  else if (taste.status === 'not_checked' || screenshots.status === 'not_checked' || fromFiles.skippedDynamic.length > 0) status = 'not_checked';
-  return { status, checked: taste.checked || screenshots.checked, routes, skippedDynamicRoutes: fromFiles.skippedDynamic, viewports: deps.viewports || DEFAULT_VIEWPORTS, taste, screenshots };
+  if (taste.status === 'blocked' || screenshots.status === 'blocked' || (manifest && manifest.status === 'blocked')) status = 'blocked';
+  else if (taste.status === 'not_checked' || screenshots.status === 'not_checked' || fromFiles.skippedDynamic.length > 0 || (manifest && manifest.status === 'not_checked' && screenshots.status !== 'passed')) status = 'not_checked';
+  const manifestSummary = manifest ? {
+    path: manifest.manifestPath,
+    status: manifest.status,
+    schemaValid: manifest.schemaValid,
+    manifestStatus: manifest.manifestStatus,
+    reason: manifest.reason,
+    routeCount: manifest.routes.length,
+    viewportCount: manifest.viewports.length,
+    findings: manifest.findings,
+  } : null;
+  return { status, checked: taste.checked || screenshots.checked, routes, skippedDynamicRoutes: fromFiles.skippedDynamic, viewports, manifest: manifestSummary, taste, screenshots };
 }
 
 const exitCodeFor = (status) => (status === 'passed' ? 0 : (status === 'blocked' ? 1 : 2));
@@ -239,6 +397,10 @@ function formatHuman(report) {
     `  taste: files=${report.taste.summary.filesScanned} findings=${report.taste.summary.totalFindings}${report.taste.reason ? ` reason=${report.taste.reason}` : ''}`,
     `  screenshots: captures=${report.screenshots.captures.length} findings=${report.screenshots.findings.length}${report.screenshots.reason ? ` reason=${report.screenshots.reason}` : ''}`,
   ];
+  if (report.manifest) {
+    lines.push(`  manifest: schemaValid=${report.manifest.schemaValid} status=${report.manifest.manifestStatus || report.manifest.status} routes=${report.manifest.routeCount}${report.manifest.reason ? ` reason=${report.manifest.reason}` : ''}`);
+    for (const mf of report.manifest.findings) lines.push(`  - [${mf.code}] ${mf.message}`);
+  }
   if (report.skippedDynamicRoutes.length > 0) lines.push(`  skipped dynamic routes (NOT CHECKED): ${report.skippedDynamicRoutes.join(', ')}`);
   for (const f of report.screenshots.findings) lines.push(`  - [${f.code}] ${f.route} (${f.viewport}px): ${f.message}`);
   return `${lines.join('\n')}\n`;
@@ -247,11 +409,11 @@ function formatHuman(report) {
 async function main(argv = process.argv.slice(2)) {
   let opts;
   try { opts = parseArgs(argv); } catch (err) {
-    process.stderr.write(`ui-screenshot-verify: ${err.message}\nUsage: node scripts/ops/ui-screenshot-verify.js [--target <path>] [--routes /,/docs] [--changed-files <csv>] [--base-url <url>] [--out-dir <dir>] [--reference-dir <dir>] [--json]\n`);
+    process.stderr.write(`ui-screenshot-verify: ${err.message}\nUsage: node scripts/ops/ui-screenshot-verify.js [--target <path>] [--manifest <file>] [--routes /,/docs] [--changed-files <csv>] [--base-url <url>] [--out-dir <dir>] [--reference-dir <dir>] [--json]\n`);
     return 2;
   }
   if (opts.help) {
-    process.stdout.write('Usage: node scripts/ops/ui-screenshot-verify.js [--target <path>] [--routes /,/docs] [--changed-files <csv>] [--base-url <url>] [--out-dir <dir>] [--reference-dir <dir>] [--json]\n');
+    process.stdout.write('Usage: node scripts/ops/ui-screenshot-verify.js [--target <path>] [--manifest <file>] [--routes /,/docs] [--changed-files <csv>] [--base-url <url>] [--out-dir <dir>] [--reference-dir <dir>] [--json]\n');
     return 0;
   }
   const report = await runVerify(opts);
@@ -263,4 +425,4 @@ if (require.main === module) {
   main().then((code) => { process.exitCode = code; }).catch((err) => { process.stderr.write(`ui-screenshot-verify: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { DEFAULT_VIEWPORTS, validateBaseUrl, normalizeRoute, parseArgs, routeSlug, resolveRoutesFromFiles, runTasteStage, defaultLoadPlaywright, verifyReferencePng, runScreenshotStage, runVerify, exitCodeFor, formatHuman, main };
+module.exports = { DEFAULT_MANIFEST_PATH, DEFAULT_VIEWPORTS, validateBaseUrl, normalizeRoute, parseArgs, routeSlug, resolveRoutesFromFiles, runTasteStage, defaultLoadPlaywright, validateReferenceManifestSchema, loadReferenceManifest, verifyReferencePng, runScreenshotStage, runVerify, exitCodeFor, formatHuman, main };
