@@ -14,6 +14,7 @@ const hosts = Object.freeze(["hn.algolia.com"]);
 const HN_ALGOLIA_BASE = "https://hn.algolia.com/api/v1/search_by_date";
 const DEFAULT_HITS_PER_PAGE = 50;
 const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 const HTML_ENTITIES = {
   "&quot;": '"', "&#x27;": "'", "&#39;": "'",
@@ -33,6 +34,23 @@ function hitText(hit) {
   return hit ? stripHtml(hit.comment_text || hit.story_text || hit.title || "") : "";
 }
 
+function safeMentionUrl(rawUrl, itemId) {
+  if (typeof rawUrl === "string" && rawUrl.trim()) {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") return rawUrl.trim();
+    } catch { /* error-ok: invalid hit.url falls back to safe HN item link */ }
+  }
+  return itemId ? `https://news.ycombinator.com/item?id=${itemId}` : null;
+}
+
+function formatPostedAt(createdAt, createdAtUnix) {
+  if (typeof createdAt === "string" && createdAt.trim()) return createdAt;
+  if (createdAtUnix == null) return null;
+  const d = new Date(createdAtUnix * 1000);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+}
+
 function normaliseMention(hit) {
   if (!hit || typeof hit !== "object") return null;
   const itemId = hit.objectID != null ? String(hit.objectID).trim() : "";
@@ -43,13 +61,13 @@ function normaliseMention(hit) {
     source: name,
     item_id: itemId || null,
     kind: isComment ? "comment" : "story",
-    url: hit.url || (itemId ? `https://news.ycombinator.com/item?id=${itemId}` : null),
+    url: safeMentionUrl(hit.url, itemId),
     thread_id: hit.story_id != null ? String(hit.story_id) : (!isComment && itemId ? itemId : null),
     parent_id: hit.parent_id != null ? String(hit.parent_id) : null,
     author: typeof hit.author === "string" && hit.author.trim() ? hit.author.trim() : "unknown",
     title: rawTitle ? stripHtml(rawTitle) : null,
     body_text: hitText(hit),
-    posted_at: hit.created_at || (createdAtUnix != null ? new Date(createdAtUnix * 1000).toISOString() : null),
+    posted_at: formatPostedAt(hit.created_at, createdAtUnix),
     created_at_i: createdAtUnix,
     points: typeof hit.points === "number" ? hit.points : null,
     num_comments: typeof hit.num_comments === "number" ? hit.num_comments : null,
@@ -92,7 +110,6 @@ function createBoundedSignal(externalSignal, timeoutMs) {
     else externalSignal.addEventListener("abort", onAbort, { once: true });
   }
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(new Error(`timeout after ${timeoutMs}ms`)), timeoutMs) : null;
-  if (timer && typeof timer.unref === "function") timer.unref();
   return {
     signal: controller.signal,
     cleanup() {
@@ -100,6 +117,58 @@ function createBoundedSignal(externalSignal, timeoutMs) {
       if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
     },
   };
+}
+
+async function cancelBody(response) {
+  try {
+    if (response && response.body && !response.bodyUsed && typeof response.body.cancel === "function") {
+      await response.body.cancel();
+    }
+  } catch { /* error-ok: releasing unread response body */ }
+}
+
+async function readBoundedJson(response, maxBytes, signal) {
+  const rawLen = response.headers && typeof response.headers.get === "function" ? response.headers.get("content-length") : null;
+  const declared = rawLen != null && /^\d+$/.test(String(rawLen).trim()) ? Number(String(rawLen).trim()) : null;
+  if (declared != null && declared > maxBytes) {
+    await cancelBody(response);
+    return { ok: false, reason: `response body exceeded ${maxBytes} bytes (content-length: ${declared})` };
+  }
+  try {
+    if (response.body && typeof response.body.getReader === "function") {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.isBuffer(value) ? value : (ArrayBuffer.isView(value) ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : Buffer.from(value));
+        total += buf.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => { /* error-ok: aborting oversized stream */ });
+          return { ok: false, reason: `response body exceeded ${maxBytes} bytes` };
+        }
+        chunks.push(buf);
+      }
+      return { ok: true, data: JSON.parse(Buffer.concat(chunks, total).toString("utf8")) };
+    }
+    if (typeof response.text === "function") {
+      const text = await response.text();
+      if (Buffer.byteLength(text, "utf8") > maxBytes) return { ok: false, reason: `response body exceeded ${maxBytes} bytes` };
+      return { ok: true, data: JSON.parse(text) };
+    }
+    const data = await response.json();
+    if (Buffer.byteLength(JSON.stringify(data ?? null), "utf8") > maxBytes) {
+      return { ok: false, reason: `response body exceeded ${maxBytes} bytes` };
+    }
+    return { ok: true, data };
+  } catch (err) {
+    if (signal && signal.aborted) {
+      const r = signal.reason;
+      return { ok: false, reason: (r && r.message) || String(r || "request aborted") };
+    }
+    return { ok: false, reason: `malformed JSON: ${(err && err.message) || String(err)}` };
+  }
 }
 
 async function searchAlgolia(opts = {}) {
@@ -110,30 +179,30 @@ async function searchAlgolia(opts = {}) {
   if (!hostCheck.ok) return notCheckedSourceResult(hostCheck.reason, { queryUsed: url });
 
   const fetchImpl = opts.fetch || opts._fetch || null;
-  const timeoutMs = typeof opts.timeoutMs === "number" ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const maxBytes = Number.isFinite(opts.maxResponseBytes) && opts.maxResponseBytes > 0 ? Math.floor(opts.maxResponseBytes) : MAX_RESPONSE_BYTES;
   const { signal, cleanup } = createBoundedSignal(opts.signal, timeoutMs);
   const guardOpts = { follow: false };
   if (fetchImpl) guardOpts.fetchImpl = fetchImpl;
   if (opts.dnsAdapter) guardOpts.dnsAdapter = opts.dnsAdapter;
   else if (fetchImpl) guardOpts.validate = async (u) => assertAllowedSourceUrl(u, hosts);
 
-  let response;
   let data;
   try {
+    let response;
     try {
       ({ response } = await guardedFetch(url, { headers: { "user-agent": botUserAgent("community-hn"), accept: "application/json" }, signal }, guardOpts));
     } catch (err) {
       return notCheckedSourceResult((err && err.message) || String(err), { queryUsed: url });
     }
     if (!response || !response.ok) {
+      await cancelBody(response);
       const status = response ? response.status : null;
       return notCheckedSourceResult(`HN API returned ${status ?? "no response"}`, { queryUsed: url, httpStatus: status });
     }
-    try {
-      data = await response.json();
-    } catch (err) {
-      return notCheckedSourceResult(`malformed JSON: ${(err && err.message) || String(err)}`, { queryUsed: url });
-    }
+    const parsed = await readBoundedJson(response, maxBytes, signal);
+    if (!parsed.ok) return notCheckedSourceResult(parsed.reason, { queryUsed: url });
+    data = parsed.data;
   } finally {
     cleanup();
   }
@@ -141,7 +210,7 @@ async function searchAlgolia(opts = {}) {
   if (!data || typeof data !== "object" || !Array.isArray(data.hits)) {
     return notCheckedSourceResult("malformed Algolia response: missing hits array", { queryUsed: url });
   }
-  const items = data.hits.map(normaliseMention).filter(Boolean);
+  const items = data.hits.map(normaliseMention).filter((m) => m && m.item_id);
   return okSourceResult(items, {
     queryUsed: url,
     rawHits: data.hits,
@@ -159,6 +228,6 @@ async function fetchSince(querySpec, cursor, opts = {}) {
 }
 
 module.exports = {
-  name, hosts, HN_ALGOLIA_BASE, DEFAULT_HITS_PER_PAGE, DEFAULT_TIMEOUT_MS, WELL_FORMED_EMPTY,
+  name, hosts, HN_ALGOLIA_BASE, DEFAULT_HITS_PER_PAGE, DEFAULT_TIMEOUT_MS, MAX_RESPONSE_BYTES, WELL_FORMED_EMPTY,
   stripHtml, hitText, normaliseMention, buildSearchUrl, searchAlgolia, fetchSince,
 };

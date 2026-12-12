@@ -147,13 +147,14 @@ describe("GT-C.36: HN Algolia source three-state contract (control pairs)", () =
     }
   });
 
-  it("SSRF controls: non-allowlisted hosts, http scheme, and private/mesh DNS answers are refused without calling fetch", async () => {
+  it("SSRF controls: non-allowlisted hosts, non-default ports, http scheme, and private/mesh DNS answers are refused without calling fetch", async () => {
     let fetchCalls = 0;
     const spyFetch = async () => { fetchCalls += 1; return { ok: true, status: 200, json: async () => ({ hits: [] }) }; };
 
     for (const badBase of [
       "https://evil.example/api/v1/search_by_date",
       "http://hn.algolia.com/api/v1/search_by_date",
+      "https://hn.algolia.com:8443/api/v1/search_by_date",
       "https://127.0.0.1/api/v1/search_by_date",
       "https://user:pass@hn.algolia.com/api/v1/search_by_date",
     ]) {
@@ -171,6 +172,137 @@ describe("GT-C.36: HN Algolia source three-state contract (control pairs)", () =
       assert.match(r.reason, /resolves-to-private-address|refused/);
     }
     assert.equal(fetchCalls, 0, "refused targets must never reach fetch");
+
+    // Positive control: explicit default port :443 and uppercase hosts allowlist entry are accepted.
+    assert.equal(contract.assertAllowedSourceUrl("https://hn.algolia.com:443/api/v1/search_by_date", ["HN.ALGOLIA.COM"]).ok, true);
+    const defaultPort = await hnSource.fetchSince("gatetest", 0, {
+      baseUrl: "https://hn.algolia.com:443/api/v1/search_by_date",
+      fetch: spyFetch,
+    });
+    assert.equal(defaultPort.status, "ok");
+    assert.equal(fetchCalls, 1);
+  });
+
+  it("BODY-BOUND & STREAM controls: oversized body -> not_checked, within-limit -> ok, non-OK cancels body, body abort reports abort", async () => {
+    const payload = JSON.stringify({ hits: [REAL_ALGOLIA_FIXTURE.hits[0]] });
+    const enc = new TextEncoder();
+    const makeStreamRes = (text, extraHeaders = {}) => {
+      let cancelled = false;
+      const chunks = [enc.encode(text.slice(0, 20)), enc.encode(text.slice(20, 45)), enc.encode(text.slice(45))];
+      let idx = 0;
+      const body = new ReadableStream({
+        pull(ctrl) {
+          if (idx < chunks.length) ctrl.enqueue(chunks[idx++]);
+          else ctrl.close();
+        },
+        cancel() { cancelled = true; },
+      });
+      return { res: { ok: true, status: 200, headers: new Headers(extraHeaders), body, bodyUsed: false }, isCancelled: () => cancelled };
+    };
+
+    // Streaming overflow -> not_checked + stream cancelled
+    const overStream = makeStreamRes(payload);
+    const rOver = await hnSource.fetchSince("gatetest", 0, { maxResponseBytes: 32, fetch: async () => overStream.res });
+    assert.equal(rOver.status, "not_checked");
+    assert.equal(rOver.items, undefined);
+    assert.match(rOver.reason, /exceeded 32 bytes/);
+    assert.equal(overStream.isCancelled(), true);
+
+    // Content-Length overflow -> not_checked + body cancelled
+    const overCl = makeStreamRes(payload, { "content-length": "9999999" });
+    const rCl = await hnSource.fetchSince("gatetest", 0, { maxResponseBytes: 64, fetch: async () => overCl.res });
+    assert.equal(rCl.status, "not_checked");
+    assert.match(rCl.reason, /content-length/);
+    assert.equal(overCl.isCancelled(), true);
+
+    // Positive control: same stream within limit -> ok
+    const okStream = makeStreamRes(payload);
+    const rOk = await hnSource.fetchSince("gatetest", 0, { maxResponseBytes: payload.length + 16, fetch: async () => okStream.res });
+    assert.equal(rOk.status, "ok");
+    assert.equal(rOk.items.length, 1);
+
+    // Mock without .body stream still enforces maxResponseBytes
+    const rMockOver = await hnSource.fetchSince("gatetest", 0, {
+      maxResponseBytes: 16,
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({ hits: [REAL_ALGOLIA_FIXTURE.hits[0]] }) }),
+    });
+    assert.equal(rMockOver.status, "not_checked");
+    assert.match(rMockOver.reason, /exceeded 16 bytes/);
+
+    // Non-OK response cancels unread body
+    let errBodyCancelled = false;
+    const rErr = await hnSource.fetchSince("gatetest", 0, {
+      fetch: async () => ({ ok: false, status: 503, bodyUsed: false, body: { cancel: async () => { errBodyCancelled = true; } } }),
+    });
+    assert.equal(rErr.status, "not_checked");
+    assert.equal(errBodyCancelled, true);
+
+    // Abort during body read reports abort/timeout, NOT malformed JSON
+    const ac = new AbortController();
+    const rBodyAbort = await hnSource.fetchSince("gatetest", 0, {
+      signal: ac.signal,
+      fetch: async () => ({
+        ok: true, status: 200,
+        json: async () => { ac.abort(new Error("body read timed out")); throw new Error("aborted"); },
+      }),
+    });
+    assert.equal(rBodyAbort.status, "not_checked");
+    assert.match(rBodyAbort.reason, /timed out|abort/i);
+    assert.doesNotMatch(rBodyAbort.reason, /malformed JSON/);
+  });
+
+  it("HYGIENE controls: unsafe hit.url schemes sanitised, missing objectID filtered, invalid timeoutMs guarded, out-of-range created_at_i safe", async () => {
+    const jsHit = hnSource.normaliseMention({ objectID: "55", url: "javascript:alert(1)", comment_text: "hi" });
+    assert.equal(jsHit.url, "https://news.ycombinator.com/item?id=55");
+    const dataHit = hnSource.normaliseMention({ objectID: "56", url: "data:text/html,<script>alert(1)</script>", comment_text: "hi" });
+    assert.equal(dataHit.url, "https://news.ycombinator.com/item?id=56");
+    const noIdJs = hnSource.normaliseMention({ url: "javascript:alert(1)", comment_text: "hi" });
+    assert.equal(noIdJs.url, null);
+    const okHttps = hnSource.normaliseMention({ objectID: "57", url: "https://gatetest.io/docs", title: "Docs" });
+    assert.equal(okHttps.url, "https://gatetest.io/docs");
+
+    // Out-of-range created_at_i does not throw RangeError
+    const badDate = hnSource.normaliseMention({ objectID: "58", created_at_i: 1e20, comment_text: "future" });
+    assert.equal(badDate.posted_at, null);
+    const validDate = hnSource.normaliseMention({ objectID: "59", created_at_i: 1796904000, comment_text: "now" });
+    assert.equal(validDate.posted_at, "2026-12-10T12:00:00.000Z");
+
+    // Hits lacking objectID are filtered out in searchAlgolia
+    const filtered = await hnSource.fetchSince("gatetest", 0, {
+      fetch: async () => ({
+        ok: true, status: 200,
+        json: async () => ({ hits: [{ author: "ghost", comment_text: "no id" }, REAL_ALGOLIA_FIXTURE.hits[0]] }),
+      }),
+    });
+    assert.equal(filtered.status, "ok");
+    assert.equal(filtered.items.length, 1);
+    assert.equal(filtered.items[0].item_id, "42901234");
+
+    // Invalid timeoutMs (0 / NaN / -5) falls back to DEFAULT_TIMEOUT_MS (still arms timer);
+    // positive short timeoutMs actively aborts a stalled fetch.
+    const origSetTimeout = globalThis.setTimeout;
+    const seenDelays = [];
+    globalThis.setTimeout = (fn, ms, ...args) => { seenDelays.push(ms); return origSetTimeout(fn, ms, ...args); };
+    try {
+      for (const badTimeout of [0, -5, Number.NaN]) {
+        const r = await hnSource.fetchSince("gatetest", 0, {
+          timeoutMs: badTimeout,
+          fetch: async () => ({ ok: true, status: 200, json: async () => ({ hits: [] }) }),
+        });
+        assert.equal(r.status, "ok");
+      }
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+    }
+    assert.deepEqual(seenDelays, [hnSource.DEFAULT_TIMEOUT_MS, hnSource.DEFAULT_TIMEOUT_MS, hnSource.DEFAULT_TIMEOUT_MS]);
+    const rTimeout = await hnSource.fetchSince("gatetest", 0, {
+      timeoutMs: 15,
+      fetch: (_u, init) => new Promise((_res, rej) => {
+        init.signal.addEventListener("abort", () => rej(init.signal.reason || new Error("aborted")), { once: true });
+      }),
+    });
+    assert.equal(rTimeout.status, "not_checked");
+    assert.match(rTimeout.reason, /timeout after 15ms/);
   });
 
   it("SECURITY control pair: hostile comment HTML strips to plain text while plain text stays unchanged", () => {
@@ -205,7 +337,7 @@ describe("GT-C.36: Doctrine 4 one-definition reuse and migration 0035", () => {
     assert.ok(stmts.length >= 8, `expected >= 8 DDL statements, got ${stmts.length}`);
     for (const s of stmts) assert.match(s, /IF NOT EXISTS/, `non-idempotent statement: ${s.slice(0, 60)}`);
     for (const table of ["community_mentions", "community_drafts", "community_queries", "community_collector_state"]) {
-      assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\b`), table);
+      assert.equal(sql.includes(`CREATE TABLE IF NOT EXISTS ${table} (`), true, table);
     }
     assert.match(sql, /UNIQUE\s*\(\s*source\s*,\s*item_id\s*\)/i);
     assert.match(sql, /REFERENCES\s+community_mentions\s*\(\s*id\s*\)/i);

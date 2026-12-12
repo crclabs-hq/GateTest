@@ -22,8 +22,10 @@ function assertAllowedSourceUrl(rawUrl, hosts) {
   try { parsed = new URL(rawUrl); } catch { return { ok: false, reason: "invalid-url" }; }
   if (parsed.protocol !== "https:") return { ok: false, reason: `unsupported protocol: ${parsed.protocol}` };
   if (parsed.username || parsed.password) return { ok: false, reason: "credentials-in-url-refused" };
+  if (parsed.port) return { ok: false, reason: `non-default port refused: ${parsed.port}` };
   const host = parsed.hostname.toLowerCase();
-  if (!Array.isArray(hosts) || !hosts.includes(host)) return { ok: false, reason: `host not allowed: ${host}` };
+  const allowed = Array.isArray(hosts) ? hosts.map((h) => String(h).toLowerCase()) : [];
+  if (!allowed.includes(host)) return { ok: false, reason: `host not allowed: ${host}` };
   return { ok: true, url: parsed };
 }
 
