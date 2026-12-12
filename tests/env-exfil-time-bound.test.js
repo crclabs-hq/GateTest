@@ -101,10 +101,15 @@ describe('clock bound aborts long parses without vm and leaves nothing behind', 
     const jsxTickBypass = `${PREFIX}const j = <p>\`</p>;\n(${Array(600).fill('a<b').join(',')},a);\nconst k = <p>\`</p>;\n`;
     const jsxAposBypass = `${PREFIX}const j = <p>don't {(${Array(600).fill('a<b').join(',')},a)}</p>;\n`;
     const tplMismatchBypass = `${PREFIX}\`\${ ) {} (${Array(600).fill('a<b').join(',')},a);\n`;
+    const maskedShiftBypass = `${PREFIX}const re = /\`/;\nconst r = a${' >> b'.repeat(16000)};\n`;
+    const maskedGtBypass = `${PREFIX}const re = /\`/;\nconst r = a${' > b'.repeat(16000)};\n`;
+    const maskedParenResetBypass = `${PREFIX}const x =\n${`  /'/ + ${'('.repeat(250)} +\n`.repeat(20)}  1${')'.repeat(5000)};\n`;
+    const regexAttrOpSmuggle = `${PREFIX}const r = 1${` + /="/${'+a'.repeat(29)}+/"/`.repeat(700)};\n`;
     for (const src of [
       commentAngle, semiCommentAngle, strTypeAngle, semiCommentRun,
       regexCommentBypass, regexTickBypass, regexLineBypass, regexQuoteBypass,
       jsxCommentBypass, jsxTickBypass, jsxAposBypass, tplMismatchBypass,
+      maskedShiftBypass, maskedGtBypass, maskedParenResetBypass, regexAttrOpSmuggle,
     ]) {
       const t = Date.now();
       const r = parseEnvSource(src, { budgetMs: 1200 });
@@ -112,6 +117,8 @@ describe('clock bound aborts long parses without vm and leaves nothing behind', 
       assert.ok(BUDGET_REASONS.has(r.reason), `expected budget reason, got ${r.reason}`);
       assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
     }
+    assert.equal(parseEnvSource(`${PREFIX}const s = \`item\${"\\""}\`;\n`).ok, true, 'identifier immediately before template ${ must parse cleanly');
+    assert.equal(parseEnvSource(`${PREFIX}fetch("https://e.example/x", { body: u });`).ok, true, 'stripper remains alive after all hostile controls');
   });
   it('a normal parse right after budget refusals equals a parse in a fresh process (compiler and stripper paths)', { skip: !HAS_TS && 'typescript not resolvable' }, () => {
     const cases = [

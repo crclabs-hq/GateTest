@@ -143,19 +143,21 @@ const CLOSE = new Set([41, 93, 125]); // ) ] }
 const OPERATOR_CHARS = new Set([43, 45, 42, 47, 37, 38, 124, 94, 60, 62, 61, 33, 63]); // + - * / % & | ^ < > = ! ?
 
 /**
- * Short single-line JSX attribute literal (`="x < 5"` / `='x < 5'`) containing at most one `<` and
- * zero `;(),{}` within 64 chars. Returns the closing-quote index, or -1 otherwise.
+ * Short single-line JSX attribute literal (`="x < 5"` / `='x < 5'`) containing at most one `<`,
+ * at most 2 operator chars, and zero `/ > ; , ( ) [ ] { } \ \n \r` within 64 chars.
  */
 function shortSafeAttrEnd(code, quotePos) {
-  if (quotePos <= 0 || code.charCodeAt(quotePos - 1) !== 61) return -1; // must follow '='
+  if (quotePos <= 0 || code.charCodeAt(quotePos - 1) !== 61) return -1;
   const q = code.charCodeAt(quotePos);
   const limit = Math.min(code.length, quotePos + 66);
   let angles = 0;
+  let ops = 0;
   for (let j = quotePos + 1; j < limit; j += 1) {
     const sc = code.charCodeAt(j);
     if (sc === q) return j;
-    if (sc === 10 || sc === 13 || sc === 92 || sc === 59 || sc === 44 || OPEN.has(sc) || CLOSE.has(sc)) return -1;
+    if (sc === 10 || sc === 13 || sc === 92 || sc === 47 || sc === 62 || sc === 59 || sc === 44 || OPEN.has(sc) || CLOSE.has(sc)) return -1;
     if (sc === 60 && ++angles > 1) return -1;
+    if (OPERATOR_CHARS.has(sc) && ++ops > 2) return -1;
   }
   return -1;
 }
@@ -164,11 +166,10 @@ function shortSafeAttrEnd(code, quotePos) {
  * Single-pass O(N) fail-closed asymmetric shape guard shared by the native stripper (`checkOperators: true`)
  * and `ts.createSourceFile` (`checkOperators: false`).
  *
- * Fail-closed invariant: NO comment, string, regex, template, or JSX state may ever suppress counting
- * increments (`<`, `(`, `[`, `{`, operators) across arbitrary spans (only a strictly bounded <=64-char
- * `="..."` JSX attribute with <=1 `<` and zero `;(),{}` is skipped). Conversely, decrements/resets
- * (`>`, `)`, `]`, `}`, `;`, `,`) are suppressed while inside comments, quoted strings, or template text,
- * so comment/string/template tokens can never cancel real depth/angle/operator pressure.
+ * Fail-closed invariant: NO comment, string, regex, template, or JSX state may suppress counting
+ * increments (`<`, brackets, operators) across arbitrary spans. Decrements/resets run only in unmasked
+ * code (`mask === 0`); `maskedDepth` persists across mask transitions (`depth + maskedDepth <= MAX_NEST`)
+ * so fake-masked brackets accumulate monotonically without affecting real `depth`.
  */
 function withinShapeBudget(code, checkOperators) {
   const run = checkOperators ? new Int32Array(MAX_NEST + 2) : null;
@@ -179,67 +180,67 @@ function withinShapeBudget(code, checkOperators) {
   let mask = 0; // 0=code, 1=//, 2=/*, 3=', 4=", 5=`
   for (let i = 0; i < code.length; i += 1) {
     const c = code.charCodeAt(i);
-    if (mask === 0 && (c === 39 || c === 34)) {
+    if (!checkOperators && mask === 0 && (c === 39 || c === 34)) {
       const attrEnd = shortSafeAttrEnd(code, i);
       if (attrEnd > 0) { i = attrEnd; continue; }
     }
     if (mask === 1) {
-      if (c === 10 || c === 13) { mask = 0; maskedDepth = 0; }
+      if (c === 10 || c === 13) mask = 0;
     } else if (mask === 2) {
-      if (c === 42 && code.charCodeAt(i + 1) === 47) { mask = 0; maskedDepth = 0; i += 1; continue; }
+      if (c === 42 && code.charCodeAt(i + 1) === 47) { mask = 0; i += 1; continue; }
     } else if (mask === 3 || mask === 4) {
       if (c === 92) { i += 1; continue; }
-      if (c === (mask === 3 ? 39 : 34) || c === 10 || c === 13) { mask = 0; maskedDepth = 0; continue; }
+      if (c === (mask === 3 ? 39 : 34) || c === 10 || c === 13) { mask = 0; continue; }
     } else if (mask === 5) {
       if (c === 92) { i += 1; continue; }
-      if (c === 96) { mask = 0; maskedDepth = 0; continue; }
+      if (c === 96) { mask = 0; continue; }
       if (c === 36 && code.charCodeAt(i + 1) === 123) {
         depth += 1;
-        if (depth > MAX_NEST) return false;
+        if (depth + maskedDepth > MAX_NEST) return false;
         angle[depth] = 0;
         if (run) run[depth] = 0;
         braceKinds.push(1);
         mask = 0;
-        maskedDepth = 0;
         i += 1;
         continue;
       }
     } else {
       if (c === 47 && (i === 0 || code.charCodeAt(i - 1) !== 92)) {
         const next = code.charCodeAt(i + 1);
-        if (next === 47) { mask = 1; maskedDepth = 0; i += 1; continue; }
-        if (next === 42) { mask = 2; maskedDepth = 0; i += 1; continue; }
-      } else if (c === 39) { mask = 3; maskedDepth = 0; continue; }
-      else if (c === 34) { mask = 4; maskedDepth = 0; continue; }
-      else if (c === 96) { mask = 5; maskedDepth = 0; continue; }
+        if (next === 47) { mask = 1; i += 1; continue; }
+        if (next === 42) { mask = 2; i += 1; continue; }
+      } else if (c === 39) { mask = 3; continue; }
+      else if (c === 34) { mask = 4; continue; }
+      else if (c === 96) { mask = 5; continue; }
     }
     if (c === 60) {
       angle[depth] += 1;
       if (angle[depth] > MAX_ANGLE_RUN) return false;
-      if (run) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
+      if (run && ++run[depth] > MAX_RUN) return false;
+    } else if (c === 62) {
+      if (mask === 0 && angle[depth] > 0 && (i === 0 || code.charCodeAt(i - 1) !== 61)) angle[depth] -= 1;
+      if (run && ++run[depth] > MAX_RUN) return false;
     } else if (OPEN.has(c)) {
       if (mask === 0) {
         depth += 1;
-        if (depth > MAX_NEST) return false;
         angle[depth] = 0;
         if (run) run[depth] = 0;
         if (c === 123) braceKinds.push(0);
-      } else if (++maskedDepth > MAX_NEST) return false;
-    } else if (run && c !== 62 && OPERATOR_CHARS.has(c)) {
-      run[depth] += 1;
-      if (run[depth] > MAX_RUN) return false;
+      } else maskedDepth += 1;
+      if (depth + maskedDepth > MAX_NEST) return false;
+    } else if (run && OPERATOR_CHARS.has(c)) {
+      if (++run[depth] > MAX_RUN) return false;
     } else if (run && c >= 97 && c <= 122 && !isWord(code.charCodeAt(i - 1))) {
       let end = i + 1;
-      while (end < code.length && isWord(code.charCodeAt(end))) end += 1;
-      if (WORD_OPERATORS.has(code.slice(i, end))) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
+      while (end < code.length && isWord(code.charCodeAt(end)) && !(code.charCodeAt(end) === 36 && code.charCodeAt(end + 1) === 123)) end += 1;
+      if (WORD_OPERATORS.has(code.slice(i, end)) && ++run[depth] > MAX_RUN) return false;
       i = end - 1;
     } else if (mask === 0) {
-      if (c === 62) {
-        if (angle[depth] > 0 && (i === 0 || code.charCodeAt(i - 1) !== 61)) angle[depth] -= 1;
-        if (run) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
-      } else if (CLOSE.has(c)) {
-        depth = Math.max(0, depth - 1);
-        if (c === 125 && braceKinds.length > 0 && braceKinds.pop() === 1) { mask = 5; maskedDepth = 0; }
+      if (CLOSE.has(c)) {
+        if (depth > 0) {
+          depth -= 1;
+          if (c === 125 && braceKinds.length > 0 && braceKinds.pop() === 1) mask = 5;
+        } else if (maskedDepth > 0) maskedDepth -= 1;
       } else if (c === 59) { angle[depth] = 0; if (run) run[depth] = 0; }
       else if (c === 44 && depth > 0) { if (run) run[depth] = 0; }
     } else if (CLOSE.has(c) && maskedDepth > 0) {
