@@ -9,7 +9,7 @@
  * recordUsage issues).
  *
  * Control pairs: a ceiling that is not configured vs. one that is invalid
- * (both fail differently — 'not-configured' allows, 'misconfigured' blocks);
+ * (both fail closed — 'ceiling-unset' is not checked, 'misconfigured' blocks);
  * spend just under the ceiling vs. spend at it; a server-key call that is
  * recorded vs. a BYOK call that must never be.
  */
@@ -81,16 +81,16 @@ async function withWarnCapture(fn) {
 }
 
 describe('checkServerSpend — configuration', () => {
-  test('unset ceiling: guard disabled, allowed', async () => {
+  test('unset ceiling: NOT CHECKED, never unlimited (D-C)', async () => {
     const out = await checkServerSpend({ sql: fakeSql(), now: new Date('2026-09-16T12:00:00Z') });
-    assert.deepStrictEqual(out, { allowed: true, spentMicros: 0, ceilingMicros: null, reason: 'not-configured' });
+    assert.deepStrictEqual(out, { allowed: false, spentMicros: 0, ceilingMicros: null, reason: 'ceiling-unset' });
   });
 
   test('empty-string ceiling behaves the same as unset', async () => {
     process.env.GATETEST_DAILY_API_BUDGET_USD = '   ';
     const out = await checkServerSpend({ sql: fakeSql() });
-    assert.strictEqual(out.allowed, true);
-    assert.strictEqual(out.reason, 'not-configured');
+    assert.strictEqual(out.allowed, false);
+    assert.strictEqual(out.reason, 'ceiling-unset');
   });
 
   test('invalid ceiling (non-numeric) fails closed: blocked/misconfigured', async () => {

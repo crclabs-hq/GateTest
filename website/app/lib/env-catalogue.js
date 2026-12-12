@@ -284,6 +284,10 @@ const ALIASES = {
  */
 const IGNORED = [
   {
+    reason: 'git hardening variables WE SET on a child git process for untrusted repositories (src/core/untrusted-git.js); never read from the operator environment and never secrets',
+    names: ['GIT_ALLOW_PROTOCOL', 'GIT_NO_LAZY_FETCH'],
+  },
+  {
     reason: 'injected by the runtime / build / CI, never set by an operator in the app env file',
     names: ['NODE_ENV', 'PORT', 'HOME', 'VERCEL_ENV', 'APP_VERSION', 'GIT_COMMIT', 'GITHUB_ACTIONS',
       'GITHUB_REPOSITORY', 'GITHUB_WORKSPACE', 'GITHUB_SHA', 'PULL_DEPLOY_STATUS_FILE', 'GATETEST_BACKUP_DIR', 'GATETEST_MIGRATE_DUMP_TIMEOUT_S',
@@ -302,7 +306,10 @@ const IGNORED = [
       // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
       'GATETEST_E2E_FAKE_UPSTREAMS',
       // The CI runner's temp dir and the nightly mutation workflow's journal file (src/core/suite-sandbox.js).
-      'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL'],
+      'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL',
+      // Handed to one CI-fixer run by its dispatcher (src/core/ci-fix-spend.js): the failed run's id and head commit, and the
+      // run-scoped address and one-time token that run reports its AI spend to. Set per job, never by an operator.
+      'WORKFLOW_RUN_ID', 'CI_FIX_HEAD_SHA', 'CI_FIX_RECONCILE_URL', 'CI_FIX_RECONCILE_TOKEN'],
   },
   {
     reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",

@@ -420,7 +420,6 @@ async function runGitlabScan(
     return emptyResult(startTime, `Cannot access gitlab.com/${projectPath} — empty tree returned`, "gitlab");
   }
   if (loaded.warning) {
-    // eslint-disable-next-line no-console
     console.warn(`[scan-executor] gitlab.com/${projectPath}: ${loaded.warning}`);
   }
 
@@ -431,6 +430,7 @@ async function runGitlabScan(
   const owner = segments[0];
   const repo = segments.slice(1).join("/") || segments[0];
 
+  const bytesAnalysed = bytesOf(fileContents); // before the engine: runEngineForTier disposes the spool
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
@@ -456,7 +456,7 @@ async function runGitlabScan(
     duration: Date.now() - startTime,
     authSource: "gitlab",
     filesAnalysed: fileContents.length,
-    bytesAnalysed: bytesOf(fileContents),
+    bytesAnalysed,
     filesInRepo: files.length,
     ...coverageFieldsOf(loaded, { filesAnalysed: fileContents.length, filesInRepo: files.length, cap: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES }),
     engine: engineUsed,
@@ -596,7 +596,6 @@ export async function runScan(
     );
   }
   if (loaded.warning) {
-    // eslint-disable-next-line no-console
     console.warn(`[scan-executor] ${owner}/${repo}: ${loaded.warning}`);
   }
 
@@ -831,6 +830,7 @@ export async function runScan(
   });
   // The engine's budget starts now, not at the scan's start: the load above had its own allowance.
   const budgetPlan = hostedEngineBudget({ startTime, now: Date.now(), engineBudgetMs: getHostedScanBudgetMs(normalisedTier), loadAllowanceMs: HOSTED_LOAD_ALLOWANCE_MS });
+  const bytesAnalysed = bytesOf(fileContents); // before the engine: runEngineForTier disposes the spool
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
@@ -866,7 +866,6 @@ export async function runScan(
   const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, auth.source), engineMeta };
   if (engineTier && engineUsed !== "cli") {
-    // eslint-disable-next-line no-console
     console.warn(`[scan-executor] ${owner}/${repo} (${normalisedTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
   }
 
@@ -901,7 +900,7 @@ export async function runScan(
     duration: Date.now() - startTime,
     authSource: auth.source,
     filesAnalysed: filesAnalysedCount,
-    bytesAnalysed: bytesOf(fileContents),
+    bytesAnalysed,
     filesInRepo: files.length,
     // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
     ...coverageFieldsOf(loaded, { workspaceTruncated, workspaceDroppedCount, resultTruncated: engineMeta?.resultTruncated,

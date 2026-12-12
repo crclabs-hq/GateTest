@@ -204,7 +204,7 @@ function _parseEntries(entries) {
     const opt = _splitMute(trimmed);
     const parsed = opt.error ? { reason: opt.error } : _parseLine(opt.body);
     if (parsed.rule && (opt.until !== null || opt.reason !== null)) {
-      parsed.rule.mute = { until: opt.until, reason: opt.reason, expiresMs: opt.expiresMs };
+      parsed.rule.mute = { until: opt.until, reason: opt.reason, expiresMs: opt.expiresMs, spec: opt.body };
     }
     if (parsed.rule) parsed.rule.source = { file, line, text: _clip(trimmed) };
     if (parsed.rule && _overCap(parsed.rule)) {
@@ -364,7 +364,8 @@ function _buildMatcher({ rules, warnings }, nowOpt) {
     return { lines: rules.length + warnings.length, applied: hits.size, warnings: all, notApplied, notJudged };
   }
 
-  return { matches, matchKind, expiredNote, usage, rules, warnings, isEmpty: rules.length === 0 };
+  const isExpired = (rule) => _isExpired(rule, now);
+  return { matches, matchKind, expiredNote, usage, isExpired, rules, warnings, isEmpty: rules.length === 0 };
 }
 
 /**
@@ -465,4 +466,4 @@ function formatWarning(w) {
 // lives in foreign-markers.js and is re-exported here, the ignore line's home.
 const foreign = require('./foreign-markers');
 
-module.exports = { parse, load, suggestLine, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };
+module.exports = { parse, load, suggestLine, splitMute: _splitMute, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };

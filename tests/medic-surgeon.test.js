@@ -107,7 +107,7 @@ const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL'];
 let savedEnv;
 beforeEach(() => {
   savedEnv = {};
-  for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
+  for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }  process.env.GATETEST_DAILY_API_BUDGET_USD = '10'; // D-C: blank is not checked
 });
 afterEach(() => {
   for (const k of ENV_KEYS) {

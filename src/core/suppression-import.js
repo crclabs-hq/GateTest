@@ -4,6 +4,11 @@
  * Sonar suppressions in sonar-project.properties, and returns equivalent
  * .gatetestignore lines (and expiring accepted-risk records).
  *
+ * Every imported suppression EXPIRES (GT-C.25): a source's own date wins (Snyk
+ * `expires`); an entry with none gets today + `expiresDays` (default 90, max 365),
+ * written as the ignore line's `until=YYYY-MM-DD` mute option (ignore-file.js, GT-C.15).
+ * Re-running never duplicates a line and never extends one already in the file.
+ *
  * Doctrine #1: every source entry ends up in exactly one of `ignoreLines`,
  * `acceptedRisks`, `inline` (NOSONAR, honoured in place) or `notChecked` with a
  * reason. Nothing is dropped silently. Pure analysis; apply() is the only writer.
@@ -12,12 +17,14 @@ const fs = require('fs');
 const path = require('path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { WALK_EXCLUDE_SET } = require('./walk-excludes');
-const { ACCEPTED_RISKS_RELPATH, loadAcceptedRisks, saveAcceptedRisks } = require('./accept-risk');
+const { ACCEPTED_RISKS_RELPATH, DEFAULT_OVERRIDE_DAYS, addDays, loadAcceptedRisks, saveAcceptedRisks } = require('./accept-risk');
+const { splitMute } = require('./ignore-file');
 
 // Sonar rule keys with a one-to-one GateTest module (module-wide, scoped by the resource glob).
 const SONAR_RULE_MODULES = Object.freeze({ S2068: 'secrets', S6418: 'secrets' });
 const SOURCE_EXT = /\.(js|jsx|ts|tsx|mjs|cjs|java|kt|py|go|cs|php|rb|swift|scala|c|cc|cpp|h)$/i;
 const MAX_FILES = 20000;
+const MAX_EXPIRES_DAYS = 365;
 
 function read(root, rel) {
   try { return fs.readFileSync(path.join(root, rel), 'utf8'); } catch { return null; } // error-ok: absent source is reported as absent
@@ -79,6 +86,7 @@ function importSnyk(text, out) {
 function snykEntry(id, pth, meta, out) {
   const reason = String(meta.reason || 'no reason given').replace(/\s+/g, ' ').trim();
   const expires = meta.expires ? String(meta.expires).slice(0, 10) : null;
+  const note = `snyk ignore: ${reason}`;
   const entry = `${id} (path ${pth})`;
   if (!/^(CVE-\d{4}-\d+|GHSA(-[a-z0-9]{4}){3})$/i.test(id)) {
     out.notChecked.push({ source: '.snyk', entry, reason: `Snyk advisory id ${id} has no GateTest equivalent (cve-feed keys on CVE/GHSA ids), so it was not imported; the finding stays visible${expires ? ` (it expired ${expires})` : ''}` });
@@ -86,15 +94,15 @@ function snykEntry(id, pth, meta, out) {
   }
   const pkg = String(pth).split('>').pop().trim();
   if (!expires) {
-    out.ignoreLines.push({ source: '.snyk', line: `cve-feed:advisory:${id}`, comment: `snyk ignore: ${reason}` });
+    out.ignoreLines.push({ source: '.snyk', line: `cve-feed:advisory:${id}`, comment: note });
     return;
   }
-  if (Date.parse(`${expires}T23:59:59Z`) < Date.now()) {
+  if (Date.parse(`${expires}T23:59:59Z`) < out.now.getTime()) {
     out.notChecked.push({ source: '.snyk', entry, reason: `Snyk ignore expired ${expires}; importing it would mute the finding permanently, so it was not imported and the finding stays visible` });
     return;
   }
-  if (!pkg || pkg === '*') {
-    out.notChecked.push({ source: '.snyk', entry, reason: `Snyk ignore expires ${expires} but names no package path; a GateTest expiring mute is keyed to one package, and a permanent ignore line would drop the expiry, so it was not imported` });
+  if (!pkg || pkg === '*') { // no package to key an accepted risk on: an advisory-wide ignore line that carries the source's own date
+    out.ignoreLines.push({ source: '.snyk', line: `cve-feed:advisory:${id}`, comment: note, until: expires });
     return;
   }
   // Runner override ids are `${module}:${check name}` (runner.js), and the module name is cveFeed.
@@ -164,8 +172,19 @@ function countNoSonar(root) {
   return { counts, truncated: seen > MAX_FILES };
 }
 
-function analyze(root) {
-  const out = { sources: [], ignoreLines: [], acceptedRisks: [], notChecked: [], inline: {}, truncated: false };
+/** Give every ignore line its expiry and its final text. The source's date wins; otherwise today + days. */
+function stamp(out, days) {
+  const fallback = addDays(out.now, days);
+  for (const l of out.ignoreLines) {
+    l.untilSource = l.until ? 'source' : 'default';
+    l.until = l.until || fallback;
+    const why = `${l.comment} (imported ${addDays(out.now, 0)})`.replace(/["\r\n]+/g, ' ').slice(0, 120);
+    l.text = `${l.line} until=${l.until} reason="${why}"`;
+  }
+}
+
+function analyze(root, { now = new Date(), expiresDays = DEFAULT_OVERRIDE_DAYS } = {}) {
+  const out = { now: new Date(now), expiresDays, sources: [], ignoreLines: [], acceptedRisks: [], notChecked: [], inline: {}, truncated: false };
   const jobs = [['.snyk', importSnyk], ['.semgrepignore', importSemgrep], ['sonar-project.properties', importSonar]];
   for (const [rel, fn] of jobs) {
     const text = read(root, rel);
@@ -178,22 +197,40 @@ function analyze(root) {
   out.truncated = ns.truncated;
   if (ns.truncated) out.notChecked.push({ source: 'NOSONAR', entry: '(file walk)', reason: `stopped after ${MAX_FILES} files; NOSONAR counts are partial` });
   if (!out.sources.length) out.notChecked.push({ source: 'all', entry: '(none)', reason: 'no .snyk, .semgrepignore or sonar-project.properties found: nothing was imported' });
+  stamp(out, expiresDays);
   return out;
 }
 
-/** What apply() would add: lines not already in .gatetestignore, risks not already recorded. */
+/** One existing .gatetestignore line by its target (mute options cut off), with the state of its expiry. */
+function existingTargets(root, now) {
+  const map = new Map();
+  for (const raw of (read(root, '.gatetestignore') || '').split(/\r?\n/)) {
+    const t = raw.trim();
+    if (!t || t.startsWith('#')) continue;
+    const m = splitMute(t);
+    let state = 'has no expiry (it never expires)';
+    if (m.error) state = 'has an unreadable expiry (it mutes nothing)';
+    else if (m.expiresMs !== null) state = m.expiresMs <= now.getTime() ? `expired ${m.until} (it mutes nothing)` : `expires ${m.until}`;
+    if (!map.has(m.body)) map.set(m.body, state);
+  }
+  return map;
+}
+
+/** What apply() would add: lines whose target is not already in .gatetestignore, risks not already recorded; `kept` is what was found and left alone. */
 function plan(root, result) {
-  const existing = new Set((read(root, '.gatetestignore') || '').split(/\r?\n/).map((l) => l.trim()));
+  const existing = existingTargets(root, result.now || new Date());
   const seen = new Set();
   const add = [];
+  const kept = [];
   for (const l of result.ignoreLines) {
-    if (existing.has(l.line) || seen.has(l.line)) continue;
+    if (seen.has(l.line)) continue;
     seen.add(l.line);
-    add.push(`# imported from ${l.source}: ${l.comment}`, l.line);
+    if (existing.has(l.line)) { kept.push({ line: l.line, state: existing.get(l.line) }); continue; }
+    add.push(`# imported from ${l.source}: ${l.comment}`, l.text);
   }
   const have = new Set(loadAcceptedRisks(root).map((r) => r.id));
   const risks = result.acceptedRisks.filter((r) => !have.has(r.id));
-  return { ignoreAdd: add, risksAdd: risks };
+  return { ignoreAdd: add, risksAdd: risks, kept };
 }
 
 function diffText(p) {
@@ -215,19 +252,37 @@ function apply(root, p) {
   }
 }
 
-/** The CLI body. Returns { code, text }. Exit 0 only when something imported or there was nothing to import cleanly; 1 when nothing could be read. */
-function run(root, { dryRun = false, json = false } = {}) {
-  const result = analyze(root);
+/** `--expires-days N` / `--expires-days=N`: a positive integer, capped at 365. Returns { days, capped } or { error }. */
+function parseExpiresDays(argv) {
+  const i = argv.findIndex((a) => a === '--expires-days' || a.startsWith('--expires-days='));
+  if (i < 0) return { days: DEFAULT_OVERRIDE_DAYS, capped: false };
+  const raw = argv[i].includes('=') ? argv[i].slice(argv[i].indexOf('=') + 1) : argv[i + 1];
+  if (!/^[1-9]\d{0,8}$/.test(String(raw))) return { error: `--expires-days needs a positive whole number of days (got "${raw === undefined ? '' : raw}"); nothing was imported` };
+  const n = Number(raw);
+  return { days: Math.min(n, MAX_EXPIRES_DAYS), capped: n > MAX_EXPIRES_DAYS };
+}
+
+/** The CLI body. Returns { code, text }. Exit 0 when something imported or there was nothing to import cleanly; 1 when nothing could be read; 2 on a bad flag. */
+function run(root, { dryRun = false, json = false, now = new Date(), expiresDays = DEFAULT_OVERRIDE_DAYS, capped = false } = {}) {
+  const result = analyze(root, { now, expiresDays });
   const p = plan(root, result);
   if (!dryRun) apply(root, p);
   const imported = result.ignoreLines.length + result.acceptedRisks.length;
-  const payload = { dryRun, sources: result.sources, imported, ignoreLines: result.ignoreLines, acceptedRisks: result.acceptedRisks, notChecked: result.notChecked, inline: result.inline, wrote: !dryRun && (p.ignoreAdd.length > 0 || p.risksAdd.length > 0), diff: diffText(p) };
+  const payload = { dryRun, expiresDays, expiresDaysCapped: capped, sources: result.sources, imported, ignoreLines: result.ignoreLines.map(({ source, line, comment, until, untilSource, text }) => ({ source, line, comment, until, untilSource, text })), acceptedRisks: result.acceptedRisks, kept: p.kept, notChecked: result.notChecked, inline: result.inline, wrote: !dryRun && (p.ignoreAdd.length > 0 || p.risksAdd.length > 0), diff: diffText(p) };
   const code = result.sources.length ? 0 : 1;
   if (json) return { code, text: JSON.stringify(payload, null, 2) };
-  const lines = [`import-suppressions${dryRun ? ' (dry run, nothing written)' : ''}: ${result.sources.join(', ') || 'no sources'}`, `  imported ${imported}, NOT CHECKED ${result.notChecked.length}, inline NOSONAR in ${Object.keys(result.inline).length} file(s) (honoured in place)`];
+  const lines = [`import-suppressions${dryRun ? ' (dry run, nothing written)' : ''}: ${result.sources.join(', ') || 'no sources'}`, `  imported ${imported} (each expires: the source's date, else ${expiresDays} days from today${capped ? `; --expires-days was capped at ${MAX_EXPIRES_DAYS}` : ''}), NOT CHECKED ${result.notChecked.length}, inline NOSONAR in ${Object.keys(result.inline).length} file(s) (honoured in place)`];
   if (payload.diff) lines.push(payload.diff);
+  for (const k of p.kept) lines.push(`  KEPT ${k.line}: already in .gatetestignore and ${k.state}; not changed`);
   for (const n of result.notChecked) lines.push(`  NOT CHECKED [${n.source}] ${n.entry}: ${n.reason}`);
   return { code, text: lines.join('\n') };
 }
 
-module.exports = { analyze, plan, apply, run, toGlob, parseProps, SONAR_RULE_MODULES };
+/** The CLI entry: argv after the subcommand. Never throws; a bad flag is exit 2 with the reason. */
+function runCli(root, argv) {
+  const d = parseExpiresDays(argv);
+  if (d.error) return { code: 2, text: `import-suppressions: ${d.error}` };
+  return run(root, { dryRun: argv.includes('--dry-run'), json: argv.includes('--json'), expiresDays: d.days, capped: d.capped });
+}
+
+module.exports = { analyze, plan, apply, run, runCli, parseExpiresDays, toGlob, parseProps, SONAR_RULE_MODULES };

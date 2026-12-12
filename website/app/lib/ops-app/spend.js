@@ -45,12 +45,12 @@ async function buildSpend({ sql, env = process.env, now = new Date(), requireRls
   const notChecked = [];
   const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
   const verdict = await guard.checkServerSpend({ sql: useRls ? scopedReadSql(sql, tenant) : sql, now });
-  const known = ['ok', 'daily-budget-reached', 'not-configured'];
+  const known = ['ok', 'daily-budget-reached', 'ceiling-unset'];
   const today = known.includes(verdict.reason)
     ? { usd: round6(verdict.spentMicros / 1e6), capUsd: verdict.ceilingMicros == null ? null : verdict.ceilingMicros / 1e6 }
     : { usd: null, capUsd: verdict.ceilingMicros == null ? null : verdict.ceilingMicros / 1e6 };
   if (!known.includes(verdict.reason)) notChecked.push(`today's spend: ${verdict.reason}`);
-  if (verdict.reason === 'not-configured') notChecked.push('daily ceiling not configured: capUsd is null');
+  if (verdict.reason === 'ceiling-unset') notChecked.push('daily ceiling not configured: capUsd is null');
 
   let byMeter = [];
   let deep = { usd: null, capUsd: deepCap(env) };
