@@ -1,0 +1,130 @@
+'use strict';
+
+/**
+ * Does a source file run text through `vm`? Judged on the AST (the repo's own acorn loader), never on a regex, so
+ * the one idiom that cannot run scanned text is told apart from every shape that can.
+ *
+ * Quiet only when every `.runIn*()` receiver is a `const` identifier bound exactly once, never assigned, from
+ * `new vm.Script('<one plain string literal>')`, the vm binding is used for nothing but `vm.Script` and
+ * `vm.createContext`, and no other vm route (compileFunction, SourceTextModule, SyntheticModule, cachedData,
+ * importModuleDynamically) appears. Anything not resolvable, or a file acorn cannot parse that mentions a vm route, is flagged.
+ */
+
+const { loadAcorn } = require('../../src/core/js-parser-loader');
+
+const VM_NAMES = new Set(['vm', 'node:vm']);
+const OTHER_ROUTES = /\b(?:compileFunction|SourceTextModule|SyntheticModule|importModuleDynamically|cachedData)\b/;
+const MENTIONS = /runIn\w*|compileFunction|SourceTextModule|SyntheticModule|importModuleDynamically|cachedData|\bvm\b/;
+const ROUTE_NAME = /^(?:runIn\w+|compileFunction|SourceTextModule|SyntheticModule)$/;
+
+function parse(source) {
+  const acorn = loadAcorn();
+  if (!acorn) return null;
+  for (const sourceType of ['module', 'script']) {
+    try { return acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true }); } catch { /* error-ok: try the other source type */ }
+  }
+  return null;
+}
+
+/** Every node with its parent, iteratively (a deep file cannot overflow the stack). */
+function nodesOf(root) {
+  const out = [];
+  const stack = [[root, null]];
+  while (stack.length) {
+    const [node, parent] = stack.pop();
+    out.push({ node, parent });
+    for (const key of Object.keys(node)) {
+      const v = node[key];
+      for (const c of Array.isArray(v) ? v : [v]) if (c && typeof c.type === 'string') stack.push([c, node]);
+    }
+  }
+  return out;
+}
+
+function patternNames(p, into) {
+  if (!p) return;
+  if (p.type === 'Identifier') into.push(p.name);
+  else if (p.type === 'ObjectPattern') for (const q of p.properties) patternNames(q.type === 'RestElement' ? q.argument : q.value, into);
+  else if (p.type === 'ArrayPattern') for (const q of p.elements) patternNames(q, into);
+  else if (p.type === 'AssignmentPattern') patternNames(p.left, into);
+  else if (p.type === 'RestElement') patternNames(p.argument, into);
+}
+
+/** Every name bound anywhere in the file, with how often. */
+function bindingCounts(all) {
+  const names = [];
+  for (const { node: n } of all) {
+    if (n.type === 'VariableDeclarator') patternNames(n.id, names);
+    else if (/^Function/.test(n.type) || n.type === 'ArrowFunctionExpression') { patternNames(n.id, names); for (const p of n.params) patternNames(p, names); }
+    else if (n.type === 'ClassDeclaration' || n.type === 'ClassExpression') patternNames(n.id, names);
+    else if (n.type === 'CatchClause') patternNames(n.param, names);
+    else if (n.type === 'ImportSpecifier' || n.type === 'ImportDefaultSpecifier' || n.type === 'ImportNamespaceSpecifier') names.push(n.local.name);
+  }
+  const counts = new Map();
+  for (const x of names) counts.set(x, (counts.get(x) || 0) + 1);
+  return counts;
+}
+
+const isRequireVm = (n) => n && n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'require'
+  && n.arguments.length === 1 && n.arguments[0].type === 'Literal' && VM_NAMES.has(n.arguments[0].value);
+const isStringLiteral = (n) => n && n.type === 'Literal' && typeof n.value === 'string';
+
+/** The names bound to the vm module; `null` when the module is reached any way this judge cannot follow. */
+function vmBindings(all) {
+  const names = new Set();
+  for (const { node: n, parent } of all) {
+    if (isRequireVm(n)) {
+      if (parent && parent.type === 'VariableDeclarator' && parent.init === n && parent.id.type === 'Identifier') names.add(parent.id.name);
+      else if (!(parent && parent.type === 'MemberExpression' && parent.object === n && !parent.computed && ['Script', 'createContext'].includes(parent.property.name))) return null;
+    } else if (n.type === 'ImportExpression') return null;
+    else if (n.type === 'ImportDeclaration' && VM_NAMES.has(n.source.value)) {
+      if (n.specifiers.some((s) => s.type === 'ImportSpecifier')) return null;
+      for (const s of n.specifiers) names.add(s.local.name);
+    }
+  }
+  return names;
+}
+
+const isAssigned = (all, name) => all.some(({ node: n }) => {
+  if (n.type === 'AssignmentExpression' || n.type === 'ForInStatement' || n.type === 'ForOfStatement') { const t = []; patternNames(n.left, t); return t.includes(name); }
+  return n.type === 'UpdateExpression' && n.argument.type === 'Identifier' && n.argument.name === name;
+});
+
+/** Is `name` a const bound once from `new vm.Script('<literal>')`? */
+function isFixedScript(all, counts, vms, name) {
+  if (counts.get(name) !== 1 || isAssigned(all, name)) return false;
+  const decl = all.find(({ node: n, parent }) => n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && n.id.name === name && parent && parent.kind === 'const');
+  const init = decl && decl.node.init;
+  return Boolean(init && init.type === 'NewExpression' && init.arguments.length === 1 && isStringLiteral(init.arguments[0])
+    && init.callee.type === 'MemberExpression' && !init.callee.computed && init.callee.object.type === 'Identifier'
+    && vms.has(init.callee.object.name) && init.callee.property.name === 'Script');
+}
+
+/** True when `source` can run text through vm, or when that cannot be ruled out. */
+function vmRunsCode(source) {
+  if (!MENTIONS.test(source)) return false;
+  try { JSON.parse(source); return false; } catch { /* error-ok: not JSON, so it is judged as code */ }
+  const program = parse(source);
+  if (!program) return true;
+  const all = nodesOf(program);
+  const vms = vmBindings(all);
+  if (!vms) return true;
+  const counts = bindingCounts(all);
+  for (const { node: n, parent } of all) {
+    if (n.type === 'Identifier' && OTHER_ROUTES.test(n.name)) return true;
+    if (n.type === 'MemberExpression' && n.computed && ((isStringLiteral(n.property) && ROUTE_NAME.test(n.property.value)) || (n.property.type === 'TemplateLiteral' && n.property.quasis.some((q) => ROUTE_NAME.test(q.value.cooked || ''))))) return true;
+    if (n.type === 'Identifier' && vms.has(n.name) && parent) {
+      const declared = parent.type === 'VariableDeclarator' && parent.id === n;
+      const used = parent.type === 'MemberExpression' && parent.object === n && !parent.computed && ['Script', 'createContext'].includes(parent.property.name);
+      if (!declared && !used && !(parent.type === 'ImportDefaultSpecifier' || parent.type === 'ImportNamespaceSpecifier')) return true;
+    }
+    if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && vms.has(n.object.name)) return true;
+    if (n.type === 'MemberExpression' && !n.computed && /^runIn/.test(n.property.name)) {
+      if (n.object.type !== 'Identifier' || !isFixedScript(all, counts, vms, n.object.name)) return true;
+    }
+    if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && isFixedScript(all, counts, vms, n.object.name)) return true;
+  }
+  return false;
+}
+
+module.exports = { vmRunsCode };
