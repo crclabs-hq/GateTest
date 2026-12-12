@@ -66,6 +66,8 @@
   "/api/account/clients": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/account/export": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/account/notifications": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
+  "/api/account/audits/redeem": {"probe":"mount","expect":[405]},
+  "/api/account/packs/add-on": {"probe":"mount","expect":[405]},
   "/api/admin/app/alerts/tick": {"probe":"mount","expect":[405]},
   "/api/admin/app/devices/apns": {"probe":"mount","expect":[405]},
   "/api/admin/app/merges/[number]/merge": {"probe":"mount","expect":[405]},
