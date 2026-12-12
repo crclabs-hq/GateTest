@@ -178,7 +178,7 @@ describe('the registries wire the launch kinds (control: an unregistered kind is
   it('the page and the console shortcut exist: g l opens /admin/launch; /admin/hn-launch redirects there', () => {
     const { GO_SEQUENCES } = require('../website/app/admin/(console)/_ui/lib/shortcuts.js');
     assert.deepEqual([GO_SEQUENCES.l.href, GO_SEQUENCES.l.stage], ['/admin/launch', null]);
-    assert.match(src('admin', '(console)', 'hn-launch', 'route.ts'), /redirect\(new URL\("\/admin\/launch", req\.url\), 308\)/);
+    assert.match(fs.readFileSync(path.join(WEB, 'next.config.ts'), 'utf8'), /\{ source: "\/admin\/hn-launch", destination: "\/admin\/launch", permanent: true \}/);
     assert.deepEqual(fs.readdirSync(path.join(WEB, 'app', 'admin', 'hn-launch')), ['hn-launch.css'], 'the legacy screens are gone; only the zero-touch css is left as an orphan pending a G1-authorized deletion');
     assert.equal(fs.existsSync(path.join(WEB, 'app', 'api', 'admin', 'hn-launch')), false);
   });
@@ -257,7 +257,7 @@ describe('KI 134: the refresh loop stops when it should and never writes a stale
 describe('the page states', () => {
   const view = src('admin', '(console)', 'launch', 'LaunchView.tsx');
   it('empty is claimed only after a finished poll; an unread thread says "Not read"', () => {
-    assert.match(view, /poll && !busy && latest\?\.state === "done" && drafts\.length === 0/);
+    assert.match(view, /\{mayClaimNoNewComments\(\{ latest, poll: polled, visibleCount: drafts\.length, busy \}\) \?/);
     assert.match(view, /Not read: this thread has not been polled yet/);
     assert.match(view, /NOT CHECKED:/);
   });

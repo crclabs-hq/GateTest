@@ -4,13 +4,13 @@ import { useEffect, useState } from "react";
 import { copyText } from "@/app/lib/clipboard";
 import { stableStringify } from "@/app/lib/control/canonical";
 import {
-  DRAFT_ACTION, DRAFT_KIND, normalizeDraft, normalizePoll, POLL_ACTION, POLL_KIND, SEO_ACTION, SEO_KIND,
+  DRAFT_ACTION, DRAFT_KIND, mayClaimNoNewComments, normalizeDraft, normalizePoll, POLL_ACTION, pollsOfStory, SEO_ACTION, SEO_KIND,
 } from "@/app/lib/control/launch-shared";
 import { ActionButton } from "../_ui/ActionButton";
 import { Tile } from "../_ui/Tile";
 import { startPollLoop } from "./poll-loop";
 
-interface Job { id: number; kind: string; state: string; result: Record<string, unknown> | null; lastError: string | null; createdAt: string }
+interface Job { id: number; kind: string; state: string; storyId: number | null; result: Record<string, unknown> | null; lastError: string | null; createdAt: string }
 interface Draft { commentId: number; author: string; text: string; parentAuthor: string | null; parentText: string | null; hnReplyUrl: string; draft: string; model: string | null; error?: string }
 interface Section { error?: string; [k: string]: unknown }
 interface Read { state: string; reason?: string; data?: { jobs: Job[]; metrics: { state: string; reason?: string; data?: Record<string, Section> } } }
@@ -135,10 +135,10 @@ export function LaunchView() {
   const pollSha = useInputSha(pollInput);
   const jobs = read?.data?.jobs ?? [];
   const done = (kind: string) => jobs.filter((j) => j.kind === kind && j.state === "done" && j.result);
-  const latest = jobs.find((j) => j.kind === POLL_KIND);
+  const { latest, poll: polled } = pollsOfStory(jobs, story);
   const redrafts = new Map<number, Record<string, unknown>>();
   for (const j of done(DRAFT_KIND).reverse()) redrafts.set(Number(j.result?.commentId), j.result as Record<string, unknown>);
-  const poll = done(POLL_KIND)[0]?.result as { drafts?: Draft[]; storyMeta?: { title?: string; points?: number }; stats?: { totalCommentsInThread: number; overPerPollCap: number }; polledAt?: string } | undefined;
+  const poll = polled?.result as { drafts?: Draft[]; storyMeta?: { title?: string; points?: number }; stats?: { totalCommentsInThread: number; overPerPollCap: number }; polledAt?: string } | undefined;
   const drafts = (poll?.drafts ?? []).filter((d) => !seen.includes(d.commentId)).map((d) => {
     const r = redrafts.get(d.commentId);
     return r ? { ...d, draft: String(r.draft), model: String(r.model), error: undefined } : d;
@@ -168,7 +168,7 @@ export function LaunchView() {
             : "Not read: this thread has not been polled yet."}
         {done(SEO_KIND)[0] ? ` Last sitemap submission: ${done(SEO_KIND)[0].result?.urlCount ?? 0} URLs.` : ""}
       </p>
-      {poll && !busy && latest?.state === "done" && drafts.length === 0 ? <p className="mc-note">No new comments to reply to.</p> : null}
+      {mayClaimNoNewComments({ latest, poll: polled, visibleCount: drafts.length, busy }) ? <p className="mc-note">No new comments to reply to.</p> : null}
       {drafts.map((d) => <DraftCard key={d.commentId} d={d} onSeen={() => markSeen(d.commentId)} onRedraft={(i) => act(DRAFT_ACTION, i, "Redraft queued")} />)}
       <h2>Launch metrics</h2>
       {read?.data ? <Metrics m={read.data.metrics} /> : <p className="mc-note">NOT CHECKED: metrics need the launch read model.</p>}

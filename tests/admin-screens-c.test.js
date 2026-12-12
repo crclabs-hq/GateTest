@@ -84,9 +84,30 @@ describe('Ops app: pair and revoke keep their guard and say what happened', () =
 
 describe('Launch: empty is only claimed after a finished poll of THIS thread (page on the control plane, A18)', () => {
   const src = read('(console)', 'launch', 'LaunchView.tsx');
-  it('the page claims empty only for a done poll with nothing in flight, and an unread thread says "Not read"', () => {
-    assert.match(src, /poll && !busy && latest\?\.state === "done" && drafts\.length === 0/);
+  // The real functions the page uses, not a copy of their condition.
+  const model = require('./control-harness').loadControl('app/lib/control/launch-shared.ts');
+  const job = (o = {}) => ({ kind: model.POLL_KIND, state: 'done', storyId: 43210000, result: { drafts: [] }, ...o });
+  const claims = (jobs, story, over = {}) => model.mayClaimNoNewComments({ ...model.pollsOfStory(jobs, story), visibleCount: 0, busy: false, ...over });
+
+  it('the page asks mayClaimNoNewComments about the story in the box, and an unread thread says "Not read"', () => {
+    assert.match(src, /\{mayClaimNoNewComments\(\{ latest, poll: polled, visibleCount: drafts\.length, busy \}\) \?/);
+    assert.match(src, /const \{ latest, poll: polled \} = pollsOfStory\(jobs, story\);/);
     assert.match(src, /Not read: this thread has not been polled yet/);
+  });
+
+  it('a story change after a successful poll returns to not read', () => {
+    assert.equal(claims([job()], '43210000'), true, 'anti-vacuity: a successful poll of the watched story may claim empty');
+    assert.deepEqual(model.pollsOfStory([job()], '99999999'), { latest: undefined, poll: undefined });
+    assert.equal(claims([job()], '99999999'), false, 'the new thread has not been read: no claim');
+  });
+
+  it('CONTROL: a successful poll of the NEW story then reads as read, and a failed one never does', () => {
+    const polledNew = [job({ storyId: 99999999 }), job()];
+    assert.equal(claims(polledNew, 'https://news.ycombinator.com/item?id=99999999'), true);
+    assert.equal(claims([job({ storyId: 99999999, state: 'failed', result: null }), ...polledNew], '99999999'), false, 'a failure after a read clears the claim');
+    assert.equal(claims(polledNew, '99999999', { busy: true }), false, 'not while a poll is in flight');
+    assert.equal(claims(polledNew, '99999999', { visibleCount: 1 }), false, 'not with a draft showing');
+    assert.equal(claims(polledNew, ''), false, 'not with nothing watched');
   });
   it('a failed job is shown as failed with its reason, never as an empty thread', () => {
     assert.match(src, /latest\?\.state === "failed" \? `Failed: \$\{latest\.lastError/);

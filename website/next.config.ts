@@ -108,6 +108,8 @@ const REDIRECT_ONLY_ROUTES: Array<{ source: string; destination: string; permane
   // /score/<owner> (a repo URL trimmed once) has no page; the score index is
   // where a visitor picks a repository (page lands with PR #9769).
   { source: "/score/:owner", destination: "/score", permanent: false },
+  // The retired hn-launch screen (ADR-015 revision 7): bookmarks land on Launch.
+  { source: "/admin/hn-launch", destination: "/admin/launch", permanent: true },
 ];
 
 const nextConfig: NextConfig = {

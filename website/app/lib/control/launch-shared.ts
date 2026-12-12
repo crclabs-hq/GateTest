@@ -46,6 +46,24 @@ export function normalizePoll(raw: unknown): PollInput | null {
   return { storyId, seen: Array.from(new Set(seen)).sort((a, b) => a - b).slice(-MAX_SEEN) };
 }
 
+interface StoryJob { kind: string; state: string; storyId: number | null; result: unknown }
+
+/**
+ * What is known about the story named in the box: only jobs that polled THAT story count, so a
+ * reading of the old thread is never shown as a reading of the new one. `poll` is its newest finished
+ * poll and `latest` its newest poll of any state; both undefined means the thread is not read.
+ */
+export function pollsOfStory<J extends StoryJob>(jobs: J[], story: unknown): { latest?: J; poll?: J } {
+  const id = storyIdOf(story);
+  const mine = id === null ? [] : jobs.filter((j) => j.kind === POLL_KIND && j.storyId === id);
+  return { latest: mine[0], poll: mine.find((j) => j.state === "done" && j.result) };
+}
+
+/** Whether the page may say "No new comments": this story's newest poll finished, nothing is showing, and no job is in flight. */
+export function mayClaimNoNewComments(s: { latest?: StoryJob; poll?: StoryJob; visibleCount: number; busy: boolean }): boolean {
+  return s.poll !== undefined && s.latest?.state === "done" && s.visibleCount === 0 && !s.busy;
+}
+
 /** The draft input in its one canonical shape (idempotent), or null when the comment is missing. */
 export function normalizeDraft(raw: unknown): DraftInput | null {
   if (!isObj(raw) || !posInt(raw.commentId)) return null;

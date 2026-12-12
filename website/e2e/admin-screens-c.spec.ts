@@ -261,6 +261,7 @@ const readLaunch = (jobs: unknown[]) => json({ state: "ok", data: { jobs, metric
 async function openLaunch(page: Page, jobs: unknown[]) {
   const res = await page.request.post("/api/admin/auth", { data: { password: process.env.GATETEST_ADMIN_PASSWORD } });
   expect(res.status()).toBe(200);
+  await page.addInitScript(() => window.localStorage.setItem("gatetest:hn-launch:storyId", "43210000"));
   await page.route("**/api/control/launch", (r) => r.fulfill(readLaunch(jobs)));
   await page.goto("/admin/launch");
   await expect(page.getByRole("heading", { level: 1, name: "Launch" })).toBeVisible();
@@ -268,7 +269,7 @@ async function openLaunch(page: Page, jobs: unknown[]) {
 
 if (LAUNCH_ON) {
   test("Launch: a failed poll says Failed and never claims there are no new comments", async ({ page }) => {
-    await openLaunch(page, [{ id: 1, kind: "launch_poll", state: "failed", result: null, lastError: "Hacker News did not answer: upstream", createdAt: new Date().toISOString() }]);
+    await openLaunch(page, [{ id: 1, kind: "launch_poll", state: "failed", storyId: 43210000, result: null, lastError: "Hacker News did not answer: upstream", createdAt: new Date().toISOString() }]);
     await expect(page.getByRole("status").filter({ hasText: "Failed: Hacker News did not answer" })).toBeVisible();
     await expect(page.locator("body")).not.toContainText("No new comments to reply to");
   });
@@ -276,14 +277,18 @@ if (LAUNCH_ON) {
   test("Launch: a thread never polled says Not read, and polling needs a story and a step-up", async ({ page }) => {
     await openLaunch(page, []);
     await expect(page.locator("body")).toContainText("Not read: this thread has not been polled yet");
+    await page.getByLabel("HN item id or URL").fill("");
     await expect(page.getByRole("button", { name: "Poll thread" })).toBeDisabled();
     await expect(page.locator("body")).toContainText("Requires operator and step-up");
   });
 
   test("Launch: a finished poll with nothing new may say so, and a queued job shows Working", async ({ page }) => {
-    const done = { id: 2, kind: "launch_poll", state: "done", lastError: null, createdAt: new Date().toISOString(), result: { drafts: [], polledAt: "now", storyMeta: { title: "A fixture story" }, stats: { totalCommentsInThread: 3, overPerPollCap: 0 } } };
+    const done = { id: 2, kind: "launch_poll", state: "done", storyId: 43210000, lastError: null, createdAt: new Date().toISOString(), result: { drafts: [], polledAt: "now", storyMeta: { title: "A fixture story" }, stats: { totalCommentsInThread: 3, overPerPollCap: 0 } } };
     await openLaunch(page, [done]);
     await expect(page.getByText("No new comments to reply to")).toBeVisible();
+    await page.getByLabel("HN item id or URL").fill("99999999");
+    await expect(page.getByText("No new comments to reply to")).toHaveCount(0);
+    await expect(page.locator("body")).toContainText("Not read: this thread has not been polled yet");
     await page.unroute("**/api/control/launch");
     await page.route("**/api/control/launch", (r) => r.fulfill(readLaunch([{ ...done, id: 3, state: "queued", result: null }, done])));
     await page.reload();
