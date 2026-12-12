@@ -30,7 +30,7 @@
  *
  * Matching is case-insensitive on module/rule; globs use a bounded matcher, no
  * regular expression (`*` = any non-slash run, `**` = any run incl. slashes, `?` = one
- * non-slash char). A glob longer than 1,024 characters is not applied and is
+ * non-slash char; a whole-segment double-star followed by a slash also matches zero directories, as in gitignore). A glob longer than 1,024 characters is not applied and is
  * returned in `warnings`.
  * Pure — no I/O beyond the single file read in load(); parse() takes text.
  */
@@ -48,7 +48,40 @@ const IGNORE_FILENAME = '.gatetestignore';
  * from the scanned repo: `a*a*a*a*b` stalled the regex engine). The matcher is
  * glob-match.js `compileIgnoreGlob`, bounded by pattern length x path length.
  */
-const _compileGlob = (glob) => compileIgnoreGlob(glob);
+const MAX_GLOBSTAR_VARIANTS = 6;
+
+/**
+ * The glob and its zero-directory forms. gitignore lets a whole-segment `**` followed by `/`
+ * match zero directories (`**\/x/**` selects `x/a.js` at the root, `a/**\/b` selects `a/b`), but the
+ * bounded matcher's `**` is "any run" and needs the surrounding slashes, so each such segment is
+ * also tried dropped. Segments, not substrings: `a**\/b`, `***\/b` and a trailing `/**` are left alone.
+ */
+function _globVariants(glob) {
+  const segs = String(glob).split('/');
+  const idx = [];
+  for (let i = 0; i < segs.length - 1; i += 1) if (segs[i] === '**') idx.push(i);
+  if (!idx.length) return { variants: [glob], tooMany: false };
+  if (idx.length > MAX_GLOBSTAR_VARIANTS) return { variants: [glob], tooMany: true };
+  const out = [];
+  for (let mask = 0; mask < (1 << idx.length); mask += 1) {
+    const drop = new Set(idx.filter((_, b) => mask & (1 << b)));
+    const kept = segs.filter((_, i) => !drop.has(i)).join('/');
+    if (kept) out.push(kept);
+  }
+  return { variants: out, tooMany: false };
+}
+
+/** An ignore glob compiled to `{ test, capped, capReason }`: matches when the glob or any zero-directory form does. */
+function _compileGlob(glob) {
+  const { variants, tooMany } = _globVariants(glob);
+  const compiled = variants.map((v) => compileIgnoreGlob(v));
+  const long = compiled.some((c) => c.capped);
+  return {
+    capped: long || tooMany,
+    capReason: long ? `pattern is longer than ${MAX_PATTERN.toLocaleString('en-US')} characters and was not applied` : `pattern has more than ${MAX_GLOBSTAR_VARIANTS} "**/" segments and was not applied`,
+    test(p, budget) { return compiled.some((c) => c.test(p, budget)); },
+  };
+}
 
 function _normPath(p) {
   return typeof p === 'string' ? toPosix(p) : '';
@@ -154,6 +187,10 @@ function _overCap(rule) {
   return !!(rule.fileRe && rule.fileRe.capped);
 }
 
+function _capReason(rule) {
+  return rule.fileRe.capReason;
+}
+
 function _clip(text) {
   return text.length > 80 ? `${text.slice(0, 80)}...` : text;
 }
@@ -208,7 +245,7 @@ function _parseEntries(entries) {
     }
     if (parsed.rule) parsed.rule.source = { file, line, text: _clip(trimmed) };
     if (parsed.rule && _overCap(parsed.rule)) {
-      warnings.push({ file, line, text: _clip(trimmed), reason: `pattern is longer than ${MAX_PATTERN.toLocaleString('en-US')} characters and was not applied` });
+      warnings.push({ file, line, text: _clip(trimmed), reason: _capReason(parsed.rule) });
     } else if (parsed.rule) rules.push(parsed.rule);
     else warnings.push({ file, line, text: trimmed, reason: parsed.reason });
   }

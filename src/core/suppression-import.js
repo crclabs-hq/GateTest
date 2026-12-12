@@ -83,18 +83,76 @@ function importSnyk(text, out) {
   }
 }
 
+const DAY_MS = 86400000;
+
+/**
+ * A Snyk `expires` as the mute's `until` date. THE RULE (UTC): the value is read as an instant (a
+ * date alone, or a time with no zone, is UTC) and `until` is its UTC calendar date. A mute lasts
+ * through the whole of its `until` day, so an instant later than midnight UTC maps to the day
+ * BEFORE (the mute never outlasts the source); midnight UTC, which is how Snyk writes a picked
+ * date, and a bare date map to that date. Returns { until } or { error }.
+ */
+function parseSnykDate(raw) {
+  const s = String(raw).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?$/.exec(s);
+  if (!m) return { error: `"${s.slice(0, 40)}" is not a date (expected YYYY-MM-DD or an ISO 8601 time)` };
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (y < 1970 || day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d) return { error: `"${s.slice(0, 40)}" is not a real calendar date` };
+  if (m[4] === undefined) return { until: s.slice(0, 10) };
+  if (Number(m[4]) > 23 || Number(m[5]) > 59 || Number(m[6] || 0) > 59) return { error: `"${s.slice(0, 40)}" has an impossible time of day` };
+  let zone = m[8] ? m[8].toUpperCase() : 'Z';
+  if (zone !== 'Z') {
+    const z = /^([+-])(\d{2}):?(\d{2})?$/.exec(zone);
+    if (Number(z[2]) > 23 || Number(z[3] || 0) > 59) return { error: `"${s.slice(0, 40)}" has an impossible zone offset` };
+    zone = `${z[1]}${z[2]}:${z[3] || '00'}`;
+  }
+  const ms = Date.parse(`${s.slice(0, 10)}T${m[4]}:${m[5]}:${m[6] || '00'}${m[7] || ''}${zone}`);
+  if (Number.isNaN(ms)) return { error: `"${s.slice(0, 40)}" is not a readable time` };
+  const midnight = Math.floor(ms / DAY_MS) * DAY_MS;
+  return { until: new Date(ms === midnight ? midnight : midnight - DAY_MS).toISOString().slice(0, 10) };
+}
+
+/** The package a Snyk path is keyed on: its last `>` segment without a `@version` (the runner's id carries the bare name). */
+function snykPackage(pth) {
+  const last = String(pth).split('>').pop().trim();
+  const at = last.lastIndexOf('@');
+  return at > 0 ? last.slice(0, at) : last;
+}
+
+/** Add an imported Snyk record once per target. A second path to the same target keeps the EARLIER expiry (never extends) and is named. */
+function addSnykOnce(list, key, rec, out, entry) {
+  const prior = list.find((r) => r.source === '.snyk' && r[key] === rec[key]);
+  if (!prior) { list.push(rec); return; }
+  const earlier = !prior.until || (rec.until && rec.until < prior.until) ? rec.until : prior.until;
+  const kept = earlier || 'no expiry';
+  prior.until = earlier;
+  out.notChecked.push({ source: '.snyk', entry, reason: `another .snyk path already imports ${rec[key]}; the earlier expiry (${kept}) is kept, so this path adds no separate mute` });
+}
+
 function snykEntry(id, pth, meta, out) {
   const reason = String(meta.reason || 'no reason given').replace(/\s+/g, ' ').trim();
-  const expires = meta.expires ? String(meta.expires).slice(0, 10) : null;
-  const note = `snyk ignore: ${reason}`;
   const entry = `${id} (path ${pth})`;
+  let expires = null;
+  let clamped = '';
+  if (meta.expires) {
+    const d = parseSnykDate(meta.expires);
+    if (d.error) {
+      out.notChecked.push({ source: '.snyk', entry, reason: `Snyk expiry ${d.error}; the entry was not imported (an unreadable date would mute without an end) and the finding stays visible` });
+      return;
+    }
+    expires = d.until;
+    const limit = addDays(out.now, MAX_EXPIRES_DAYS);
+    if (expires > limit) { clamped = ` (source date ${expires} capped to ${MAX_EXPIRES_DAYS} days)`; expires = limit; }
+  }
+  const note = `snyk ignore: ${reason}${clamped}`;
   if (!/^(CVE-\d{4}-\d+|GHSA(-[a-z0-9]{4}){3})$/i.test(id)) {
     out.notChecked.push({ source: '.snyk', entry, reason: `Snyk advisory id ${id} has no GateTest equivalent (cve-feed keys on CVE/GHSA ids), so it was not imported; the finding stays visible${expires ? ` (it expired ${expires})` : ''}` });
     return;
   }
-  const pkg = String(pth).split('>').pop().trim();
+  const pkg = snykPackage(pth);
   if (!expires) {
-    out.ignoreLines.push({ source: '.snyk', line: `cve-feed:advisory:${id}`, comment: note });
+    addSnykOnce(out.ignoreLines, 'line', { source: '.snyk', line: `cve-feed:advisory:${id}`, comment: note }, out, entry);
     return;
   }
   if (Date.parse(`${expires}T23:59:59Z`) < out.now.getTime()) {
@@ -102,11 +160,11 @@ function snykEntry(id, pth, meta, out) {
     return;
   }
   if (!pkg || pkg === '*') { // no package to key an accepted risk on: an advisory-wide ignore line that carries the source's own date
-    out.ignoreLines.push({ source: '.snyk', line: `cve-feed:advisory:${id}`, comment: note, until: expires });
+    addSnykOnce(out.ignoreLines, 'line', { source: '.snyk', line: `cve-feed:advisory:${id}`, comment: note, until: expires }, out, entry);
     return;
   }
   // Runner override ids are `${module}:${check name}` (runner.js), and the module name is cveFeed.
-  out.acceptedRisks.push({ source: '.snyk', id: `cveFeed:cve-feed:advisory:${id}:${pkg}`, reason, until: expires, by: 'import-suppressions' });
+  addSnykOnce(out.acceptedRisks, 'id', { source: '.snyk', id: `cveFeed:cve-feed:advisory:${id}:${pkg}`, reason, until: expires, by: 'import-suppressions' }, out, entry);
 }
 
 function importSemgrep(text, out) {
@@ -278,8 +336,20 @@ function run(root, { dryRun = false, json = false, now = new Date(), expiresDays
   return { code, text: lines.join('\n') };
 }
 
+const USAGE = [
+  'Usage: gatetest import-suppressions [--dry-run] [--json] [--expires-days N]',
+  '',
+  '  Reads .snyk, .semgrepignore and sonar-project.properties in the current directory and',
+  '  writes each suppression as an expiring .gatetestignore line (or accepted risk).',
+  '  --dry-run         print what would be written; write nothing',
+  '  --json            machine-readable output',
+  '  --expires-days N  lifetime of an entry with no date of its own: 1-365, default 90',
+  '  -h, --help        print this help and change nothing',
+].join('\n');
+
 /** The CLI entry: argv after the subcommand. Never throws; a bad flag is exit 2 with the reason. */
 function runCli(root, argv) {
+  if (argv.includes('--help') || argv.includes('-h')) return { code: 0, text: USAGE };
   const d = parseExpiresDays(argv);
   if (d.error) return { code: 2, text: `import-suppressions: ${d.error}` };
   return run(root, { dryRun: argv.includes('--dry-run'), json: argv.includes('--json'), expiresDays: d.days, capped: d.capped });
