@@ -191,6 +191,8 @@ async function recordServerSpend({
   model,
   inputTokens,
   outputTokens,
+  actualCostUsd,
+  actualUsd,
   now = new Date(),
   isCustomerKey = false,
   sourceEventId,
@@ -204,7 +206,13 @@ async function recordServerSpend({
 
   const inTok = Number(inputTokens) > 0 ? Math.round(Number(inputTokens)) : 0;
   const outTok = Number(outputTokens) > 0 ? Math.round(Number(outputTokens)) : 0;
-  const usdEstimated = usdFor(model, inTok, outTok);
+  const rawUsd = actualCostUsd !== undefined && actualCostUsd !== null && actualCostUsd !== ''
+    ? actualCostUsd
+    : (actualUsd !== undefined && actualUsd !== null && actualUsd !== '' ? actualUsd : undefined);
+  const parsedUsd = rawUsd !== undefined ? Number(rawUsd) : NaN;
+  const usdEstimated = Number.isFinite(parsedUsd) && parsedUsd >= 0
+    ? Math.round(parsedUsd * 1e6) / 1e6
+    : usdFor(model, inTok, outTok);
 
   try {
     const { id } = await recordUsage(dbSql, {

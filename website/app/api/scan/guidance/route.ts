@@ -62,6 +62,12 @@ const { cleanGuidanceIssues, MAX_AI_ISSUES } = require("@/app/lib/guidance-input
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
 // 1 MiB wire cap: accommodates raw failed-module issue lists before cleanGuidanceIssues truncation.
 const MAX_BODY_BYTES = 1024 * 1024;
+const SPEND_REFUSAL: Readonly<Record<string, { error: string; code: string }>> = Object.assign(Object.create(null), {
+  "daily-budget-reached": { error: "AI assistance is paused for today: daily budget reached", code: "ai_budget_paused" },
+  "ceiling-unset": { error: "AI assistance is unavailable: daily spend ceiling is not configured", code: "server_error" },
+  misconfigured: { error: "AI assistance is unavailable: daily spend ceiling is misconfigured", code: "server_error" },
+  "ledger-unavailable": { error: "AI assistance is temporarily unavailable: daily spend check could not be read", code: "database_unavailable" },
+});
 
 interface IssueInput {
   module: string;
@@ -408,10 +414,8 @@ export async function POST(req: NextRequest) {
   if (unmatched.length > 0) {
     const spendCheck = await checkServerSpend({});
     if (!spendCheck.allowed) {
-      return NextResponse.json(
-        { error: "AI assistance is paused for today: daily budget reached", code: "ai_budget_paused", reason: spendCheck.reason },
-        { status: 503 }
-      );
+      const refusal = SPEND_REFUSAL[spendCheck.reason] || { error: "AI assistance is temporarily unavailable: daily spend check could not be verified", code: "server_error" };
+      return NextResponse.json({ ...refusal, reason: spendCheck.reason }, { status: 503 });
     }
 
     let totalInputTokens = 0;
