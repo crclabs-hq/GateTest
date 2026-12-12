@@ -71,18 +71,22 @@ describe('clock bound aborts long parses without vm and leaves nothing behind', 
     assert.ok(Date.now() - t < 2000, `took ${Date.now() - t} ms`);
     assert.equal(parseEnvSource('const a = 1;', { budgetMs: 500 }).ok, true);
   });
-  it('multi-statement 800-< and 800-nested-paren TS files fail fast with compiler_budget (no quadratic backtracking)', { skip: !HAS_TS && 'typescript not resolvable' }, () => {
+  it('multi-statement 800-<, comma-separated <, arrow <()=>, and 800-nested-paren TS files fail fast with compiler_budget; large JSX tables still parse', { skip: !HAS_TS && 'typescript not resolvable' }, () => {
     const angleStmt = `a${'<b'.repeat(800)};\n`;
     const multiAngle = `${PREFIX}${angleStmt.repeat(200)}`;
+    const commaAngle = `${PREFIX}(${Array(600).fill('a<b').join(',')},a);\n`;
+    const arrowAngle = `${PREFIX}(${Array(600).fill('a<()=>b').join(',')},a);\n`;
     const parenStmt = `${'('.repeat(400)}a${')'.repeat(400)};\n`;
     const multiParen = `${PREFIX}${parenStmt.repeat(200)}`;
-    for (const src of [multiAngle, multiParen]) {
+    for (const src of [multiAngle, commaAngle, arrowAngle, multiParen]) {
       const t = Date.now();
       const r = parseEnvSource(src, { budgetMs: 1200 });
       assert.deepEqual(r, { ok: false, reason: 'compiler_budget' });
       assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
     }
-    assert.equal(parseEnvSource(`${PREFIX}const x = <div className="ok">{u}</div>;\n`).ok, true);
+    const bigJsx = `${PREFIX}export function T() { return (<table><tbody>${'<tr><td>ok</td></tr>'.repeat(200)}</tbody></table>); }\n`;
+    assert.equal(parseEnvSource(bigJsx).ok, true, '200-row JSX table (800+ < chars) must parse cleanly');
+    assert.equal(newEnvSend(bigJsx, `${bigJsx}// touched\n`), false);
   });
   it('a normal parse right after budget refusals equals a parse in a fresh process (compiler and stripper paths)', { skip: !HAS_TS && 'typescript not resolvable' }, () => {
     const cases = [

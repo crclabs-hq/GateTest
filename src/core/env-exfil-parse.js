@@ -11,7 +11,7 @@
  * Cost is bounded without `vm` or code execution of any kind:
  * - Acorn enforces the wall-clock deadline directly inside `onToken` (throwing `ParseTimeoutError`).
  * - The native TypeScript type stripper (`stripTypeScriptWithSourceMap`) only sees input up to
- *   `MAX_STRIP_CHARS` and `shallowEnoughToStrip`, and after any failure a canary call (`stripperStillWorks`)
+ *   `MAX_STRIP_CHARS` and `withinShapeBudget(code, true)`, and after any failure a canary call (`stripperStillWorks`)
  *   retires it for the process if its wasm instance was damaged.
  * - Before invoking `ts.createSourceFile`, `withinShapeBudget(code, false)` runs an O(N) linear scan
  *   rejecting pathological bracket depth (`> MAX_NEST`) and `<`-operator runs (`> MAX_ANGLE_RUN`) that
@@ -186,6 +186,9 @@ function withinShapeBudget(code, checkOperators) {
       angle[depth] += 1;
       if (angle[depth] > MAX_ANGLE_RUN) return false;
       if (run) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
+    } else if (c === 62) {
+      if (angle[depth] > 0 && (i === 0 || code.charCodeAt(i - 1) !== 61)) angle[depth] -= 1;
+      if (run) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
     } else if (run && OPERATOR_CHARS.has(c)) {
       run[depth] += 1;
       if (run[depth] > MAX_RUN) return false;
@@ -195,7 +198,8 @@ function withinShapeBudget(code, checkOperators) {
       angle[depth] = 0;
       if (run) run[depth] = 0;
     } else if (CLOSE.has(c)) depth = Math.max(0, depth - 1);
-    else if (c === 59 || (c === 44 && depth > 0)) { angle[depth] = 0; if (run) run[depth] = 0; }
+    else if (c === 59) { angle[depth] = 0; if (run) run[depth] = 0; }
+    else if (c === 44 && depth > 0) { if (run) run[depth] = 0; }
     else if (run && c >= 97 && c <= 122 && !isWord(code.charCodeAt(i - 1))) {
       let end = i + 1;
       while (end < code.length && isWord(code.charCodeAt(end))) end += 1;

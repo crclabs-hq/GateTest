@@ -385,7 +385,7 @@ function shellEnvSend(text) {
 
 /** Engine rule: [{ line, host }] for body-carried environment data sent to a literal host. */
 function envExfilFindings(raw) {
-  if (typeof raw !== 'string' || !raw.includes('.env')) return [];
+  if (typeof raw !== 'string' || !HAS_ENV_MENTION.test(raw)) return [];
   return envSendSites(raw, { skipHeaders: true }).filter((s) => s.host);
 }
 
