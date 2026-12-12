@@ -124,8 +124,7 @@ function _configIgnoreLines(config) {
 }
 
 function _loadIgnoreMatcher(projectRoot, config) {
-  try { return _ignoreFile ? _ignoreFile.load(projectRoot, _configIgnoreLines(config)) : null; }
-  catch { return null; }
+  try { return _ignoreFile ? _ignoreFile.load(projectRoot, _configIgnoreLines(config)) : null; } catch { return null; }
 }
 
 function _noiseModelStatus(projectRoot) {
@@ -825,6 +824,7 @@ class GateTestRunner extends EventEmitter {
       ...configCounts([...this._configWithheld, ...this._customWithheld]),
     };
     this._ignoreMatcher = trusted ? ignoreLoaded : null;
+    this._muteAudit = trusted && ignoreLoaded && !this._hosted ? require('./mute-audit').recordForScan(ignoreLoaded, projectRoot) : null; // GT-C.15
     this._confidencePenalties = trusted ? penaltiesLoaded : null;
     this._acceptRiskOverrides = trusted ? overridesLoaded : [];
     this._acceptRiskMatcher = _acceptRisk ? _acceptRisk.buildOverrideMatcher(this._acceptRiskOverrides) : null;
@@ -2267,7 +2267,7 @@ class GateTestRunner extends EventEmitter {
       // to every reporter; null when the scan did not apply the file.
       ignoreWarnings: ignoreUsage ? ignoreUsage.warnings : [],
       ignoreNotJudged: ignoreUsage ? ignoreUsage.notJudged : [],
-      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notApplied: ignoreUsage.notApplied, notJudged: ignoreUsage.notJudged } : null,
+      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notApplied: ignoreUsage.notApplied, notJudged: ignoreUsage.notJudged, muteAudit: this._muteAudit || null } : null,
       overrides: acceptedRiskOverrides,
       flaky,
       flake,
