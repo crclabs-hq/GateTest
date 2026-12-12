@@ -249,8 +249,8 @@ const { startOfUtcDay } = require('./usage-ledger');
 async function readSpend({ sql, sqlReason, checkServerSpend, summarizeUsage, serverAccountKey, now }) {
   const guard = await checkServerSpend({ sql: sql || undefined, now });
   const ceilingUsd = guard.ceilingMicros != null ? guard.ceilingMicros / 1e6 : null;
-  const noCeiling = guard.reason === 'not-configured';
-  const noCeilingReason = 'no ceiling set — GATETEST_DAILY_API_BUDGET_USD unset';
+  const noCeiling = guard.reason === 'ceiling-unset';
+  const noCeilingReason = 'no ceiling set — GATETEST_DAILY_API_BUDGET_USD unset, so server-key AI calls are refused (not checked)';
 
   if (!sql) {
     return {

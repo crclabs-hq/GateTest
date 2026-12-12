@@ -23,6 +23,8 @@
 
 const { describe, it, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
+const { allowServerSpend } = require('./helpers/server-ceiling');
+let restoreCeiling;
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -74,6 +76,7 @@ describe('ci-fix route records its own not_checked outcome', () => {
   beforeEach(() => {
     for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
     process.env.CRON_SECRET = 'cron-secret';
+    restoreCeiling = allowServerSpend();
     realFetch = global.fetch;
     calls = [];
     recorded = [];
@@ -84,6 +87,7 @@ describe('ci-fix route records its own not_checked outcome', () => {
     mock.restoreAll();
     global.fetch = realFetch;
     for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    restoreCeiling();
   });
 
   it('no operator token: 503 not_checked AND one ci_fix.not_checked audit row naming the run', async () => {
@@ -129,6 +133,7 @@ describe('ci-fix route records a dispatch GitHub refused or never received', () 
   beforeEach(() => {
     for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
     process.env.CRON_SECRET = 'cron-secret';
+    restoreCeiling = allowServerSpend();
     process.env.GATETEST_GITHUB_TOKEN = TOKEN;
     realFetch = global.fetch;
     recorded = [];
@@ -139,6 +144,7 @@ describe('ci-fix route records a dispatch GitHub refused or never received', () 
     mock.restoreAll();
     global.fetch = realFetch;
     for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    restoreCeiling();
   });
 
   const answer = (status, text = '') => { global.fetch = async () => ({ status, text: async () => text }); };
