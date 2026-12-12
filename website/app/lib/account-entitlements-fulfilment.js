@@ -55,13 +55,15 @@ async function fulfilPackCheckout({ session, sql, env = process.env, catalog, lo
   const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
   const key = env[SIGNING_ENV];
   const granted = [];
+  const revoked = [];
   const credited = [];
   try {
     for (const packId of packs || []) {
       const boundTo = oneTime.has(packId) ? null : subscriptionId; // a one-time pack in a mixed cart is not tied to the subscription
       const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId: boundTo }, key) : null;
-      await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: String(meta.sku || meta.skus || ''), stripeSessionId: session.id, stripeSubscriptionId: boundTo, licence });
-      granted.push(packId);
+      const row = await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: String(meta.sku || meta.skus || ''), stripeSessionId: session.id, stripeSubscriptionId: boundTo, licence });
+      if (row && row.status === 'revoked') revoked.push(packId);
+      else granted.push(packId);
     }
     for (const sku of auditSkus) {
       await creditStore.grantCredit(sql, { accountScope: account, sku, stripeSessionId: session.id });
@@ -71,7 +73,7 @@ async function fulfilPackCheckout({ session, sql, env = process.env, catalog, lo
     log.error('[account-entitlements] grant failed', { error: err instanceof Error ? err.message : 'unknown' });
     return { status: 500, body: { error: 'entitlement_grant_failed' } };
   }
-  return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, credited, licensed: Boolean(key) } };
+  return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, ...(revoked.length ? { revoked } : {}), credited, licensed: Boolean(key) } };
 }
 
 /** Webhook entry: { status, body } for a pack session, null for any other session. */

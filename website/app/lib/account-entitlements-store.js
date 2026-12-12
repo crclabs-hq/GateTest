@@ -27,5 +27,5 @@ module.exports = {
   ownsAllPacks,
   normalizeAccountScope: core.normalizeAccountScope, grantEntitlement: core.grantEntitlement,
   revokeBySubscription: core.revokeBySubscription, listActivePacks: core.listActivePacks,
-  hasEntitlement: core.hasEntitlement, listActiveSubscriptions,
+  revocationEpoch: core.revocationEpoch, hasEntitlement: core.hasEntitlement, listActiveSubscriptions,
 };

@@ -15,8 +15,10 @@
 
 const noSlop = require('./no-slop-gate-store');
 const mcp = require('./mcp-subscription-store');
+const entitlementsStore = require('./account-entitlements-store');
 // The entitlement string is the engine's: src/core/licensed-modules.js is its one home.
 const { LICENSED_MODULES } = require('../../../src/core/licensed-modules');
+const { entitlementForPackId } = require('../../../src/core/paid-packs');
 
 const NO_SLOP_ENTITLEMENT = LICENSED_MODULES.noSlop;
 
@@ -39,6 +41,20 @@ function keyFamily(key) {
   return null;
 }
 
+/** Active `pack:<id>` entitlements across the authenticated key's account scopes, deduplicated. */
+async function packEntitlementsFor(sql, candidates) {
+  const scopes = [...new Set(candidates.map((c) => entitlementsStore.normalizeAccountScope(c)).filter(Boolean))];
+  if (!scopes.length) return [];
+  const lists = await Promise.all(scopes.map((s) => entitlementsStore.listActivePacks(sql, s)));
+  const packs = new Set();
+  for (const list of lists) {
+    for (const id of list) {
+      if (typeof id === 'string' && id) packs.add(entitlementForPackId(id));
+    }
+  }
+  return [...packs].sort();
+}
+
 /**
  * @param {Function} sql
  * @param {string} key
@@ -51,13 +67,15 @@ async function authenticateLicenseKey(sql, key) {
     if (family === 'no-slop') {
       const row = await noSlop.findActiveByKey(sql, key);
       if (!row) return { status: DENIED.status, body: { ...DENIED.body } };
+      const packs = await packEntitlementsFor(sql, [row.ownerScope, row.email]);
       // No fixed expiry: a subscription is valid while it is active, so the
       // caller verifies once per run and never caches past it.
-      return { status: 200, body: { ok: true, entitlements: [NO_SLOP_ENTITLEMENT], org: row.ownerScope, expiresAt: null } };
+      return { status: 200, body: { ok: true, entitlements: [NO_SLOP_ENTITLEMENT, ...packs], org: row.ownerScope, expiresAt: null } };
     }
     const row = await mcp.findByApiKey(sql, key);
     if (!row || row.status !== 'active') return { status: DENIED.status, body: { ...DENIED.body } };
-    return { status: 200, body: { ok: true, entitlements: [], org: null, expiresAt: null } };
+    const packs = await packEntitlementsFor(sql, [row.customerEmail]);
+    return { status: 200, body: { ok: true, entitlements: packs, org: null, expiresAt: null } };
   } catch (err) {
     console.error('[license/verify] store unavailable:', err instanceof Error ? err.message : 'unknown');
     return { status: 503, body: { ok: false, error: 'verification unavailable: not checked' } };
