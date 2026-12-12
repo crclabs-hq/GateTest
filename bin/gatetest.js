@@ -160,11 +160,7 @@ const HELP = `
                                      .gatetestignore uses. See
                                      'gatetest report-fp --help'.
     gatetest import-suppressions [--dry-run] [--json] [--expires-days N]
-                                     Import .snyk, .semgrepignore and Sonar
-                                     suppressions as EXPIRING .gatetestignore
-                                     mutes (until=YYYY-MM-DD). A source date
-                                     wins; the rest expire N days out
-                                     (default 90, 1-365). Re-runs never extend.
+                                     Import .snyk, .semgrepignore, Sonar mutes as expiring until= lines (default 90 days, 1-365)
     gatetest baseline --init        Onboarding wizard: scans, captures
                                      .gatetest/baseline.json, and prints the
                                      per-module count, the .gatetest.json
@@ -629,9 +625,7 @@ async function main() {
   if (first === 'gitlab-mr-note') process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
   if (first === 'wp-presubmit') process.exit(require('../src/core/wp-presubmit').main(rawArgs.slice(1)));
   if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').runCli(process.cwd(), rawArgs.slice(1)); console.log(r.text); process.exit(r.code); } // GT-C.25
-  if (first === 'pre-commit') {
-    process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
-  }
+  if (first === 'pre-commit') process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
   if (first === 'eu-readiness') process.exit(require('../src/core/eu-readiness').runEuReadinessCommand(rawArgs.slice(1))); // GT-C.19
   if (first === 'verify-report') {
     // gatetest verify-report <report.json> [--key <key>]
