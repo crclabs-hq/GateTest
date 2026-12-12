@@ -33,9 +33,9 @@ const out = (status, body) => ({ status, body });
 const refuse = (status, code) => out(status, { error: API_ERROR_COPY[code], code });
 
 /**
- * @param {{ sku: unknown, account: unknown, subscriptionId?: unknown, sql: Function, stripeRequest: Function, catalog?: object, env?: object, log?: Pick<Console,'error'> }} a
+ * @param {{ sku: unknown, account: unknown, customerEmail?: unknown, subscriptionId?: unknown, sql: Function, stripeRequest: Function, catalog?: object, env?: object, log?: Pick<Console,'error'> }} a
  */
-async function addPackToSubscription({ sku, account, subscriptionId, sql, stripeRequest, catalog = loadCatalog(), env = process.env, log = console }) {
+async function addPackToSubscription({ sku, account, customerEmail, subscriptionId, sql, stripeRequest, catalog = loadCatalog(), env = process.env, log = console }) {
   const scope = store.normalizeAccountScope(typeof account === 'string' ? account : '');
   if (!scope) return refuse(401, 'sign_in_required');
   const s = catalog.ALL_SKUS.find((x) => x.id === sku);
@@ -80,7 +80,7 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
       else if (salt) break; else salt = `-${made.id}`;
     }
     if (!item || typeof item.id !== 'string') return refuse(502, 'addon_failed');
-    const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, customer: typeof sub.customer === 'string' ? sub.customer : null, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
+    const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, customer: typeof sub.customer === 'string' ? sub.customer : null, customer_email: typeof customerEmail === 'string' ? customerEmail : null, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
     return done.status === 200 ? out(200, { added: s.id, subscriptionItem: item.id, granted: done.body.granted, prorated: true, invoiced: true }) : refuse(done.status, 'addon_failed');
   } catch (err) {
     log.error('[pack-addon] failed', { error: err instanceof Error ? err.message : 'unknown' });

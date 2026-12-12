@@ -20,6 +20,18 @@ function normalizeAccountScope(input) {
   return SCOPE_PATTERN.test(v) ? v : null;
 }
 
+/** Lowercase verified e-mail for pack-subscription billing-portal lookup, or null when absent/invalid. */
+function normalizeEmail(input) {
+  if (typeof input !== 'string') return null;
+  const v = input.trim().toLowerCase();
+  return v && v.includes('@') && v.length <= 320 ? v : null;
+}
+
+/** Customer e-mail from a Stripe Checkout session (top-level or customer_details), normalised or null. */
+function sessionCustomerEmail(session) {
+  return normalizeEmail(session && (session.customer_email || (session.customer_details && session.customer_details.email)));
+}
+
 function requireSql(sql) {
   if (typeof sql !== 'function') throw new Error('sql is required');
 }
@@ -31,14 +43,16 @@ async function grantEntitlement(sql, g) {
   if (!scope || !PACK_PATTERN.test(String(g.packId || ''))) throw new Error('invalid account scope or pack id');
   const licence = g.licence ? JSON.stringify(g.licence) : null;
   const stripeCustomerId = typeof g.stripeCustomerId === 'string' && g.stripeCustomerId.trim() ? g.stripeCustomerId.trim() : null;
-  const rows = stripeCustomerId
+  const customerEmail = normalizeEmail(g.customerEmail);
+  const rows = (stripeCustomerId || customerEmail)
     ? await sql`INSERT INTO account_entitlements
-        (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, stripe_customer_id, licence)
-      VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${stripeCustomerId}, ${licence}::jsonb)
+        (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, stripe_customer_id, customer_email, licence)
+      VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${stripeCustomerId}, ${customerEmail}, ${licence}::jsonb)
       ON CONFLICT (account_scope, pack_id, stripe_session_id)
       DO UPDATE SET licence = COALESCE(account_entitlements.licence, EXCLUDED.licence),
-        stripe_customer_id = COALESCE(account_entitlements.stripe_customer_id, EXCLUDED.stripe_customer_id)
-      RETURNING account_scope, pack_id, status, stripe_subscription_id, stripe_customer_id, (licence IS NOT NULL) AS licensed`
+        stripe_customer_id = COALESCE(account_entitlements.stripe_customer_id, EXCLUDED.stripe_customer_id),
+        customer_email = COALESCE(account_entitlements.customer_email, EXCLUDED.customer_email)
+      RETURNING account_scope, pack_id, status, stripe_subscription_id, stripe_customer_id, customer_email, (licence IS NOT NULL) AS licensed`
     : await sql`INSERT INTO account_entitlements
         (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, licence)
       VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${licence}::jsonb)
@@ -96,12 +110,13 @@ async function fulfilPackCheckout({ session, sql, catalog, env = process.env, lo
   if (!packs || !packs.length) return { status: 200, body: { received: true, note: 'unknown_pack_sku' } };
   const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
   const customerId = typeof session.customer === 'string' && session.customer ? session.customer : null;
+  const customerEmail = sessionCustomerEmail(session);
   const key = env[SIGNING_ENV];
   const granted = [];
   try {
     for (const packId of packs) {
       const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId }, key) : null;
-      await grantEntitlement(sql, { accountScope: account, packId, sourceSku: meta.sku, stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, stripeCustomerId: customerId, licence });
+      await grantEntitlement(sql, { accountScope: account, packId, sourceSku: meta.sku, stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, stripeCustomerId: customerId, customerEmail, licence });
       granted.push(packId);
     }
   } catch (err) {
@@ -173,7 +188,7 @@ function refusalBody(refusal) {
 }
 
 module.exports = {
-  PACK_PRODUCT, SIGNING_ENV, normalizeAccountScope, grantEntitlement, revokeBySubscription, listActivePacks, hasEntitlement,
+  PACK_PRODUCT, SIGNING_ENV, normalizeAccountScope, sessionCustomerEmail, grantEntitlement, revokeBySubscription, listActivePacks, hasEntitlement,
   packsForSku, isPackSession, fulfilPackCheckout, handlePackCheckout, revokeOnCancel,
   buildPackCheckoutParams, packConsentTenant, refusalBody,
 };

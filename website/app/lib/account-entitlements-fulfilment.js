@@ -54,6 +54,7 @@ async function fulfilPackCheckout({ session, sql, env = process.env, catalog, lo
   const oneTime = oneTimePacksOf(meta, cat);
   const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
   const customerId = typeof session.customer === 'string' && session.customer ? session.customer : null;
+  const customerEmail = core.sessionCustomerEmail(session);
   const key = env[SIGNING_ENV];
   const granted = [];
   const credited = [];
@@ -61,7 +62,7 @@ async function fulfilPackCheckout({ session, sql, env = process.env, catalog, lo
     for (const packId of packs || []) {
       const boundTo = oneTime.has(packId) ? null : subscriptionId; // a one-time pack in a mixed cart is not tied to the subscription
       const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId: boundTo }, key) : null;
-      await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: String(meta.sku || meta.skus || ''), stripeSessionId: session.id, stripeSubscriptionId: boundTo, stripeCustomerId: customerId, licence });
+      await store.grantEntitlement(sql, { accountScope: account, packId, sourceSku: String(meta.sku || meta.skus || ''), stripeSessionId: session.id, stripeSubscriptionId: boundTo, stripeCustomerId: customerId, customerEmail, licence });
       granted.push(packId);
     }
     for (const sku of auditSkus) {

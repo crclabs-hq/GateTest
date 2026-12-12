@@ -85,20 +85,24 @@ pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1
     await migratorSql`INSERT INTO public.continuous_subscriptions (stripe_subscription_id, stripe_customer_id, customer_email, repo_url, status, current_period_end) VALUES
       ('sub_AAAA1111', 'cus_AAAA111111', ${A}, 'https://github.com/acme/alpha', 'active', now()), ('sub_BBBB2222', 'cus_BBBB222222', ${B}, 'https://github.com/other/beta', 'active', now())`;
     await packFulfil.fulfilPackCheckout({
-      session: { id: 'cs_pack_only', subscription: 'sub_pack_only_1', customer: 'cus_PACKONLY1234', metadata: { product: 'pack', sku: 'agency-wp', account: 'pack-only-org' } },
+      session: { id: 'cs_pack_only', subscription: 'sub_pack_only_1', customer: 'cus_PACKONLY1234', customer_details: { email: 'PackOnly@Acme.test' }, metadata: { product: 'pack', sku: 'agency-wp', account: 'pack-only-org' } },
       sql: migratorSql, env: {}, catalog: packCatalog, log: { error() {} },
     });
     await packFulfil.fulfilPackCheckout({
-      session: { id: 'cs_onetime_only', subscription: null, customer: 'cus_ONETIME9999', metadata: { product: 'pack', sku: 'tech-dd-license', account: 'onetime-only-org' } },
+      session: { id: 'cs_onetime_only', subscription: null, customer: 'cus_ONETIME9999', customer_email: 'onetime@acme.test', metadata: { product: 'pack', sku: 'tech-dd-license', account: 'onetime-only-org' } },
       sql: migratorSql, env: {}, catalog: packCatalog, log: { error() {} },
     });
     await packFulfil.fulfilPackCheckout({
-      session: { id: 'cs_revoked_only', subscription: 'sub_pack_rev_1', customer: 'cus_REVOKED9999', metadata: { product: 'pack', sku: 'appsec-cloud', account: 'revoked-only-org' } },
+      session: { id: 'cs_revoked_only', subscription: 'sub_pack_rev_1', customer: 'cus_REVOKED9999', customer_email: 'revoked@acme.test', metadata: { product: 'pack', sku: 'appsec-cloud', account: 'revoked-only-org' } },
       sql: migratorSql, env: {}, catalog: packCatalog, log: { error() {} },
     });
     await packFulfil.revokeOnCancel('sub_pack_rev_1', migratorSql, { error() {} });
     await packFulfil.fulfilPackCheckout({
-      session: { id: 'cs_shared_a', subscription: 'sub_pack_shared_a', customer: 'cus_AAAA111111', metadata: { product: 'pack', sku: 'agency-wp', account: 'acme-a' } },
+      session: { id: 'cs_shared_a', subscription: 'sub_pack_shared_a', customer: 'cus_AAAA111111', customer_email: A, metadata: { product: 'pack', sku: 'agency-wp', account: 'acme-a' } },
+      sql: migratorSql, env: {}, catalog: packCatalog, log: { error() {} },
+    });
+    await packFulfil.fulfilPackCheckout({
+      session: { id: 'cs_alice_victim', subscription: 'sub_alice_victim', customer: 'cus_ALICEVICTIM1', customer_email: 'alice@victim.test', metadata: { product: 'pack', sku: 'agency-wp', account: 'alice' } },
       sql: migratorSql, env: {}, catalog: packCatalog, log: { error() {} },
     });
     await migratorSql.end?.();
@@ -146,19 +150,24 @@ pgSuite('GT-C.12: account export tenant scoping on real PostgreSQL 16 (poolMax=1
     assert.equal(calls.length, 1, 'no Stripe call for an unknown tenant');
   });
 
-  it('cancel: pack-only tenant reaches its active recurring pack portal on real PG; one-time, revoked, and other tenants stay isolated', async () => {
+  it('cancel: pack-only tenant reaches its active recurring pack portal on real PG; one-time, revoked, and login-colliding attackers stay isolated', async () => {
     const calls = [];
     const stripe = async (method, p, body) => { calls.push(`${method} ${p} ${new URLSearchParams(body).get('customer')}`); return { url: `https://billing.stripe.test/p/${calls.length}` }; };
-    const packOnly = await C.openCancelPortal(appSql, 'packonly@acme.test', stripe, 'https://gatetest.test', 'pack-only-org');
+    const packOnly = await C.openCancelPortal(appSql, 'packonly@acme.test', stripe, 'https://gatetest.test');
     assert.equal(packOnly.state, 'portal');
     assert.deepEqual(packOnly.portals, [{ product: 'packs', url: 'https://billing.stripe.test/p/1' }]);
     assert.deepEqual(calls, ['POST /v1/billing_portal/sessions cus_PACKONLY1234']);
-    const oneTime = await C.openCancelPortal(appSql, 'onetime@acme.test', stripe, 'https://gatetest.test', 'onetime-only-org');
+    const oneTime = await C.openCancelPortal(appSql, 'onetime@acme.test', stripe, 'https://gatetest.test');
     assert.equal(oneTime.state, 'none');
-    const revoked = await C.openCancelPortal(appSql, 'revoked@acme.test', stripe, 'https://gatetest.test', 'revoked-only-org');
+    const revoked = await C.openCancelPortal(appSql, 'revoked@acme.test', stripe, 'https://gatetest.test');
     assert.equal(revoked.state, 'none');
-    assert.equal(calls.length, 1, 'no Stripe call for one-time or revoked pack rows');
-    const dedup = await C.openCancelPortal(appSql, A, stripe, 'https://gatetest.test', 'acme-a');
+    const attacker = await C.openCancelPortal(appSql, 'alice@attacker.test', stripe, 'https://gatetest.test');
+    assert.equal(attacker.state, 'none', 'same local-part login (alice) must never reach victim portal');
+    assert.equal(calls.length, 1, 'no Stripe call for one-time, revoked, or colliding-login attacker');
+    const victim = await C.openCancelPortal(appSql, 'alice@victim.test', stripe, 'https://gatetest.test');
+    assert.equal(victim.state, 'portal');
+    assert.equal(calls[1], 'POST /v1/billing_portal/sessions cus_ALICEVICTIM1');
+    const dedup = await C.openCancelPortal(appSql, A, stripe, 'https://gatetest.test');
     assert.equal(dedup.state, 'portal');
     assert.equal(dedup.portals.length, 1, 'shared cus_AAAA111111 deduplicated across continuous and packs');
   });

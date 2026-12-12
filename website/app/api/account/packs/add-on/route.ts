@@ -24,6 +24,6 @@ export async function POST(req: NextRequest) {
   if (who.state === "signed_out" || !who.login) return NextResponse.json({ error: "Sign in to add a pack.", code: "sign_in_required" }, { status: 401, headers: H });
   let body: { sku?: unknown; subscriptionId?: unknown };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400, headers: H }); }
-  const r = await addPackToSubscription({ sku: body.sku, account: who.login, subscriptionId: body.subscriptionId, sql: getDb(), stripeRequest: defaultStripeRequest });
+  const r = await addPackToSubscription({ sku: body.sku, account: who.login, customerEmail: who.state === "verified" ? who.email : undefined, subscriptionId: body.subscriptionId, sql: getDb(), stripeRequest: defaultStripeRequest });
   return NextResponse.json(r.body, { status: r.status, headers: H });
 }
