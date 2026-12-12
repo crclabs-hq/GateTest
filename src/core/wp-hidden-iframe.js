@@ -191,10 +191,10 @@ const argList = (s) => s.trim().split(/[\s,]+/).filter(Boolean);
 const OFFSET_PROPS = new Set(['left', 'top', 'right', 'bottom', 'margin-left', 'margin-top']);
 const FULL_NUM_PCT_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%?$/i;
 const POSITION_RE = /^(?:static|relative|absolute|fixed|sticky)$/i;
-const FILTER_FN_RE = /^(?:blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia|url)\(.*\)$/i;
-const TRANSFORM_FN_RE = /^(?:matrix|matrix3d|translate|translate3d|translatex|translatey|translatez|scale|scale3d|scalex|scaley|scalez|rotate|rotate3d|rotatex|rotatey|rotatez|skew|skewx|skewy|perspective)\(.*\)$/i;
+const FILTER_FN_RE = /^(?:blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia|url)\([\s\S]*\)$/i;
+const TRANSFORM_FN_RE = /^(?:matrix|matrix3d|translate|translate3d|translatex|translatey|translatez|scale|scale3d|scalex|scaley|scalez|rotate|rotate3d|rotatex|rotatey|rotatez|skew|skewx|skewy|perspective)\([\s\S]*\)$/i;
 const CLIP_BOX_RE = /^(?:margin-box|border-box|padding-box|content-box|fill-box|stroke-box|view-box)$/i;
-const CLIP_SHAPE_FN_RE = /^(?:inset|circle|ellipse|polygon|path|rect|xywh|shape|url)\(.*\)$/i;
+const CLIP_SHAPE_FN_RE = /^(?:inset|circle|ellipse|polygon|path|rect|xywh|shape|url)\([\s\S]*\)$/i;
 
 function validNumPct(tok) {
   if (FULL_NUM_PCT_RE.test(tok)) return true;

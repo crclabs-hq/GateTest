@@ -157,6 +157,8 @@ describe('KI #260 — wpMalwarePatterns CSS hidden-iframe recall & precision (GT
     'filter:drop-shadow(0 0 0 rgb(0,0,0)) opacity(0)', 'clip-path:inset(100%)border-box',
     'clip:rect(0pt,0pt,0pt,0pt)', 'opacity:0;opacity:calc(1e999 - 1e999)',
     'clip-path:inset(100%);clip-path:bogus()', 'clip-path:inset(100%);clip-path:circle(50%) bogus',
+    'transform:scale(\n0)', 'transform:scale(&#10;0)', 'filter:opacity(\n0)', 'clip-path:inset(\n100%)',
+    'transform:scale(0);transform:scale(1', 'transform:scale(0);transform:scale(1))',
   ];
 
   const QUIET_STYLES = [
@@ -171,7 +173,8 @@ describe('KI #260 — wpMalwarePatterns CSS hidden-iframe recall & precision (GT
     'clip-path:xywh(10px 10px 200px 100px)', 'scale:0;scale:1', 'scale:1', 'scale:0.5', 'scale:-1',
     'scale:1 1 0', 'scale:none', 'translate:-9999px;translate:0', 'translate:-10px', 'translate:-100%',
     'translate:0 0 -9999px', 'translate:none', 'transform:scale(-1)', 'opacity:calc(0.5 + 0.5)',
-    'position:absolute;left:calc(-10px)',
+    'position:absolute;left:calc(-10px)', 'transform:scale(0);transform:scale(\n1)',
+    'filter:opacity(0);filter:opacity(\n1)', 'clip-path:inset(100%);clip-path:inset(\n0%)',
   ];
 
   for (const s of FIRE_STYLES) {
