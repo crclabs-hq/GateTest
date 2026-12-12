@@ -51,8 +51,8 @@ const { diagnoseWithClaude, sourceExcerpt } = require('../heal/diagnose');
 const { checkServerSpend } = require('../server-spend-guard');
 const budget = require('./budget');
 const {
-  REASON_STORE_UNAVAILABLE, draftPrSentence, slugify,
-  resolveHost, readSource, bookDiagnosis, proposeDraftPr, recordStoreFailure,
+  REASON_STORE_UNAVAILABLE, draftPrSentence, slugify, resolveHost, readSource, bookDiagnosis,
+  proposeDraftPr, recordStoreFailure, buildMedicPrBody, finalizeRowProposal, formatStopReasons,
 } = require('./propose');
 
 const SURGEON_BRANCH_PREFIX = 'medic/surgeon/';
@@ -85,25 +85,19 @@ function targetOf(row) {
 }
 
 function prBody({ row, target, diag, evidence, runId, repoPath }) {
-  return [
-    `## Production error — diagnosed by the GateTest medic`,
-    '',
-    `- Sentry issue: ${target.issueUrl ? `${target.issueUrl} ` : ''}(id \`${row.sentryId}\`)`,
-    `- File: \`${repoPath}${target.lineno ? `:${target.lineno}` : ''}\``,
-    `- Function: \`${target.functionName || '?'}\``,
-    `- Confidence: ${diag.confidence}`,
-    `- Medic run: ${runId ?? 'n/a'} · heal_log row ${row.id}`,
-    '',
-    '### Diagnosis',
-    diag.diagnosis,
-    '',
-    '### Evidence',
-    '```json',
-    JSON.stringify(evidence ?? null, null, 2),
-    '```',
-    '',
-    DRAFT_PR_SENTENCE,
-  ].join('\n');
+  return buildMedicPrBody({
+    heading: '## Production error — diagnosed by the GateTest medic',
+    metaLines: [
+      `- Sentry issue: ${target.issueUrl ? `${target.issueUrl} ` : ''}(id \`${row.sentryId}\`)`,
+      `- File: \`${repoPath}${target.lineno ? `:${target.lineno}` : ''}\``,
+      `- Function: \`${target.functionName || '?'}\``,
+      `- Confidence: ${diag.confidence}`,
+      `- Medic run: ${runId ?? 'n/a'} · heal_log row ${row.id}`,
+    ],
+    diagnosis: diag.diagnosis,
+    evidence,
+    sentence: DRAFT_PR_SENTENCE,
+  });
 }
 
 /** One observed row, start to finish. Never throws; returns the row's outcome. */
@@ -161,12 +155,7 @@ async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
       proposal = { ok: false, reason: `proposal threw: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
-  if (!proposal.ok) {
-    await healStore.markFailed(deps.sql, { id: row.id, reason: proposal.reason, medicRunId: ctx.runId });
-    return { ...summary, status: 'failed', reason: proposal.reason };
-  }
-  await healStore.markProposed(deps.sql, { id: row.id, proposalUrl: proposal.url });
-  return { ...summary, status: 'proposed', proposalUrl: proposal.url, branch: proposal.branch };
+  return finalizeRowProposal(deps, ctx, row, summary, proposal);
 }
 
 /** The registry action. */
@@ -246,11 +235,7 @@ async function executeSurgeon(deps, ctx) {
       storeWriteFailed,
       reason: allProposed
         ? `${proposed} draft PR(s) proposed`
-        : [
-            ledgerWriteFailed ? 'spend could not be booked in the usage ledger — rung stopped' : null,
-            storeWriteFailed ? 'a heal_log write failed — rung stopped' : null,
-            ...notProposed,
-          ].filter(Boolean).join('; '),
+        : formatStopReasons({ ledgerWriteFailed, storeWriteFailed, notProposed }),
       rows: results,
     };
     return { status: allProposed ? 'done' : 'failed', detail, verdict, settled: allProposed };

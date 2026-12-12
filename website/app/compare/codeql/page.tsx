@@ -1,20 +1,13 @@
 import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "GateTest vs CodeQL: where each one fits",
   description: "CodeQL is GitHub's code analysis engine that queries code as data. GateTest is one gate of maintained checks across categories. Sourced, fair, and how to use both.",
-  alternates: { canonical: "/compare/codeql" },
-  openGraph: {
-    title: "GateTest vs CodeQL: where each one fits",
-    description: "CodeQL is GitHub's code analysis engine that queries code as data. GateTest is one gate of maintained checks across categories. Sourced, fair, and how to use both.",
-    url: "/compare/codeql",
-    siteName: "GateTest",
-    type: "website",
-  },
+  path: "/compare/codeql",
 });
 
 // Every statement about CodeQL below carries the vendor documentation URL it was read from
