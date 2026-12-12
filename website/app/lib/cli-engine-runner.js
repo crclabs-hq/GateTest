@@ -52,7 +52,6 @@ const { stripWorkRoot } = require('./not-checked-copy'); const { skipFieldsOf } 
 
 const DEFAULT_SUITE = 'full';
 // HOSTED_UNSAFE_MODULES is imported from src/core/hosted-mode.js (single definition) and re-exported below.
-const DEFAULT_TIME_BUDGET_MS = 240_000;
 const DETAIL_CAP_PER_MODULE = 200;
 const MESSAGE_CAP = 300;
 

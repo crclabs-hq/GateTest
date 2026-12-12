@@ -429,19 +429,16 @@ export async function POST(req: NextRequest) {
   // free template path below.
   const forensicAllowed = body.tier === "nuclear" && await isAdminRequestSameOriginAsync(req);
 
-  // Phase 3.1 — Forensic-tier diagnosis branch. When the caller's tier
-  // is `nuclear`, replace category-matched shell templates with
-  // Claude-driven evidence-tied diagnosis. The Quick / Full flows
-  // continue to use the legacy template generators below — they ship
-  // free with those tiers and their snippets are useful starting
-  // points for non-Nuclear customers.
+  // Phase 3.1 — Forensic-tier diagnosis (Quick/Full use the free template path below).
   if (forensicAllowed && ANTHROPIC_API_KEY) {
     const spendCheck = await checkServerSpend({});
     if (!spendCheck.allowed) {
-      return NextResponse.json(
-        { error: "AI assistance is paused for today: daily budget reached", reason: spendCheck.reason },
-        { status: 503 }
-      );
+      const error = spendCheck.reason === "daily-budget-reached" ? "AI assistance is paused for today: daily budget reached"
+        : spendCheck.reason === "ceiling-unset" ? "AI assistance is unavailable: daily spend ceiling is not configured"
+        : spendCheck.reason === "misconfigured" ? "AI assistance is unavailable: daily spend ceiling is misconfigured"
+        : spendCheck.reason === "ledger-unavailable" ? "AI assistance is temporarily unavailable: daily spend check could not be read"
+        : "AI assistance is temporarily unavailable: daily spend check could not be verified";
+      return NextResponse.json({ error, reason: spendCheck.reason }, { status: 503 });
     }
 
     let totalInputTokens = 0;

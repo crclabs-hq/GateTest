@@ -37,7 +37,7 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
 
   // Stripe as documented: the first answer for an Idempotency-Key (success OR failure) is saved and replayed for 24 h.
   function stripe() {
-    const st = { items: [], posts: [], saved: new Map(), mode: 'ok', status: 'active', hold: 0 };
+    const st = { items: [], posts: [], saved: new Map(), mode: 'ok', status: 'active', hold: 0, nextId: 0 };
     const waiting = []; // hold = N: no POST is answered until N have arrived, so N requests really overlap
     const execute = async () => {
       const mode = st.mode;
@@ -47,7 +47,7 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
       if (mode === 'bare') return { fail: new Error('Your card was declined.') }; // no status: the outcome cannot be told
       if (mode === 'conflict') return { fail: Object.assign(new Error('key in use'), { status: 409 }) };
       if (mode === 'server') return { fail: Object.assign(new Error('An error occurred with our API.'), { status: 500, type: 'api_error' }) };
-      const item = { id: `si_${st.items.length + 1}`, price: { id: 'price_test_1' } };
+      const item = { id: `si_${++st.nextId}`, price: { id: 'price_test_1' } };
       st.items.push(item);
       if (mode === 'lost') return { fail: new Error('Stripe request timeout') };
       return { item };
@@ -150,6 +150,60 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
     assert.equal((await add(st, 'grant-fail', { sql: failing })).status, 500);
     assert.equal((await add(st, 'grant-fail')).status, 200);
     assert.equal(st.posts.length, 1); assert.equal(st.items.length, 1); assert.equal(await gen('grant-fail'), 0);
+  });
+
+  it('KI 263 control pair: re-adding after revocation advances the idempotency epoch (even twice inside 24 h), while a same-state retry keeps the same key', async (t) => {
+    if (skip(t)) return;
+    await seed('rev-epoch', 'sub_rev_epoch');
+    const st = stripe();
+    const first = await add(st, 'rev-epoch');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const key0 = st.posts[0];
+    assert.equal(st.items.length, 1);
+
+    // Revoke the fulfilled add-on in Postgres (real production state: rows are kept with status='revoked') and remove the item in Stripe.
+    await pg.sql`UPDATE account_entitlements SET status = 'revoked', revoked_at = NOW() WHERE account_scope = 'rev-epoch' AND source_sku = 'appsec-cloud'`;
+    st.items.length = 0;
+
+    // Control: a transient 409 after revocation moves to epoch 1 on the first try, then a retry in the SAME state reuses the exact epoch-1 key.
+    st.mode = 'conflict';
+    assert.equal((await add(st, 'rev-epoch')).status, 502);
+    const key1 = st.posts[1];
+    assert.notEqual(key1, key0, 'revocation advances the idempotency epoch before hitting Stripe');
+    st.mode = 'ok';
+    const sameStateRetry = await add(st, 'rev-epoch');
+    assert.equal(sameStateRetry.status, 200, JSON.stringify(sameStateRetry.body));
+    assert.equal(st.posts.length, 3);
+    assert.equal(st.posts[2], key1, 'control: same-state retry reuses the exact epoch-1 key');
+    assert.equal(st.items.length, 1, 'billed once on the retry');
+
+    // Second revocation inside the same 24 h window: epoch advances again -> fresh key on the very first POST, no stale replay.
+    await pg.sql`UPDATE account_entitlements SET status = 'revoked', revoked_at = NOW() WHERE account_scope = 'rev-epoch' AND source_sku = 'appsec-cloud'`;
+    st.items.length = 0;
+    const postsBefore = st.posts.length;
+    const third = await add(st, 'rev-epoch');
+    assert.equal(third.status, 200, JSON.stringify(third.body));
+    assert.equal(st.posts.length, postsBefore + 1, 'second re-add succeeded on the very first POST with its new epoch key');
+    const key2 = st.posts[postsBefore];
+    assert.notEqual(key2, key0);
+    assert.notEqual(key2, key1);
+    assert.equal(third.body.subscriptionItem, st.items[0].id);
+    assert.ok((await store.listActivePacks(pg.sql, 'rev-epoch')).includes('polyglot-appsec'));
+  });
+
+  it('KI 263: a revoked add-on item still listed on Stripe is ignored and never resurrected as granted', async (t) => {
+    if (skip(t)) return;
+    await seed('rev-live-item', 'sub_rev_live');
+    const st = stripe();
+    const first = await add(st, 'rev-live-item');
+    assert.equal(first.status, 200);
+    const oldItemId = first.body.subscriptionItem;
+    await pg.sql`UPDATE account_entitlements SET status = 'revoked', revoked_at = NOW() WHERE account_scope = 'rev-live-item' AND source_sku = 'appsec-cloud'`;
+    // Leave oldItemId in st.items (simulating a stale Stripe list or lagged deletion): addPackToSubscription must NOT reuse oldItemId.
+    const second = await add(st, 'rev-live-item');
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.notEqual(second.body.subscriptionItem, oldItemId, 'never grants on an already-revoked item id');
+    assert.ok((await store.listActivePacks(pg.sql, 'rev-live-item')).includes('polyglot-appsec'));
   });
 
   // The queue: rows persist across calls like scan_queue's unique event_id.

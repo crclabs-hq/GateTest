@@ -67,7 +67,6 @@ export const INSTALL_SCRIPT_CMD =
 
 export const GITHUB_ACTION_MARKETPLACE_URL = "https://github.com/marketplace/actions/gatetest-quality-gate";
 export const NPM_CLI_URL = "https://www.npmjs.com/package/@gatetest/cli";
-const NPM_MCP_URL = "https://www.npmjs.com/package/@gatetest/mcp-server";
 
 type Surface = {
   id: string;
