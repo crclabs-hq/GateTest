@@ -16,7 +16,7 @@ const {
 } = require('../../../src/core/public-grade-page-guard');
 const { computeScanGrade } = require('./scan-grade');
 const { moduleWasChecked } = require('./free-suite');
-const { hashRepoUrl, ensureScanHistoryTable, visibilityColumnReady } = require('./scan-history-store');
+const { hashRepoUrl, ensureScanHistoryTable, visibilityColumnReady, storedModulesOf } = require('./scan-history-store');
 
 const PUBLIC_VISIBILITY = 'public';
 const MAX_NOT_CHECKED = 50;
@@ -93,8 +93,7 @@ function parseJsonObject(v) {
 /** Build a public /site/<domain> grade model from a scan_history row. */
 function siteModelFromRow(domain, row) {
   if (!row) return null;
-  const rawMods = parseJsonObject(row.module_summary);
-  const modules = Array.isArray(rawMods) ? rawMods : [];
+  const modules = storedModulesOf(parseJsonObject(row.module_summary));
   const totalIssues = typeof row.total_issues === 'number' && Number.isFinite(row.total_issues) ? row.total_issues : 0;
   const totalModules = typeof row.total_modules === 'number' && Number.isFinite(row.total_modules) ? row.total_modules : modules.length;
   const checkedModules = modules.filter((m) => m && moduleWasChecked(m) && m.status !== 'crashed');

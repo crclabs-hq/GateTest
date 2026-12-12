@@ -1,13 +1,32 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { generateAttestationKeypair } = require('../src/core/merge-attestation');
 const { verifyDataRoom } = require('../src/core/dataroom-packager');
-const { computeBurndown, severityCountsFromReport, buildPresaleExport, BURNDOWN_FILE } = require('../src/core/presale-audit');
+const {
+  computeBurndown,
+  severityCountsFromReport,
+  encodeModuleSummary,
+  storedModulesOf,
+  extractSeverityFromModuleSummary,
+  burndownFromHistoryRows,
+  loadPresaleBurndown,
+  resolvePresaleSigningKey,
+  buildPresaleExport,
+  BURNDOWN_FILE,
+} = require('../src/core/presale-audit');
+const { euReadinessFromStoredModules } = require('../src/core/eu-readiness-stored');
+const historyStore = require('../website/app/lib/scan-history-store');
+const { buildTrendFromHistory } = require('../website/app/lib/weekly-digest');
+const { siteModelFromRow } = require('../website/app/lib/grade-page-site');
+const { BUDGET_SKIP_REASON } = require('../website/app/lib/gate-verdict');
+const { TENANT_SCOPE_REQUIRED, TenantScopeError } = require('../website/app/lib/tenant-rls');
+const ledger = require('./helpers/schema-ledger');
 
 const RESCANS = [
   { scannedAt: '2026-12-03T10:00:00Z', critical: 4, high: 9 },
@@ -73,5 +92,176 @@ describe('presale data-room export', () => {
     assert.equal(r.verdict, 'NOT CHECKED');
     assert.equal(r.ok, false);
     assert.equal(fs.existsSync(outDir), false);
+  });
+  it('env-wired signing key produces a signed bundle verified offline; missing/malformed env key is NOT CHECKED', () => {
+    const outDirOk = path.join(makeTempDir('gt-presale-env-ok-'), 'room');
+    const singleLinePem = keys.privateKeyPem.replace(/\n/g, '\\n');
+    const env = { GATETEST_DATAROOM_SIGNING_KEY: singleLinePem };
+    const resolved = resolvePresaleSigningKey(env);
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.source, 'GATETEST_DATAROOM_SIGNING_KEY');
+    const r = buildPresaleExport({ report: { findings: [] }, sbom: SBOM, history: RESCANS, generatedAt: '2026-12-08T10:00:00.000Z', env, outDir: outDirOk });
+    assert.equal(r.ok, true, JSON.stringify(r.verification));
+    assert.equal(r.verification.signature.verified, true);
+    const offline = verifyDataRoom(outDirOk, { publicKeyPem: resolved.publicKeyPem });
+    assert.equal(offline.signature.verified, true);
+    assert.deepEqual(offline.tamperedFiles, []);
+
+    const outDirMissing = path.join(makeTempDir('gt-presale-env-miss-'), 'room');
+    const missing = buildPresaleExport({ report: { findings: [] }, sbom: SBOM, history: RESCANS, env: {}, outDir: outDirMissing });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.verdict, 'NOT CHECKED');
+    assert.equal(fs.existsSync(outDirMissing), false);
+
+    const outDirBad = path.join(makeTempDir('gt-presale-env-bad-'), 'room');
+    const bad = buildPresaleExport({ report: { findings: [] }, sbom: SBOM, history: RESCANS, env: { GATETEST_DATAROOM_SIGNING_KEY: 'not-a-pem' }, outDir: outDirBad });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.verdict, 'NOT CHECKED');
+    assert.equal(fs.existsSync(outDirBad), false);
+  });
+});
+
+describe('GT-C.24 resolvePresaleSigningKey validation controls', () => {
+  const keys = generateAttestationKeypair();
+  const otherKeys = generateAttestationKeypair();
+
+  it('resolves canonical and fallback env vars and derives matching SPKI public key', () => {
+    for (const envName of ['GATETEST_DATAROOM_SIGNING_KEY', 'DATAROOM_SIGNING_KEY', 'ATTESTATION_PRIVATE_KEY', 'ATTESTATION_SIGNING_KEY']) {
+      const r = resolvePresaleSigningKey({ [envName]: keys.privateKeyPem });
+      assert.equal(r.ok, true, envName);
+      assert.equal(r.source, envName);
+      assert.equal(r.keyId, keys.keyId);
+      assert.match(r.publicKeyPem, /BEGIN PUBLIC KEY/);
+    }
+    const withPub = resolvePresaleSigningKey({ GATETEST_DATAROOM_SIGNING_KEY: keys.privateKeyPem, GATETEST_DATAROOM_PUBLIC_KEY: keys.publicKeyPem });
+    assert.equal(withPub.ok, true);
+    assert.equal(withPub.keyId, keys.keyId);
+  });
+
+  it('control: rejects missing, malformed, non-Ed25519, or mismatched public key without echoing key material', () => {
+    assert.equal(resolvePresaleSigningKey({}).ok, false);
+    const sentinel = 'SECRET_BAD_PEM_TOKEN_999';
+    const bad = resolvePresaleSigningKey({ GATETEST_DATAROOM_SIGNING_KEY: sentinel });
+    assert.equal(bad.ok, false);
+    assert.ok(!bad.reason.includes(sentinel), 'error message must never echo secret input');
+
+    const { privateKey: rsaPem } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    const rsaRes = resolvePresaleSigningKey({ GATETEST_DATAROOM_SIGNING_KEY: rsaPem });
+    assert.equal(rsaRes.ok, false);
+    assert.match(rsaRes.reason, /Ed25519/);
+
+    const mismatch = resolvePresaleSigningKey({ GATETEST_DATAROOM_SIGNING_KEY: keys.privateKeyPem, GATETEST_DATAROOM_PUBLIC_KEY: otherKeys.publicKeyPem });
+    assert.equal(mismatch.ok, false);
+    assert.match(mismatch.reason, /does not match/);
+  });
+});
+
+describe('GT-C.24 severity persistence in module_summary & reader compatibility', () => {
+  beforeEach(() => ledger.at(16));
+  afterEach(() => ledger.reset());
+
+  it('severityCountsFromReport accepts explicit counts, refuses CLI error-only findings and empty findings with totalIssues > 0', () => {
+    assert.deepEqual(severityCountsFromReport({ critical: 2, high: 3 }), { critical: 2, high: 3 });
+    assert.deepEqual(severityCountsFromReport({ severity: { critical: 0, high: 0 } }), { critical: 0, high: 0 });
+    assert.deepEqual(severityCountsFromReport({ summary: { critical: 1, high: 4 } }), { critical: 1, high: 4 });
+    assert.deepEqual(severityCountsFromReport({ findings: [{ severity: 'error', blocking: true }] }), { critical: null, high: null });
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 5 }), { critical: null, high: null });
+    assert.deepEqual(severityCountsFromReport({ findings: [], totalIssues: 0 }), { critical: 0, high: 0 });
+    assert.deepEqual(severityCountsFromReport({ critical: -1, high: 2 }), { critical: null, high: null });
+  });
+
+  it('encodeModuleSummary persists _severity when checked and omits it when absent (never fabricates 0)', () => {
+    const mods = [{ name: 'sec', status: 'failed', issues: 3 }, { name: 'lint', status: 'passed', issues: 0 }];
+    const withSev = encodeModuleSummary(mods, { critical: 1, high: 2 });
+    assert.deepEqual(withSev._severity, { critical: 1, high: 2 });
+    assert.deepEqual(storedModulesOf(withSev), mods);
+    assert.deepEqual(extractSeverityFromModuleSummary(withSev), { critical: 1, high: 2 });
+
+    const withoutSev = encodeModuleSummary(mods, { critical: null, high: null });
+    assert.equal(Array.isArray(withoutSev), true);
+    assert.equal('_severity' in withoutSev, false);
+    assert.deepEqual(extractSeverityFromModuleSummary(withoutSev), { critical: null, high: null });
+    assert.deepEqual(extractSeverityFromModuleSummary({ lint: { status: 'passed', issues: 0 }, _severity: { critical: 0, high: 1 } }), { critical: 0, high: 1 });
+  });
+
+  it('existing module_summary readers ignore _severity with zero regressions', () => {
+    const mods = [{ name: 'sec', status: 'failed', issues: 3 }, { name: 'lint', status: 'passed', issues: 0 }];
+    const wrapped = encodeModuleSummary(mods, { critical: 1, high: 2 });
+    assert.deepEqual(historyStore.countModuleStatuses(wrapped), { passed: 1, failed: 1, skipped: 0, unknown: 0 });
+    assert.equal(historyStore.completenessOfStoredModules(wrapped).state, 'complete');
+
+    const now = new Date().toISOString();
+    const trend = buildTrendFromHistory([{ scanned_at: now, total_issues: 3, total_modules: 2, module_summary: wrapped }]);
+    assert.equal(trend.topModule, 'sec');
+    assert.notEqual(trend.lastGrade, null);
+    assert.equal(trend.completeness.state, 'complete');
+
+    const cutWrapped = encodeModuleSummary([...mods, { name: 'deps', status: 'skipped', issues: 0, skipped: BUDGET_SKIP_REASON }], { critical: 1, high: 2 });
+    const cutTrend = buildTrendFromHistory([{ scanned_at: now, total_issues: 3, total_modules: 3, module_summary: cutWrapped }]);
+    assert.equal(cutTrend.lastGrade, null);
+    assert.equal(cutTrend.cutScansInWindow, 1);
+
+    const site = siteModelFromRow('example.com', { total_issues: 3, total_modules: 2, module_summary: wrapped, scanned_at: now });
+    assert.equal(site.modulesChecked, 2);
+    assert.equal(site.modulesTotal, 2);
+    assert.ok(site.grade !== null);
+
+    const eu = euReadinessFromStoredModules(storedModulesOf(wrapped));
+    const euPlain = euReadinessFromStoredModules(mods);
+    assert.ok(eu && eu.scorecards && eu.scorecards['eu-ai-act'] && eu.scorecards['eu-cra']);
+    assert.deepEqual(eu.scorecards, euPlain.scorecards);
+  });
+
+  it('saveScanResult, recordCompletedScan & getPresaleBurndownForRepo wire _severity and fail closed on bad tenant', async () => {
+    const storedRows = [];
+    const sql = (strings, ...values) => ({ text: strings.reduce((a, p, i) => a + p + (i < values.length ? `$${i + 1}` : ''), ''), values });
+    sql.transaction = async (fn) => {
+      const qs = fn(sql);
+      return qs.map((q) => {
+        if (q.text.includes('INSERT INTO scan_history')) {
+          storedRows.push({
+            id: storedRows.length + 1,
+            scanned_at: new Date(Date.UTC(2026, 11, 1 + storedRows.length)).toISOString(),
+            module_summary: JSON.parse(q.values[5]),
+            tenant_id: q.values[8],
+          });
+          return [{ id: storedRows.length }];
+        }
+        if (q.text.includes('FROM scan_history')) {
+          const tenant = q.values[1];
+          return storedRows.filter((r) => r.tenant_id === tenant).reverse();
+        }
+        return [];
+      });
+    };
+
+    const repoUrl = 'https://github.com/founder/target';
+    await historyStore.saveScanResult({ sql, repoUrl, tier: 'full', totalIssues: 7, totalModules: 2, modules: [{ name: 'sec', status: 'failed', issues: 7 }], critical: 2, high: 5, tenantId: 'founder@acme.test' });
+    await historyStore.recordCompletedScan({ sql, repoUrl, tier: 'full', scanResult: { totalIssues: 0, totalModules: 2, duration: 400, modules: [{ name: 'sec', status: 'passed', issues: 0 }], findings: [] }, tenantId: 'founder@acme.test' });
+
+    const burn = await historyStore.getPresaleBurndownForRepo(sql, repoUrl, 'FOUNDER@ACME.TEST');
+    assert.equal(burn.status, 'CHECKED');
+    assert.equal(burn.trend, 'down');
+    assert.equal(burn.cleared, true);
+    assert.deepEqual(burn.rescans.map((r) => r.total), [7, 0]);
+
+    const other = await historyStore.getPresaleBurndownForRepo(sql, repoUrl, 'other@rival.test');
+    assert.equal(other.status, 'NOT CHECKED');
+    assert.deepEqual(other.rescans, []);
+
+    const missingLoader = await loadPresaleBurndown({});
+    assert.equal(missingLoader.status, 'NOT CHECKED');
+    assert.equal(burndownFromHistoryRows([{ scanned_at: '2026-12-01T00:00:00Z', module_summary: [{ name: 'sec', status: 'passed', issues: 0 }] }]).status, 'NOT CHECKED');
+
+    const rawCalls = [];
+    const rawSql = async () => { rawCalls.push(1); return []; };
+    for (const bad of ['', '   ', null, undefined]) {
+      await assert.rejects(() => historyStore.getPresaleBurndownForRepo(rawSql, repoUrl, bad), (e) => e instanceof TenantScopeError && e.code === TENANT_SCOPE_REQUIRED);
+    }
+    assert.equal(rawCalls.length, 0);
   });
 });
