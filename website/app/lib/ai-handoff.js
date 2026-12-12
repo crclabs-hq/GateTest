@@ -24,6 +24,7 @@
 
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
+const { classifySeverity } = require('./selectable-findings');
 
 const SUPPORTED_FORMATS = [
   'claude-code',
@@ -104,25 +105,6 @@ function parseFinding(raw, moduleName, index) {
     message: rest.trim(),
     raw: safeRaw,
   };
-}
-
-// `api[_\- ]?key` so the heuristic catches "api key" (with a space) the same
-// way it catches "api_key" / "api-key" / "apikey". Otherwise "hardcoded API
-// key in src/foo.ts" — the most natural English form a scanner emits — falls
-// through to the warning bucket and gets buried below truly minor issues.
-const ERROR_HINTS = /\b(error|fail|vulnerab|exploit|injection|unsafe|critical|leak|exposed|disabled|bypass|impossible|catastrophic|unbounded|never|race|toctou|secret|credential|password|api[_\- ]?key|token|hardcoded)\b/i;
-const WARNING_HINTS = /\b(warning|warn|should|consider|prefer|outdated|stale|deprecat|missing|unused|aging)\b/i;
-const INFO_HINTS = /\b(summary|ok|note|scanned|info|library-ok)\b/i;
-
-function classifySeverity(raw) {
-  const lower = raw.toLowerCase();
-  if (/^(error|err|critical|high)\b[:]/i.test(raw)) return 'error';
-  if (/^(warning|warn|medium)\b[:]/i.test(raw)) return 'warning';
-  if (/^(info|note|low|summary)\b[:]/i.test(raw)) return 'info';
-  if (ERROR_HINTS.test(lower)) return 'error';
-  if (WARNING_HINTS.test(lower)) return 'warning';
-  if (INFO_HINTS.test(lower)) return 'info';
-  return 'warning';
 }
 
 /**
