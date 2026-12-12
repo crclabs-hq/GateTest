@@ -83,17 +83,17 @@ describe('POST /api/checkout with a cart (real route)', () => {
   after(() => { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; });
   beforeEach(() => { stripeBodies.length = 0; });
   const pc = require('../website/app/lib/pack-checkout');
-  const post = (body, cookie, paused = false, { csrf = true, owned = [] } = {}) => {
+  const post = (body, cookie, paused = false, { csrf = true, owned = [], claim = true, consent = true, onDelete = () => {} } = {}) => {
     const { POST } = loadTsRoute('app/api/checkout/route.ts', {
       '@/app/lib/product-catalog': open,
-      '@/app/lib/consent-receipt': { withConsentParams: (p, extra) => { for (const [k, v] of Object.entries(extra)) p.set(k, v); return p; }, consentRefusalBody: () => null,
-        createCheckoutSessionWithConsent: async (_sql, a) => a.createSession({ 'metadata[consent_receipt_id]': 'cr_ok' }) },
+      '@/app/lib/consent-receipt': { withConsentParams: (p, extra) => { for (const [k, v] of Object.entries(extra)) p.set(k, v); return p; }, consentRefusalBody: () => (consent ? null : { error: 'consent needed', code: 'consent_required' }),
+        createCheckoutSessionWithConsent: async (_sql, a) => (consent ? a.createSession({ 'metadata[consent_receipt_id]': 'cr_ok' }) : Promise.reject(new Error('consent'))) },
       '@/app/lib/password-auth-http': { csrfOk: () => csrf },
       'next/server': { NextResponse }, https: fakeHttps,
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
       '@/app/lib/sales-pause': { salesPaused: () => paused, salesPausedBody: () => ({ paused: true }) },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
-      '@/app/lib/db': { getDb: () => async () => owned.map((pack_id) => ({ pack_id })) },
+      '@/app/lib/db': { getDb: () => async (strings) => (String(strings && strings[0]).includes('account_checkout_claims') ? (String(strings[0]).includes('DELETE') ? (onDelete(1), []) : (claim ? [{ pack_id: 'claimed' }] : [])) : owned.map((pack_id) => ({ pack_id }))) },
       '@/app/lib/checkout-tiers': { TIERS: {} }, '@/app/lib/format-price': { formatCents: () => '' },
       '@/app/lib/site-url': { SITE_URL: BASE }, '@/app/lib/api-error': { publicError: () => ({}) },
       '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gatetest_customer' },
@@ -137,6 +137,29 @@ describe('POST /api/checkout with a cart (real route)', () => {
     assert.equal(stripeBodies.length, 0);
     assert.equal((await post({ skus: ['agency-wp'] }, 'signed', false, { owned: suitePacks.slice(1) })).status, 200, 'control: a suite with a pack not yet owned is still sold');
     assert.equal((await post({ skus: ['quick'] }, 'signed', false, { owned: suitePacks })).status, 200, 'control: a one-time audit is never blocked by ownership');
+  });
+
+  it('a one-time pack already owned is 409 in the cart and the single-sku shape, with zero Stripe calls (control: unowned, and a repeatable audit)', async () => {
+    assert.equal((await post({ skus: ['tech-dd-license'] }, 'signed', false, { owned: ['tech-dd-license'] })).status, 409);
+    assert.equal((await post({ sku: 'tech-dd-license' }, 'signed', false, { owned: ['tech-dd-license'] })).body.code, 'pack_already_owned');
+    assert.equal(stripeBodies.length, 0);
+    assert.equal((await post({ skus: ['tech-dd-license'] }, 'signed')).status, 200);
+    assert.equal((await post({ skus: ['quick'] }, 'signed', false, { owned: ['tech-dd-license'] })).status, 200);
+  });
+
+  it('a second open checkout for the same pack is 409 checkout_in_progress with zero Stripe calls; the session carries an expires_at inside the claim; a refused session gives the claim back', async () => {
+    const held = await post({ skus: ['agency-wp'] }, 'signed', false, { claim: false });
+    assert.equal(held.status, 409); assert.equal(held.body.code, 'checkout_in_progress');
+    assert.equal((await post({ sku: 'agency-wp' }, 'signed', false, { claim: false })).status, 409);
+    assert.equal(stripeBodies.length, 0);
+    assert.equal((await post({ skus: ['agency-wp'] }, 'signed')).status, 200);
+    const exp = Number(new URLSearchParams(stripeBodies[0]).get('expires_at'));
+    assert.ok(exp - Date.now() / 1000 >= 1800 && exp - Date.now() / 1000 <= 1900, 'Stripe needs at least 30 minutes');
+    assert.equal((await post({ skus: ['quick'] }, 'signed')).status, 200); // an audit-only cart takes no claim and stamps no expiry
+    assert.equal(new URLSearchParams(stripeBodies[1]).get('expires_at'), null);
+    const released = []; // a session that was not created (consent refused) must not hold the pack for half an hour
+    assert.equal((await post({ skus: ['agency-wp'] }, 'signed', false, { consent: false, onDelete: (x) => released.push(x) })).status, 400);
+    assert.equal(released.length, suitePacks.length, 'every pack the cart had claimed is released');
   });
 
   it('ownership that cannot be read sells nothing (fail closed)', async () => {

@@ -4,7 +4,7 @@
  * spent first by one conditional UPDATE (account-audit-credits-store.js), then the scan is enqueued through
  * the existing scan queue (the /api/v1/scans shape: host 'api', metadata.url, metadata.suite). The queue
  * event id derives from the credit id, so a retry can never queue a second scan for one credit. If the scan
- * cannot be queued the credit is given back. Only audits that run on a repository URL are redeemable here.
+ * cannot be queued the credit is given back; if the queue answers duplicate the scan exists and the credit stays spent. Only audits that run on a repository URL are redeemable here.
  * Returns { status, body }; never throws.
  */
 const crypto = require('node:crypto');
@@ -41,11 +41,16 @@ async function redeemAuditCredit({ sku, target, account, sql, enqueue, catalog =
       metadata: { url, suite: s.checkoutTier, tier: s.checkoutTier, scanId, creditId: credit.id, account: scope, paid: true, source: CREDIT_SOURCE }, sql,
     });
     if (enq && enq.quota && enq.quota.allowed === false) return giveBack(429, 'audit_queue_busy');
-    // A falsy result or a duplicate event id means NO scan was queued for this target: never report queued.
-    if (!enq || enq.duplicate || enq.notChecked || !enq.id) return giveBack(502, 'audit_queue_failed');
+    // This credit's own event id already exists: an earlier attempt committed its scan (then failed to answer), so the
+    // credit is spent for real. Keep it spent and say so; giving it back would loop on the same credit forever.
+    if (enq && enq.duplicate === true) return refuse(409, 'audit_already_queued');
+    // A falsy or empty result means NO scan was queued for this target: never report queued.
+    if (!enq || enq.notChecked || !enq.id) return giveBack(502, 'audit_queue_failed');
     return out(200, { queued: true, scanId, audit: s.id, spent: 1 });
   } catch (err) {
     log.error('[audit-redeem] failed', { error: err instanceof Error ? err.message : 'unknown' });
+    // The enqueue may have committed before it threw: if this credit's scan row exists the credit is spent for real.
+    if (credit && await sql`SELECT 1 FROM scan_queue WHERE event_id = ${credit.eventId}`.then((r) => r.length > 0, () => false)) return refuse(409, 'audit_already_queued');
     return credit ? giveBack(502, 'audit_queue_failed') : refuse(502, 'audit_queue_failed');
   }
 }

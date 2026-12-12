@@ -142,10 +142,10 @@ describe('redeemAuditCredit (real PostgreSQL)', () => {
     assert.equal((await unspent('victim')).count, 1);
   });
 
-  it('a duplicate or empty enqueue answer queues nothing: the credit is given back and the answer is not queued:true', async (t) => {
+  it('an empty enqueue answer queues nothing: the credit is given back and the answer is not queued:true', async (t) => {
     if (skip(t)) return;
     await credits.grantCredit(pg.sql, { accountScope: 'dupe-co', sku: 'quick', stripeSessionId: 'cs_d1' });
-    for (const answer of [{ duplicate: true, id: null }, undefined, null, { notChecked: true, id: null }]) {
+    for (const answer of [undefined, null, { notChecked: true, id: null }]) {
       const r = await redeem('dupe-co', { enqueue: async () => answer });
       assert.equal(r.status, 502, JSON.stringify(answer)); assert.equal(r.body.code, 'audit_queue_failed'); assert.equal(r.body.queued, undefined);
       assert.equal((await unspent('dupe-co')).count, 1, 'the credit is kept');
@@ -158,7 +158,7 @@ describe('redeemAuditCredit (real PostgreSQL)', () => {
     await credits.grantCredit(pg.sql, { accountScope: 'norefund-co', sku: 'quick', stripeSessionId: 'cs_nr' });
     const failing = new Proxy(pg.sql, { apply: (target, thisArg, args) => (String(args[0] && args[0][0]).includes('SET spent_at = NULL') ? Promise.resolve([]) : Reflect.apply(target, thisArg, args)) });
     const logged = [];
-    const r = await redeem('norefund-co', { sql: failing, enqueue: async () => ({ duplicate: true }), log: { error: (...a) => logged.push(a) } });
+    const r = await redeem('norefund-co', { sql: failing, enqueue: async () => undefined, log: { error: (...a) => logged.push(a) } });
     assert.equal(r.status, 500); assert.equal(r.body.code, 'audit_credit_refund_failed');
     assert.ok(logged.some((l) => l[0] === '[audit-redeem] refund failed'));
     const quota = await redeem('norefund-co', { sql: failing, enqueue: async () => ({ quota: { allowed: false } }), log: { error() {} } });

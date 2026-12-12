@@ -8,7 +8,9 @@
  * from the one catalog; the Stripe price found by lookup key must match the catalog amount and
  * interval or nothing is added (fail closed on drift). Fulfilment goes through the same entitlement
  * grant path as checkout, idempotent per (account, pack, add-on item). The create carries a deterministic
- * Idempotency-Key and is preceded by a re-read of the subscription's items (no double billing). The proration is invoiced
+ * Idempotency-Key and is preceded by a re-read of the subscription's items (no double billing). Stripe replays a key's
+ * saved answer, a decline included, for 24 h, so the key carries a generation (account_addon_attempts, Postgres) that
+ * moves only after a DEFINITE failure (a 4xx answer other than 409/429): duplicates, timeouts and 5xx keep the key. The proration is invoiced
  * at once (always_invoice + error_if_incomplete): a declined payment creates nothing and grants nothing. Never throws.
  */
 const crypto = require('node:crypto');
@@ -17,6 +19,17 @@ const { API_ERROR_COPY } = require('./api-error');
 const { fulfilPackCheckout, packsForSku, PACK_PRODUCT } = require('./account-entitlements-fulfilment');
 
 function loadCatalog() { return require('./product-catalog.ts'); }
+/** Did Stripe definitely refuse (nothing was or will be created)? A timeout, 409, 429, 5xx or system error is unknown: keep the key. */
+function isDefiniteFailure(e) {
+  if (!e) return false;
+  if (typeof e.status === 'number') return e.status >= 400 && e.status < 500 && e.status !== 409 && e.status !== 429;
+  if (typeof e.type === 'string') return e.type === 'card_error' || e.type === 'invalid_request_error';
+  return typeof e.message === 'string' && !e.code && !/^Stripe (request timeout|HTTP \d+)|not set$/.test(e.message);
+}
+const attemptRow = (sql, scope, sku, sub) => sql`SELECT generation FROM account_addon_attempts WHERE account_scope = ${scope} AND sku = ${sku} AND subscription_id = ${sub}`;
+/** Move the generation on once per failed generation (compare-and-set), however many duplicates saw the same failure. */
+const bumpAttempt = (sql, scope, sku, sub, gen) => sql`INSERT INTO account_addon_attempts AS t (account_scope, sku, subscription_id, generation) VALUES (${scope}, ${sku}, ${sub}, ${gen + 1})
+  ON CONFLICT (account_scope, sku, subscription_id) DO UPDATE SET generation = ${gen + 1} WHERE t.generation = ${gen}`;
 const out = (status, body) => ({ status, body });
 const refuse = (status, code) => out(status, { error: API_ERROR_COPY[code], code });
 
@@ -49,7 +62,8 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
     // Re-read the subscription's items first: a retry after a failed grant (or a racing request that already
     // created the item) finds it here and grants on it, so the customer is never billed twice for one add-on.
     const listItems = async () => { const r = await stripeRequest('GET', `/v1/subscription_items?${new URLSearchParams({ subscription: target, limit: '100' })}`); return r && Array.isArray(r.data) ? r.data : []; };
-    const baseKey = `addon-${crypto.createHash('sha256').update(`${scope}|${s.id}|${target}`).digest('hex').slice(0, 40)}`;
+    const gen = Number((await attemptRow(sql, scope, s.id, target))[0]?.generation) || 0;
+    const baseKey = `addon-${crypto.createHash('sha256').update(`${scope}|${s.id}|${target}|${gen}`).digest('hex').slice(0, 40)}`;
     // Invoiced at once and refused (402, nothing created) when the payment fails, so a pack is granted only after the money is collected.
     const create = (salt) => stripeRequest('POST', '/v1/subscription_items', new URLSearchParams({
       subscription: target, price: price.id, quantity: '1', proration_behavior: 'always_invoice', payment_behavior: 'error_if_incomplete',
@@ -59,7 +73,9 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
     // Stripe replays a key's saved answer for 24 h, even for an item removed since: grant only on an item the subscription still holds,
     // else create once more under a key salted with the stale id.
     for (let salt = ''; !item;) {
-      const made = await create(salt);
+      let made;
+      try { made = await create(salt); } catch (err) { if (isDefiniteFailure(err)) await bumpAttempt(sql, scope, s.id, target, gen); throw err; }
+      if (made && made.error && isDefiniteFailure(made.error)) await bumpAttempt(sql, scope, s.id, target, gen);
       if (!made || typeof made.id !== 'string') break;
       if ((await listItems()).some((i) => i && i.id === made.id)) item = made;
       else if (salt) break; else salt = `-${made.id}`;

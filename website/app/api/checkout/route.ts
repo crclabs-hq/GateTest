@@ -35,7 +35,7 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
 };
 
 const accountEntitlements = require("../../../../src/core/account-entitlements");
-const { buildCartCheckoutParams, ownedRecurringRefusal } = require("@/app/lib/pack-checkout");
+const { buildCartCheckoutParams, ownedRecurringRefusal, claimPackCheckout } = require("@/app/lib/pack-checkout");
 const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
 const { accountFromToken } = require("@/app/lib/verified-account");
 const productCatalog = require("@/app/lib/product-catalog");
@@ -131,13 +131,13 @@ export async function POST(req: NextRequest) {
       if (!cart.ok) return NextResponse.json(cart.body, { status: cart.status });
       const owned = await ownedRecurringRefusal({ skuIds: input.skus, scope: cart.scope, sql: getDb(), catalog: productCatalog });
       if (owned) return NextResponse.json(owned.body, { status: owned.status });
-      return gatedSession(req, () => `checkout:${cart.scope}`, "cart", new URLSearchParams(cart.params), input.consentReceiptId);
+      return claimedSession(req, input.skus as string[], cart.scope, "cart", cart.params, input.consentReceiptId);
     }
     const built = accountEntitlements.buildPackCheckoutParams({ skuId: input.sku, account, baseUrl: BASE_URL, catalog: productCatalog });
     if (!built.ok) return NextResponse.json(accountEntitlements.refusalBody(built), { status: built.status });
     const ownedSku = await ownedRecurringRefusal({ skuIds: [input.sku], scope: built.scope, sql: getDb(), catalog: productCatalog });
     if (ownedSku) return NextResponse.json(ownedSku.body, { status: ownedSku.status });
-    return gatedSession(req, () => `checkout:${built.scope}`, String(input.sku), new URLSearchParams(built.params), input.consentReceiptId);
+    return claimedSession(req, [input.sku as string], built.scope, String(input.sku), built.params, input.consentReceiptId);
   }
 
   const tier = TIERS[input.tier || ""];
@@ -238,6 +238,20 @@ export async function GET() {
 }
 
 /** The one place a Checkout Session is created: only after a matching consent receipt is claimed (terms + tax id collection). */
+// One open pack checkout per (account, pack): the claim lives in Postgres, the session expires before it does, and a
+// session that was not made gives the claim back.
+async function claimedSession(req: NextRequest, skuIds: string[], scope: string, tier: string, params: string, receiptId: unknown) {
+  const claim = await claimPackCheckout({ skuIds, scope, sql: getDb(), catalog: productCatalog });
+  if (claim.refusal) return NextResponse.json(claim.refusal.body, { status: claim.refusal.status });
+  const p = new URLSearchParams(params);
+  if (claim.expiresAt) p.set("expires_at", String(claim.expiresAt));
+  try {
+    const res = await gatedSession(req, () => `checkout:${scope}`, tier, p, receiptId);
+    if (res.status >= 400) await claim.release();
+    return res;
+  } catch (err) { await claim.release(); throw err; }
+}
+
 async function gatedSession(req: NextRequest, tenantId: () => string, tier: string, params: URLSearchParams, receiptId: unknown) {
   try {
     const session = await consentReceipts.createCheckoutSessionWithConsent(getDb(), {

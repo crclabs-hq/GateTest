@@ -86,17 +86,42 @@ function buildCartCheckoutParams({ skus, account, baseUrl, catalog = loadCatalog
 }
 
 /**
- * Refuse selling a recurring pack the account already owns (it would bill twice): the same ownership rule and
- * code as the add-on route. Fails closed (503) when ownership cannot be read. Returns a refusal or null.
+ * Refuse selling a pack (recurring or one-time) the account already owns and has active: the same ownership rule and
+ * code as the add-on route. One-time audits are meant to be repeatable and hold no pack, so they are never refused.
+ * Fails closed (503) when ownership cannot be read. Returns a refusal or null.
  */
 async function ownedRecurringRefusal({ skuIds, scope, sql, catalog = loadCatalog() }) {
   try {
     for (const id of skuIds) {
       const s = catalog.ALL_SKUS.find((x) => x.id === id);
-      if (s && s.interval && await store.ownsAllPacks(sql, scope, packsForSku(id, catalog) || [])) return refuse(409, 'pack_already_owned');
+      if (s && s.kind !== 'audit' && await store.ownsAllPacks(sql, scope, packsForSku(id, catalog) || [])) return refuse(409, 'pack_already_owned');
     }
     return null;
   } catch { /* error-ok: refused below, nothing is sold when ownership is unreadable */ return refuse(503, 'database_unavailable'); }
 }
 
-module.exports = { ownedRecurringRefusal, buildPackCheckoutParams, buildCartCheckoutParams, resolveCart, MAX_CART_SKUS, CART_KINDS_LIST: [...CART_KINDS] };
+const SESSION_SECONDS = 1860; // Stripe needs expires_at at least 30 minutes ahead
+const CLAIM_SECONDS = SESSION_SECONDS + 60; // a claim outlives its session, so a payable session always holds the claim
+
+/**
+ * One open checkout per (account, pack): two tabs cannot both create a session. The claim is one conditional upsert per
+ * pack (a live claim blocks, an expired one is taken over); the route stamps the session's expires_at so it cannot
+ * outlive the claim, and releases the claim when no session was made. Fails closed (503) when Postgres cannot be read.
+ * @returns {Promise<{ refusal?: object, expiresAt?: number, release: () => Promise<void> }>}
+ */
+async function claimPackCheckout({ skuIds, scope, sql, catalog = loadCatalog() }) {
+  const packs = [...new Set(skuIds.flatMap((id) => packsForSku(id, catalog) || []))];
+  const held = [];
+  const release = async () => { for (const p of held.splice(0)) await sql`DELETE FROM account_checkout_claims WHERE account_scope = ${scope} AND pack_id = ${p}`.catch(() => {}); };
+  try {
+    for (const p of packs) {
+      const rows = await sql`INSERT INTO account_checkout_claims AS c (account_scope, pack_id, expires_at) VALUES (${scope}, ${p}, NOW() + ${CLAIM_SECONDS} * INTERVAL '1 second')
+        ON CONFLICT (account_scope, pack_id) DO UPDATE SET expires_at = EXCLUDED.expires_at WHERE c.expires_at < NOW() RETURNING pack_id`;
+      if (rows.length !== 1) { await release(); return { refusal: refuse(409, 'checkout_in_progress'), release }; }
+      held.push(p);
+    }
+  } catch { /* error-ok: refused below, nothing is sold when the claim cannot be taken */ await release(); return { refusal: refuse(503, 'database_unavailable'), release }; }
+  return { expiresAt: packs.length ? Math.floor(Date.now() / 1000) + SESSION_SECONDS : undefined, release };
+}
+
+module.exports = { claimPackCheckout, ownedRecurringRefusal, buildPackCheckoutParams, buildCartCheckoutParams, resolveCart, MAX_CART_SKUS, CART_KINDS_LIST: [...CART_KINDS] };
