@@ -11,6 +11,7 @@
  */
 
 const path = require('path');
+const crypto = require('crypto');
 
 const API = 'https://api.stripe.com';
 const TAX_CODE = 'txcd_10103001';
@@ -97,12 +98,23 @@ function buildPlan(skus, products, prices) {
   return actions;
 }
 
-async function apply(api, actions, products) {
+/**
+ * KI 264: Stripe replays a keyed response for 24 h, so a key that depends only on the catalog entry
+ * returns the cached (now archived) object after a dashboard archive or edit. The epoch is the
+ * sorted ids of the archived objects observed for that sku: an archive adds an id and so yields a
+ * fresh key, while a retry with unchanged observed state keeps the same key and still dedupes.
+ */
+function epochOf(archived, skuId) {
+  const ids = archived.filter((o) => o.metadata && o.metadata.gatetest_sku === skuId).map((o) => o.id).sort();
+  return ids.length ? crypto.createHash('sha256').update(ids.join(',')).digest('hex').slice(0, 12) : '0';
+}
+
+async function apply(api, actions, products, archived = { products: [], prices: [] }) {
   const created = new Map();
   const productOf = (s) => created.get(s.id) || (products.find((p) => p.metadata && p.metadata.gatetest_sku === s.id) || {}).id;
   for (const a of actions) {
     if (a.type === 'create_product') {
-      const p = await api.call('POST', '/v1/products', wantProduct(a.sku), `gt-c4-product-${a.sku.id}`);
+      const p = await api.call('POST', '/v1/products', wantProduct(a.sku), `gt-c4-product-${a.sku.id}-${epochOf(archived.products, a.sku.id)}`);
       created.set(a.sku.id, p.id);
     } else if (a.type === 'update_product') {
       await api.call('POST', `/v1/products/${a.product}`, wantProduct(a.sku));
@@ -115,7 +127,7 @@ async function apply(api, actions, products) {
         product: productOf(s), currency: 'usd', unit_amount: s.priceCents, tax_behavior: 'exclusive',
         lookup_key: s.stripeLookupKey, transfer_lookup_key: a.replaces ? 'true' : undefined,
         'recurring[interval]': s.interval || undefined, 'metadata[gatetest_sku]': s.id,
-      }, `gt-c4-price-${s.id}-${s.priceCents}-${s.interval || 'once'}-${a.replaces || 'new'}`);
+      }, `gt-c4-price-${s.id}-${s.priceCents}-${s.interval || 'once'}-${a.replaces || 'new'}-${productOf(s)}-${epochOf(archived.prices, s.id)}`);
       if (a.replaces) await api.call('POST', `/v1/prices/${a.replaces}`, { active: 'false' });
     } else if (a.type === 'archive_product') {
       await api.call('POST', `/v1/products/${a.product}`, { active: 'false' });
@@ -133,9 +145,10 @@ async function run({ env = process.env, fetchImpl = globalThis.fetch, argv = pro
     const api = client(env.STRIPE_SECRET_KEY, fetchImpl);
     const products = await api.list('/v1/products', { active: 'true' });
     const prices = await api.list('/v1/prices', { active: 'true' });
+    const archived = { products: await api.list('/v1/products', { active: 'false' }), prices: await api.list('/v1/prices', { active: 'false' }) };
     const actions = buildPlan(skus, products, prices);
     for (const a of actions) log(`${dry ? 'PLAN' : 'APPLY'}: ${describe(a)}`);
-    if (!dry) await apply(api, actions, products);
+    if (!dry) await apply(api, actions, products, archived);
     log(`${dry ? 'DRY RUN' : 'SYNCED'}: ${actions.length} change(s) against Stripe Sandbox`);
     return { code: 0, changes: actions.length };
   } catch (e) {
@@ -146,4 +159,4 @@ async function run({ env = process.env, fetchImpl = globalThis.fetch, argv = pro
 
 if (require.main === module) run().then((r) => process.exit(r.code));
 
-module.exports = { run, buildPlan, checkKey, TAX_CODE };
+module.exports = { run, buildPlan, checkKey, epochOf, TAX_CODE };
