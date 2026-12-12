@@ -27,10 +27,21 @@ const NET_NAMES = new Set(['.fetch', '.axios', '.got']);
 const GLOBAL_ONLY = /^(?:globalThis|window|self|global)$/;
 const MUTATORS = new Set(['push', 'unshift', 'set', 'append', 'add', 'assign']);
 const MAX_NET_NAMES = 300;
+const ENV_REF = /\b(?:process|Deno)\.env(?:\s*\.\s*get\s*\(\s*['"`]\s*['"`]\s*\)|\s*\.\s*[A-Za-z_$][\w$]*|\s*\[\s*['"`]\s*['"`]\s*\]|\s*\[\s*\])?/g;
+const TS_AS = /\bas\s+(?:const\b|[A-Za-z_$][\w$.]*(?:<[^<>]*>)?(?:\[\])*)/g;
 const idsOf = (t) => t.match(/[A-Za-z_$][\w$]*/g) || [];
 const isWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
 const isDigit = (c) => c >= 48 && c <= 57;
 const isSpace = (c) => c === 32 || (c >= 9 && c <= 13);
+
+/**
+ * True when `masked` is nothing but environment reads and names in `bare` (plus `as T`, `!`, `await`, parentheses):
+ * an address taken wholesale from configuration. Any literal, call or operator left over makes it not wholly env.
+ */
+function whollyEnv(masked, bare) {
+  const rest = masked.replace(ENV_REF, ' ').replace(TS_AS, ' ').replace(/\bnew\s+URL\b|\bString\b|(?:\?\?|\|\|)\s*(['"`])\s*\1/g, ' ').replace(BARE_ID, (id) => (bare.has(id) || id === 'await' ? ' ' : id));
+  return /^[\s()!]*$/.test(rest);
+}
 
 /** Leftmost `ident(.word)*` chain ending at `end` (a word char): { start, first, text } or null. */
 function chainBack(s, end) {
@@ -149,13 +160,17 @@ function textEnvSends(raw, secretName, budgetMs = 1500) {
   }
   const events = [...edges.map((e) => ({ at: e.at, edge: e })), ...calls.map((m) => ({ at: m.index, call: m }))].sort((x, y) => x.at - y.at);
   const tainted = new Set();
+  const bare = new Set(); // tainted names whose whole value is environment-derived (a configured address)
   const viaUrl = new Map();
   const sends = [];
   for (const ev of events) {
     tick();
     if (ev.edge) {
       const hit = mentions(ev.edge.m, tainted);
-      for (const n of patternIds(ev.edge.pattern, ev.edge.r)) { if (hit) tainted.add(n); else if (ev.edge.plain) tainted.delete(n); }
+      const whole = hit && whollyEnv(ev.edge.m, bare);
+      for (const n of patternIds(ev.edge.pattern, ev.edge.r)) {
+        if (hit) { if (whole && (ev.edge.plain || !tainted.has(n) || bare.has(n))) bare.add(n); else bare.delete(n); tainted.add(n); } else if (ev.edge.plain) { tainted.delete(n); bare.delete(n); }
+      }
       const root = ev.edge.pattern.split('.')[0];
       if (hit && urls.has(root) && (!ev.edge.plain || ev.edge.pattern.includes('.'))) viaUrl.set(root, urls.get(root));
       continue;
@@ -164,7 +179,9 @@ function textEnvSends(raw, secretName, budgetMs = 1500) {
     const a = argsOf(raw, masked, m.index + m[0].length - 1);
     const via = viaUrl.get(a.first.trim().replace(/\.(?:href|toString\(\))$/, ''));
     const strip = a.first.match(HOST_PREFIX_RE);
-    if (via !== undefined || mentions(stripStringsAndComments(a.rest), tainted) || mentions(stripStringsAndComments(strip ? a.first.slice(strip[0].length) : a.first), tainted)) {
+    const first = stripStringsAndComments(strip ? a.first.slice(strip[0].length) : a.first);
+    const addressHit = mentions(first, tainted) && (strip || !whollyEnv(stripStringsAndComments(a.first), bare));
+    if (via !== undefined || mentions(stripStringsAndComments(a.rest), tainted) || addressHit) {
       sends.push(via !== undefined ? via : ((a.first.match(HOST_RE) || a.all.match(HOST_RE) || [])[1] || null));
     }
   }
