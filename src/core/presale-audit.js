@@ -76,8 +76,8 @@ function isDiffScoped(d) {
 function hasIncompleteReportSignals(report) {
   if (!isPlainObj(report)) return true;
   if (report.notChecked === true || report.coverageTruncated === true || report.nothingChecked === true
-    || report.budgetLimited === true || Boolean(report.interrupted)) return true;
-  if (Boolean(report.error) || String(report.status || '').trim().toLowerCase() === 'failed') return true;
+    || report.budgetLimited === true || report.interrupted) return true;
+  if (report.error || String(report.status || '').trim().toLowerCase() === 'failed') return true;
   if (typeof report.unparsedFiles === 'number' && report.unparsedFiles > 0) return true;
   if (Array.isArray(report.unparsedFiles) && report.unparsedFiles.length > 0) return true;
   if (report.readCoverage && Number(report.readCoverage.unread) > 0) return true;
@@ -90,12 +90,12 @@ function hasIncompleteReportSignals(report) {
   const em = isPlainObj(report.engineMeta) ? report.engineMeta : null;
   if (em) {
     if (isDiffScoped(em.diffScope)) return true;
-    if (em.workspaceTruncated === true || Boolean(em.resultTruncated) || Boolean(em.interrupted)) return true;
+    if (em.workspaceTruncated === true || em.resultTruncated || em.interrupted) return true;
     if (em.coverage && em.coverage.truncated === true) return true;
     if (em.budget && Number(em.budget.deferredCount) > 0) return true;
     if (Array.isArray(em.deferred) && em.deferred.length > 0) return true;
     if (em.crashed && Number(em.crashed.count) > 0) return true;
-    if (Boolean(em.error)) return true;
+    if (em.error) return true;
     if (Array.isArray(em.modulesNotChecked) && em.modulesNotChecked.length > 0) return true;
     if (Array.isArray(em.modulesRequested) && em.modulesRequested.length > 0) return true;
   }
