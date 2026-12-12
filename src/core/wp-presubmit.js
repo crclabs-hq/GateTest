@@ -13,7 +13,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { certifyWordPressPlugin } = require('./wp-release-certifier');
+const { certifyWordPressPlugin, collectPluginFiles } = require('./wp-release-certifier');
+const { presubmitFindings } = require('./wp-presubmit-rules');
 
 const PRESUBMIT_SCHEMA = 'gatetest/wp-presubmit/v1';
 const EXIT_CODES = { PASSED: 0, ADVISORY: 0, BLOCKED: 1, 'NOT CHECKED': 2 };
@@ -41,18 +42,27 @@ function unpackZip(zipPath) {
   return { dir: root, cleanup };
 }
 
-function toResult(target, cert) {
-  const pick = (f) => ({ ruleId: f.ruleId, file: f.file, line: f.line, message: f.message, remediation: f.remediation });
+function toResult(target, cert, extra = []) {
+  const pick = (f) => ({ ruleId: f.ruleId, file: f.file, line: f.line, message: f.message, remediation: f.remediation, guideline: f.guideline || null });
   const reason = cert.verdict === 'NOT CHECKED' ? (cert.reason || 'nothing-checked') : null;
   return {
-    schema: PRESUBMIT_SCHEMA, verdict: cert.verdict, reason, target: String(target),
+    schema: PRESUBMIT_SCHEMA, verdict: cert.verdict === 'PASSED' && extra.length ? 'ADVISORY' : cert.verdict, reason, target: String(target),
     headers: cert.headers || null,
     blocking: (cert.blockingFindings || []).map(pick),
-    advisory: (cert.advisoryFindings || []).map(pick),
+    advisory: [...(cert.advisoryFindings || []), ...extra].map(pick),
     notChecked: cert.notChecked || [],
-    summary: cert.summary,
+    summary: extra.length ? { ...cert.summary, advisory: cert.summary.advisory + extra.length } : cert.summary,
     inventoryDigest: cert.inventoryDigest || null,
   };
+}
+
+/** Review-team checks the engine lacks: advisory only, skipped when nothing was read. */
+function reviewTeamFindings(target, dir, cert) {
+  if (cert.verdict === 'NOT CHECKED') return [];
+  const files = collectPluginFiles(dir, {});
+  if (!files.ok) return [];
+  const slug = path.basename(path.resolve(String(target))).replace(/\.zip$/i, '');
+  return presubmitFindings({ root: files.realRoot, slug, phpFiles: files.phpFiles, manifestFiles: files.manifestFiles, version: cert.headers && cert.headers.version, mainFile: cert.headers && cert.headers.mainFile });
 }
 
 function runWpPresubmit(target, opts = {}) {
@@ -68,7 +78,8 @@ function runWpPresubmit(target, opts = {}) {
     dir = unpacked.dir; cleanup = unpacked.cleanup;
   } else if (!stat.isDirectory()) return notChecked(target, 'target-not-directory-or-zip');
   try {
-    return toResult(target, certifyWordPressPlugin(dir, { previousDir: opts.previousDir, ledger: opts.ledger }));
+    const cert = certifyWordPressPlugin(dir, { previousDir: opts.previousDir, ledger: opts.ledger });
+    return toResult(target, cert, reviewTeamFindings(target, dir, cert));
   } catch (err) {
     return notChecked(target, `certifier-failed:${err && err.code ? err.code : 'error'}`);
   } finally { if (cleanup) cleanup(); }
@@ -83,7 +94,11 @@ const USAGE = [
 function renderText(res) {
   const lines = [`WordPress.org pre-submit: ${res.verdict}${res.reason ? ` (${res.reason})` : ''}`];
   for (const [label, list] of [['BLOCKED', res.blocking], ['ADVISORY', res.advisory]]) {
-    for (const f of list) lines.push(`  ${label} ${f.ruleId} ${f.file}:${f.line} ${f.message}`);
+    for (const f of list) {
+      lines.push(`  ${label} ${f.ruleId} ${f.file}:${f.line} ${f.message}`);
+      if (f.guideline) lines.push(`    Guideline: ${f.guideline}`);
+      if (f.remediation) lines.push(`    Fix: ${f.remediation}`);
+    }
   }
   for (const n of res.notChecked) lines.push(`  NOT CHECKED ${n.path}: ${n.reason}`);
   return `${lines.join('\n')}\n`;

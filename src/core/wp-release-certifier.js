@@ -371,4 +371,4 @@ function writeCertificationArtifacts(result, outDir) {
   };
 }
 
-module.exports = { CERTIFICATION_PREDICATE_TYPE, checkLicenseCompatibility, certifyWordPressPlugin, verifyWordPressCertification, writeCertificationArtifacts };
+module.exports = { CERTIFICATION_PREDICATE_TYPE, collectPluginFiles, checkLicenseCompatibility, certifyWordPressPlugin, verifyWordPressCertification, writeCertificationArtifacts };

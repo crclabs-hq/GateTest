@@ -102,7 +102,7 @@ const HELP = `
                                      (same as running gatetest with no
                                      subcommand). Useful for unambiguous
                                      scripts.
-    gatetest wp-presubmit <dir|zip>  WordPress.org pre-submit check (PASSED/BLOCKED/ADVISORY/NOT CHECKED)
+    gatetest wp-presubmit <dir|zip>  WordPress.org pre-submit check: file:line, guideline and fix per rejection reason
     gatetest verify-report <file>    Check a report's signature + findings digest
     gatetest eu-readiness [dir]      EU CRA + AI Act readiness signals (not legal advice)
     gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
