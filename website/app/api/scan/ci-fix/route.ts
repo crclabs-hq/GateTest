@@ -79,7 +79,10 @@ const {
 const {
   CI_FIX_ESTIMATED_INPUT_TOKENS,
   CI_FIX_ESTIMATED_OUTPUT_TOKENS,
-} = require("../../../../../src/core/ci-fix-spend") as { CI_FIX_ESTIMATED_INPUT_TOKENS: number; CI_FIX_ESTIMATED_OUTPUT_TOKENS: number };
+  reconcileToken,
+} = require("../../../../../src/core/ci-fix-spend") as { CI_FIX_ESTIMATED_INPUT_TOKENS: number; CI_FIX_ESTIMATED_OUTPUT_TOKENS: number; reconcileToken: (s: string, r: number, h: string) => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { siteUrl } = require("../../../../../src/core/site-url") as { siteUrl: () => string };
 const CI_FIX_MAX_ESTIMATED_CENTS = 250;
 const CI_FIX_DISPATCH_TIMEOUT_MS = 20_000;
 const CI_FIX_ALLOWED_PROVIDERS = ["anthropic"] as const;
@@ -282,6 +285,8 @@ export async function POST(req: NextRequest) {
                 head_sha:      headSha,
                 head_branch:   headBranch,
                 workflow_name: workflowName,
+                reconcile_url:   `${siteUrl()}/api/scan/ci-fix/reconcile`,
+                reconcile_token: reconcileToken(cronSecret, runId, headSha),
               },
             }),
           }

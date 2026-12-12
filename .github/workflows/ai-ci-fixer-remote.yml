@@ -30,6 +30,14 @@ on:
         description: "Name of the failing workflow (informational)"
         required: false
         default: ""
+      reconcile_url:
+        description: "Where the runner reports its real AI usage (set by the dispatcher)"
+        required: false
+        default: ""
+      reconcile_token:
+        description: "Single-run token for reconcile_url (set by the dispatcher; fits only this run and sha)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -106,5 +114,8 @@ jobs:
           GITHUB_REPOSITORY: ${{ inputs.target_repo }}
           WORKFLOW_RUN_ID: ${{ inputs.run_id }}
           MAX_FIX_ATTEMPTS: "3"
+          CI_FIX_RECONCILE_URL: ${{ inputs.reconcile_url }}
+          CI_FIX_RECONCILE_TOKEN: ${{ inputs.reconcile_token }}
+          CI_FIX_HEAD_SHA: ${{ inputs.head_sha }}
           CLAUDE_MODEL: "claude-sonnet-5"
         run: node ../gatetest/scripts/ai-ci-fixer.js

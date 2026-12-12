@@ -31,11 +31,11 @@
 'use strict';
 
 const path = require('path');
-const fs = require('fs');
 const os = require('os');
 const core = require('../lib/ai-ci-fixer-core');
 const diagnoseLib = require('../lib/ai-ci-fixer-diagnose');
 const proofLib = require('../lib/ai-ci-fixer-proof');
+const { runMetered } = require('../src/core/ci-fix-spend');
 
 // Flywheel layers: deterministic fixers tried BEFORE paying for Claude, plus
 // the two layers that learn from a Claude win.
@@ -783,7 +783,7 @@ async function main(argv = process.argv.slice(2), deps = {}) {
   let fromReport;
   try {
     fromReport = parseFromReport(argv);
-    const result = await runFixer(fromReport === undefined ? deps : { ...deps, fromReport });
+    const result = await runMetered(() => runFixer(fromReport === undefined ? deps : { ...deps, fromReport }), deps.env || process.env, core.log, deps.fetchImpl);
     core.log(`done: ${result.status}`);
     return 0;
   } catch (err) {
@@ -811,6 +811,3 @@ module.exports = {
   _loadFlywheel: loadFlywheel,
   _defaultRecipeStorePath: defaultRecipeStorePath,
 };
-
-// Suppress "fs is unused" lint warning — kept for future patch-validation hook
-void fs;

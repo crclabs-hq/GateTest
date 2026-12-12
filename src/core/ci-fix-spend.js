@@ -4,7 +4,9 @@
 // dispatch route books the worst case (3 attempts, each at the fixer's
 // 32 000-char input cap, ~4 chars a token, and 4096-token output cap); the
 // reconcile route settles the runner's real usage against it.
+const crypto = require('crypto');
 const { usdFor } = require('./budget-tracker');
+const { runWithAiUsageMeter } = require('./ai-gateway');
 
 const CI_FIX_MAX_ATTEMPTS = 3;
 const CI_FIX_ESTIMATED_INPUT_TOKENS = CI_FIX_MAX_ATTEMPTS * 8000;
@@ -43,4 +45,59 @@ async function reconcileServerSpend({
   return { status: 'reconciled', bookedUsd: rec.usdEstimated || 0, overEstimateUsd: 0, recorded: true };
 }
 
-module.exports = { CI_FIX_ESTIMATED_INPUT_TOKENS, CI_FIX_ESTIMATED_OUTPUT_TOKENS, reconcileServerSpend };
+/**
+ * The runner's credential for ONE run: HMAC(CRON_SECRET, run identity). The
+ * dispatch mints it into the workflow inputs, so the runner never holds
+ * CRON_SECRET, and a token for one run/sha is refused for any other.
+ */
+function reconcileToken(secret, runId, headSha) {
+  return crypto.createHmac('sha256', String(secret)).update(`ci-fix-reconcile:${runId}:${String(headSha).toLowerCase()}`).digest('hex');
+}
+
+function tokenMatches(presented, expected) {
+  const a = Buffer.from(String(presented));
+  const b = Buffer.from(String(expected));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Runner side: report the run's measured usage (the gateway's run-scoped meter
+ * snapshot, null when no AI call happened) to the reconcile endpoint. Never
+ * throws; the answer is `reconciled` or `not_checked` with a reason.
+ */
+async function postRunnerUsage({ url, token, runId, headSha, usage, fetchImpl = globalThis.fetch } = {}) {
+  if (!url || !token || !runId || !headSha) return { status: 'not_checked', reason: 'reconcile-not-configured' };
+  if (!/^https:\/\//i.test(url)) return { status: 'not_checked', reason: 'reconcile-url-not-https' };
+  try {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runId: Number(runId), headSha, inputTokens: usage ? usage.inputTokens : 0, outputTokens: usage ? usage.outputTokens : 0 }),
+    });
+    return res.ok ? { status: 'reconciled' } : { status: 'not_checked', reason: `reconcile-http-${res.status}` };
+  } catch (err) { // error-ok — the dispatch already booked the worst case; a lost report never un-books it
+    return { status: 'not_checked', reason: `reconcile-unreachable:${err && err.name ? err.name : 'error'}` };
+  }
+}
+
+/**
+ * Runner side: run the fixer inside the gateway's run-scoped meter, then (when the dispatcher
+ * handed this run a reconcile URL and token) report what it really used. Returns the fixer's
+ * own result untouched; reporting never changes it and never throws.
+ */
+async function runMetered(runFixer, env, log, fetchImpl) {
+  const { result, usage } = await runWithAiUsageMeter(async (snapshot) => ({ result: await runFixer(), usage: snapshot() }));
+  if (env.CI_FIX_RECONCILE_URL) {
+    const out = await postRunnerUsage({
+      url: env.CI_FIX_RECONCILE_URL, token: env.CI_FIX_RECONCILE_TOKEN,
+      runId: env.WORKFLOW_RUN_ID, headSha: env.CI_FIX_HEAD_SHA, usage, fetchImpl,
+    });
+    log(out.status === 'reconciled' ? 'spend reconciled' : `spend not checked: ${out.reason} (the dispatch estimate stays booked)`);
+  }
+  return result;
+}
+
+module.exports = {
+  CI_FIX_ESTIMATED_INPUT_TOKENS, CI_FIX_ESTIMATED_OUTPUT_TOKENS,
+  reconcileServerSpend, reconcileToken, tokenMatches, postRunnerUsage, runMetered,
+};
