@@ -62,26 +62,32 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
     // created the item) finds it here and grants on it, so the customer is never billed twice for one add-on.
     const listItems = async () => { const r = await stripeRequest('GET', `/v1/subscription_items?${new URLSearchParams({ subscription: target, limit: '100' })}`); return r && Array.isArray(r.data) ? r.data : []; };
     const gen = Number((await attemptRow(sql, scope, s.id, target))[0]?.generation) || 0;
-    const baseKey = `addon-${crypto.createHash('sha256').update(`${scope}|${s.id}|${target}|${gen}`).digest('hex').slice(0, 40)}`;
+    const rev = await store.revocationEpoch(sql, scope, packs, target);
+    const revokedSessions = new Set(rev.revokedSessions);
+    const isRevoked = (i) => Boolean(i && revokedSessions.has(`addon_${i.id}`));
+    const baseKey = `addon-${crypto.createHash('sha256').update(`${scope}|${s.id}|${target}|${gen}|r${rev.epoch}`).digest('hex').slice(0, 40)}`;
     // Invoiced at once and refused (402, nothing created) when the payment fails, so a pack is granted only after the money is collected.
     const create = (salt) => stripeRequest('POST', '/v1/subscription_items', new URLSearchParams({
       subscription: target, price: price.id, quantity: '1', proration_behavior: 'always_invoice', payment_behavior: 'error_if_incomplete',
       'metadata[product]': PACK_PRODUCT, 'metadata[sku]': s.id, 'metadata[account]': scope,
     }).toString(), { idempotencyKey: baseKey + salt });
-    let item = (await listItems()).find((i) => i && i.price && i.price.id === price.id) || null;
-    // Stripe replays a key's saved answer for 24 h, even for an item removed since: grant only on an item the subscription still holds,
-    // else create once more under a key salted with the stale id.
+    let item = (await listItems()).find((i) => i && i.price && i.price.id === price.id && !isRevoked(i)) || null;
+    // Stripe replays a key's saved answer for 24 h, even for an item removed since: grant only on an item the subscription still holds
+    // and whose entitlement was not revoked, else create once more under a key salted with the stale id.
     for (let salt = ''; !item;) {
       let made;
       try { made = await create(salt); } catch (err) { if (isDefiniteFailure(err)) await bumpAttempt(sql, scope, s.id, target, gen); throw err; }
       if (made && made.error && isDefiniteFailure(made.error)) await bumpAttempt(sql, scope, s.id, target, gen);
       if (!made || typeof made.id !== 'string') break;
-      if ((await listItems()).some((i) => i && i.id === made.id)) item = made;
+      if (!isRevoked(made) && (await listItems()).some((i) => i && i.id === made.id)) item = made;
       else if (salt) break; else salt = `-${made.id}`;
     }
     if (!item || typeof item.id !== 'string') return refuse(502, 'addon_failed');
     const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
-    return done.status === 200 ? out(200, { added: s.id, subscriptionItem: item.id, granted: done.body.granted, prorated: true, invoiced: true }) : refuse(done.status, 'addon_failed');
+    if (done.status !== 200 || !Array.isArray(done.body.granted) || done.body.granted.length < packs.length) {
+      return refuse(done.status === 200 ? 502 : done.status, 'addon_failed');
+    }
+    return out(200, { added: s.id, subscriptionItem: item.id, granted: done.body.granted, prorated: true, invoiced: true });
   } catch (err) {
     log.error('[pack-addon] failed', { error: err instanceof Error ? err.message : 'unknown' });
     return refuse(502, 'addon_failed');
