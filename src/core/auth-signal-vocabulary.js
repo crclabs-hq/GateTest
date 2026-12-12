@@ -63,12 +63,31 @@ const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensu
 const REJECT_TOKEN_RE = /\bthrow\b|\b[45]\d\d\b|\bredirect\w*\s*\(|\bnext\s*\(\s*[^)\s]|\b(?:sendStatus|abort|reject|unauthori[sz]ed|forbidden)\w*|\.\s*(?:status|statusCode|writeHead)\b|\breturn\s+(?!next\s*\(\s*\)|;|\})/i;
 const BENIGN_CALL_RE = /\b(?:next|console\.\w+|log\w*|debug)\s*\((?:[^()]|\([^()]*\))*\)/g;
 const CONTROL_RE = /\b(?:if|for|while|switch|catch|function|return)\s*\(/g;
+const PASS_CALL_RE = /\bnext\s*\(\s*\)/;
+const LOG_CALL_RE = /\b(?:console\.\w+|log\w*|debug)\s*\((?:[^()]|\([^()]*\))*\)/g;
+/**
+ * A middleware that calls `next()` only on some paths still denies: the request
+ * never reaches the handler. So a body that mentions `next()` passes everyone only
+ * when one `next()` is a top-level statement and no bare `return` leaves before it.
+ * Both-branches `if/else` is left unjudged (quiet).
+ */
+function alwaysPassesOn(maskedBody) {
+  if (!PASS_CALL_RE.test(maskedBody)) return true;
+  const body = maskedBody.replace(LOG_CALL_RE, ';');
+  if (/\breturn\s*(?:;|\}|$)/.test(body.replace(/\bnext\s*\(\s*\)\s*;?\s*return\b/g, ' '))) return false;
+  let top = body.trim().replace(/^\{|\}$/g, '');
+  for (let prev = ''; prev !== top;) { prev = top; top = top.replace(/\{[^{}]*\}/g, ';'); }
+  return top.split(/\bnext\s*\(\s*\)/).slice(0, -1).some((before) => {
+    const lead = before.replace(/\breturn\s*$/, '');
+    return /(?:^|;)\s*$/.test(lead) || (/[\w$\]'"`]\s*\n\s*$/.test(lead) && !/\belse\s*$/.test(lead));
+  });
+}
 function isNoopGuardBody(maskedBody) {
   if (typeof maskedBody !== 'string' || !/^\s*\{/.test(maskedBody)) return false;
   if (REJECT_TOKEN_RE.test(maskedBody)) return false;
   const rest = maskedBody.replace(BENIGN_CALL_RE, ' ').replace(CONTROL_RE, ' ');
   if (/[A-Za-z_$][\w$.]*\s*\(/.test(rest) || /\bawait\b/.test(rest)) return false;
-  return true;
+  return alwaysPassesOn(maskedBody);
 }
 
 /**

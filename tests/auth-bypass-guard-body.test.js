@@ -46,6 +46,32 @@ describe('authBypass (KI 265): named guard must prove a rejecting branch', () =>
       assert.equal((await scan({ 'server.js': MW(def) })).length, 0);
     });
   }
+  const guard = (body) => `function requireAdmin(req, res, next) {\n  ${body}\n}\n`;
+  // A guard that withholds next() on failure hangs the request: it denies.
+  for (const body of [
+    'if (req.headers.k === process.env.K) next();',
+    'if (req.headers.k === process.env.K) { next(); }',
+    'if (req.headers.k === process.env.K)\n    next();',
+    'if (req.headers.k !== process.env.K) return;\n  next();',
+    'if (req.headers.k !== process.env.K) { console.log("denied"); return; }\n  next();',
+    'req.headers.k === process.env.K && next();',
+  ]) {
+    it(`QUIET: guard that withholds next(): ${body.replace(/\s+/g, ' ')}`, async () => {
+      assert.equal((await scan({ 'server.js': MW(guard(body)) })).length, 0);
+    });
+  }
+  for (const body of [
+    'return next();',
+    'next(); return;',
+    'console.log("admin")\n  next()',
+    'const t = 1\n  next()',
+    'if (req.headers.k) { req.k = 1; }\n  next();',
+    'if (req.headers.k) { next(); return; }\n  next();',
+  ]) {
+    it(`FLAGS guard that always reaches next(): ${body.replace(/\s+/g, ' ')}`, async () => {
+      assert.ok((await scan({ 'server.js': MW(guard(body)) })).length > 0);
+    });
+  }
   it('QUIET: guard imported from an unresolvable module keeps name-only behaviour', async () => {
     const src = "const express = require('express');\nconst { requireAdmin } = require('some-pkg');\nconst app = express();\napp.delete('/api/users/:id', requireAdmin, async (req, res) => {\n  await db.users.remove(req.params.id);\n  res.json({ ok: true });\n});\n";
     assert.equal((await scan({ 'server.js': src })).length, 0);
