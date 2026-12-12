@@ -72,3 +72,24 @@ Only in the probe file, with its control pair in `tests/audit-probes.test.js` (a
 ## Rollback
 
 `systemctl disable --now gatetest-audit.timer`. The auditor writes only `/var/lib/gatetest/audit/`.
+
+## Requeuing dead scans after our own fault (GT-4.6)
+
+When the audit shows `scan_queue` rows `dead` from a defect of ours (not the customer's code), `scripts/ops/requeue-dead-scans.js` moves them back to `queued`. **Run it only after the fix (PR #11988, the `snapshot spool was disposed` defect) is live and one real scan has completed**; before that the rows would die again.
+
+```
+# 1. See what exists (read-only). On the box, with DATABASE_URL in the environment:
+node scripts/ops/requeue-dead-scans.js --since 2026-12-10T00:00:00Z --list
+# 2. Dry run (the default; changes nothing) with the text you chose from step 1:
+node scripts/ops/requeue-dead-scans.js --error-prefix '<start of last_error>' --since 2026-12-10T00:00:00Z --limit 25
+# 3. Apply (same arguments plus --apply):
+node scripts/ops/requeue-dead-scans.js --error-prefix '<start of last_error>' --since 2026-12-10T00:00:00Z --limit 25 --apply
+```
+
+- **Choosing the text.** Stored `last_error` values usually carry varying detail (ids, counts, paths), so an exact match often finds nothing. Run `--list` first: it prints each distinct `last_error` (control characters and secret-shaped text redacted, 160 characters), its row count, how many are eligible and the time range. Then pick one match mode: `--error-text` (the whole text, exact), `--error-prefix` (the start of it) or `--error-like` (a part of it). Prefix and like text is matched literally (`%`, `_` and backslash have no special meaning), must be 12 to 300 characters, and exactly one mode is allowed.
+- **A run that matches nothing is not a success.** It prints `NOTHING MATCHED`, lists what does exist and exits 1; a run with nothing eligible prints `NOTHING REQUEUED` and exits 1. Exit 0 means rows were found (dry run), requeued (`--apply`) or listed (`--list`); exit 2 is `NOT CHECKED`.
+- `--since` (dead at or after) is required and must carry a time zone (`Z` or `+hh:mm`); a value that swallows the next flag (`--error-text --apply`) is refused. There is no "requeue everything" mode. `--limit` defaults to 25, at most 200.
+- Rows with neither a pull request number nor a ref are skipped with a reason (no newer-job check is possible for them).
+- Only the newest dead job per host, repository and ref or pull request is requeued, and never when any newer job exists for that target (an old scan must not overwrite a newer commit status or PR comment). The `api` host (paid one-off scans), rows with paid, Stripe or credit metadata, and rows already requeued once are skipped, each reported with its reason.
+- The same row is reused, so no duplicate event id. The old error, attempts and time are kept in `metadata.requeuedFromDead`. A second run changes nothing.
+- No database or unreadable variable prints `NOT CHECKED` and exits 2. Rows already archived out of `scan_queue` are not touched.
