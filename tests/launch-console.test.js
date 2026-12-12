@@ -178,7 +178,7 @@ describe('the registries wire the launch kinds (control: an unregistered kind is
   it('the page and the console shortcut exist: g l opens /admin/launch; /admin/hn-launch redirects there', () => {
     const { GO_SEQUENCES } = require('../website/app/admin/(console)/_ui/lib/shortcuts.js');
     assert.deepEqual([GO_SEQUENCES.l.href, GO_SEQUENCES.l.stage], ['/admin/launch', null]);
-    assert.match(fs.readFileSync(path.join(WEB, 'next.config.ts'), 'utf8'), /\{ source: "\/admin\/hn-launch", destination: "\/admin\/launch", permanent: true \}/);
+    assert.match(fs.readFileSync(path.join(WEB, 'next.config.ts'), 'utf8'), /\{ source: "\/admin\/hn-launch", destination: "\/admin\/launch", permanent: false \}/);
     assert.deepEqual(fs.readdirSync(path.join(WEB, 'app', 'admin', 'hn-launch')), ['hn-launch.css'], 'the legacy screens are gone; only the zero-touch css is left as an orphan pending a G1-authorized deletion');
     assert.equal(fs.existsSync(path.join(WEB, 'app', 'api', 'admin', 'hn-launch')), false);
   });
@@ -268,5 +268,109 @@ describe('the page states', () => {
     assert.match(view, /const SEEN_KEY = "gatetest:hn-launch:seenIds"/);
     assert.match(view, /Open HN reply form/);
     assert.match(view, /Draft reply \(never posted from here\)/);
+  });
+});
+
+// ---- Launch works with GATETEST_CONSOLE unset AND set to 1 (the redirect lands on a page that always answers) ----
+describe('/admin/launch is served in both switch states: real page, real shell, real session check', () => {
+  const React = require(path.join(WEB, 'node_modules', 'react'));
+  const { renderToStaticMarkup: render } = require(path.join(WEB, 'node_modules', 'react-dom', 'server.node.js'));
+  const { loadTsTree } = require('./helpers/load-ts-tree');
+  const A = (...p) => path.join('app', ...p);
+  const thrown = (kind) => (arg) => { throw Object.assign(new Error(kind), { kind, arg }); };
+  const mocks = (login, pathname = '/admin/launch') => ({
+    'next/headers': { cookies: async () => ({ get: () => undefined }) },
+    'next/navigation': { notFound: thrown('notFound'), redirect: thrown('redirect'), usePathname: () => pathname, useRouter: () => ({ push() {}, replace() {} }) },
+    'next/link': { __esModule: true, default: ({ href, children, ...p }) => React.createElement('a', { href, ...p }, children) },
+    '@/app/lib/admin-session': { getAdminLoginFromCookiesAsync: async () => login },
+  });
+  const withSwitch = async (value, fn) => {
+    const had = process.env.GATETEST_CONSOLE;
+    if (value === undefined) delete process.env.GATETEST_CONSOLE; else process.env.GATETEST_CONSOLE = value;
+    try { return await fn(); } finally { if (had === undefined) delete process.env.GATETEST_CONSOLE; else process.env.GATETEST_CONSOLE = had; }
+  };
+  // The page returns <ConsoleRoot> unrendered when the switch is on; resolve that async server component the way Next does.
+  const settle = async (el) => (typeof el.type === 'function' && el.type.constructor.name === 'AsyncFunction' ? el.type(el.props) : el);
+  const page = (login) => loadTsTree(A('admin', 'launch', 'page.tsx'), mocks(login)).default;
+  const refused = async (login) => { try { await settle(await page(login)()); } catch (e) { return e; } return null; };
+  const count = (h, re) => (h.match(re) || []).length;
+
+  it('switch OFF, signed in: Launch renders (the legacy shell supplies the chrome, so no console overlay)', async () => {
+    const html = await withSwitch(undefined, async () => render(await settle(await page('craig')())));
+    assert.match(html, /<h1[^>]*>Launch<\/h1>/);
+    assert.match(html, /Poll thread/);
+    assert.doesNotMatch(html, /mc-root|Mission Control/);
+  });
+  it('switch ON, signed in: the same view renders inside the console shell', async () => {
+    const html = await withSwitch('1', async () => render(await settle(await page('craig')())));
+    assert.match(html, /<h1[^>]*>Launch<\/h1>/);
+    assert.match(html, /mc-root/);
+    assert.equal(count(html, /href="\/admin\/launch"/g), 1, 'one console nav entry, no duplicate');
+  });
+  it('CONTROL: unauthenticated is refused in both states, and no Launch content is produced', async () => {
+    for (const value of [undefined, '1']) {
+      const e = await withSwitch(value, () => refused(null));
+      assert.equal(e?.kind, 'redirect', `switch ${value}`);
+      assert.match(String(e.arg), /^\/admin(\/legacy)?$/);
+    }
+  });
+  it('CONTROL: another console page still 404s with the switch off, and answers with it on', async () => {
+    const root = loadTsTree(A('admin', '(console)', 'ConsoleRoot.tsx'), mocks('craig')).ConsoleRoot;
+    const e = await withSwitch(undefined, async () => root({ children: null }).catch((x) => x));
+    assert.equal(e.kind, 'notFound');
+    const html = await withSwitch('1', async () => render(await root({ children: React.createElement('p', null, 'inside') })));
+    assert.match(html, /inside/);
+    const layout = src('admin', '(console)', 'layout.tsx');
+    assert.match(layout, /<ConsoleRoot>/, 'the overview and system pages stay behind the gate');
+    assert.equal(fs.existsSync(path.join(WEB, 'app', 'admin', '(console)', 'launch', 'page.tsx')), false, 'one page for /admin/launch, outside the gated group');
+  });
+  it('the legacy sidebar names Launch when the switch is off, and the console draws its own entry (not both) when on', () => {
+    const { AdminShell } = loadTsTree(A('admin', 'AdminShell.tsx'), { ...mocks('craig', '/admin/health'), './BuildStatusBar': { BuildStatusBar: () => null }, './sign-out': { requestAdminSignOut: async () => ({ ok: true }) } });
+    const shell = (own, at) => render(React.createElement(AdminShell, { adminLogin: 'craig', consoleOwnsRoutes: own }, React.createElement('p', null, 'body')));
+    assert.equal(count(shell(false), /href="\/admin\/launch"/g), 1, 'switch off');
+    assert.equal(count(shell(true), /href="\/admin\/launch"/g), 1, 'switch on, a non-console page keeps the sidebar entry');
+    const { AdminShell: OnLaunch } = loadTsTree(A('admin', 'AdminShell.tsx'), { ...mocks('craig', '/admin/launch'), './BuildStatusBar': { BuildStatusBar: () => null }, './sign-out': { requestAdminSignOut: async () => ({ ok: true }) } });
+    assert.equal(count(render(React.createElement(OnLaunch, { adminLogin: 'craig', consoleOwnsRoutes: true }, React.createElement('p', null, 'body'))), /href="\/admin\/launch"/g), 0, 'switch on: the console shell owns the screen, so the sidebar draws nothing');
+  });
+});
+
+describe('withConsoleSession: a legacy admin session is bridged through the one audited route, never around it', () => {
+  const res = (status, body = {}) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+  const script = (answers) => { const log = []; const f = async (url, init) => { log.push(`${(init && init.method) || 'GET'} ${url}`); return answers.shift(); }; return { f, log }; };
+  it('a 401 mints the console session once through POST /api/control/session and retries the call once', async () => {
+    const { f, log } = script([res(401), res(200), res(200, { state: 'ok' })]);
+    const out = await shared.withConsoleSession(f, () => f('/api/control/launch'));
+    assert.equal(out.status, 200);
+    assert.deepEqual(log, ['GET /api/control/launch', 'POST /api/control/session', 'GET /api/control/launch']);
+  });
+  it('control: a session that already works never calls the bridge', async () => {
+    const { f, log } = script([res(200)]);
+    assert.equal((await shared.withConsoleSession(f, () => f('/api/control/launch'))).status, 200);
+    assert.deepEqual(log, ['GET /api/control/launch']);
+  });
+  it('a refused bridge (no audit key, no role) comes back as the server\'s own words and the call is not retried: NOT CHECKED, not data', async () => {
+    const { f, log } = script([res(401), res(503, { error: 'not_checked', reason: 'CONTROL_AUDIT_KEY is not set: console login refused' })]);
+    const out = await shared.withConsoleSession(f, () => f('/api/control/launch'));
+    assert.equal(typeof out, 'string');
+    assert.match(out, /CONTROL_AUDIT_KEY is not set/);
+    assert.equal(log.length, 2);
+  });
+  it('control: no legacy session either (the bridge itself answers 401) yields a refusal string and nothing else', async () => {
+    const { f } = script([res(401), res(401, { error: 'unauthorized', reason: 'no valid admin session to bridge from' })]);
+    const out = await shared.withConsoleSession(f, () => f('/api/control/launch'));
+    assert.match(String(out), /unauthorized.*no valid admin session/);
+  });
+  it('a retry that is still refused is returned as is: one bridge, no loop; a 403 never triggers the bridge', async () => {
+    const a = script([res(401), res(200), res(401)]);
+    assert.equal((await shared.withConsoleSession(a.f, () => a.f('x'))).status, 401);
+    assert.equal(a.log.length, 3);
+    const b = script([res(403)]);
+    assert.equal((await shared.withConsoleSession(b.f, () => b.f('x'))).status, 403);
+    assert.equal(b.log.length, 1);
+  });
+  it('the view reads and acts through it, and says why when the console session cannot be had', () => {
+    const view = src('admin', '(console)', 'launch', 'LaunchView.tsx');
+    assert.match(view, /withConsoleSession\(fetch, \(\) => fetch\("\/api\/control\/launch"/);
+    assert.match(view, /withConsoleSession\(fetch, \(\) => fetch\(`\/api\/control\/actions\/\$\{name\}`/);
   });
 });

@@ -79,3 +79,24 @@ export function normalizeDraft(raw: unknown): DraftInput | null {
   if (hint) out.hint = hint.trim();
   return out;
 }
+
+interface Answer { status: number; ok: boolean; json(): Promise<unknown> }
+
+/**
+ * Run one call as the console actor. Every /api/control route needs the `gt_console` session, and the
+ * legacy admin sign-in does not mint one; the only way across is the audited bridge, POST
+ * /api/control/session (same-origin, rate limited, refused without CONTROL_AUDIT_KEY or a console role).
+ * On a 401 this calls that bridge once and retries once. It never reads a cookie, never retries a 403,
+ * and a refused bridge comes back as the server's own words (a string), never as data.
+ */
+export async function withConsoleSession<R extends { status: number }>(
+  bridgeFetch: (url: string, init: { method: string; credentials: "same-origin" }) => Promise<Answer>,
+  call: () => Promise<R>,
+): Promise<R | string> {
+  const first = await call();
+  if (first.status !== 401) return first;
+  const minted = await bridgeFetch("/api/control/session", { method: "POST", credentials: "same-origin" });
+  if (minted.ok) return call();
+  const j = (await minted.json().catch(() => ({}))) as { error?: string; reason?: string };
+  return `console sign-in refused (${j.error ?? minted.status})${j.reason ? `: ${j.reason}` : ""}`;
+}

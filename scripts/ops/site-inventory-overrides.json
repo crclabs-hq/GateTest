@@ -41,14 +41,6 @@
    "/fixes": "server-renders a fetch to the public host, so a probe would leave the box; not requested until the page reads its own API in process"
   },
   "flagged": {
-   "/admin/launch": {
-    "env": "GATETEST_CONSOLE",
-    "source": "website/app/admin/(console)/_ui/flag.ts",
-    "offStatus": [
-     404
-    ],
-    "why": "consoleEnabled() is false unless GATETEST_CONSOLE is 1, and the console layout then answers 404; with the flag on, the gated redirect is expected"
-   },
    "/admin/overview": {
     "env": "GATETEST_CONSOLE",
     "source": "website/app/admin/(console)/_ui/flag.ts",

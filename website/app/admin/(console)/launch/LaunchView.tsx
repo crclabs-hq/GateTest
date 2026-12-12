@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { copyText } from "@/app/lib/clipboard";
 import { stableStringify } from "@/app/lib/control/canonical";
 import {
-  DRAFT_ACTION, DRAFT_KIND, mayClaimNoNewComments, normalizeDraft, normalizePoll, POLL_ACTION, pollsOfStory, SEO_ACTION, SEO_KIND,
+  DRAFT_ACTION, DRAFT_KIND, mayClaimNoNewComments, normalizeDraft, normalizePoll, POLL_ACTION, pollsOfStory, SEO_ACTION, SEO_KIND, withConsoleSession,
 } from "@/app/lib/control/launch-shared";
 import { ActionButton } from "../_ui/ActionButton";
 import { Tile } from "../_ui/Tile";
@@ -19,16 +19,22 @@ const SEEN_KEY = "gatetest:hn-launch:seenIds";
 const STORY_KEY = "gatetest:hn-launch:storyId";
 const inFlight = (r: Read) => r.state === "ok" && (r.data?.jobs ?? []).some((j) => j.state === "queued" || j.state === "running");
 
-async function readLaunch(): Promise<Read | null> {
-  const res = await fetch("/api/control/launch", { credentials: "same-origin", cache: "no-store" });
-  return res.status === 401 || res.status === 403 ? null : ((await res.json()) as Read);
+async function readLaunch(): Promise<Read> {
+  const res = await withConsoleSession(fetch, () => fetch("/api/control/launch", { credentials: "same-origin", cache: "no-store" }));
+  if (typeof res === "string") return { state: "not_checked", reason: res };
+  if (res.status === 401 || res.status === 403) {
+    const j = (await res.json().catch(() => ({}))) as { error?: string; reason?: string };
+    return { state: "not_checked", reason: `${j.error ?? res.status}${j.reason ? `: ${j.reason}` : ""}` };
+  }
+  return (await res.json()) as Read;
 }
 
 /** POST one action; null means it was accepted, otherwise the server's own words. */
 async function runAction(name: string, input: unknown): Promise<string | null> {
-  const res = await fetch(`/api/control/actions/${name}`, {
+  const res = await withConsoleSession(fetch, () => fetch(`/api/control/actions/${name}`, {
     method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ input }),
-  });
+  }));
+  if (typeof res === "string") return res;
   if (res.ok) return null;
   const j = (await res.json().catch(() => ({}))) as { error?: string; reason?: string };
   return `${j.error ?? res.status}${j.reason ? `: ${j.reason}` : ""}`;

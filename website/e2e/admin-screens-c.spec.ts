@@ -176,8 +176,9 @@ test.describe("Secrets: sheets trap focus, close on Escape, and no value leaves 
   });
 });
 
-// /admin/launch on the control plane (ADR-015 A18), flag ON (GATETEST_CONSOLE=1). Retargets the retired hn-launch cases: a failed job says Failed, never "no new comments"; an unread thread says Not read.
-const LAUNCH_ON = process.env.GATETEST_ADMIN_PASSWORD && process.env.GATETEST_CONSOLE === "1";
+// /admin/launch on the control plane (ADR-015 A18), with GATETEST_CONSOLE unset AND set to 1: the page answers in both states. Retargets the retired hn-launch cases: a failed job says Failed, never "no new comments"; an unread thread says Not read.
+const LAUNCH_ON = process.env.GATETEST_ADMIN_PASSWORD;
+const SWITCH_ON = process.env.GATETEST_CONSOLE === "1";
 const launchMetrics = { state: "not_checked", reason: "fixture" };
 const readLaunch = (jobs: unknown[]) => json({ state: "ok", data: { jobs, metrics: launchMetrics } });
 
@@ -238,6 +239,11 @@ test.describe("Integrations, Ops app and Launch keep every honest state", () => 
   });
 
   if (LAUNCH_ON) {
+    test("Launch: the legacy sidebar names it when the switch is off; the console draws its own entry when on", async ({ page }) => {
+      await openLaunch(page, []);
+      await expect(page.locator(SWITCH_ON ? ".mc-nav" : ".gt-admin-nav").getByRole("link", { name: /^Launch/ })).toHaveCount(1);
+    });
+
     test("Launch: a failed poll says Failed and never claims there are no new comments", async ({ page }) => {
       await openLaunch(page, [{ id: 1, kind: "launch_poll", state: "failed", storyId: 43210000, result: null, lastError: "Hacker News did not answer: upstream", createdAt: new Date().toISOString() }]);
       await expect(page.getByRole("status").filter({ hasText: "Failed: Hacker News did not answer" })).toBeVisible();

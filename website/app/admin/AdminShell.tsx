@@ -72,7 +72,7 @@ export function AdminShell({
           <span>GateTest Admin</span>
         </div>
         <nav className="gt-admin-nav">
-          {NAV_ITEMS.filter((item) => consoleOwnsRoutes || item.href !== "/admin/launch").map((item) => (
+          {NAV_ITEMS.map((item) => (
             <Link
               key={item.href}
               href={item.href}
