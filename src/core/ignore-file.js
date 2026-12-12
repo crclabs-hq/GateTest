@@ -466,4 +466,4 @@ function formatWarning(w) {
 // lives in foreign-markers.js and is re-exported here, the ignore line's home.
 const foreign = require('./foreign-markers');
 
-module.exports = { parse, load, suggestLine, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };
+module.exports = { parse, load, suggestLine, splitMute: _splitMute, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };
