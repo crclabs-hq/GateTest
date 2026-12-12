@@ -85,7 +85,10 @@ describe('POST /api/checkout with a cart (real route)', () => {
   const pc = require('../website/app/lib/pack-checkout');
   const post = (body, cookie, paused = false) => {
     const { POST } = loadTsRoute('app/api/checkout/route.ts', {
-      '@/app/lib/pack-checkout': { buildPackCheckoutParams: pc.buildPackCheckoutParams, buildCartCheckoutParams: (a) => pc.buildCartCheckoutParams({ ...a, catalog: open }) },
+      '@/app/lib/product-catalog': open,
+      '@/app/lib/consent-receipt': { withConsentParams: (p, extra) => { for (const [k, v] of Object.entries(extra)) p.set(k, v); return p; }, consentRefusalBody: () => null,
+        createCheckoutSessionWithConsent: async (_sql, a) => a.createSession({ 'metadata[consent_receipt_id]': 'cr_ok' }) },
+      '@/app/lib/password-auth-http': { csrfOk: () => true },
       'next/server': { NextResponse }, https: fakeHttps,
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
       '@/app/lib/sales-pause': { salesPaused: () => paused, salesPausedBody: () => ({ paused: true }) },
@@ -457,5 +460,29 @@ describe('account catalog view and markup', () => {
     assert.match(withCredit, /2 unspent/);
     assert.match(withCredit, /Run this audit/);
     assert.doesNotMatch(html, /Run this audit/);
+  });
+});
+
+describe('refundLogged (KI 266: a failed refund is never silent)', () => {
+  const { refundLogged } = require('../website/app/lib/account-audit-redeem');
+  const run = async (refund) => {
+    const logged = [];
+    const ok = await refundLogged({ refundCredit: refund }, null, 'acme', 7, { error: (m, d) => logged.push([m, d]) });
+    return { ok, logged };
+  };
+  it('a false refund (no spent row matched) is logged with the credit id', async () => {
+    const r = await run(async () => false);
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.logged, [['[audit-redeem] refund failed', { creditId: 7 }]]);
+  });
+  it('a thrown refund is logged too', async () => {
+    const r = await run(async () => { throw new Error('db down'); });
+    assert.equal(r.ok, false);
+    assert.equal(r.logged.length, 1);
+  });
+  it('control: a successful refund logs nothing', async () => {
+    const r = await run(async () => true);
+    assert.equal(r.ok, true);
+    assert.equal(r.logged.length, 0);
   });
 });

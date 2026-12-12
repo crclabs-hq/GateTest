@@ -39,15 +39,23 @@ async function redeemAuditCredit({ sku, target, account, sql, enqueue, catalog =
       metadata: { url, suite: s.checkoutTier, tier: s.checkoutTier, scanId, creditId: credit.id, account: scope, paid: true, source: CREDIT_SOURCE }, sql,
     });
     if (enq && enq.quota && enq.quota.allowed === false) {
-      await credits.refundCredit(sql, scope, credit.id);
+      await refundLogged(credits, sql, scope, credit.id, log);
       return refuse(429, 'audit_queue_busy');
     }
     return out(200, { queued: true, scanId, audit: s.id, spent: 1 });
   } catch (err) {
     log.error('[audit-redeem] failed', { error: err instanceof Error ? err.message : 'unknown' });
-    if (credit) { try { await credits.refundCredit(sql, scope, credit.id); } catch { /* error-ok: logged below; support reads the credit row */ log.error('[audit-redeem] refund failed', { creditId: credit.id }); } }
+    if (credit) await refundLogged(credits, sql, scope, credit.id, log);
     return refuse(502, 'audit_queue_failed');
   }
 }
 
-module.exports = { redeemAuditCredit };
+/** Give a spent credit back and say so when that fails: a thrown error and a `false` (no spent row matched) are both logged (KI 266). */
+async function refundLogged(credits, sql, scope, creditId, log) {
+  let refunded = false;
+  try { refunded = (await credits.refundCredit(sql, scope, creditId)) === true; } catch { /* error-ok: logged below; support reads the credit row */ refunded = false; }
+  if (!refunded) log.error('[audit-redeem] refund failed', { creditId });
+  return refunded;
+}
+
+module.exports = { redeemAuditCredit, refundLogged };

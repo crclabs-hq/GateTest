@@ -215,7 +215,7 @@ async function processEvent(event: StripeEvent) {
   // Subscription lifecycle, payment failures and disputes: website/app/lib/stripe-webhook-events.js
   // (GT-C.5). `handled: false` falls through to the checkout handling below.
   const billing = await billingEvents.handleBillingEvent(event, { ledger: eventLedger, sql: getDb(), log: console });
-  const settled = await packs.afterBilling(event, billing, getDb()); if (settled) return NextResponse.json(settled.body, { status: settled.status }); // GT-C.6
+  if (billing.handled) return NextResponse.json(billing.body, { status: billing.status });
 
   const isAsyncResult =
     event.type === "checkout.session.async_payment_succeeded" ||
@@ -240,7 +240,9 @@ async function processEvent(event: StripeEvent) {
   const sessionMetadata =
     (session.metadata as Record<string, string> | undefined) || {};
 
-  const packedOnce = session.mode === "payment" ? await packs.fulfilSession(session, getDb()) : null; if (packedOnce) return NextResponse.json(packedOnce.body, { status: packedOnce.status }); // GT-C.6
+  // GT-C.6/C.8: packs, bundles and carts (audit credits), granted once paid.
+  const packed = await packs.fulfilSession(session, getDb());
+  if (packed) return NextResponse.json(packed.body, { status: packed.status });
   // Subscription session — two shapes:
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)
   //   tier=continuous → Continuous ($49/mo, repo-based push gating)
@@ -289,7 +291,6 @@ async function processEvent(event: StripeEvent) {
       return NextResponse.json(fulfilled.body, { status: fulfilled.status });
     }
 
-    const packed = await packs.fulfilSession(session, getDb()); if (packed) return NextResponse.json(packed.body, { status: packed.status }); // GT-C.6
     // ── MCP tier ────────────────────────────────────────────────────────────
     if (subTier === "mcp") {
       if (!subscriptionId) {

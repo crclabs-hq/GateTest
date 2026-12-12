@@ -1,33 +1,13 @@
 ﻿/**
- * Stripe Checkout API — Creates a per-scan payment session (charge upfront).
- *
- * Flow:
- * 1. Customer selects a scan tier and provides repo URL
- * 2. This route creates a Stripe Checkout Session — charge captures at checkout
- * 3. Customer completes payment → Stripe charges the card immediately
- * 4. GateTest runs the scan (and AI fix on Scan + Fix and Forensic tiers)
- * 5. If a scan fails to start or crashes mid-way, support handles the
- *    exception (re-run or credit at our discretion) — NOT an automatic refund.
- *
- * Per Craig's call (2026-05-18): the previous hold-then-capture model
- * invited "didn't deliver" chargeback abuse. Standard SaaS (Vercel,
- * GitHub, Linear, Stripe itself) charges upfront and treats refunds
- * as discretionary exceptions, not entitlements.
- *
- * Environment variables:
- *   STRIPE_SECRET_KEY — Stripe secret key (sk_live_... or sk_test_...)
- *   (No publishable key: the session is created here and the customer is
- *   redirected to Stripe-hosted Checkout — no Stripe.js on the client.)
+ * Stripe Checkout API: creates a per-scan payment session (charge upfront, Craig 2026-05-18: no
+ * hold-then-capture). A failed scan is a support exception (re-run or credit), never an automatic refund.
+ * Needs STRIPE_SECRET_KEY; no publishable key (the customer is redirected to Stripe-hosted Checkout).
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import https from "https";
-// Next.js App Router route files only allow a restricted export set (GET,
-// POST, dynamic, runtime, etc.) — TIERS/ScanTier live in a standalone
-// zero-dependency module instead of being re-exported from here, both so
-// this file stays a valid route AND so plain CJS consumers (see
-// stripe-checkout.js) can require() the tier data without pulling in
-// next/server (which isn't resolvable outside the Next.js build).
+// Route files may export only a restricted set, so TIERS lives in a standalone module that plain CJS
+// consumers (stripe-checkout.js) can require() without next/server.
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { formatCents } from "@/app/lib/format-price";
 import { SITE_URL } from "@/app/lib/site-url";
@@ -36,6 +16,7 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { publicError } from "@/app/lib/api-error";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 // GT-C.7: no Checkout Session without a logged consent receipt (fail closed).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -52,6 +33,12 @@ const consentReceipts = require("@/app/lib/consent-receipt") as {
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
+
+const accountEntitlements = require("../../../../src/core/account-entitlements");
+const { buildCartCheckoutParams } = require("@/app/lib/pack-checkout");
+const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
+const { accountFromToken } = require("@/app/lib/verified-account");
+const productCatalog = require("@/app/lib/product-catalog");
 
 const _checkoutLimiter = dbLimiter({ namespace: "checkout", preset: "checkout", failMode: "open" });
 
@@ -117,7 +104,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let input: { tier?: string; repoUrl?: string; url?: string; consentReceiptId?: string; sku?: string; skus?: unknown };
+  let input: { tier?: string; repoUrl?: string; url?: string; sku?: string; skus?: unknown; consentReceiptId?: string };
   try {
     input = await req.json();
   } catch {
@@ -133,32 +120,20 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // GT-C.6: a pack or bundle SKU. The account is the signed-in customer's login from the
-  // session cookie, never from the body; no session means a visible 401 and no Stripe call.
+  // GT-C.6: pack or bundle SKU; GT-C.8: a cart ({ skus: [...] }) is one session. The account is the signed-in login
+  // (never the body); only SKU ids come from the body; the same consent gate applies to both.
   if (Array.isArray(input.skus) || (typeof input.sku === "string" && input.sku)) {
-    // Loaded here, on the pack path only, so the scan-tier path imports nothing new.
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
-    const { accountFromToken } = require("@/app/lib/verified-account");
-    const { buildPackCheckoutParams, buildCartCheckoutParams } = require("@/app/lib/pack-checkout");
-    /* eslint-enable @typescript-eslint/no-require-imports */
+    if (!csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused", code: "invalid_request" }, { status: 403 });
     const who = accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "");
     const account = who.state === "signed_out" ? "" : who.login || "";
-    // GT-C.8: a cart ({ skus: [...] }) is one session; only SKU ids come from the body.
-    const built = Array.isArray(input.skus)
-      ? buildCartCheckoutParams({ skus: input.skus, account, baseUrl: BASE_URL })
-      : buildPackCheckoutParams({ skuId: input.sku, account, baseUrl: BASE_URL });
-    if (!built.ok) return NextResponse.json({ error: built.error, code: built.code || "invalid_request" }, { status: built.status });
-    try {
-      const packSession = await stripeRequest("POST", "/v1/checkout/sessions", built.params);
-      if (packSession.error || !packSession.url) {
-        return NextResponse.json({ error: "Checkout failed. Please try again or contact support." }, { status: 502 });
-      }
-      return NextResponse.json({ checkoutUrl: packSession.url, sessionId: packSession.id });
-    } catch (err) {
-      console.error("[GateTest] Pack checkout failed:", err instanceof Error ? err.message : "unknown");
-      return NextResponse.json({ error: "Checkout failed. Please try again or contact support." }, { status: 500 });
+    if (Array.isArray(input.skus)) {
+      const cart = buildCartCheckoutParams({ skus: input.skus, account, baseUrl: BASE_URL, catalog: productCatalog });
+      if (!cart.ok) return NextResponse.json({ error: cart.error, code: cart.code || "invalid_request" }, { status: cart.status });
+      return gatedSession(req, () => `checkout:${cart.scope}`, "cart", new URLSearchParams(cart.params), input.consentReceiptId);
     }
+    const built = accountEntitlements.buildPackCheckoutParams({ skuId: input.sku, account, baseUrl: BASE_URL, catalog: productCatalog });
+    if (!built.ok) return NextResponse.json(accountEntitlements.refusalBody(built), { status: built.status });
+    return gatedSession(req, () => `checkout:${built.scope}`, String(input.sku), new URLSearchParams(built.params), input.consentReceiptId);
   }
 
   const tier = TIERS[input.tier || ""];
@@ -169,8 +144,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // URL tiers (web_scan / wp_health) take a live website URL; the MCP tier
-  // is key-based (no target at all); every other tier needs a repo URL.
+  // URL tiers take a live website URL; the MCP tier has no target; every other tier needs a repo URL.
   let targetSiteUrl = "";
   if (tier.target === "url") {
     const raw = (input.url || "").trim();
@@ -188,9 +162,7 @@ export async function POST(req: NextRequest) {
     }
     targetSiteUrl = `${parsedUrl.protocol}//${parsedUrl.host}${parsedUrl.pathname === "/" ? "" : parsedUrl.pathname}`;
   } else if (input.tier !== "mcp") {
-    // The PARSED host and exactly /owner/repo (repo-url.js), the same reader the
-    // paid scan uses: text that merely contains a host name is refused here, not
-    // paid for and then failed by the worker.
+    // The PARSED host and exactly /owner/repo (repo-url.js), the paid scan's own reader.
     if (!input.repoUrl || !parseHostedRepoUrl(input.repoUrl)) {
       return NextResponse.json(
         { error: "A valid Merjax or GitHub repository URL is required" },
@@ -199,107 +171,49 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // URL tiers return the customer to the scanner page they came from —
-  // the page reads session_id + url from the query and re-runs the scan
-  // with the paid session attached (full-report-auth verifies it
-  // server-side before lifting the paywall).
+  // URL tiers return to the scanner page, which re-runs the scan with the paid session attached.
   const returnPath = input.tier === "wp_health" ? "/wp" : "/web";
   const urlTierSuccess = `${BASE_URL}${returnPath}?session_id={CHECKOUT_SESSION_ID}&url=${encodeURIComponent(targetSiteUrl)}`;
 
-  try {
-    // Create Stripe Checkout Session — charge captures at checkout (no
-    // manual capture / hold-then-charge). Refunds are discretionary, not
-    // an automatic-on-failure mechanism.
-    //
-    // Two commercial shapes share this endpoint:
-    //   one-time  (mode=payment)      — per-scan tiers, metadata on the PI
-    //   recurring (mode=subscription) — Continuous $49/mo; subscription mode
-    //     forbids payment_intent_data, so metadata rides on the session and
-    //     on subscription_data (→ lands on the Subscription object, which
-    //     the stripe-webhook lifecycle handlers read).
-    const params = tier.recurring
-      ? new URLSearchParams({
-          mode: "subscription",
-          "metadata[tier]": input.tier || "",
-          "metadata[repo_url]": input.repoUrl || "",
-          "metadata[modules]": tier.modules,
-          "subscription_data[metadata][tier]": input.tier || "",
-          "subscription_data[metadata][repo_url]": input.repoUrl || "",
-          "line_items[0][price_data][currency]": "usd",
-          "line_items[0][price_data][unit_amount]": String(tier.priceInCents),
-          "line_items[0][price_data][recurring][interval]": "month",
-          "line_items[0][price_data][product_data][name]": `GateTest ${tier.name}`,
-          "line_items[0][price_data][product_data][description]": tier.description,
-          "line_items[0][quantity]": "1",
-          // Subscriptions have no scan to start — the success page shows what
-          // happens next (key by email / every-push scanning) instead of
-          // handing off to /scan/status, which failed for them (2026-08-18).
-          success_url: `${BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}&kind=subscription&tier=${encodeURIComponent(input.tier || "")}`,
-          cancel_url: `${BASE_URL}/checkout/cancel`,
-        })
-      : new URLSearchParams({
-          mode: "payment",
-          "payment_intent_data[metadata][tier]": input.tier || "",
-          "payment_intent_data[metadata][repo_url]": input.repoUrl || "",
-          "payment_intent_data[metadata][target_url]": targetSiteUrl,
-          "payment_intent_data[metadata][modules]": tier.modules,
-          "metadata[tier]": input.tier || "",
-          "metadata[repo_url]": input.repoUrl || "",
-          "metadata[target_url]": targetSiteUrl,
-          "metadata[modules]": tier.modules,
-          "line_items[0][price_data][currency]": "usd",
-          "line_items[0][price_data][unit_amount]": String(tier.priceInCents),
-          "line_items[0][price_data][product_data][name]": `GateTest ${tier.name}`,
-          "line_items[0][price_data][product_data][description]": tier.description,
-          "line_items[0][quantity]": "1",
-          success_url:
-            tier.target === "url"
-              ? urlTierSuccess
-              : `${BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-          cancel_url: `${BASE_URL}${tier.target === "url" ? returnPath : "/checkout/cancel"}`,
-        });
-
-    // The one place a session is created: it runs only after a logged, unconsumed,
-    // tier- and tenant-matching consent receipt is claimed, and carries
-    // consent_collection terms_of_service=required and tax_id_collection.
-    const session = await consentReceipts.createCheckoutSessionWithConsent(getDb(), {
-      tenantId: consentReceipts.tenantIdForCheckout(input.tier || "", input),
-      tier: input.tier || "",
-      receiptId: input.consentReceiptId,
-      createSession: (extra) =>
-        stripeRequest("POST", "/v1/checkout/sessions", consentReceipts.withConsentParams(params, extra).toString()),
-    });
-
-    if (session.error) {
-      // The provider's own message stays in the server log; the browser gets the authored sentence.
-      return NextResponse.json(
-        // Logged: the provider's error type, code and message only (never the rest of its response).
-        publicError(new Error(["type", "code", "message"].map((k) => (session.error as Record<string, string>)[k]).filter(Boolean).join(" ") || "provider error"), "checkout_failed", "stripe session"),
-        { status: 400 }
-      );
-    }
-
-    // GT-D.1: the last funnel step (playground -> claim -> checkout), booked once
-    // per Stripe session with the channel the visitor arrived by. Observability
-    // only: it reads nothing from the payment and changes nothing about it.
-    await trackFunnel(req, "checkout", { kind: "checkout", id: session.id });
-
-    return NextResponse.json({
-      checkoutUrl: session.url,
-      sessionId: session.id,
-    });
-  } catch (err) {
-    const refusal = consentReceipts.consentRefusalBody(err);
-    if (refusal) return NextResponse.json({ ...refusal }, { status: 400, headers: { "Cache-Control": "no-store" } });
-    // Never leak Stripe API internals / stack traces to the browser.
-    // Log server-side with full context; return a generic user-facing message.
-    const message = err instanceof Error ? err.message : "Unknown error";
-    console.error("[GateTest] Checkout failed:", message);
-    return NextResponse.json(
-      { error: "Checkout failed. Please try again or contact support." },
-      { status: 500 }
-    );
-  }
+  // Charge captures at checkout (no hold-then-charge). One-time tiers carry metadata on the PI;
+  // subscription mode forbids payment_intent_data, so it rides on the session and subscription_data.
+  const params = tier.recurring
+    ? new URLSearchParams({
+        mode: "subscription",
+        "metadata[tier]": input.tier || "",
+        "metadata[repo_url]": input.repoUrl || "",
+        "metadata[modules]": tier.modules,
+        "subscription_data[metadata][tier]": input.tier || "",
+        "subscription_data[metadata][repo_url]": input.repoUrl || "",
+        "line_items[0][price_data][currency]": "usd",
+        "line_items[0][price_data][unit_amount]": String(tier.priceInCents),
+        "line_items[0][price_data][recurring][interval]": "month",
+        "line_items[0][price_data][product_data][name]": `GateTest ${tier.name}`,
+        "line_items[0][price_data][product_data][description]": tier.description,
+        "line_items[0][quantity]": "1",
+        // Subscriptions have no scan to start: the success page says what happens next (2026-08-18).
+        success_url: `${BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}&kind=subscription&tier=${encodeURIComponent(input.tier || "")}`,
+        cancel_url: `${BASE_URL}/checkout/cancel`,
+      })
+    : new URLSearchParams({
+        mode: "payment",
+        "payment_intent_data[metadata][tier]": input.tier || "",
+        "payment_intent_data[metadata][repo_url]": input.repoUrl || "",
+        "payment_intent_data[metadata][target_url]": targetSiteUrl,
+        "payment_intent_data[metadata][modules]": tier.modules,
+        "metadata[tier]": input.tier || "",
+        "metadata[repo_url]": input.repoUrl || "",
+        "metadata[target_url]": targetSiteUrl,
+        "metadata[modules]": tier.modules,
+        "line_items[0][price_data][currency]": "usd",
+        "line_items[0][price_data][unit_amount]": String(tier.priceInCents),
+        "line_items[0][price_data][product_data][name]": `GateTest ${tier.name}`,
+        "line_items[0][price_data][product_data][description]": tier.description,
+        "line_items[0][quantity]": "1",
+        success_url: tier.target === "url" ? urlTierSuccess : `${BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${BASE_URL}${tier.target === "url" ? returnPath : "/checkout/cancel"}`,
+      });
+  return gatedSession(req, () => consentReceipts.tenantIdForCheckout(input.tier || "", input), input.tier || "", params, input.consentReceiptId);
 }
 
 // GET — return available tiers
@@ -317,4 +231,40 @@ export async function GET() {
     paymentModel: "per-scan-upfront",
     note: "Scan tiers are one-time payments charged at checkout — no auto-renew. The Continuous and MCP tiers are monthly subscriptions (cancel anytime). Refunds discretionary — contact support if a scan fails to start or crashes mid-way.",
   });
+}
+
+/** The one place a Checkout Session is created: only after a matching consent receipt is claimed (terms + tax id collection). */
+async function gatedSession(req: NextRequest, tenantId: () => string, tier: string, params: URLSearchParams, receiptId: unknown) {
+  try {
+    const session = await consentReceipts.createCheckoutSessionWithConsent(getDb(), {
+      tenantId: tenantId(),
+      tier,
+      receiptId,
+      createSession: (extra) =>
+        stripeRequest("POST", "/v1/checkout/sessions", consentReceipts.withConsentParams(params, extra).toString()),
+    });
+
+    if (session.error) {
+      // The provider's own message stays in the server log; the browser gets the authored sentence.
+      return NextResponse.json(
+        // Logged: the provider's error type, code and message only (never the rest of its response).
+        publicError(new Error(["type", "code", "message"].map((k) => (session.error as Record<string, string>)[k]).filter(Boolean).join(" ") || "provider error"), "checkout_failed", "stripe session"),
+        { status: 400 }
+      );
+    }
+
+    // GT-D.1: last funnel step, booked once per Stripe session (observability only).
+    await trackFunnel(req, "checkout", { kind: "checkout", id: session.id });
+
+    return NextResponse.json({
+      checkoutUrl: session.url,
+      sessionId: session.id,
+    });
+  } catch (err) {
+    const refusal = consentReceipts.consentRefusalBody(err);
+    if (refusal) return NextResponse.json({ ...refusal }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    // Log server-side; never leak Stripe internals to the browser.
+    console.error("[GateTest] Checkout failed:", err instanceof Error ? err.message : "Unknown error");
+    return NextResponse.json({ error: "Checkout failed. Please try again or contact support." }, { status: 500 });
+  }
 }

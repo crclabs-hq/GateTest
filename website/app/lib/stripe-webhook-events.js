@@ -31,6 +31,7 @@ function defaultSetters() {
     continuous: require('./continuous-subscription-store').setSubscriptionStatus,
     mcp: require('./mcp-subscription-store').setMcpSubscriptionStatus,
     noSlop: require('./no-slop-gate-store').setSubscriptionStatus,
+    revokePacks: require('../../../src/core/account-entitlements').revokeOnCancel,
   };
 }
 
@@ -54,6 +55,9 @@ async function applyStatus({ ledger, sql, setters, log }, event, subId, status) 
   try { await setters.noSlop(sql, subId, status); } catch (err) {
     log.error('[GateTest] no-slop-gate subscription status sync failed', { ...meta, error: err instanceof Error ? err.message : 'unknown' });
     return { handled: true, status: 500, body: { error: 'status_sync_failed' } };
+  }
+  if (status === 'canceled' && setters.revokePacks && !(await setters.revokePacks(subId, sql, log))) {
+    return { handled: true, status: 500, body: { error: 'entitlement_revoke_failed' } };
   }
   return null;
 }

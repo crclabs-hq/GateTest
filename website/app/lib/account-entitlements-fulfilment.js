@@ -2,33 +2,21 @@
 /**
  * Pack and bundle fulfilment (GT-C.6), called by the Stripe webhook on checkout.session.completed
  * when metadata.product is 'pack' (metadata.sku is a catalog SKU id, metadata.account the account),
- * and on customer.subscription.deleted for revocation. A bundle or suite expands to its pack id
+ * (revocation on cancel is core's, wired in stripe-webhook-events.js). A bundle or suite expands to its pack id
  * list from the one catalog (product-catalog.ts, Doctrine #4). Returns { status, body }; never throws.
  */
-const store = require('./account-entitlements-store');
+const core = require('../../../src/core/account-entitlements');
 const creditStore = require('./account-audit-credits-store');
 const { REPO_AUDIT_TIERS } = require('./audit-credit-tier');
 const { issuePackLicence } = require('../../../src/core/pack-licence');
 
-const PACK_PRODUCT = 'pack';
-const SIGNING_ENV = 'PACK_LICENCE_SIGNING_KEY';
+const { PACK_PRODUCT, SIGNING_ENV, isPackSession, revokeOnCancel } = core;
+const store = core;
 
 function loadCatalog() { return require('./product-catalog.ts'); }
 
-function isPackSession(session) {
-  const meta = session && session.metadata;
-  return Boolean(meta && typeof meta === 'object' && meta.product === PACK_PRODUCT);
-}
-
-/** Pack ids a SKU unlocks, from the catalog; null for a SKU that unlocks no pack. */
-function packsForSku(skuId, catalog = loadCatalog()) {
-  const s = catalog.ALL_SKUS.find((x) => x.id === skuId);
-  if (!s) return null;
-  if (s.kind === 'ma-pack') return [s.id];
-  if (s.kind === 'ma-bundle') return catalog.MA_PACKS.filter((x) => x.kind === 'ma-pack').map((x) => x.id);
-  if (s.kind === 'pack-suite') return Object.keys(catalog.PACK_SUITE_OF).filter((p) => catalog.PACK_SUITE_OF[p] === s.suite);
-  return null;
-}
+/** Pack ids a SKU unlocks, from the catalog (the one rule is core's); null for a SKU that unlocks no pack. */
+function packsForSku(skuId, catalog = loadCatalog()) { return core.packsForSku(skuId, catalog); }
 
 /** The SKU ids a session names: a cart's metadata.skus (comma list) or a single metadata.sku. */
 function skuIdsOf(meta) {
@@ -77,40 +65,9 @@ async function fulfilPackCheckout({ session, sql, env = process.env, catalog, lo
   return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, credited, licensed: Boolean(key) } };
 }
 
-async function revokePackSubscription({ subscriptionId, sql }) {
-  return store.revokeBySubscription(sql, subscriptionId);
-}
-
 /** Webhook entry: { status, body } for a pack session, null for any other session. */
 async function handlePackCheckout(session, sql) {
   return isPackSession(session) ? fulfilPackCheckout({ session, sql }) : null;
-}
-
-/** Webhook entry: true when revocation succeeded (or had nothing to revoke), false after a logged failure. */
-async function revokeOnCancel(subscriptionId, sql, log = console) {
-  try { await revokePackSubscription({ subscriptionId, sql }); return true; } catch (err) {
-    log.error('[account-entitlements] revoke failed', { error: err instanceof Error ? err.message : 'unknown' });
-    return false;
-  }
-}
-
-const RETRY_REVOKE = Object.freeze({ status: 500, body: { error: 'entitlement_revoke_failed' } });
-const CANCEL_STATUSES_KEPT = ['active', 'trialing', 'past_due'];
-
-/**
- * Webhook entry after the billing handler: for a handled, non-stale subscription event that ends the
- * subscription, revoke its packs (500 so Stripe retries on failure). Returns the response to send
- * (the billing one, or the retry), or null when the billing handler did not take the event.
- */
-async function afterBilling(event, billing, sql) {
-  if (!billing.handled) return null;
-  const sub = (event.data && event.data.object) || {};
-  const subId = typeof sub.id === 'string' ? sub.id : '';
-  const ends = event.type === 'customer.subscription.deleted'
-    || (event.type === 'customer.subscription.updated' && !CANCEL_STATUSES_KEPT.includes(sub.status));
-  const stale = billing.body && billing.body.note === 'stale_lifecycle_event';
-  if (billing.status === 200 && !stale && ends && subId && !(await revokeOnCancel(subId, sql))) return RETRY_REVOKE;
-  return { status: billing.status, body: billing.body };
 }
 
 /**
@@ -125,4 +82,4 @@ async function fulfilSession(session, sql) {
   return handlePackCheckout(session, sql);
 }
 
-module.exports = { afterBilling, fulfilSession, handlePackCheckout, revokeOnCancel, PACK_PRODUCT, SIGNING_ENV, isPackSession, packsForSku, skuIdsOf, fulfilPackCheckout, revokePackSubscription };
+module.exports = { fulfilSession, handlePackCheckout, PACK_PRODUCT, SIGNING_ENV, isPackSession, revokeOnCancel, packsForSku, skuIdsOf, fulfilPackCheckout };
