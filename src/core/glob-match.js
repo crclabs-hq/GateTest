@@ -18,8 +18,12 @@
  * Glob grammar (workspace globs, `paths` include/exclude):
  *   `*`   any run of characters inside one segment (never `/`), may be empty
  *   `?`   exactly one character inside one segment (never `/`)
- *   `**`  as a whole segment: one or more whole path segments (kept from the
- *         previous implementation; pass { globstarMin: 0 } for zero or more)
+ *   `**`  as a whole segment, gitignore semantics: followed by `/` it matches zero
+ *         or more whole directories (`**\/fixtures/**` selects a root `fixtures/a.js`,
+ *         `a/**\/b` selects `a/b`); as the last segment it matches one or more
+ *         (`a/**` names what is inside `a`, not `a`). `a**\/b` is no globstar. Options:
+ *         { globstarMin: 0 } zero-or-more everywhere, { globstarMin: 1 } the legacy
+ *         one-or-more everywhere
  *   anything else is literal, including `[`, `]`, `{`, `}`, `!`, `(`, `)`.
  * Robots grammar (RFC 9309): `*` any run of characters including `/`, a
  * trailing `$` anchors the end, otherwise the rule is a prefix match.
@@ -110,14 +114,16 @@ function matchPath(pattern, path, budget, opts) {
   const b = budget || newBudget();
   if (typeof pattern !== 'string' || typeof path !== 'string') return false;
   if (pattern.length > MAX_PATTERN || path.length > MAX_PATH) { b.capped = true; return false; }
-  const min = opts && opts.globstarMin === 0 ? 0 : 1;
+  const forced = opts && (opts.globstarMin === 0 || opts.globstarMin === 1) ? opts.globstarMin : null;
   const ts = path.split('/');
   let cur = new Array(ts.length + 1).fill(false);
   cur[0] = true;
-  for (const seg of pattern.split('/')) {
+  const psegs = pattern.split('/');
+  for (let pi = 0; pi < psegs.length; pi += 1) {
+    const seg = psegs[pi];
     b.steps += ts.length + 1;
     let next;
-    if (seg === '**') next = globstarRow(cur, ts, min);
+    if (seg === '**') next = globstarRow(cur, ts, forced !== null ? forced : (pi < psegs.length - 1 ? 0 : 1));
     else {
       next = new Array(ts.length + 1).fill(false);
       for (let j = 0; j < ts.length; j += 1) {

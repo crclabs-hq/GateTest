@@ -19,13 +19,14 @@ function oldGlobToRegExp(glob) {
     .replace(/^\.\//, '')
     .replace(/\/+$/, '')
     .split('/')
-    .map((seg) => {
-      if (seg === '**') return '(?:[^/]+/)*[^/]+';
+    .map((seg, i, all) => {
+      // gitignore semantics (GT-C.25): a non-last `**` is zero or more directories; a last one, one or more.
+      if (seg === '**') return i < all.length - 1 ? '(?:[^/]+/)*' : '(?:[^/]+/)*[^/]+';
       return seg
         .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*/g, '[^/]*');
+        .replace(/\*/g, '[^/]*') + (i < all.length - 1 ? '/' : '');
     })
-    .join('/');
+    .join('');
   return new RegExp(`^${src}$`);
 }
 
@@ -151,11 +152,14 @@ describe('glob-match: differential against the old globToRegExp', () => {
     }
   });
 
-  it('INTENDED DECISION: `**` stays "one or more whole segments", as before (not zero)', () => {
-    assert.equal(oldGlobToRegExp('a/**/b').test('a/b'), false);
-    assert.equal(matchPath('a/**/b', 'a/b'), false);
+  it('INTENDED DECISION (GT-C.25, gitignore): a non-last `**` is zero or more directories, a last one is one or more', () => {
+    assert.equal(oldGlobToRegExp('a/**/b').test('a/b'), true);
+    assert.equal(matchPath('a/**/b', 'a/b'), true);
     assert.equal(matchPath('a/**/b', 'a/x/y/b'), true);
-    assert.equal(matchPath('a/**/b', 'a/b', undefined, { globstarMin: 0 }), true);
+    assert.equal(matchPath('a/**', 'a'), false);
+    assert.equal(matchPath('a/**', 'a/x'), true);
+    assert.equal(matchPath('a**/b', 'a/x/b'), false, 'a**/b is not a globstar');
+    assert.equal(matchPath('a/**/b', 'a/b', undefined, { globstarMin: 1 }), false, 'the legacy option still reads one-or-more');
   });
 
   it('a compiled glob is not a RegExp and an over-long glob matches nothing, flagged', () => {
