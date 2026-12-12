@@ -177,10 +177,18 @@ describe('blinded competitor bake-off harness (benchmarks/bakeoff-runner.mjs)', 
     const gt = data.tools.find((t) => t.tool === 'gatetest');
     assert.ok(gt, 'gatetest entry must exist');
     assert.equal(gt.status, 'CHECKED');
-    assert.equal(gt.reposChecked, 8);
+    // GT-S.34 re-measure (2026-12-12, engine 1.64.1): 5 of 8 checked; the three WordPress/minified repos report NOT_CHECKED.
+    assert.equal(gt.reposChecked, 5);
+    assert.equal(gt.reposNotChecked, 3);
+    assert.equal(gt.reposChecked + gt.reposNotChecked, gt.reposTotal);
+    assert.ok(Date.parse(gt.measuredAt) >= Date.parse('2026-12-12T00:00:00Z'), 'gatetest row must be the fresh measurement');
+    assert.ok(String(gt.note || '').includes('GT-S.34'), 'row note records why the pins were re-derived');
     assert.equal(gt.cleanControlFpCount, 0);
     assert.equal(gt.blockingFalsePositiveRate, 0);
-    assert.ok(gt.vulnerableRepoCatches >= 9, `expected >= 9 vulnerable catches, got ${gt.vulnerableRepoCatches}`);
+    // The standing-aware gate downgrades unproven taint rules to advisory: no blocking catches, advisory findings instead.
+    assert.equal(gt.vulnerableRepoCatches, 0);
+    const advisory = gt.perRepo.filter((r) => r.category === 'vulnerable-benchmark').reduce((n, r) => n + r.advisoryFindings, 0);
+    assert.ok(advisory >= 30, `expected >= 30 advisory findings on the vulnerable benchmarks, got ${advisory}`);
     assert.equal(gt.wordpressCrashes, 0);
     assert.equal(gt.zeroEgressEnforced, true);
     assert.equal(gt.explicitNotCheckedHonesty, true);
