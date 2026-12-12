@@ -29,9 +29,9 @@ function buildZip(entries) {
     lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(8, 8);
     lh.writeUInt32LE(crc32(data), 14); lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(declared, 22); lh.writeUInt16LE(name.length, 26);
     const ch = Buffer.alloc(46);
-    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(0x031e, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE((e.creator === 0 ? 0 : 3) << 8 | 0x1e, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(8, 10);
     ch.writeUInt32LE(crc32(data), 16); ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(declared, 24); ch.writeUInt16LE(name.length, 28);
-    ch.writeUInt32LE(((e.mode || 0o100644) << 16) >>> 0, 38); ch.writeUInt32LE(offset, 42);
+    ch.writeUInt32LE(e.creator === 0 ? (e.attr || 0x20) : ((e.mode || 0o100644) << 16) >>> 0, 38); ch.writeUInt32LE(offset, 42);
     locals.push(lh, name, comp); centrals.push(ch, name);
     offset += 30 + name.length + comp.length;
   }
@@ -48,6 +48,7 @@ function zipFile(entries) {
   return file;
 }
 
+const win = (list) => list.map((e) => ({ ...e, creator: 0 }));
 const MAIN = '<?php\n/**\n * Plugin Name: Zl\n * Version: 1.0.0\n * Requires PHP: 8.0\n * License: GPL-2.0-or-later\n * Text Domain: zlplug\n */\nif ( ! defined( \'ABSPATH\' ) ) { exit; }\n';
 const README = '=== Zl ===\nStable tag: 1.0.0\nTested up to: 6.8\n';
 const GOOD = [{ name: 'zlplug/zlplug.php', data: MAIN }, { name: 'zlplug/readme.txt', data: README }];
@@ -68,7 +69,7 @@ describe('wp-presubmit: zip unpack limits', { skip: !hasUnzip && 'unzip tool mis
   it('a bomb that lies about its declared size is still refused on the real bytes', () => {
     const res = runWpPresubmit(zipFile([...GOOD, { name: 'zlplug/big.bin', data: Buffer.alloc(300000), declared: 10 }]), { maxUnpackedBytes: 100000 });
     assert.equal(res.verdict, 'NOT CHECKED');
-    assert.match(res.reason, /^zip-(too-large-unpacked|unreadable)$/);
+    assert.equal(res.reason, 'zip-too-large-unpacked');
   });
 
   it('too many entries is refused', () => {
@@ -88,5 +89,40 @@ describe('wp-presubmit: zip unpack limits', { skip: !hasUnzip && 'unzip tool mis
     const res = runWpPresubmit(zipFile([...GOOD, { name: 'zlplug/link', data: '/etc/passwd', mode: 0o120777 }]));
     assert.equal(res.verdict, 'NOT CHECKED');
     assert.equal(res.reason, 'zip-special-entry-rejected');
+  });
+
+  it('a Windows-made (FAT) normal zip with a directory entry still gets a real verdict', () => {
+    const res = runWpPresubmit(zipFile(win([{ name: 'zlplug/', data: '', attr: 0x10 }, ...GOOD])));
+    assert.equal(res.verdict, 'PASSED');
+  });
+
+  it('Windows-made zips with too many entries or a traversal entry are refused', () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ name: `zlplug/f${i}.txt`, data: 'x' }));
+    assert.equal(runWpPresubmit(zipFile(win(many)), { maxEntries: 10 }).reason, 'zip-too-many-entries');
+    assert.equal(runWpPresubmit(zipFile(win([...GOOD, { name: 'zlplug/../../evil.php', data: '<?php' }]))).reason, 'zip-path-traversal');
+  });
+
+  it('a name holding a newline cannot split the listing into a fake entry (unzip escapes it)', () => {
+    const fake = 'zlplug/a\n-rw-r--r--  2.0 unx        1 b- stor 80-Jan-01 00:00 zlplug/b.php';
+    assert.equal(runWpPresubmit(zipFile([...GOOD, { name: fake, data: 'x' }])).reason, null);
+    assert.equal(runWpPresubmit(zipFile([...GOOD, { name: 'zlplug/we\nird.php', data: 'x' }])).reason, null);
+  });
+
+  it('parseZipListing: a count that differs from the listing header is refused', () => {
+    const { parseZipListing } = require('../src/core/wp-presubmit');
+    const row = '-rw-a--     2.0 fat        2 b- stor 80-Jan-01 00:00 p/a.php';
+    const mk = (n) => `Archive:  x.zip\nZip file size: 1 bytes, number of entries: ${n}\n${row}\n1 file, 2 bytes uncompressed, 2 bytes compressed:  0.0%\n`;
+    assert.equal(parseZipListing(mk(1)).entries.length, 1);
+    assert.equal(parseZipListing(mk(2)).reason, 'zip-unreadable');
+    const split = mk(1).replace('p/a.php', 'p/a\nrest');
+    assert.equal(parseZipListing(split).reason, 'zip-unreadable');
+  });
+
+  it('a zip64 archive with unreadable attributes is refused with an accurate reason', (t) => {
+    if (spawnSync('python3', ['-I', '-V']).error) { t.skip('python3 missing'); return; }
+    const file = path.join(makeTempDir('gt-wpzl-z64-'), 'z64.zip');
+    const py = "import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1],'w')\nf=z.open('zlplug/a.php','w',force_zip64=True)\nf.write(b'x')\nf.close()\nz.close()";
+    assert.equal(spawnSync('python3', ['-I', '-c', py, file]).status, 0);
+    assert.equal(runWpPresubmit(file).reason, 'zip-entry-attributes-unreadable');
   });
 });

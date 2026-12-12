@@ -37,18 +37,41 @@ function notChecked(target, reason) {
 // Zip-bomb limits. Enforced on the bytes unzip actually produces, not on the sizes the archive declares.
 const MAX_UNPACKED_BYTES = 100 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 5000;
-const ZIP_LINE = /^(\S{10})\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.*)$/;
+const ZIP_LINE = /^(\S{7,10})\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.*)$/;
+
+/**
+ * Parse `unzip -Z` fail closed: every listing line must parse (any creator: Unix 10-char or FAT 7-char
+ * permissions) and the parsed count must equal the listing's own "number of entries: N", so a name
+ * holding a newline can neither fake nor hide an entry. Returns { entries } or { reason }.
+ */
+function parseZipListing(stdout) {
+  const lines = stdout.split('\n');
+  const head = /number of entries: (\d+)\s*$/.exec(lines[1] || '');
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end -= 1;
+  if (!head || end < 3 || !/^\d+ files?, /.test(lines[end - 1])) return { reason: 'zip-unreadable' };
+  const entries = [];
+  for (const line of lines.slice(2, end - 1)) {
+    const m = ZIP_LINE.exec(line);
+    if (!m) return { reason: 'zip-unreadable' };
+    entries.push(m);
+  }
+  return entries.length === Number(head[1]) && entries.length > 0 ? { entries } : { reason: 'zip-unreadable' };
+}
 
 /** Inspect the central directory: entry count, declared size, traversal and non-regular entries. Returns a reason or null. */
 function vetZipListing(zipPath, maxBytes, maxEntries) {
   const list = spawnSync('unzip', ['-Z', zipPath], { encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
   if (list.error || list.status !== 0) return 'zip-unreadable';
-  const entries = list.stdout.split('\n').map((l) => ZIP_LINE.exec(l)).filter(Boolean);
+  const parsed = parseZipListing(list.stdout);
+  if (parsed.reason) return parsed.reason;
+  const { entries } = parsed;
   if (entries.length > maxEntries) return 'zip-too-many-entries';
   let declared = 0;
   for (const [, perms, size, name] of entries) {
     const parts = name.split(/[\\/]/);
     if (name.startsWith('/') || /^[A-Za-z]:/.test(name) || parts.includes('..')) return 'zip-path-traversal';
+    if (perms[0] === '?') return 'zip-entry-attributes-unreadable';
     if (perms[0] !== '-' && perms[0] !== 'd') return 'zip-special-entry-rejected';
     declared += Number(size);
   }
@@ -95,7 +118,6 @@ function toResult(target, cert, extra = []) {
   };
 }
 
-/** Review-team checks the engine lacks: advisory only, skipped when nothing was read. */
 /** The plugin slug when it is certain: a directory name that is not a version or branch label, or the zip's one top-level folder. */
 function certainSlug(target, zipSlug, isZip) {
   const name = isZip ? zipSlug : path.basename(path.resolve(String(target)));
@@ -103,6 +125,7 @@ function certainSlug(target, zipSlug, isZip) {
   return name;
 }
 
+/** Review-team checks the engine lacks: advisory only, skipped when nothing was read. */
 function reviewTeamFindings(target, dir, cert, zipSlug) {
   if (cert.verdict === 'NOT CHECKED') return [];
   const files = collectPluginFiles(dir, {});
@@ -167,4 +190,4 @@ function main(argv) {
   return EXIT_CODES[res.verdict];
 }
 
-module.exports = { PRESUBMIT_SCHEMA, MAX_UNPACKED_BYTES, MAX_ZIP_ENTRIES, EXIT_CODES, runWpPresubmit, main };
+module.exports = { parseZipListing, vetZipListing, PRESUBMIT_SCHEMA, MAX_UNPACKED_BYTES, MAX_ZIP_ENTRIES, EXIT_CODES, runWpPresubmit, main };
