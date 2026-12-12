@@ -6,7 +6,7 @@ gatetest wp-presubmit ./my-plugin.zip --json    # a release zip, machine-readabl
 gatetest wp-presubmit ./new --prev ./released   # also diff against the previous release
 ```
 
-Judges a plugin before you submit. Some rules map to a rejection reason the WordPress.org Plugin Handbook publishes (Detailed Plugin Guidelines, Common Issues); others are GateTest's own checks and are labelled that way. Every finding gives `file:line`, the guideline when one is confirmed, and the fix. Verdicts are `PASSED`, `ADVISORY`, `BLOCKED`, `NOT CHECKED` (exit 0, 0, 1, 2). A check without measured standing is advisory and never blocks; an unreadable plugin or zip says `NOT CHECKED` with the reason. When the plugin slug is uncertain (a directory named like a version or `trunk`), the slug-based text-domain check is skipped rather than guessed.
+Judges a plugin before you submit. Some rules map to a rejection reason the WordPress.org Plugin Handbook publishes (Detailed Plugin Guidelines, Common Issues); others are GateTest's own checks and are labelled that way. Every finding gives `file:line`, the guideline when one is confirmed, and the fix. Verdicts are `PASSED`, `ADVISORY`, `BLOCKED`, `NOT CHECKED` (exit 0, 0, 1, 2). A check without measured standing is advisory and never blocks; an unreadable plugin or zip says `NOT CHECKED` with the reason. When the plugin slug is uncertain (a directory named like a version or `trunk`), the slug-based text-domain check is skipped rather than guessed. A zip is refused as `NOT CHECKED` (never a pass) when it unpacks to more than 100 MB or 5,000 entries (measured on the bytes actually produced, not the sizes the archive declares), or holds a path-traversal or symlink entry.
 
 | Check | Rule | Source |
 |---|---|---|

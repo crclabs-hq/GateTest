@@ -34,10 +34,42 @@ function notChecked(target, reason) {
   };
 }
 
+// Zip-bomb limits. Enforced on the bytes unzip actually produces, not on the sizes the archive declares.
+const MAX_UNPACKED_BYTES = 100 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 5000;
+const ZIP_LINE = /^(\S{10})\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.*)$/;
+
+/** Inspect the central directory: entry count, declared size, traversal and non-regular entries. Returns a reason or null. */
+function vetZipListing(zipPath, maxBytes, maxEntries) {
+  const list = spawnSync('unzip', ['-Z', zipPath], { encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
+  if (list.error || list.status !== 0) return 'zip-unreadable';
+  const entries = list.stdout.split('\n').map((l) => ZIP_LINE.exec(l)).filter(Boolean);
+  if (entries.length > maxEntries) return 'zip-too-many-entries';
+  let declared = 0;
+  for (const [, perms, size, name] of entries) {
+    const parts = name.split(/[\\/]/);
+    if (name.startsWith('/') || /^[A-Za-z]:/.test(name) || parts.includes('..')) return 'zip-path-traversal';
+    if (perms[0] !== '-' && perms[0] !== 'd') return 'zip-special-entry-rejected';
+    declared += Number(size);
+  }
+  return declared > maxBytes ? 'zip-too-large-unpacked' : null;
+}
+
+/** Decompress to a bounded buffer and discard it: proves the real unpacked size stays under the cap. */
+function measureUnpacked(zipPath, maxBytes) {
+  const run = spawnSync('unzip', ['-p', zipPath], { timeout: 120000, maxBuffer: maxBytes });
+  if (run.error && run.error.code === 'ENOBUFS') return 'zip-too-large-unpacked';
+  return run.error || run.status > 1 ? 'zip-unreadable' : null;
+}
+
 /** Unpack a zip into a fresh private dir. Returns { dir, cleanup } or { reason }. */
-function unpackZip(zipPath) {
+function unpackZip(zipPath, limits = {}) {
+  const maxBytes = limits.maxUnpackedBytes || MAX_UNPACKED_BYTES;
+  const maxEntries = limits.maxEntries || MAX_ZIP_ENTRIES;
   const probe = spawnSync('unzip', ['-v'], { encoding: 'utf8' });
   if (probe.error || probe.status !== 0) return { reason: 'tool-missing:unzip' };
+  const refused = vetZipListing(zipPath, maxBytes, maxEntries) || measureUnpacked(zipPath, maxBytes);
+  if (refused) return { reason: refused };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-wp-presubmit-'));
   const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* error-ok: temp cleanup */ } };
   const run = spawnSync('unzip', ['-q', '-o', zipPath, '-d', dir], { encoding: 'utf8', timeout: 60000 });
@@ -87,7 +119,7 @@ function runWpPresubmit(target, opts = {}) {
   let dir = target; let cleanup = null; let zipSlug = null;
   if (stat.isFile()) {
     if (!/\.zip$/i.test(target)) return notChecked(target, 'unsupported-file-type');
-    const unpacked = unpackZip(target);
+    const unpacked = unpackZip(target, opts);
     if (!unpacked.dir) return notChecked(target, unpacked.reason);
     dir = unpacked.dir; cleanup = unpacked.cleanup; zipSlug = unpacked.slug;
   } else if (!stat.isDirectory()) return notChecked(target, 'target-not-directory-or-zip');
@@ -135,4 +167,4 @@ function main(argv) {
   return EXIT_CODES[res.verdict];
 }
 
-module.exports = { PRESUBMIT_SCHEMA, EXIT_CODES, runWpPresubmit, main };
+module.exports = { PRESUBMIT_SCHEMA, MAX_UNPACKED_BYTES, MAX_ZIP_ENTRIES, EXIT_CODES, runWpPresubmit, main };
