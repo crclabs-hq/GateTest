@@ -67,7 +67,10 @@ async function authenticateLicenseKey(sql, key) {
     if (family === 'no-slop') {
       const row = await noSlop.findActiveByKey(sql, key);
       if (!row) return { status: DENIED.status, body: { ...DENIED.body } };
-      const packs = await packEntitlementsFor(sql, [row.ownerScope, row.email]);
+      // Self-serve checkout lets callers declare owner_scope without proving org ownership;
+      // only admin-issued complimentary keys may resolve packs by ownerScope.
+      const scopes = row.source === 'complimentary' ? [row.ownerScope, row.email] : [row.email];
+      const packs = await packEntitlementsFor(sql, scopes);
       // No fixed expiry: a subscription is valid while it is active, so the
       // caller verifies once per run and never caches past it.
       return { status: 200, body: { ok: true, entitlements: [NO_SLOP_ENTITLEMENT, ...packs], org: row.ownerScope, expiresAt: null } };

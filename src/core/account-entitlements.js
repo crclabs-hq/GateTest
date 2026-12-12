@@ -17,9 +17,11 @@ const PACK_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/;
 /** Lowercase account scope ('host/owner', an owner, or an email address), or null when invalid. */
 function normalizeAccountScope(input) {
   if (typeof input !== 'string') return null;
-  const v = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
-  if (!v || v.length > 200 || v.includes('..')) return null;
-  return (SCOPE_PATTERN.test(v) || EMAIL_SCOPE_PATTERN.test(v)) ? v : null;
+  const raw = input.trim().toLowerCase();
+  if (!raw || raw.length > 200 || raw.includes('..')) return null;
+  if (EMAIL_SCOPE_PATTERN.test(raw)) return raw;
+  const v = raw.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  return (v && SCOPE_PATTERN.test(v)) ? v : null;
 }
 
 function requireSql(sql) {
@@ -36,7 +38,9 @@ async function grantEntitlement(sql, g) {
       (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, licence)
     VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${licence}::jsonb)
     ON CONFLICT (account_scope, pack_id, stripe_session_id)
-    DO UPDATE SET licence = COALESCE(account_entitlements.licence, EXCLUDED.licence)
+    DO UPDATE SET licence = CASE WHEN account_entitlements.status = 'active'
+      THEN COALESCE(account_entitlements.licence, EXCLUDED.licence)
+      ELSE account_entitlements.licence END
     RETURNING account_scope, pack_id, status, stripe_subscription_id, (licence IS NOT NULL) AS licensed`;
   return rows[0] || null;
 }
@@ -119,7 +123,7 @@ async function fulfilPackCheckout({ session, sql, catalog, env = process.env, lo
     log.error('[account-entitlements] grant failed', { error: err instanceof Error ? err.message : 'unknown' });
     return { status: 500, body: { error: 'entitlement_grant_failed' } };
   }
-  return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, ...(revoked.length ? { revoked } : {}), licensed: Boolean(key) } };
+  return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, ...(revoked.length ? { revoked } : {}), licensed: Boolean(key && granted.length) } };
 }
 
 /** Webhook entry (`catalog` may be a loader, called only for a paid pack session): { status, body } for a pack session, null for any other. Nothing is granted until the money has arrived. */

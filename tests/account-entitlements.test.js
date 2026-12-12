@@ -124,26 +124,39 @@ describe('fulfilment and revocation (real PostgreSQL)', () => {
     assert.deepEqual(await store.revocationEpoch(sql, scope, ['wordpress-agency'], 'sub_ep1'), { epoch: 1, revokedSessions: ['cs_ep_1'] });
     assert.deepEqual(await store.revocationEpoch(sql, 'github.com/other', ['wordpress-agency'], 'sub_ep1'), { epoch: 0, revokedSessions: [] }, 'control: other account unaffected');
 
-    // Replaying the revoked session must not resurrect it or claim it was granted.
-    const replay = await ful.fulfilPackCheckout({ session: session({ id: 'cs_ep_1', subscription: 'sub_ep1' }, { sku: 'agency-wp', account: scope }), sql, catalog, env: {}, log: quiet });
+    // Replaying the revoked session (even with signing key set) must not resurrect it, populate licence, or report licensed:true.
+    const replay = await ful.fulfilPackCheckout({ session: session({ id: 'cs_ep_1', subscription: 'sub_ep1' }, { sku: 'agency-wp', account: scope }), sql, catalog, env: { [ful.SIGNING_ENV]: PRIV }, log: quiet });
     assert.equal(replay.status, 200);
     assert.deepEqual(replay.body.granted, []);
+    assert.equal(replay.body.licensed, false);
     assert.ok(replay.body.revoked.includes('wordpress-agency'));
     assert.deepEqual(await store.listActivePacks(sql, scope), []);
+    const webFul = require('../website/app/lib/account-entitlements-fulfilment');
+    const webReplay = await webFul.fulfilPackCheckout({ session: session({ id: 'cs_ep_1', subscription: 'sub_ep1' }, { sku: 'agency-wp', account: scope }), sql, catalog, env: { [ful.SIGNING_ENV]: PRIV }, log: quiet });
+    assert.equal(webReplay.status, 200);
+    assert.deepEqual(webReplay.body.granted, []);
+    assert.equal(webReplay.body.licensed, false);
+    assert.ok(webReplay.body.revoked.includes('wordpress-agency'));
+    const revokedRows = await sql`SELECT status, licence FROM account_entitlements WHERE stripe_session_id = 'cs_ep_1'`;
+    assert.ok(revokedRows.length > 0 && revokedRows.every((r) => r.status === 'revoked' && r.licence === null), 'revoked rows stay revoked with NULL licence');
 
-    // Control: a fresh session grants cleanly and stays active.
-    const fresh = await ful.fulfilPackCheckout({ session: session({ id: 'cs_ep_2', subscription: 'sub_ep2' }, { sku: 'agency-wp', account: scope }), sql, catalog, env: {}, log: quiet });
+    // Control: a fresh session with signing key grants cleanly, stays active, and reports licensed:true.
+    const fresh = await ful.fulfilPackCheckout({ session: session({ id: 'cs_ep_2', subscription: 'sub_ep2' }, { sku: 'agency-wp', account: scope }), sql, catalog, env: { [ful.SIGNING_ENV]: PRIV }, log: quiet });
     assert.equal(fresh.status, 200);
     assert.ok(fresh.body.granted.includes('wordpress-agency'));
+    assert.equal(fresh.body.licensed, true);
     assert.deepEqual(fresh.body.revoked, undefined);
     assert.ok((await store.listActivePacks(sql, scope)).includes('wordpress-agency'));
   });
 });
 
 describe('normalizeAccountScope (org and email scopes)', () => {
-  it('accepts org/host and email scopes and rejects traversal or malformed scopes', () => {
+  it('accepts org/host and email scopes and rejects traversal, URL-to-email confusion, or malformed scopes', () => {
     assert.equal(store.normalizeAccountScope('https://GitHub.com/Acme/'), 'github.com/acme');
     assert.equal(store.normalizeAccountScope('  Dev+CI@Acme.Example '), 'dev+ci@acme.example');
+    assert.equal(store.normalizeAccountScope('https://dev@acme.example/'), null);
+    assert.equal(store.normalizeAccountScope('http://victim@acme.example'), null);
+    assert.equal(store.normalizeAccountScope('dev@acme.example/'), null);
     assert.equal(store.normalizeAccountScope('../etc'), null);
     assert.equal(store.normalizeAccountScope('a/../b'), null);
     assert.equal(store.normalizeAccountScope('bad@nodot'), null);

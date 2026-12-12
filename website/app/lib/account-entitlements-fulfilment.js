@@ -73,7 +73,7 @@ async function fulfilPackCheckout({ session, sql, env = process.env, catalog, lo
     log.error('[account-entitlements] grant failed', { error: err instanceof Error ? err.message : 'unknown' });
     return { status: 500, body: { error: 'entitlement_grant_failed' } };
   }
-  return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, ...(revoked.length ? { revoked } : {}), credited, licensed: Boolean(key) } };
+  return { status: 200, body: { received: true, product: PACK_PRODUCT, granted, ...(revoked.length ? { revoked } : {}), credited, licensed: Boolean(key && granted.length) } };
 }
 
 /** Webhook entry: { status, body } for a pack session, null for any other session. */
