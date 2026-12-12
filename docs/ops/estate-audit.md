@@ -72,3 +72,19 @@ Only in the probe file, with its control pair in `tests/audit-probes.test.js` (a
 ## Rollback
 
 `systemctl disable --now gatetest-audit.timer`. The auditor writes only `/var/lib/gatetest/audit/`.
+
+## Requeuing dead scans after our own fault (GT-4.6)
+
+When the audit shows `scan_queue` rows `dead` from a defect of ours (not the customer's code), `scripts/ops/requeue-dead-scans.js` moves them back to `queued`. **Run it only after the fix (PR #11988, the `snapshot spool was disposed` defect) is live and one real scan has completed**; before that the rows would die again.
+
+```
+# dry run (the default; changes nothing). On the box, with DATABASE_URL in the environment:
+node scripts/ops/requeue-dead-scans.js --error-text '<exact last_error text>' --since 2026-12-10T00:00:00Z --limit 25
+# apply (same arguments plus --apply):
+node scripts/ops/requeue-dead-scans.js --error-text '<exact last_error text>' --since 2026-12-10T00:00:00Z --limit 25 --apply
+```
+
+- `--error-text` (exact, whole `last_error`) and `--since` (dead at or after) are both required; there is no "requeue everything" mode. `--limit` defaults to 25, at most 200.
+- Only the newest dead job per host, repository and ref or pull request is requeued, and never when any newer job exists for that target (an old scan must not overwrite a newer commit status or PR comment). The `api` host (paid one-off scans), rows with paid, Stripe or credit metadata, and rows already requeued once are skipped, each reported with its reason.
+- The same row is reused, so no duplicate event id. The old error, attempts and time are kept in `metadata.requeuedFromDead`. A second run changes nothing.
+- No database or unreadable variable prints `NOT CHECKED` and exits 2. Rows already archived out of `scan_queue` are not touched.
