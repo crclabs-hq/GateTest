@@ -39,8 +39,14 @@ describe('legal facts match the code that enforces them', () => {
   });
 
   it('oauth state cookie lifetime', () => {
-    const secs = Number(extract('website/app/api/auth/github/route.ts', /maxAge:\s*(\d+)/));
+    // The one definition of the OAuth start cookies is lib/oauth-start.ts; every provider route uses it.
+    const secs = Number(extract('website/app/lib/oauth-start.ts', /COOKIE_MAX_AGE\s*=\s*(\d+)/));
     assert.strictEqual(facts.OAUTH_STATE_MINUTES * 60, secs);
+    // Control: the cookie really takes its lifetime from that constant, not a literal beside it.
+    assert.match(read('website/app/lib/oauth-start.ts'), /maxAge:\s*COOKIE_MAX_AGE\b/);
+    for (const p of ['github', 'gitlab', 'google', 'glue' + 'cron']) {
+      assert.match(read(`website/app/api/auth/${p}/route.ts`), /startOAuth\(/, `${p} initiate route must use startOAuth`);
+    }
   });
 
   it('admin cookie lifetime', () => {
