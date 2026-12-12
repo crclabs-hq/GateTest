@@ -365,10 +365,12 @@ serving_state_settle_timers
 # A box that was already serving (its deploy timer was on) gets the nightly sweep and the patch-floors
 # timer enabled here, idempotently; a first install leaves every tick timer off until the app serves.
 # Existing boxes without a re-bootstrap: sudo bash scripts/audit/enable-timers.sh
-if [ "${SERVING_DEPLOY_TIMER_ENABLED:-0}" = 1 ]; then
-  GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/audit/enable-timers.sh"
-fi
+# Ownership first: a refusal here must not leave the checkout root-owned or skip the preflight below.
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+if [ "${SERVING_DEPLOY_TIMER_ENABLED:-0}" = 1 ]; then
+  GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/audit/enable-timers.sh" \
+    || echo "[bootstrap] WARNING: the audit, estate-sweep and patch-floors timers were NOT all enabled (exit $?); fix the cause above, then: sudo bash $APP_DIR/scripts/audit/enable-timers.sh" >&2
+fi
 
 step "app: preflight"
 if bash "$APP_DIR/scripts/new-box/env-preflight.sh" "$ENV_FILE"; then

@@ -25,6 +25,7 @@
 # ENABLE_TIMERS_MV, ENABLE_TIMERS_ALLOW_NONROOT=1.
 set -euo pipefail
 
+unset CDPATH # a caller's CDPATH must not redirect the cd below
 APP_DIR="${GATETEST_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 SD="${ENABLE_TIMERS_DIR:-/etc/systemd/system}"
 SYSTEMCTL="${ENABLE_TIMERS_SYSTEMCTL:-systemctl}"

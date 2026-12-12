@@ -143,6 +143,7 @@ describe('enable-timers.sh: idempotent, root only, the two inactive timers', () 
   });
   it('bootstrap runs it only on a box that was already serving', () => {
     const s = fs.readFileSync(path.join(ROOT, 'scripts/new-box/bootstrap.sh'), 'utf8');
-    assert.match(s, /SERVING_DEPLOY_TIMER_ENABLED:-0\}" = 1 \]; then\n\s+GATETEST_APP_DIR="\$APP_DIR" bash "\$APP_DIR\/scripts\/audit\/enable-timers\.sh"/);
+    assert.match(s, /SERVING_DEPLOY_TIMER_ENABLED:-0\}" = 1 \]; then\n\s+GATETEST_APP_DIR="\$APP_DIR" bash "\$APP_DIR\/scripts\/audit\/enable-timers\.sh" \\\n\s+\|\| echo "\[bootstrap\] WARNING: .*exit \$\?/, 'a refusal is a loud warning, not an abort before the preflight');
+    assert.ok(s.indexOf('chown -R "$APP_USER:$APP_USER" "$APP_DIR"\nif [') > 0, 'ownership is restored before the timers can refuse');
   });
 });

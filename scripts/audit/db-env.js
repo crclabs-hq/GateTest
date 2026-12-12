@@ -25,6 +25,7 @@ const NAME = 'DATABASE_URL';
  *   unquoted           the whole text; a # NOT preceded by whitespace is part of the value (a
  *                      password with # works unquoted, as in systemd), while whitespace then #
  *                      starts a trailing comment (a URL holds no whitespace).
+ * Not implemented: systemd's backslash line continuation. A value split that way fails to connect, loudly.
  */
 function parseValue(rest) {
   const q = rest[0];
