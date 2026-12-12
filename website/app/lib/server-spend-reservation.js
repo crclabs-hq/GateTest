@@ -351,37 +351,13 @@ function createSpendReservationHelpers(deps) {
 
   async function settleServerSpend(reservationOrOpts, extraOpts = {}) {
     if (reservationOrOpts && typeof reservationOrOpts === 'object' && 'reserved' in reservationOrOpts) {
-      const merged = { ...extraOpts };
       if (!reservationOrOpts.reserved) {
-        if (reservationOrOpts.reason === 'byok' || reservationOrOpts.reason === 'paid-run' || merged.isCustomerKey || isPaidRun()) {
-          const skipReason = reservationOrOpts.reason === 'byok' || reservationOrOpts.reason === 'paid-run'
-            ? reservationOrOpts.reason
-            : (merged.isCustomerKey ? 'byok' : 'paid-run');
-          return { settled: false, recorded: false, reason: skipReason };
-        }
-        if (reservationOrOpts.reason !== 'not-configured') {
-          return { settled: false, recorded: false, reason: reservationOrOpts.reason || 'not-reserved' };
-        }
-        const dbSql = merged.sql || tryDefaultSql();
-        if (!dbSql) return { settled: false, recorded: false, reason: 'ledger-unavailable' };
-        const inTok = Number(merged.inputTokens) > 0 ? Math.round(Number(merged.inputTokens)) : 0;
-        const outTok = Number(merged.outputTokens) > 0 ? Math.round(Number(merged.outputTokens)) : 0;
-        const measuredUsd = resolveMeasuredUsd(merged.actualUsd, merged.actualCostUsd, merged.model, inTok, outTok);
-        if (inTok === 0 && outTok === 0 && measuredUsd === 0) return { settled: false, recorded: false, reason: 'no-usage' };
-        try {
-          const ins = await recordUsage(dbSql, {
-            accountKey: SERVER_ACCOUNT_KEY, surface: SERVER_SURFACE,
-            suite: formatSettledSuite(merged.route !== undefined ? merged.route : merged.feature),
-            aiCalls: 1, tokensIn: inTok, tokensOut: outTok, usdEstimated: measuredUsd,
-            keyOwner: 'gatetest', modelTier: modelTierFor(merged.model), occurredAt: merged.now || new Date(),
-          });
-          return { settled: false, recorded: true, id: ins.id, actualMicros: toMicros(measuredUsd), usdEstimated: measuredUsd, reason: 'not-configured' };
-        } catch (err) {
-          console.warn('[server-spend-guard] settleServerSpend: write failed (continuing):', err && err.message ? err.message : err);
-          return { settled: false, recorded: false, reason: 'write-failed' };
-        }
+        const reason = reservationOrOpts.reason === 'byok' || reservationOrOpts.reason === 'paid-run'
+          ? reservationOrOpts.reason
+          : (extraOpts.isCustomerKey ? 'byok' : (isPaidRun() ? 'paid-run' : (reservationOrOpts.reason || 'not-reserved')));
+        return { settled: false, recorded: false, reason };
       }
-      return settleSpend({ ...merged, reservationId: reservationOrOpts.reservationId });
+      return settleSpend({ ...extraOpts, reservationId: reservationOrOpts.reservationId });
     }
     return settleSpend(reservationOrOpts);
   }
@@ -400,17 +376,6 @@ function createSpendReservationHelpers(deps) {
     const effectiveRoute = opts.route !== undefined ? opts.route : opts.feature;
     if (!reservation.reserved) {
       const result = await fn(reservation);
-      if (reservation.reason === 'not-configured' && typeof opts.extractUsage === 'function' && !opts.isCustomerKey && !isPaidRun()) {
-        const usage = opts.extractUsage(result);
-        if (usage && usage.release !== true && usage.skipRecord !== true) {
-          const settlement = await settleServerSpend(reservation, {
-            sql: opts.sql, route: effectiveRoute, model: usage.model || opts.model,
-            inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0,
-            actualUsd: usage.actualUsd, actualCostUsd: usage.actualCostUsd, now: opts.now, isCustomerKey: opts.isCustomerKey,
-          });
-          return { allowed: true, reservation, settlement, result };
-        }
-      }
       return { allowed: true, reservation, settlement: null, result };
     }
     try {
