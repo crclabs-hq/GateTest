@@ -31,13 +31,14 @@ async function loadAccountEuReadiness(sql, rawEmail, deps = {}) {
     if (verdict.get(row.repo_url) !== 'owned') continue;
     let full;
     try {
-      [full] = await withTenantQuery(sql, email, (tx) => tx`SELECT status, results FROM scans
+      [full] = await withTenantQuery(sql, email, (tx) => tx`SELECT status, score, results FROM scans
         WHERE LOWER(customer_email) = ${email} AND id = ${row.id}`);
     } catch { return { state: 'not_checked', reason: R.unreadable }; } // error-ok: NOT CHECKED, never an empty pass
     if (!full || !Array.isArray(full.results)) return { state: 'not_checked', reason: R.noResult };
     const report = euReadinessFromStoredModules(full.results);
-    const withheld = storedGradeWithheldOf({ status: full.status, results: full.results }, { scoreless: true });
-    const basis = { repo: row.repo_url, scanId: String(row.id), completedAt: new Date(row.completed_at).toISOString(), commit: null, commitNote: 'The stored hosted result does not record a commit.' };
+    const withheld = storedGradeWithheldOf({ status: full.status, score: full.score, results: full.results }); // the number is never shown, only the rule's answer
+    if (withheld) for (const sc of Object.values(report.scorecards)) for (const i of sc.items) if (i.state === 'PASSED') { i.state = 'NOT CHECKED'; i.reasons.push('this scan is not a full pass, so no item is shown as passed'); }
+    const basis = { repo: String(row.repo_url).replace(/\/\/[^/@]*@/, '//'), scanId: String(row.id), completedAt: new Date(row.completed_at).toISOString(), commit: null, commitNote: 'The stored hosted result does not record a commit.' };
     return { state: 'ready', report, withheld, basis };
   }
   return { state: 'not_checked', reason: R.notOwned };

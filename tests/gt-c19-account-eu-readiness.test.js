@@ -11,7 +11,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { makeTempDir, tempDirEnv } = require('./helpers/tmp-dir');
 const { translateResult } = require('../website/app/lib/cli-engine-runner');
-const { BUDGET_SKIP_REASON, storedGradeWithheldOf } = require('../website/app/lib/gate-verdict');
+const { BUDGET_SKIP_REASON } = require('../website/app/lib/gate-verdict');
 const { customerReason, EU_CARD_REASONS } = require('../website/app/lib/not-checked-copy');
 const { loadAccountEuReadiness } = require('../website/app/lib/account-eu-readiness');
 
@@ -194,25 +194,29 @@ describe('GT-C.19 account EU readiness from the stored scan', () => {
     assert.match(panel, /Not legal advice|data\.report\.notice/);
   });
 
-  it('the card never reads the stored score: no query selects it, and a stale or incomplete score cannot make a cut scan a pass', async () => {
+  it('a cut scan is NOT CHECKED whatever score is stored; a null score (the only stored sign of several incomplete scans) never renders PASSED', async () => {
     const cut = clean.map((m) => (m.name === 'dockerfile' ? { ...m, status: 'skipped', skipped: BUDGET_SKIP_REASON } : m));
-    for (const score of [100, null, undefined, 0]) {
-      const sql = fakeSql([row(1, ME, cut, { score })]);
-      const r = await loadAccountEuReadiness(sql, ME, { owns });
-      assert.ok(sql.queries.every((q) => !/\bscore\b/.test(q.text)), 'a statement selects scans.score');
+    for (const score of [100, null, 0]) {
+      const r = await loadAccountEuReadiness(fakeSql([row(1, ME, cut, { score })]), ME, { owns });
       assert.equal(items(r)['CRA-I.I.2b'].state, 'NOT CHECKED');
-      assert.equal(r.withheld, 'PARTIAL');
+      assert.ok(r.withheld);
     }
-    const whole = await loadAccountEuReadiness(fakeSql([row(1, ME, clean, { score: null })]), ME, { owns });
-    assert.equal(items(whole)['CRA-I.I.2b'].state, 'PASSED');
-    assert.equal(whole.withheld, null);
   });
 
-  it('control: the one rule still withholds a null stored score unless the reader says it has none', () => {
-    const rowOf = { status: 'completed', score: null, results: clean };
-    assert.equal(storedGradeWithheldOf(rowOf), 'NOT_CHECKED');
-    assert.equal(storedGradeWithheldOf(rowOf, { scoreless: true }), null);
-    assert.equal(storedGradeWithheldOf({ ...rowOf, results: [] }, { scoreless: true }), 'NOT_CHECKED');
+  it('control: an otherwise clean full result with score null shows no PASSED item; the same row with a real score does', async () => {
+    const nulled = await loadAccountEuReadiness(fakeSql([row(1, ME, clean, { score: null })]), ME, { owns });
+    assert.equal(nulled.withheld, 'NOT_CHECKED');
+    assert.equal(Object.values(items(nulled)).filter((i) => i.state === 'PASSED').length, 0);
+    assert.match(items(nulled)['CRA-I.I.2b'].reasons.join(), /not a full pass/);
+    const real = await loadAccountEuReadiness(fakeSql([row(1, ME, clean, { score: 90 })]), ME, { owns });
+    assert.equal(real.withheld, null);
+    assert.equal(items(real)['CRA-I.I.2b'].state, 'PASSED');
+    for (const r of [nulled, real]) assert.ok(!JSON.stringify(r).includes('"score"'), 'the number is never returned');
+  });
+
+  it('a userinfo in the stored repository URL is not printed', async () => {
+    const r = await loadAccountEuReadiness(fakeSql([row(1, ME, clean, { repo_url: 'https://tok:secret@github.com/acme/widget' })]), ME, { owns });
+    assert.equal(r.basis.repo, 'https://github.com/acme/widget');
   });
 
   it('every reason the card can print is an allow-listed sentence the one helper returns whole; stored text is neutralised', () => {
