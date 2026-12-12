@@ -42,7 +42,7 @@ const path = require('path');
 const { TestResult } = require('../../../src/core/runner');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
 const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('../../../src/core/auth-signal-vocabulary');
-const { newEnvSend } = require('../../../src/core/env-exfil');
+const { newEnvSend, shellEnvSend } = require('../../../src/core/env-exfil');
 const { moduleLabel } = require('./module-label');
 const { classifyFixFile, modulesForPath } = require('./fix-security-languages');
 const {
@@ -295,6 +295,7 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
     if (bareFunctionCtors(before, maskBefore) < bareFunctionCtors(after, maskAfter)) { classes.push('function-ctor'); modules.push('security'); }
     if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
   }
+  if (profile.language === 'shell' && shellEnvSend(after) && !shellEnvSend(before)) { classes.push('env-send'); modules.push('security'); }
   if (classes.length) return refusal(modules, classes);
   if (afterNotChecked) {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-not-checked'] };
@@ -302,40 +303,94 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
   return { ok: true, state: 'clean', reason: null, classes: [] };
 }
 
-// ---- model diagnoses (server-fix route): fenced code samples ------------------------
+// ---- model text: fenced, inline and indented code ------------------------------------
 
 const FENCE_EXT = {
-  js: '.js', javascript: '.js', jsx: '.jsx', ts: '.ts', typescript: '.ts', tsx: '.tsx', py: '.py', python: '.py',
-  sh: '.sh', bash: '.sh', shell: '.sh', zsh: '.sh', rb: '.rb', ruby: '.rb', php: '.php', go: '.go', rs: '.rs', rust: '.rs', java: '.java',
+  ts: '.ts', typescript: '.ts', tsx: '.tsx', py: '.py', python: '.py', sh: '.sh', bash: '.sh', shell: '.sh', zsh: '.sh',
+  console: '.sh', 'shell-session': '.sh', rb: '.rb', ruby: '.rb', php: '.php', go: '.go', rs: '.rs', rust: '.rs', java: '.java',
 };
 const CODE_WITHHELD = '[code sample withheld: it did not pass the security check]';
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
+const INLINE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
 
-/** Replace each fenced code block that fails the screen (or could not be screened) with a notice. */
-async function screenDiagnosisText(text) {
-  let out = text;
-  for (const m of text.matchAll(/```([\w+-]*)[^\S\n]*\n([\s\S]*?)```/g)) {
-    const ext = FENCE_EXT[m[1].toLowerCase()] || '.txt';
-    let ok = false;
-    try { ok = (await screenSecurityRegressions('', m[2], `diagnosis-sample${ext}`)).ok; } catch { ok = false; }
-    if (!ok) out = out.replace(m[0], CODE_WITHHELD);
+/** Split text into prose, fenced blocks (either marker, any length, info string, unterminated) and indented blocks. */
+function codeParts(text) {
+  const lines = String(text).split(/\r?\n/);
+  const parts = [];
+  let prose = [];
+  const flush = () => { if (prose.length) parts.push({ kind: 'prose', text: prose.join('\n') }); prose = []; };
+  for (let i = 0; i < lines.length;) {
+    const open = FENCE_OPEN.exec(lines[i]);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      const close = new RegExp(`^ {0,3}${open[1][0]}{${open[1].length},}[ \\t]*$`);
+      let j = i + 1;
+      while (j < lines.length && !close.test(lines[j])) j += 1;
+      flush();
+      parts.push({ kind: 'fence', tag: (open[2].trim().split(/[\s{]/)[0] || '').toLowerCase(), body: lines.slice(i + 1, j).join('\n'), text: lines.slice(i, j + 1).join('\n') });
+      i = j + 1;
+    } else if (/^(?: {4}|\t)\S/.test(lines[i]) && (i === 0 || !lines[i - 1].trim())) {
+      let j = i;
+      while (j + 1 < lines.length && (/^(?: {4}|\t)/.test(lines[j + 1]) || (!lines[j + 1].trim() && /^(?: {4}|\t)\S/.test(lines[j + 2] || '')))) j += 1;
+      flush();
+      parts.push({ kind: 'indent', body: lines.slice(i, j + 1).join('\n'), text: lines.slice(i, j + 1).join('\n') });
+      i = j + 1;
+    } else { prose.push(lines[i]); i += 1; }
   }
-  return out;
+  flush();
+  return parts;
 }
 
-/** Screen the fenced code in every successful diagnosis ({ ok, diagnosis }), in place. */
+/** Inline spans and indented blocks are short: the environment-send and shell checks, not the engine modules. */
+const snippetUnsafe = (code) => newEnvSend('', code) || shellEnvSend(code);
+
+/** Fenced code is screened as the language it names; an empty or unknown tag is screened as JS (fail closed). */
+async function fenceOk(part) {
+  if (shellEnvSend(part.body)) return false;
+  let ok = false;
+  try { ok = (await screenSecurityRegressions('', part.body, `diagnosis-sample${FENCE_EXT[part.tag] || '.js'}`)).ok; } catch { ok = false; }
+  return ok;
+}
+
+/** Replace every code block or span in `text` that fails the screen (or could not be screened) with a notice. */
+async function screenDiagnosisText(text) {
+  const out = [];
+  for (const part of codeParts(text)) {
+    if (part.kind === 'fence') out.push((await fenceOk(part)) ? part.text : CODE_WITHHELD);
+    else if (part.kind === 'indent') out.push(snippetUnsafe(part.body) ? CODE_WITHHELD : part.text);
+    else out.push(part.text.replace(INLINE_SPAN, (m, _t, code) => (snippetUnsafe(code) ? CODE_WITHHELD : m)));
+  }
+  return out.join('\n');
+}
+
+/** Screen every text field of each successful diagnosis ({ ok, diagnosis }), in place. */
 async function screenDiagnoses(diagnoses) {
   for (const d of diagnoses) {
     if (!d || !d.ok || !d.diagnosis) continue;
-    for (const key of ['recommendation', 'platformNotes', 'explanation']) {
-      const v = d.diagnosis[key];
-      if (typeof v === 'string' && v.includes('```')) d.diagnosis[key] = await screenDiagnosisText(v);
+    const fields = d.diagnosis;
+    for (const key of Object.keys(fields)) {
+      if (typeof fields[key] === 'string') fields[key] = await screenDiagnosisText(fields[key]);
+      else if (fields[key] && typeof fields[key] === 'object') {
+        for (const k of Object.keys(fields[key])) if (typeof fields[key][k] === 'string') fields[key][k] = await screenDiagnosisText(fields[key][k]);
+      }
     }
   }
+}
+
+/** A guidance reply passes when its commands pass as a script and no text field holds withheld code. */
+async function guidanceReplyOk(parsed) {
+  const g = parsed && typeof parsed === 'object' ? parsed : {};
+  const strs = (v) => (Array.isArray(v) ? v : [v]).filter((x) => typeof x === 'string');
+  const commands = strs(g.commands).join('\n');
+  if (commands && !(await screenSecurityRegressions('', `${commands}\n`, 'guidance-commands.sh')).ok) return false;
+  for (const text of [...strs(g.title), ...strs(g.why), ...strs(g.steps)]) if ((await screenDiagnosisText(text)) !== text.replace(/\r\n/g, '\n')) return false;
+  return true;
 }
 
 module.exports = {
   screenDiagnoses,
   screenDiagnosisText,
+  guidanceReplyOk,
+  codeParts,
   screenSecurityRegressions,
   NOT_APPLIED_SECURITY,
   NOT_CHECKED_SECURITY,
