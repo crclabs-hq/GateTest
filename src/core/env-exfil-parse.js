@@ -21,9 +21,7 @@ const PARSE_BUDGET_MS = 1200;
 /** Reasons that mean "too costly to read", as opposed to "cannot be read". */
 const BUDGET_REASONS = new Set(['compiler_budget', 'parse_timeout']);
 
-class ParseTimeoutError extends Error {
-  constructor() { super('parse_timeout'); this.name = 'ParseTimeoutError'; }
-}
+class ParseTimeoutError extends Error { constructor() { super('parse_timeout'); this.name = 'ParseTimeoutError'; } }
 
 const OPTS = {
   ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true,
@@ -31,11 +29,8 @@ const OPTS = {
 };
 
 let jsxParser;
-/** acorn extended with JSX (`acorn-jsx`, which the eslint dependency already installs); null when absent. */
 function jsxParserOf(acorn) {
-  if (jsxParser === undefined) {
-    try { jsxParser = acorn.Parser.extend(require('acorn-jsx')()); } catch { jsxParser = null; }
-  }
+  if (jsxParser === undefined) { try { jsxParser = acorn.Parser.extend(require('acorn-jsx')()); } catch { jsxParser = null; } }
   return jsxParser;
 }
 
@@ -91,10 +86,7 @@ function inspectTsAstBudget(ts, code, deadline) {
 function deadlineTransformer(ts, deadline) {
   return (context) => (root) => {
     let seen = 0;
-    const visit = (node) => {
-      if ((++seen & 255) === 0) checkDeadline(deadline);
-      return ts.visitEachChild(node, visit, context);
-    };
+    const visit = (node) => { if ((++seen & 255) === 0) checkDeadline(deadline); return ts.visitEachChild(node, visit, context); };
     return ts.visitNode(root, visit);
   };
 }
@@ -134,11 +126,14 @@ function stripperStillWorks() {
 }
 
 const MAX_NEST = 300;
+const MAX_MASKED_NEST = 500;
 const MAX_RUN = 3000; // measured 2026-12-13: the stripper overflows at about 5000 `==`/`+`/`in`/`&&` terms (10000 characters)
 const MAX_ANGLE_RUN = 300; // ... and TS/stripper backtrack quadratically on long `<` runs per statement
 const WORD_OPERATORS = new Set(['else', 'in', 'instanceof', 'as', 'satisfies', 'typeof', 'void', 'delete', 'await', 'yield', 'new']);
-const REGEX_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'await', 'yield', 'new', 'else', 'do']);
+const REGEX_KW = new Set(['return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'else', 'do', 'default', 'break', 'continue', 'debugger']);
+const AMBIG_KW = new Set(['of', 'await', 'yield']);
 const isWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+const isEol = (c) => c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
 const OPEN_CLOSE = { 40: 41, 91: 93, 123: 125 }; // ( -> ), [ -> ], { -> }
 const CLOSE = new Set([41, 93, 125]); // ) ] }
 const OPERATOR_CHARS = new Set([43, 45, 42, 47, 37, 38, 124, 94, 60, 62, 61, 33, 63, 126, 46]); // + - * / % & | ^ < > = ! ? ~ .
@@ -152,12 +147,11 @@ function shortSafeAttrEnd(code, quotePos) {
   if (quotePos <= 0 || code.charCodeAt(quotePos - 1) !== 61) return -1;
   const q = code.charCodeAt(quotePos);
   const limit = Math.min(code.length, quotePos + 66);
-  let angles = 0;
-  let ops = 0;
+  let angles = 0, ops = 0;
   for (let j = quotePos + 1; j < limit; j += 1) {
     const sc = code.charCodeAt(j);
     if (sc === q) return j;
-    if (sc === 10 || sc === 13 || sc === 92 || sc === 47 || sc === 62 || sc === 59 || sc === 44 || OPEN_CLOSE[sc] || CLOSE.has(sc)) return -1;
+    if (isEol(sc) || sc === 92 || sc === 47 || sc === 62 || sc === 59 || sc === 44 || OPEN_CLOSE[sc] || CLOSE.has(sc)) return -1;
     if (sc === 60 && ++angles > 1) return -1;
     if (OPERATOR_CHARS.has(sc) && ++ops > 2) return -1;
   }
@@ -165,89 +159,93 @@ function shortSafeAttrEnd(code, quotePos) {
 }
 
 /**
- * Single-pass O(N) fail-closed asymmetric shape guard shared by the native stripper (`checkOperators: true`)
- * and `ts.createSourceFile` (`checkOperators: false`).
- *
- * Fail-closed invariant: NO comment, string, regex, template, or JSX state may suppress counting
- * increments (`<`, brackets, operators) across arbitrary spans. Decrements/resets run only in unmasked
- * code (`mask === 0`) on matched unescaped brackets; `maskedDepth` is strictly monotonic (`opens.length + maskedDepth <= MAX_NEST`).
+ * Single-pass O(N) fail-closed shape guard (`checkOperators`: true=stripper, false=TS compiler).
+ * No mask suppresses increment counting; decrements/resets run only in `mask === 0` on matched unescaped
+ * brackets; `maskedDepth` is strictly monotonic; ambiguous `/` enters `mask = 7` until `\r`/`\n`.
  */
 function withinShapeBudget(code, checkOperators) {
   const run = checkOperators ? new Int32Array(MAX_NEST + 2) : null;
   const angle = new Int32Array(MAX_NEST + 2);
   const opens = []; // expected closing charCode (41/93/125), or 1 for template '${'
-  let maskedDepth = 0;
-  let mask = 0; // 0=code, 1=//, 2=/*, 3=', 4=", 5=`, 6=/re/
-  let reClass = false;
-  let regexOk = true;
-  const pushOpen = (expect) => {
+  let maskedDepth = 0, mask = 0, reClass = false, regexOk = 1, afterDot = false; // mask: 0=code,1=//,2=/*,3=',4=",5=`,6=/re/,7=ambig/
+  const pushOpen = (expect, countPostfix) => {
+    if (countPostfix && run && ++run[opens.length] > MAX_RUN) return false;
     opens.push(expect);
     const d = opens.length;
-    if (d + maskedDepth > MAX_NEST) return false;
-    angle[d] = 0; if (run) run[d] = 0; regexOk = true;
+    if (d > MAX_NEST || d + maskedDepth > MAX_MASKED_NEST) return false;
+    angle[d] = 0; if (run) run[d] = 0; regexOk = 1; afterDot = false;
     return true;
   };
   for (let i = 0; i < code.length; i += 1) {
     const c = code.charCodeAt(i);
     if (!checkOperators && mask === 0 && (c === 39 || c === 34)) {
       const attrEnd = shortSafeAttrEnd(code, i);
-      if (attrEnd > 0) { i = attrEnd; regexOk = false; continue; }
+      if (attrEnd > 0) { i = attrEnd; regexOk = 0; afterDot = false; continue; }
     }
-    if (mask === 1) { if (c === 10 || c === 13) mask = 0; }
+    if (mask === 1) { if (isEol(c)) mask = 0; }
     else if (mask === 2) { if (c === 42 && code.charCodeAt(i + 1) === 47) { mask = 0; i += 1; continue; } }
     else if (mask === 3 || mask === 4) {
-      if (c === 92) { i += 1; continue; }
-      if (c === (mask === 3 ? 39 : 34) || c === 10 || c === 13) { mask = 0; continue; }
+      if (c === 92) { i += (code.charCodeAt(i + 1) === 13 && code.charCodeAt(i + 2) === 10) ? 2 : 1; continue; }
+      if (c === (mask === 3 ? 39 : 34) || c === 10 || c === 13) { mask = 0; if (c === 10 || c === 13) regexOk = 2; continue; }
     } else if (mask === 5) {
       if (c === 92) { i += 1; continue; }
       if (c === 96) { mask = 0; continue; }
-      if (c === 36 && code.charCodeAt(i + 1) === 123) { if (!pushOpen(1)) return false; mask = 0; i += 1; continue; }
+      if (c === 36 && code.charCodeAt(i + 1) === 123) { if (!pushOpen(1, false)) return false; mask = 0; i += 1; continue; }
     } else if (mask === 6) {
-      if (c === 10 || c === 13) { mask = 0; reClass = false; continue; }
-      if (c === 92) { if (i + 1 < code.length && code.charCodeAt(i + 1) !== 10 && code.charCodeAt(i + 1) !== 13) i += 1; continue; }
+      if (c === 10 || c === 13) { mask = 0; reClass = false; regexOk = 2; continue; }
+      if (c === 92) { const n = code.charCodeAt(i + 1); if (n !== 10 && n !== 13) i += 1; continue; }
       if (c === 91) reClass = true;
       else if (c === 93) reClass = false;
-      else if (c === 47 && !reClass) { mask = 0; regexOk = false; if (run && ++run[opens.length] > MAX_RUN) return false; continue; }
-    } else if (c === 47 && !isEscaped(code, i)) {
+      else if (c === 47 && !reClass) { mask = 0; regexOk = 0; if (run && ++run[opens.length] > MAX_RUN) return false; continue; }
+    } else if (mask === 7) { if (c === 10 || c === 13) { mask = 0; regexOk = 2; continue; } }
+    else if (c === 47 && !isEscaped(code, i)) {
       const next = code.charCodeAt(i + 1);
       if (next === 47) { mask = 1; i += 1; continue; }
       if (next === 42) { mask = 2; i += 1; continue; }
-      if (regexOk && (checkOperators || i === 0 || code.charCodeAt(i - 1) !== 60)) { mask = 6; reClass = false; if (run && ++run[opens.length] > MAX_RUN) return false; continue; }
-    } else if (c === 39 || c === 34 || c === 96) { mask = c === 39 ? 3 : (c === 34 ? 4 : 5); regexOk = false; continue; }
+      if (regexOk > 0 && (checkOperators || i === 0 || code.charCodeAt(i - 1) !== 60)) {
+        mask = regexOk === 1 ? 6 : 7; reClass = false; afterDot = false;
+        if (run && ++run[opens.length] > MAX_RUN) return false; else continue;
+      }
+    } else if (c === 39 || c === 34 || c === 96) {
+      if (c === 96 && run && ++run[opens.length] > MAX_RUN) return false;
+      mask = c === 39 ? 3 : (c === 34 ? 4 : 5); regexOk = 0; afterDot = false; continue;
+    }
     const depth = opens.length;
     if (c === 60) {
       if (++angle[depth] > MAX_ANGLE_RUN || (run && ++run[depth] > MAX_RUN)) return false;
-      if (mask === 0) regexOk = true;
+      if (mask === 0) { regexOk = 1; afterDot = false; }
     } else if (c === 62) {
       if (mask === 0 && angle[depth] > 0 && (i === 0 || code.charCodeAt(i - 1) !== 61) && !isEscaped(code, i)) angle[depth] -= 1;
       if (run && ++run[depth] > MAX_RUN) return false;
-      if (mask === 0) regexOk = true;
+      if (mask === 0) { regexOk = 2; afterDot = false; }
     } else if (OPEN_CLOSE[c]) {
-      if (mask === 0) { if (!pushOpen(OPEN_CLOSE[c])) return false; }
-      else if (depth + ++maskedDepth > MAX_NEST) return false;
+      if (mask === 0) { if (!pushOpen(OPEN_CLOSE[c], c !== 123)) return false; }
+      else if (depth + ++maskedDepth > MAX_MASKED_NEST) return false;
     } else if (OPERATOR_CHARS.has(c)) {
+      if (mask === 0 && (c === 43 || c === 45) && code.charCodeAt(i + 1) === c) {
+        if (run && (run[depth] += 2) > MAX_RUN) return false;
+        regexOk = 2; afterDot = false; i += 1; continue;
+      }
       if (run && ++run[depth] > MAX_RUN) return false;
-      if (mask === 0) regexOk = c !== 46;
+      if (mask === 0) { afterDot = c === 46; regexOk = c === 46 ? 0 : (c === 33 ? (regexOk === 1 ? 1 : 2) : 1); }
     } else if (isWord(c) && (mask === 0 || (run && c >= 97 && c <= 122 && !isWord(code.charCodeAt(i - 1))))) {
       let end = i + 1;
       while (end < code.length && isWord(code.charCodeAt(end)) && !(code.charCodeAt(end) === 36 && code.charCodeAt(end + 1) === 123)) end += 1;
       const w = code.slice(i, end);
       if (run && WORD_OPERATORS.has(w) && ++run[depth] > MAX_RUN) return false;
-      if (mask === 0) regexOk = (i === 0 || code.charCodeAt(i - 1) !== 46) && REGEX_KEYWORDS.has(w);
+      if (mask === 0) { regexOk = afterDot ? 0 : (REGEX_KW.has(w) ? 1 : (AMBIG_KW.has(w) ? 2 : 0)); afterDot = false; }
       i = end - 1;
     } else if (mask === 0) {
       if (CLOSE.has(c)) {
-        if (!isEscaped(code, i)) {
-          const top = opens[depth - 1];
-          if (top === c) opens.pop();
-          else if (c === 125 && top === 1) { opens.pop(); mask = 5; }
-        }
-        regexOk = c === 125 && mask === 0;
-      } else if (c === 59) { if (!isEscaped(code, i)) { angle[depth] = 0; if (run) run[depth] = 0; } regexOk = true; }
-      else if (c === 44) { if (depth > 0 && !isEscaped(code, i) && run) run[depth] = 0; regexOk = true; }
-      else if (c === 58) regexOk = true;
-      else if (c > 32) regexOk = false;
-    }
+        if (!isEscaped(code, i)) { const top = opens[depth - 1]; if (top === c) opens.pop(); else if (c === 125 && top === 1) { opens.pop(); mask = 5; } }
+        regexOk = mask === 0 ? (c === 93 ? 0 : 2) : 0; afterDot = false;
+      } else if (c === 59) { if (!isEscaped(code, i)) { angle[depth] = 0; if (run) run[depth] = 0; } regexOk = 1; afterDot = false; }
+      else if (c === 44) { if (depth > 0 && !isEscaped(code, i) && run) run[depth] = 0; regexOk = 1; afterDot = false; }
+      else if (c === 58) { regexOk = 1; afterDot = false; }
+      else if (c === 35) { regexOk = 0; afterDot = true; }
+      else if (isEol(c)) { if (regexOk === 0) regexOk = 2; }
+      else if (c > 32) { regexOk = 0; afterDot = false; }
+    } else if (c === 96 && run && ++run[depth] > MAX_RUN) return false;
   }
   return true;
 }
