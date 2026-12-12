@@ -362,6 +362,12 @@ systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer gatetes
 # serving (ADR-009 stage 3); install-pull-deploy.sh enabled the deploy timer, so
 # put it back to what it was before this run (off on a first install, on if it was).
 serving_state_settle_timers
+# A box that was already serving (its deploy timer was on) gets the nightly sweep and the patch-floors
+# timer enabled here, idempotently; a first install leaves every tick timer off until the app serves.
+# Existing boxes without a re-bootstrap: sudo bash scripts/audit/enable-timers.sh
+if [ "${SERVING_DEPLOY_TIMER_ENABLED:-0}" = 1 ]; then
+  GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/audit/enable-timers.sh"
+fi
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
 step "app: preflight"

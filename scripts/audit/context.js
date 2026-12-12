@@ -15,7 +15,8 @@
  */
 
 const { execFile } = require('child_process');
-const { readOnly } = require('./lib');
+const { readOnly, DB_UNCONFIGURED } = require('./lib');
+const { resolveDatabaseUrl } = require('./db-env');
 
 const DEFAULT_BASE = 'http://127.0.0.1:3000';
 const EXEC_TIMEOUT_MS = 15000;
@@ -31,11 +32,12 @@ function makeSql(env) {
   let query = null;
   return readOnly(async (text, params) => {
     if (!query) {
-      if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not set');
+      const { url } = resolveDatabaseUrl(env);
+      if (!url) throw new Error(DB_UNCONFIGURED);
       // The pg driver reads PGOPTIONS at connect time: every session is read-only before its first statement.
       process.env.PGOPTIONS = readOnlyPgOptions(process.env.PGOPTIONS);
       const { createSql } = require('../../website/app/lib/db-driver');
-      const sql = createSql(env.DATABASE_URL);
+      const sql = createSql(url);
       query = (t, p) => sql.query(t, p);
     }
     return query(text, params);

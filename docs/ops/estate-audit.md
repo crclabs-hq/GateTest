@@ -32,6 +32,8 @@ systemctl daemon-reload && systemctl enable --now gatetest-audit.timer
 systemctl list-timers gatetest-audit.timer --no-pager
 ```
 
+Existing box missing the sweep or patch-floors timers (the deploy user cannot enable units): one command, idempotent: `sudo bash /opt/gatetest/scripts/audit/enable-timers.sh`.
+
 ## Credentials (root; values go keyboard to file, never through chat)
 
 1. A role that cannot write (measured 2026-11-29: none exists; stage 1 runs on the app's role under a forced read-only session):
@@ -46,7 +48,7 @@ SQL
 ```
 
    Peer authentication needs an OS user of the same name, so either create the OS user and run the unit as it, or give the role a password and a `local gatetest gatetest_audit scram-sha-256` line in `pg_hba.conf`. Until one is done, copy the app's line instead: `grep '^DATABASE_URL=' /opt/gatetest/website/.env.local > /etc/gatetest/audit.env`.
-2. `/etc/gatetest/audit.env`: `chown root:gatetest`, `chmod 0640`; holds `DATABASE_URL`, then `GATETEST_REPORT_SIGNING_KEY` (at least 16 characters; without it the report says `signature.algorithm: "none"`).
+2. **DATABASE_URL (2026-12-12):** the auditor no longer depends on this file being hand-made. With no `DATABASE_URL` in its environment it reads that one name (no other line) from `/opt/gatetest/website/.env.local`, the web unit's bootstrap env file, owned by the same OS user (`scripts/audit/db-env.js`); the platform vault stays inaccessible to the unit. If neither exists, the four database probes read `not_checked` and, after 60 minutes, the computed `audit-blind` result raises a P1 through the normal issue path (`scripts/audit/blind.js`; the clock is `/var/lib/gatetest/audit/blind.json`). `/etc/gatetest/audit.env` is still read first (a dedicated read-only role, and `GATETEST_REPORT_SIGNING_KEY`): ` `chown root:gatetest`, `chmod 0640`; holds `DATABASE_URL`, then `GATETEST_REPORT_SIGNING_KEY` (at least 16 characters; without it the report says `signature.algorithm: "none"`).
 3. Stage 2 only: a Merjax token with issue scope on `ccantynz/gatetest`, in `/etc/gatetest/audit-forge.token` (`0640 root:gatetest`), then a drop-in `/etc/systemd/system/gatetest-audit.service.d/30-emit.conf` that resets and sets `ExecStart=` to the same line with `--emit-issues` added.
 
 ## What each probe means, and the first move
