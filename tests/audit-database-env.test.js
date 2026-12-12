@@ -62,8 +62,8 @@ describe('audit-blind: sustained configuration blindness becomes a P1', () => {
     assert.equal(r.result.state, 'ok');
     assert.equal(r.since, null);
   });
-  it('control: a database that fails for another reason is not a configuration gap', () => {
-    const r = blind.evaluate({ results: [lib.notChecked('scan-health', 'scan_queue unreadable: connection refused')], since: minsAgo(500), now: NOW });
+  it('control: one query failing on a working connection is not blindness (a refused connection now carries the fixed phrase, tests/audit-database-env-repair.test.js)', () => {
+    const r = blind.evaluate({ results: [lib.notChecked('scan-health', 'scan_queue unreadable: relation "scan_queue" does not exist')], since: minsAgo(500), now: NOW });
     assert.equal(r.result.state, 'ok');
   });
   it('first sight starts the clock and is not_checked, not ok and not a breach', () => {
@@ -127,11 +127,11 @@ describe('enable-timers.sh: idempotent, root only, the two inactive timers', () 
     const dir = makeTempDir('enable-timers');
     const log = path.join(makeTempDir('enable-timers-log'), 'calls');
     const fake = path.join(makeTempDir('enable-timers-bin'), 'systemctl');
-    fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> "${log}"\n`, { mode: 0o755 });
+    fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> "${log}"\n[ "$1" = show ] && echo gatetest\nexit 0\n`, { mode: 0o755 });
     const env = { ENABLE_TIMERS_ALLOW_NONROOT: '1', ENABLE_TIMERS_DIR: dir, ENABLE_TIMERS_SYSTEMCTL: fake };
     const a = run(env);
     assert.equal(a.status, 0, a.stderr);
-    assert.deepEqual(fs.readdirSync(dir).sort(), ['gatetest-audit.service', 'gatetest-audit.timer', 'gatetest-estate-sweep.service', 'gatetest-estate-sweep.timer', 'gatetest-patch-floors.service', 'gatetest-patch-floors.timer']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['gatetest-audit.service', 'gatetest-audit.timer', 'gatetest-estate-sweep.service', 'gatetest-estate-sweep.service.d', 'gatetest-estate-sweep.timer', 'gatetest-patch-floors.service', 'gatetest-patch-floors.timer']);
     const calls = fs.readFileSync(log, 'utf8');
     assert.match(calls, /daemon-reload/);
     assert.match(calls, /enable --now gatetest-estate-sweep\.timer gatetest-patch-floors\.timer gatetest-audit\.timer/);

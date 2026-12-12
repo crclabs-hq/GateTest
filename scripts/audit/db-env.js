@@ -16,17 +16,38 @@ const fs = require('fs');
 const APP_ENV_FILE = '/opt/gatetest/website/.env.local';
 const NAME = 'DATABASE_URL';
 
+/**
+ * One value as the web unit sees it. The app runs under systemd with EnvironmentFile=
+ * .env.local (infra/systemd/gatetest-web.service), and a variable already in the process
+ * environment is never overridden by Next's dotenv, so systemd's reading is the app's:
+ *   "..."  or  '...'   the quoted text; anything after the closing quote (a comment) is dropped;
+ *                      inside double quotes \" and \\ unescape, so a # in a password is kept
+ *   unquoted           the whole text; a # NOT preceded by whitespace is part of the value (a
+ *                      password with # works unquoted, as in systemd), while whitespace then #
+ *                      starts a trailing comment (a URL holds no whitespace).
+ */
+function parseValue(rest) {
+  const q = rest[0];
+  if (q === '"' || q === "'") {
+    let out = '';
+    for (let i = 1; i < rest.length; i++) {
+      const c = rest[i];
+      if (q === '"' && c === '\\' && (rest[i + 1] === '"' || rest[i + 1] === '\\')) { out += rest[++i]; continue; }
+      if (c === q) return out;
+      out += c;
+    }
+    return rest.slice(1).trim(); // unterminated: take the text, never a throw
+  }
+  return rest.replace(/\s+#.*$/, '').trim();
+}
+
 /** The value of NAME in dotenv text (last assignment wins, as in the web unit), or ''. */
 function extractDatabaseUrl(text) {
   let value = '';
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const m = /^\s*(?:export\s+)?DATABASE_URL\s*=\s*(.*?)\s*$/.exec(raw);
-    if (!m) continue;
-    let v = m[1];
-    const q = v[0];
-    if ((q === '"' || q === "'") && v.length > 1 && v.endsWith(q)) v = v.slice(1, -1);
-    else v = v.replace(/\s+#.*$/, '');
-    value = v;
+  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
+  for (const raw of lines) {
+    const m = /^\s*(?:export\s+)?DATABASE_URL\s*=\s*(.*)$/.exec(raw);
+    if (m) value = parseValue(m[1].trim());
   }
   return value;
 }
