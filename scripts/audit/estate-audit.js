@@ -23,6 +23,7 @@ const { PROBES } = require('./probes');
 const { runProbe } = require('./lib');
 const report = require('./report');
 const emit = require('./emit-issues');
+const blind = require('./blind');
 
 function parseArgs(argv) {
   const o = { write: false, emit: false, json: false, dir: report.DEFAULT_DIR, only: null };
@@ -78,6 +79,12 @@ async function main(argv, out, ctx = buildContext()) {
   if (!probes.length) { out.write(`no such probe: ${opts.only}\n`); return 2; }
   const results = [];
   for (const p of probes) results.push(await runProbe(p, ctx));
+  if (!opts.only) {
+    // The auditor's own sight: probes blind for lack of a database connection, sustained, become a P1 (blind.js).
+    const spell = blind.evaluate({ results, since: report.readBlindSince(opts.dir), now: ctx.now });
+    results.push(spell.result);
+    if (opts.write && spell.since !== report.readBlindSince(opts.dir)) report.writeBlindSince(spell.since, opts.dir);
+  }
   const rep = report.buildReport(results, { now: ctx.now, host: os.hostname(), db: await dbReadOnly(ctx), env: ctx.env });
   let written = null;
   let emitted = null;

@@ -193,10 +193,10 @@ describe('class 1: no route returns an error\'s own text', () => {
     'wp/scan/route.ts': 'owned by PR fix/wp-surface-honesty',
   };
   const FOLLOW_UP = [
-    'admin/health', 'admin/hn-launch/draft', 'admin/hn-launch/poll',
+    'admin/health',
     'admin/integrations/tallrig', 'admin/keys', 'admin/learning/cron', 'admin/learning/refresh',
-    'admin/learning', 'admin/learning/trend', 'admin/metrics/fp-rate', 'admin/metrics/launch',
-    'admin/platforms', 'admin/seo/submit', 'admin/stats', 'admin/triage/pipeline',
+    'admin/learning', 'admin/learning/trend', 'admin/metrics/fp-rate',
+    'admin/platforms', 'admin/stats', 'admin/triage/pipeline',
     'admin/triage', 'checkout', 'dissent', 'estate/sweep', 'heal/sentry-webhook',
     'integrations/ai-generators', 'medic/status', 'scan/server-fix', 'scan/worker/tick',
     'status', 'watches', 'watches/tick', 'web/scan',

@@ -203,8 +203,7 @@ function createSpendReservationHelpers(deps) {
     if (opts.isCustomerKey) return unreserved(true, 'byok', null);
     if (isPaidRun()) return unreserved(true, 'paid-run', null);
     const ceiling = parseCeilingUsd();
-    if (!ceiling.configured) return unreserved(true, 'not-configured');
-    if (!ceiling.valid) return unreserved(false, 'misconfigured');
+    if (!ceiling.valid) return unreserved(false, ceiling.unset ? 'ceiling-unset' : 'misconfigured');
     const ceilingMicros = toMicros(ceiling.usd);
     const estimatedMicros = resolveEstimatedMicros(opts, toMicros);
     if (estimatedMicros === null) return unreserved(false, 'invalid-estimate', ceilingMicros);

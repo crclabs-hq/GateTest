@@ -43,10 +43,11 @@ test('sonar: mapped rule becomes module@glob, wildcard rule a path, unmapped is 
 
 test('control pair: every emitted line parses as a real rule in ignore-file.js, none warn', () => {
   const { parse } = require('../src/core/ignore-file');
-  const text = analyze(FIX).ignoreLines.map((l) => l.line).join('\n');
+  const text = analyze(FIX).ignoreLines.map((l) => l.text).join('\n');
   const parsed = parse(text);
   assert.deepStrictEqual(parsed.warnings, []);
   assert.strictEqual(parsed.rules.length, text.split('\n').length);
+  assert.ok(parsed.rules.every((r) => r.mute && r.mute.until), 'every imported line carries an until date');
 });
 
 test('control: a repo with no sources imports nothing and says so (exit 1)', () => {
@@ -88,7 +89,7 @@ test('toGlob', () => {
   assert.ok(toGlob('x@y').reason);
 });
 
-test('snyk: imported expiring record matches the real runner finding id; expired and path-less expiring ignores are NOT CHECKED', () => {
+test('snyk: imported expiring record matches the real runner finding id; an expired ignore is NOT CHECKED, a path-less expiring one keeps its own date as a line', () => {
   const r = analyze(FIX);
   const m = buildOverrideMatcher(r.acceptedRisks);
   const hit = m.match('cveFeed:cve-feed:advisory:GHSA-jf85-cpcp-j695:minimist');
@@ -108,8 +109,9 @@ test('snyk: imported expiring record matches the real runner finding id; expired
     '',
   ].join('\n'));
   const e = analyze(dir);
-  assert.ok(!lines(e).some((l) => /CVE-2020-1111|CVE-2019-2222/.test(l)));
+  assert.ok(!lines(e).some((l) => /CVE-2019-2222/.test(l)));
   assert.strictEqual(e.acceptedRisks.length, 0);
-  assert.ok(e.notChecked.some((n) => n.entry.startsWith('CVE-2020-1111') && /no package path/.test(n.reason)));
+  const wild = e.ignoreLines.find((l) => l.line === 'cve-feed:advisory:CVE-2020-1111');
+  assert.ok(wild && wild.until === '2099-01-01' && wild.untilSource === 'source');
   assert.ok(e.notChecked.some((n) => n.entry.startsWith('CVE-2019-2222') && /expired 2020-01-01/.test(n.reason)));
 });

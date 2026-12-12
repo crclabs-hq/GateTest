@@ -31,7 +31,7 @@ function defaultSetters() {
     continuous: require('./continuous-subscription-store').setSubscriptionStatus,
     mcp: require('./mcp-subscription-store').setMcpSubscriptionStatus,
     noSlop: require('./no-slop-gate-store').setSubscriptionStatus,
-    revokePacks: require('../../../src/core/account-entitlements').revokeOnCancel,
+    syncPacks: require('./pack-lapse').syncPackAccess,
   };
 }
 
@@ -40,7 +40,7 @@ function defaultSetters() {
  * stores. Continuous and MCP failures are logged (the next event re-syncs); a No-Slop failure is a
  * 500 so Stripe retries: an unrecorded cancellation must not leave a key active.
  */
-async function applyStatus({ ledger, sql, setters, log }, event, subId, status) {
+async function applyStatus({ ledger, sql, setters, log }, event, subId, status, pack) {
   const at = typeof event.created === 'number' ? event.created : Math.floor(Date.now() / 1000);
   const fresh = await ledger.recordLifecycle(sql, { subscriptionId: subId, status, at });
   if (!fresh) {
@@ -56,14 +56,15 @@ async function applyStatus({ ledger, sql, setters, log }, event, subId, status) 
     log.error('[GateTest] no-slop-gate subscription status sync failed', { ...meta, error: err instanceof Error ? err.message : 'unknown' });
     return { handled: true, status: 500, body: { error: 'status_sync_failed' } };
   }
-  if (status === 'canceled' && setters.revokePacks && !(await setters.revokePacks(subId, sql, log))) {
-    return { handled: true, status: 500, body: { error: 'entitlement_revoke_failed' } };
+  // Packs need Stripe's own status, not the three-value one above: unpaid lapses (restorable), canceled is final (pack-lapse.js).
+  if (pack && setters.syncPacks && !(await setters.syncPacks({ subscriptionId: subId, rawStatus: pack.raw, deleted: pack.deleted, itemIds: pack.items, sql, log }))) {
+    return { handled: true, status: 500, body: { error: 'entitlement_sync_failed' } };
   }
   return null;
 }
 
 /**
- * deps: { ledger: {recordLifecycle}, sql, setters?: {continuous, mcp, noSlop}, log }
+ * deps: { ledger: {recordLifecycle}, sql, setters?: {continuous, mcp, noSlop, syncPacks}, log }
  * @returns {Promise<{handled: boolean, status?: number, body?: object}>} handled=false for a type that is not ours.
  */
 async function handleBillingEvent(event, deps) {
@@ -72,7 +73,7 @@ async function handleBillingEvent(event, deps) {
   const d = { ...deps, setters: deps.setters || defaultSetters() };
   const obj = (event.data && event.data.object) || {};
   if (type === 'charge.dispute.created') return disputeCreated(event, obj, d);
-  let subId; let status;
+  let subId; let status; let pack; // a failed invoice alone never changes pack access
   if (type === 'invoice.payment_failed') {
     subId = invoiceSubscriptionId(obj); status = 'past_due';
     if (!subId) return ok({ note: 'invoice_without_subscription' }); // one-time invoice: nothing to suspend
@@ -82,8 +83,10 @@ async function handleBillingEvent(event, deps) {
     status = type === 'customer.subscription.deleted' ? 'canceled'
       : raw === 'active' || raw === 'trialing' ? 'active' : raw === 'past_due' ? 'past_due' : 'canceled';
     if (!subId) return ok({});
+    pack = { raw, deleted: type === 'customer.subscription.deleted',
+      items: Array.isArray(obj.items && obj.items.data) ? obj.items.data.map((i) => str(i && i.id)) : undefined };
   }
-  return (await applyStatus(d, event, subId, status)) || ok({});
+  return (await applyStatus(d, event, subId, status, pack)) || ok({});
 }
 
 function disputeCreated(event, dispute, { log }) {

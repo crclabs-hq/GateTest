@@ -1,0 +1,31 @@
+{
+  "owner": "launch (A18)",
+  "actions": [
+    {
+      "name": "launch.poll",
+      "test": "tests/launch-console.test.js"
+    },
+    {
+      "name": "launch.draft",
+      "test": "tests/launch-console.test.js"
+    },
+    {
+      "name": "launch.seo-submit",
+      "test": "tests/launch-console.test.js"
+    }
+  ],
+  "jobs": [
+    {
+      "kind": "launch_poll",
+      "test": "tests/launch-console.test.js"
+    },
+    {
+      "kind": "launch_draft",
+      "test": "tests/launch-console.test.js"
+    },
+    {
+      "kind": "launch_seo_submit",
+      "test": "tests/launch-console.test.js"
+    }
+  ]
+}

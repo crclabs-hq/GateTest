@@ -12,6 +12,9 @@
 
 const crypto = require('crypto');
 
+/** The one phrase a database probe's not_checked reason carries when no connection is configured (context.js throws it; blind.js reads it). */
+const DB_UNCONFIGURED = 'DATABASE_URL is not set';
+
 const STATES = Object.freeze(['ok', 'breach', 'not_checked']);
 const SEVERITIES = Object.freeze(['P0', 'P1', 'P2']);
 const SEVERITY_RANK = Object.freeze({ P0: 0, P1: 1, P2: 2 });
@@ -85,4 +88,4 @@ function minutesBetween(later, earlier) {
   return Number.isFinite(a) && Number.isFinite(b) ? Math.floor((a - b) / 60000) : null;
 }
 
-module.exports = { STATES, SEVERITIES, SEVERITY_RANK, worstSeverity, ok, breach, notChecked, fingerprint, runProbe, readOnly, minutesBetween };
+module.exports = { DB_UNCONFIGURED, STATES, SEVERITIES, SEVERITY_RANK, worstSeverity, ok, breach, notChecked, fingerprint, runProbe, readOnly, minutesBetween };

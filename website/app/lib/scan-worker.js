@@ -288,8 +288,8 @@ function scopedScanOptions(metadata, out) {
  *     tick, so it stays not-checked; a dedicated async lane for bare-URL browser scans is tracked as KI #111.
  * No callback is sent for `api` rows; the caller polls GET /api/v1/scans/:id.
  */
-async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env = process.env, timers }) {
-  const metadata = parseJobMetadata(job);
+async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: workerTier, reclaimed, env = process.env, timers }) {
+  const metadata = parseJobMetadata(job); const tier = require('./audit-credit-tier').tierForApiRow(metadata, workerTier); // GT-C.8: a credit row runs at its own tier
   const targetUrl = metadata && typeof metadata.url === 'string' ? metadata.url : null;
 
   if (!targetUrl) {

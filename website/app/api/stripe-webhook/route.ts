@@ -42,6 +42,7 @@ const { verifyStripeSignature } = require("@/app/lib/stripe-signature") as {
 const billingEvents = require("@/app/lib/stripe-webhook-events") as {
   handleBillingEvent: (event: unknown, deps: unknown) => Promise<{ handled: boolean; status: number; body: Record<string, unknown> }>;
 };
+const packs = require("@/app/lib/account-entitlements-fulfilment"); // eslint-disable-line @typescript-eslint/no-require-imports
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const eventLedger = require("@/app/lib/stripe-event-ledger") as {
   claimEvent: (sql: unknown, e: { eventId: string; type: string }) => Promise<"claimed" | "duplicate" | "in_progress">;
@@ -239,8 +240,7 @@ async function processEvent(event: StripeEvent) {
   const sessionMetadata =
     (session.metadata as Record<string, string> | undefined) || {};
 
-  // GT-C.6: packs and bundles, granted once paid.
-  const packed = await require("../../../../src/core/account-entitlements").handlePackCheckout(session, getDb(), () => require("@/app/lib/product-catalog"));
+  const packed = await packs.fulfilSession(session, getDb()); // GT-C.6/C.8: packs, bundles and carts (audit credits), granted once paid
   if (packed) return NextResponse.json(packed.body, { status: packed.status });
   // Subscription session — two shapes:
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)

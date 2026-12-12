@@ -67,7 +67,7 @@ export const TIERS: Record<string, ScanTier> = {
   // wp tier didn't exist at all (KI #60). Fulfilled by full-report-auth
   // (Stripe session verified server-side as paid), NOT by /api/scan/run.
   web_scan: {
-    name: "Website Scan — Full Report",
+    name: sku("web_scan").name,
     priceInCents: cents("web_scan"),
     modules: "web-suite",
     description:
@@ -75,7 +75,7 @@ export const TIERS: Record<string, ScanTier> = {
     target: "url",
   },
   wp_health: {
-    name: "WordPress Health Check — Full Report",
+    name: sku("wp_health").name,
     priceInCents: cents("wp_health"),
     modules: "wp-suite",
     description:
