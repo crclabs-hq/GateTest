@@ -350,14 +350,15 @@ function createSpendReservationHelpers(deps) {
   }
 
   async function settleServerSpend(reservationOrOpts, extraOpts = {}) {
+    const opts = extraOpts && typeof extraOpts === 'object' ? extraOpts : {};
     if (reservationOrOpts && typeof reservationOrOpts === 'object' && 'reserved' in reservationOrOpts) {
       if (!reservationOrOpts.reserved) {
         const reason = reservationOrOpts.reason === 'byok' || reservationOrOpts.reason === 'paid-run'
           ? reservationOrOpts.reason
-          : (extraOpts.isCustomerKey ? 'byok' : (isPaidRun() ? 'paid-run' : (reservationOrOpts.reason || 'not-reserved')));
+          : (opts.isCustomerKey ? 'byok' : (isPaidRun() ? 'paid-run' : (reservationOrOpts.reason || 'not-reserved')));
         return { settled: false, recorded: false, reason };
       }
-      return settleSpend({ ...extraOpts, reservationId: reservationOrOpts.reservationId });
+      return settleSpend({ ...opts, reservationId: reservationOrOpts.reservationId });
     }
     return settleSpend(reservationOrOpts);
   }

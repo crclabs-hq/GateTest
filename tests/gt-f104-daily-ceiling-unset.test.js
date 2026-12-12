@@ -234,4 +234,38 @@ describe('honest spend-guard refusal copy on /api/scan/guidance and /api/scan/se
     }
     assert.equal(fetchCalls, 0);
   });
+
+  it('engine-spend-guard checkSpend path persists actualCostUsd via recordServerSpend without relying on not-configured settle', async () => {
+    const { decideEngineAiKeyAccess, settleEngineAiSpend } = require('../website/app/lib/engine-spend-guard');
+    const inserted = [];
+    const fakeSql = async (strings, ...values) => {
+      const q = strings.join('?');
+      if (/INSERT INTO usage_events/i.test(q)) {
+        inserted.push(values);
+        return [{ id: 9001 }];
+      }
+      return [];
+    };
+    const decision = await decideEngineAiKeyAccess({
+      tier: 'full',
+      paidRun: false,
+      checkSpend: async () => ({ allowed: true, reason: 'ok' }),
+    });
+    assert.equal(decision.guarded, true);
+    assert.equal(decision.reservation, null);
+    const settled = await settleEngineAiSpend({
+      guardDecision: decision,
+      cliResult: { modules: [{ name: 'aiReview', costUsd: 0.42, inputTokens: 0, outputTokens: 0, model: 'claude-sonnet-5' }] },
+      paidRun: false,
+      sql: fakeSql,
+      route: 'scan/engine-test',
+      owner: 'acme',
+      repo: 'app',
+    });
+    assert.equal(settled.recorded, true);
+    assert.equal(settled.id, 9001);
+    assert.equal(settled.costUsd, 0.42);
+    assert.equal(inserted.length, 1);
+    assert.ok(inserted[0].includes(0.42), `expected 0.42 in inserted values: ${JSON.stringify(inserted[0])}`);
+  });
 });
