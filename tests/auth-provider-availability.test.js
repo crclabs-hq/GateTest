@@ -66,8 +66,12 @@ describe('sign-in providers — never offer a button that 503s', () => {
     it(`${label} initiate route answers a page, not a JSON error`, () => {
       const src = read(rel);
       assert.ok(
-        src.includes(`authUnavailable("${label}")`),
-        `${rel} must use authUnavailable() for the unconfigured case`,
+        src.includes(`label: "${label}"`) && src.includes('startOAuth('),
+        `${rel} must route through startOAuth() with its label for the unconfigured case`,
+      );
+      assert.ok(
+        read('website/app/lib/oauth-start.ts').includes('authUnavailable(opts.label)'),
+        'startOAuth() must answer the unconfigured case with authUnavailable()',
       );
       assert.ok(
         !/NextResponse\.json\(\s*\{\s*error:[^)]*not configured/.test(src),
