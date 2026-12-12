@@ -6,6 +6,7 @@
  * a non-empty reason. Nothing is mocked; a tool that cannot run stays NOT_CHECKED.
  *
  *   node scripts/bakeoff-finish.mjs --repos-dir <dir> --tools-dir <dir> --out <file> [--opengrep-rules <yaml>]
+ *   node scripts/bakeoff-finish.mjs --repos-dir <dir> --refresh-tool gatetest --into <scoreboard>   (re-measure one row, keep the others)
  *   node scripts/bakeoff-finish.mjs --reformat <file> [--carry-from <older scoreboard> --carry-tool gatetest]
  */
 import path from 'node:path';
@@ -118,6 +119,19 @@ export function carryToolRow(scoreboard, prior, toolName) {
   return stampCommands(scoreboard);
 }
 
+/**
+ * Re-measure one tool on the current engine and replace only its row (stamped measuredAt = now);
+ * every other tool row is kept as measured. The repo manifest takes the fresh commit shas.
+ */
+export function refreshToolRow(scoreboard, fresh, toolName) {
+  const row = (fresh.tools || []).find((t) => t.tool === toolName);
+  if (!row) throw new Error(`refresh: ${toolName} not in the fresh run`);
+  scoreboard.tools = scoreboard.tools.map((t) => (t.tool === toolName ? { ...row, measuredAt: fresh.generatedAt } : t));
+  scoreboard.repos = fresh.repos;
+  scoreboard.generatedAt = fresh.generatedAt;
+  return stampCommands(scoreboard);
+}
+
 function arg(argv, name) {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : undefined;
@@ -143,6 +157,17 @@ function main() {
   if (toolsDir) {
     const dirs = [path.join(toolsDir, 'venv', 'bin'), path.join(toolsDir, 'bin')];
     process.env.PATH = `${dirs.join(path.delimiter)}${path.delimiter}${process.env.PATH}`;
+  }
+  const refresh = arg(argv, '--refresh-tool');
+  if (refresh) {
+    const into = arg(argv, '--into');
+    if (!into) throw new Error('--refresh-tool needs --into <scoreboard>');
+    const fresh = runBakeoff({ reposDir, tools: [refresh], timeoutMs: Number(arg(argv, '--timeout-ms')) || DEFAULT_TIMEOUT_MS });
+    const merged = refreshToolRow(JSON.parse(readFileSync(into, 'utf8')), fresh, refresh);
+    const bad = validateScoreboardShape(merged);
+    if (bad.length) { process.stderr.write(`${bad.join('\n')}\n`); process.exit(1); }
+    writeFileAtomic(into, `${serializeScoreboard(merged)}\n`, 0o644);
+    return;
   }
   const spawnImpl = rules ? opengrepSpawn(path.resolve(rules)) : undefined;
   const sb = stampCommands(markZeroCoverage(runBakeoff({
