@@ -3,6 +3,7 @@ import PageHero from "../components/site/PageHero";
 import { CascadeWorkflowSections, PANEL_CLASS, VERDICT_CLASS } from "../components/site/CascadeWorkflowSections";
 import { SITE_URL, SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { jsonLd } from "@/app/lib/seo/schema";
 import { ScanCta } from "@/app/components/ScanCta";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { CASCADE_RULES, LIMITATIONS, USE_CASES, STEPS, STAGES } from "./data";
@@ -14,7 +15,7 @@ export default function PipelineTracePage() {
   // off-by-default: 2026-11-19 the counter has no stats endpoint behind it (class c); docs/ops/FEATURE-SWITCHES.md
   const showLiveCounter = process.env.NEXT_PUBLIC_LIVE_COUNTER === "1";
 
-  const jsonLd = {
+  const schema = {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     name: "GateTest Pipeline Trace",
@@ -36,7 +37,7 @@ export default function PipelineTracePage() {
 
   return (
     <div className="bg-background">
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(schema) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
       <main>
         <PageHero
           eyebrow="Deploy-chain divergence localisation"
