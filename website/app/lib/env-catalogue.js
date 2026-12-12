@@ -284,6 +284,10 @@ const ALIASES = {
  */
 const IGNORED = [
   {
+    reason: 'git hardening variables WE SET on a child git process for untrusted repositories (src/core/untrusted-git.js); never read from the operator environment and never secrets',
+    names: ['GIT_ALLOW_PROTOCOL', 'GIT_NO_LAZY_FETCH'],
+  },
+  {
     reason: 'injected by the runtime / build / CI, never set by an operator in the app env file',
     names: ['NODE_ENV', 'PORT', 'HOME', 'VERCEL_ENV', 'APP_VERSION', 'GIT_COMMIT', 'GITHUB_ACTIONS',
       'GITHUB_REPOSITORY', 'GITHUB_WORKSPACE', 'GITHUB_SHA', 'PULL_DEPLOY_STATUS_FILE', 'GATETEST_BACKUP_DIR', 'GATETEST_MIGRATE_DUMP_TIMEOUT_S',

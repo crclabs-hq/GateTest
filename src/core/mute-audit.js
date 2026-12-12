@@ -91,6 +91,30 @@ function whoFor(rules, projectRoot, limits) {
 }
 
 /**
+ * Refuse to write the log outside the project: a symlinked log directory or log file
+ * (a hostile repo can commit one) would redirect a trusted scan's append anywhere the
+ * scanning user can write. The root itself may be reached through a symlink (macOS /tmp):
+ * it is resolved first, only the log path below it is held to "no symlink".
+ */
+function assertLogInsideProject(dir, projectRoot) {
+  const realRoot = fs.realpathSync(projectRoot);
+  const check = (p, what) => {
+    let st;
+    try { st = fs.lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+    if (st.isSymbolicLink()) throw new Error(`${what} is a symlink; refusing to write outside the project (mute log NOT written)`);
+    return true;
+  };
+  const parent = path.dirname(dir);
+  if (!check(parent, `${path.relative(projectRoot, parent)} directory`)) return;
+  if (!check(dir, `${LOG_DIR} directory`)) return;
+  const realDir = fs.realpathSync(dir);
+  if (realDir !== realRoot && !realDir.startsWith(realRoot + path.sep)) {
+    throw new Error(`${LOG_DIR} resolves outside the project; refusing to write (mute log NOT written)`);
+  }
+  check(path.join(dir, CHAIN_FILE), 'mute log file');
+}
+
+/**
  * Record the mutes of a loaded matcher. Idempotent: a mute already in the log is not added again; one recorded
  * without an author gets one `mute-attributed` entry when a later scan can name it.
  * @param {object} matcher  from ignore-file.load()/parse()
@@ -105,6 +129,7 @@ function recordMutes(matcher, projectRoot, opts = {}) {
   const limits = { ...DEFAULT_LIMITS, ...(opts.limits || {}) };
   const at = new Date(typeof opts.now === 'number' ? opts.now : Date.now()).toISOString();
   try {
+    assertLogInsideProject(dir, projectRoot);
     const v = verifyChain(dir);
     if (!v.ok) return { ok: false, appended: 0, mutes: rules.length, error: `mute audit log failed verification at line ${v.line}: ${v.reason}${v.recoverable ? ' (a torn last line: run gatetest mute-log --recover)' : ''}` };
     const entries = v.entries ? readEntries(dir) : [];
