@@ -69,6 +69,7 @@ function evalCalc(raw) {
     }
     sum += sign * num.n;
   }
+  if (!Number.isFinite(sum)) return null;
   return { n: sum, unit: unit === null ? '' : unit };
 }
 
@@ -121,7 +122,31 @@ function splitValues(raw) {
   return out;
 }
 
+function splitCssFnList(raw) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const c of raw.trim()) {
+    if (c === '(') {
+      depth += 1; cur += c;
+    } else if (c === ')') {
+      depth -= 1;
+      if (depth < 0) return null;
+      cur += c;
+      if (depth === 0) { out.push(cur); cur = ''; }
+    } else if (/\s/.test(c) && depth === 0) {
+      if (cur) { out.push(cur); cur = ''; }
+    } else {
+      cur += c;
+    }
+  }
+  if (depth !== 0) return null;
+  if (cur) out.push(cur);
+  return out;
+}
+
 const LENGTH_UNIT = /^(?:%|px|em|rem|ex|ch|vw|vh|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|cap|lh|rlh)$/;
+const CLIP_LENGTH_UNIT = /^(?:%|px|em|rem|ex|ch|vw|vh|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|cap|lh|rlh|cm|mm|in|pt|pc|q)$/;
 const RELATIVE_UNITS = /^(?:em|rem|ex|ch|vw|vh|vmin|vmax)$/;
 
 function farNegative(raw, percent = false) {
@@ -166,10 +191,10 @@ const argList = (s) => s.trim().split(/[\s,]+/).filter(Boolean);
 const OFFSET_PROPS = new Set(['left', 'top', 'right', 'bottom', 'margin-left', 'margin-top']);
 const FULL_NUM_PCT_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%?$/i;
 const POSITION_RE = /^(?:static|relative|absolute|fixed|sticky)$/i;
-const FILTER_FN_RE = /^(?:blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia|url)\([^()]*\)$/i;
-const TRANSFORM_FN_RE = /^(?:matrix|matrix3d|translate|translate3d|translatex|translatey|translatez|scale|scale3d|scalex|scaley|scalez|rotate|rotate3d|rotatex|rotatey|rotatez|skew|skewx|skewy|perspective)\([^()]*\)$/i;
+const FILTER_FN_RE = /^(?:blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia|url)\(.*\)$/i;
+const TRANSFORM_FN_RE = /^(?:matrix|matrix3d|translate|translate3d|translatex|translatey|translatez|scale|scale3d|scalex|scaley|scalez|rotate|rotate3d|rotatex|rotatey|rotatez|skew|skewx|skewy|perspective)\(.*\)$/i;
 const CLIP_BOX_RE = /^(?:margin-box|border-box|padding-box|content-box|fill-box|stroke-box|view-box)$/i;
-const CLIP_SHAPE_FN_RE = /^(?:inset|circle|ellipse|polygon|path|rect|xywh|shape|url)\([^()]*\)$/i;
+const CLIP_SHAPE_FN_RE = /^(?:inset|circle|ellipse|polygon|path|rect|xywh|shape|url)\(.*\)$/i;
 
 function validNumPct(tok) {
   if (FULL_NUM_PCT_RE.test(tok)) return true;
@@ -193,14 +218,14 @@ function validClipRect(value) {
     if (/^auto$/i.test(a)) return true;
     if (!CALC_OPERAND_RE.test(a)) return false;
     const v = parseNum(a);
-    return !!v && (v.unit === '' ? v.n === 0 : LENGTH_UNIT.test(v.unit));
+    return !!v && (v.unit === '' ? v.n === 0 : CLIP_LENGTH_UNIT.test(v.unit));
   });
 }
 
 function validClipPath(value) {
   if (/^none$/i.test(value)) return true;
-  const vals = splitValues(value);
-  if (vals.length < 1 || vals.length > 2) return false;
+  const vals = splitCssFnList(value);
+  if (!vals || vals.length < 1 || vals.length > 2) return false;
   let shapes = 0; let boxes = 0;
   for (const t of vals) {
     if (CLIP_SHAPE_FN_RE.test(t)) shapes += 1;
@@ -217,13 +242,13 @@ function validDeclarationValue(k, value) {
   if (k === 'visibility') return /^(?:visible|hidden|collapse)$/i.test(value);
   if (k === 'filter') {
     if (/^none$/i.test(value)) return true;
-    const vals = splitValues(value);
-    return vals.length > 0 && vals.every((t) => FILTER_FN_RE.test(t));
+    const vals = splitCssFnList(value);
+    return !!vals && vals.length > 0 && vals.every((t) => FILTER_FN_RE.test(t));
   }
   if (k === 'transform') {
     if (/^none$/i.test(value)) return true;
-    const vals = splitValues(value);
-    return vals.length > 0 && vals.every((t) => TRANSFORM_FN_RE.test(t));
+    const vals = splitCssFnList(value);
+    return !!vals && vals.length > 0 && vals.every((t) => TRANSFORM_FN_RE.test(t));
   }
   if (k === 'scale') {
     if (/^none$/i.test(value)) return true;
