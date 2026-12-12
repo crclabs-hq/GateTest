@@ -69,16 +69,54 @@ function withOptionalPii(base, pii, { hmacSecret } = {}) {
   return out;
 }
 
+const NOT_RUN_STATUSES = new Set(['skipped', 'pending', 'running', 'error', 'timeout']);
+
+function isModuleNotRun(m) {
+  if (!m || typeof m !== 'object') return true;
+  if (Boolean(m.skipped) || Boolean(m.crashed)) return true;
+  return typeof m.status === 'string' && NOT_RUN_STATUSES.has(m.status.toLowerCase());
+}
+
 function verdictOfScanResult(result) {
   if (!result || typeof result !== 'object') return 'NOT_CHECKED';
   const gate = result.engineMeta && typeof result.engineMeta.gateStatus === 'string'
     ? result.engineMeta.gateStatus.trim().toUpperCase()
     : '';
+  if (gate === 'NOT_CHECKED' || result.notChecked) return 'NOT_CHECKED';
+  const mods = Array.isArray(result.modules) ? result.modules : [];
+  if (mods.length === 0) return 'NOT_CHECKED';
+  const ranCount = mods.filter((m) => !isModuleNotRun(m) && (m.status === 'passed' || m.status === 'failed')).length;
+  if (ranCount === 0) return 'NOT_CHECKED';
+  if (gate === 'PARTIAL' || ranCount < mods.length || result.coverageTruncated) return 'PARTIAL';
   if (gate) return gate;
-  if (result.notChecked) return 'NOT_CHECKED';
-  const hasSkipped = Array.isArray(result.modules) && result.modules.some((m) => m && m.status === 'skipped');
-  if (result.coverageTruncated || hasSkipped) return 'PARTIAL';
   return (Number(result.totalIssues) || 0) > 0 ? 'BLOCKED' : 'PASSED';
+}
+
+function isDeliveredScanResult(result) {
+  return Boolean(result && result.status === 'complete' && !result.error && verdictOfScanResult(result) !== 'NOT_CHECKED');
+}
+
+function isCheckedStoredScan(scan) {
+  if (!scan || typeof scan !== 'object' || !scan.id) return false;
+  if (scan.status !== 'completed' && scan.status !== 'complete') return false;
+  let results = scan.results;
+  if (typeof results === 'string') {
+    try { results = JSON.parse(results); } catch { results = null; } // error-ok — unparseable results fail closed as not checked
+  }
+  if (!results || typeof results !== 'object') return false;
+  const gate = !Array.isArray(results)
+    ? String((results.engineMeta && results.engineMeta.gateStatus) || results.gateStatus || '').trim().toUpperCase()
+    : '';
+  if (gate === 'NOT_CHECKED' || (!Array.isArray(results) && results.checked === 'not_checked')) return false;
+  const mods = Array.isArray(results)
+    ? results
+    : Array.isArray(results.modules)
+      ? results.modules
+      : Array.isArray(results.results)
+        ? results.results
+        : null;
+  if (mods !== null) return mods.some((m) => !isModuleNotRun(m));
+  return Array.isArray(results.findings) && results.findings.length > 0;
 }
 
 function failureOriginOfScanResult(result, { notReadable = false } = {}) {
@@ -142,6 +180,10 @@ function buildScanFailedEvent({ scanId, tier, result, notReadable = false, targe
       { hmacSecret },
     ),
   };
+}
+
+function buildScanOutcomeEvent(opts = {}) {
+  return isDeliveredScanResult(opts.result) ? buildScanCompletedEvent(opts) : buildScanFailedEvent(opts);
 }
 
 function buildReportEmailDeliveredEvent({ scanId, providerMessageId, email, target, hmacSecret } = {}) {
@@ -232,10 +274,13 @@ module.exports = {
   resolveCustomerActor,
   withOptionalPii,
   verdictOfScanResult,
+  isDeliveredScanResult,
+  isCheckedStoredScan,
   failureOriginOfScanResult,
   buildScanStartedEvent,
   buildScanCompletedEvent,
   buildScanFailedEvent,
+  buildScanOutcomeEvent,
   buildReportEmailDeliveredEvent,
   buildReportAccessEvent,
   buildStatusViewedEvent,

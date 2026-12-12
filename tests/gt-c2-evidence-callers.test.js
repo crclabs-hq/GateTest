@@ -1,42 +1,19 @@
 'use strict';
 
-/**
- * GT-C.2 — Evidence ledger callers across scan lifecycle & report delivery paths.
- *
- * Control pairs (unit + real PostgreSQL 16):
- *  1. Full paid scan lifecycle -> scan.started -> scan.completed -> report.email_delivered
- *     -> customer report.viewed (status + v1 API) -> customer report.downloaded (account export):
- *     writes valid hash-chained `audit_log` rows that `loadScanEvidence` verifies with
- *     `hashIntact: true` and `evaluateRefundEligibility` / `assessRefundClaim` recognizes as delivered.
- *  2. Failed scan control pair: writes `scan.started` + `scan.failed` (with exact
- *     `failureOrigin`: external_access vs gatetest_fault), NEVER `scan.completed`, and
- *     NEVER falsely marks delivery; failed email delivery writes NO `report.email_delivered`.
- *  3. Privacy & HMAC control pair: forbidden keys (`code`, `password`, `keystrokes`) are
- *     NEVER persisted; when `GATETEST_EVIDENCE_HMAC_SECRET` is unset, PII fields are omitted
- *     (never throws, never leaks raw PII); when set, PII fields are HMAC-hashed (`emailHash`, `ipHash`).
- *  4. Actor-binding control pair: non-customer actors (`system`, `admin`, `anonymous`, raw email)
- *     and unauthenticated/unverified/wrong-owner viewers NEVER write `report.viewed`/`report.downloaded`;
- *     verified customer actor writes them, while `system` writes lifecycle & email delivery events.
- */
+/** GT-C.2 — Unit + real PostgreSQL 16 control-pair tests for scan lifecycle & report delivery evidence callers. */
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-
 const { startLocalPg } = require('./helpers/pg-local');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const { runMigrations } = require('../website/app/lib/migrate/runner');
 const { fromUrl } = require('../website/app/lib/migrate/adapter');
 const gate = require('../website/app/lib/migrate/require-schema');
 const { createSql, closePools } = require('../website/app/lib/db-driver');
-const {
-  EVIDENCE_ACTIONS,
-  recordEvidenceEvent,
-  loadScanEvidence,
-  assessRefundClaim,
-} = require('../website/app/lib/refund-evidence-ledger');
+const { EVIDENCE_ACTIONS, recordEvidenceEvent, loadScanEvidence, assessRefundClaim } = require('../website/app/lib/refund-evidence-ledger');
 const { evaluateRefundEligibility } = require('../website/app/lib/refund-eligibility');
 const payloads = require('../src/core/scan-evidence-payloads');
 const hooks = require('../website/app/lib/scan-evidence-hooks');
@@ -52,18 +29,9 @@ function fakeStripeHttps() {
   return {
     request(_opts, cb) {
       const req = {
-        on() { return req; },
-        setTimeout() {},
-        destroy() {},
-        write() {},
+        on() { return req; }, setTimeout() {}, destroy() {}, write() {},
         end() {
-          const res = {
-            on(ev, fn) {
-              if (ev === 'data') fn(Buffer.from('{}'));
-              if (ev === 'end') fn();
-              return res;
-            },
-          };
+          const res = { on(ev, fn) { if (ev === 'data') fn(Buffer.from('{}')); if (ev === 'end') fn(); return res; } };
           cb(res);
         },
       };
@@ -78,20 +46,12 @@ function loadScanExecutorWithSql(sql, { repoFiles, engineResult, loadError } = {
     https: { default: httpsMock, ...httpsMock },
     './db': { getDb: () => sql },
     './paid-session': { decidePaidSession: () => ({ ok: true, targetKey: 'github.com/acme/widget' }) },
-    './paid-session-claims': {
-      claim: async () => ({ state: 'won', attempts: 1 }),
-      complete: async () => true,
-      release: async () => true,
-    },
+    './paid-session-claims': { claim: async () => ({ state: 'won', attempts: 1 }), complete: async () => true, release: async () => true },
     './gluecron-client': {
       resolveRepoAuth: async () => ({ token: '', source: 'anonymous' }),
       loadRepoFiles: async () => {
         if (loadError) throw loadError;
-        return repoFiles || {
-          paths: ['index.js'],
-          fileContents: [{ path: 'index.js', content: 'console.log("ok");\n' }],
-          truncated: false,
-        };
+        return repoFiles || { paths: ['index.js'], fileContents: [{ path: 'index.js', content: 'console.log("ok");\n' }], truncated: false };
       },
       isGitHostReadError: (e) => Boolean(e && e.isGitHostReadError),
       isRepoNotFound: (e) => Boolean(e && /not found/i.test(e.message || '')),
@@ -100,28 +60,14 @@ function loadScanExecutorWithSql(sql, { repoFiles, engineResult, loadError } = {
     './scan-modules': { TIERS: { quick: ['syntax'], full: ['syntax', 'secrets'] } },
     './scan-engine-dispatch': {
       CLI_ENGINE_TIERS: new Set(['full']),
-      runEngineForTier: async () => engineResult || {
-        modules: [{ name: 'syntax', status: 'passed', checks: 3, issues: 0, duration: 12 }],
-        totalIssues: 0,
-        engineUsed: 'runTier',
-        engineMeta: { gateStatus: 'PASSED' },
-      },
+      runEngineForTier: async () => engineResult || { modules: [{ name: 'syntax', status: 'passed', checks: 3, issues: 0, duration: 12 }], totalIssues: 0, engineUsed: 'runTier', engineMeta: { gateStatus: 'PASSED' } },
     },
     './changed-lines': {},
     './diff-scope': { planDiffScope: () => ({ scope: 'full', reason: 'not-eligible' }), BASE_SOURCES: {} },
     './pr-diff-scope-host': { resolveHostedPrCompare: async (a) => ({ baseRef: a.baseRef, prScopeMeta: null, prCompare: null }) },
     './scan-queue-store': { HOSTED_SCAN_BUDGET_MS: 30_000, HOSTED_LOAD_ALLOWANCE_MS: 10_000 },
-    './hosted-budget': {
-      hostedEngineBudget: ({ startTime, engineBudgetMs }) => ({ loadMs: 1, engineBudgetMs, engineDeadlineMs: startTime + engineBudgetMs }),
-      getHostedScanBudgetMs: () => 30_000,
-      normalizeExecutorTier: (t) => t,
-    },
-    './usage-ledger': {
-      recordUsageIfConfigured: async () => null,
-      resolveAccountKey: () => 'acct-test',
-      aiTotalsFromModules: () => ({ aiCalls: 0, tokensIn: 0, tokensOut: 0, usd: 0 }),
-      countBlockingFindings: () => 0,
-    },
+    './hosted-budget': { hostedEngineBudget: ({ startTime, engineBudgetMs }) => ({ loadMs: 1, engineBudgetMs, engineDeadlineMs: startTime + engineBudgetMs }), getHostedScanBudgetMs: () => 30_000, normalizeExecutorTier: (t) => t },
+    './usage-ledger': { recordUsageIfConfigured: async () => null, resolveAccountKey: () => 'acct-test', aiTotalsFromModules: () => ({ aiCalls: 0, tokensIn: 0, tokensOut: 0, usd: 0 }), countBlockingFindings: () => 0 },
   });
 }
 
@@ -199,6 +145,22 @@ describe('GT-C.2 pure payload builders, actor binding & privacy rules (control p
     assert.equal(await hooks.recordScanStarted(throwingProvider, { scanId: 's-err', tier: 'full' }), null);
     assert.equal(await hooks.recordScanCompleted(throwingProvider, { scanId: 's-err', tier: 'full', result: {} }), null);
     assert.equal(await hooks.recordReportViewed(throwingProvider, { actor: 'customer:alice', scanId: 's-err', channel: 'web_ui' }), null);
+  });
+
+  it('three-state honesty: verdictOfScanResult never returns PASSED on empty/all-skipped/all-crashed results', () => {
+    for (const nc of [
+      {}, { modules: [] }, { modules: [{ name: 'a', status: 'skipped' }] },
+      { modules: [{ name: 'a', status: 'failed', crashed: 'timed out' }] },
+      { modules: [{ name: 'a', status: 'passed', skipped: 'budget' }] },
+      { modules: [{ name: 'a', status: 'passed' }], engineMeta: { gateStatus: 'NOT_CHECKED' } },
+    ]) {
+      assert.equal(payloads.verdictOfScanResult(nc), 'NOT_CHECKED');
+      assert.equal(payloads.isDeliveredScanResult({ status: 'complete', ...nc }), false);
+    }
+    assert.equal(payloads.verdictOfScanResult({ modules: [{ name: 'a', status: 'passed' }, { name: 'b', status: 'skipped' }], totalIssues: 0 }), 'PARTIAL');
+    assert.equal(payloads.verdictOfScanResult({ modules: [{ name: 'a', status: 'passed' }], totalIssues: 0 }), 'PASSED');
+    assert.equal(payloads.verdictOfScanResult({ modules: [{ name: 'a', status: 'failed', issues: 2 }], totalIssues: 2 }), 'BLOCKED');
+    assert.equal(payloads.isDeliveredScanResult({ status: 'complete', modules: [{ name: 'a', status: 'passed' }], totalIssues: 0 }), true);
   });
 });
 
@@ -315,7 +277,13 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain (control pairs)', 
     // Positive control: verified owner Alice writes REPORT_VIEWED.
     assert.equal((await statusRoute.GET(makeStatusReq('tok-alice'))).status, 200);
 
-    // 4. Verified customer downloads report via GET /api/account/export?format=pdf -> records REPORT_DOWNLOADED.
+    // 4. Verified customer downloads report via GET /api/account/export?format=pdf -> records REPORT_DOWNLOADED
+    //    for checked completed scan ONLY, NEVER for stored NOT_CHECKED (empty / all-skipped / all-crashed) scans.
+    const ncEmptyId = 'scan-c2-export-empty';
+    const ncSkippedId = 'scan-c2-export-skipped';
+    await sql`INSERT INTO scans (id, session_id, customer_email, repo_url, tier, status, results) VALUES
+      (${ncEmptyId}, 'cs_nc_empty', ${ALICE}, ${REPO}, 'full', 'completed', '[]'::jsonb),
+      (${ncSkippedId}, 'cs_nc_skip', ${ALICE}, ${REPO}, 'full', 'completed', '[{"name":"secrets","status":"skipped","skipped":"budget"},{"name":"syntax","status":"failed","crashed":"timed out"}]'::jsonb)`;
     const exportRoute = loadTsRoute('app/api/account/export/route.ts', {
       'next/server': {
         NextResponse: Object.assign(
@@ -336,6 +304,8 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain (control pairs)', 
       headers: new Headers({ 'x-forwarded-for': '203.0.113.10', 'user-agent': 'GateTestBrowser/1.0' }),
     });
     assert.equal(expRes.status, 200);
+    assert.equal((await loadScanEvidence(sql, ncEmptyId)).events.length, 0, 'empty-results scan must not record REPORT_DOWNLOADED');
+    assert.equal((await loadScanEvidence(sql, ncSkippedId)).events.length, 0, 'all-skipped/crashed scan must not record REPORT_DOWNLOADED');
 
     // 5. Verify PostgreSQL hash chain & refund eligibility!
     const loaded = await loadScanEvidence(sql, scanId);
@@ -435,6 +405,23 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain (control pairs)', 
     const faultEval = evaluateRefundEligibility(faultLoaded.events, { reason: 'non_delivery' });
     assert.equal(faultEval.summary.delivered, false);
     assert.equal(faultEval.reason, 'NON_DELIVERED_RERUN_FIRST');
+
+    // Case C: 0-module budget-cut NOT_CHECKED run (status: 'complete', modules: [], gateStatus: 'NOT_CHECKED')
+    // MUST emit SCAN_FAILED (gatetest_fault), NEVER SCAN_COMPLETED.
+    const cutId = 'scan-c2-budget-not-checked';
+    const { runScanJob: runCut } = loadScanExecutorWithSql(sql, {
+      engineResult: { modules: [], totalIssues: 0, engineUsed: 'cli', engineMeta: { gateStatus: 'NOT_CHECKED' } },
+    });
+    const cutOut = await runCut({
+      jobId: 'job-cut', sessionId: 'cs_cut', paymentIntentId: 'pi_cut',
+      repoUrl: REPO, tier: 'full', scanId: cutId, customerEmail: ALICE, paid: true,
+    });
+    assert.equal(cutOut.result.status, 'complete');
+    const cutLoaded = await loadScanEvidence(sql, cutId);
+    assert.equal(cutLoaded.hashIntact, true);
+    assert.deepEqual(cutLoaded.events.map((e) => e.action), [EVIDENCE_ACTIONS.SCAN_STARTED, EVIDENCE_ACTIONS.SCAN_FAILED]);
+    assert.equal(cutLoaded.events[1].metadata.failureOrigin, 'gatetest_fault');
+    assert.equal(evaluateRefundEligibility(cutLoaded.events, { reason: 'non_delivery' }).summary.delivered, false);
   });
 
   it('GET /api/v1/scans/:id records customer api_key actor on completed scan and forbidden privacy keys are rejected', async (t) => {

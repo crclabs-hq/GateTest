@@ -21,6 +21,7 @@ module.exports = {
   recordScanStarted: (sql, o) => emitSafe(sql, p.buildScanStartedEvent, o),
   recordScanCompleted: (sql, o) => emitSafe(sql, p.buildScanCompletedEvent, o),
   recordScanFailed: (sql, o) => emitSafe(sql, p.buildScanFailedEvent, o),
+  recordScanOutcome: (sql, o) => emitSafe(sql, p.buildScanOutcomeEvent, o),
   recordReportEmailDelivered: (sql, o) => emitSafe(sql, p.buildReportEmailDeliveredEvent, o),
   recordReportViewed: (sql, o) => emitSafe(sql, (x) => p.buildReportAccessEvent({ ...x, action: p.EVIDENCE_ACTIONS.REPORT_VIEWED }), o),
   recordReportDownloaded: (sql, o) => emitSafe(sql, (x) => p.buildReportAccessEvent({ ...x, action: p.EVIDENCE_ACTIONS.REPORT_DOWNLOADED }), o),

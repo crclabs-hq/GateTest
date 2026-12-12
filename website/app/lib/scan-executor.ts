@@ -963,7 +963,7 @@ export async function runScanJob(params: {
     return { skipped: true, reason: `${claimed.state === "refused" ? "already_claimed" : "claim_not_checked"}:${claimed.reason ?? ""}` };
   }
   const evidenceScanId = scanId || sessionId || jobId;
-  const emitEvidence = async (fn: "recordScanStarted" | "recordScanCompleted" | "recordScanFailed", o: Record<string, unknown>) => {
+  const emitEvidence = async (fn: "recordScanStarted" | "recordScanOutcome", o: Record<string, unknown>) => {
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       await (require("./scan-evidence-hooks") as Record<string, (s: unknown, a: Record<string, unknown>) => Promise<unknown>>)[fn]({ getDb }, o);
@@ -1116,7 +1116,7 @@ export async function runScanJob(params: {
 
   // Settle the claim: a delivered scan spends the purchase, a recorded failure frees it for a retry.
   const delivered = result.status === "complete" && !result.error;
-  await emitEvidence(delivered ? "recordScanCompleted" : "recordScanFailed", { scanId: evidenceScanId, tier, result, notReadable, target: repoUrl, email: customerEmail });
+  await emitEvidence("recordScanOutcome", { scanId: evidenceScanId, tier, result, notReadable, target: repoUrl, email: customerEmail });
   try {
     const sql = getDb();
     if (delivered) await paidClaims.complete(sql, { sessionId, kind: "scan" });
