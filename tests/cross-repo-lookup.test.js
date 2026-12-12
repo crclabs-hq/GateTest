@@ -19,7 +19,7 @@ const {
 } = require(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'cross-repo-lookup.js'));
 
 const { buildDiagnosisPrompt } = require(path.resolve(
-  __dirname, '..', 'website', 'app', 'lib', 'nuclear-diagnoser.js'
+  __dirname, '..', 'src', 'core', 'nuclear-diagnoser.js'
 ));
 
 // ---------- shape ----------
