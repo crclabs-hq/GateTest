@@ -182,3 +182,75 @@ describe('shipped surfaces state only catalog prices', () => {
     assert.deepEqual(bad, [], 'stale or typed prices; import them from lib/product-catalog.ts');
   });
 });
+
+// --- 4. names, tax code, Stripe price ids, support facts and Terms follow the catalog (GT-C.3) ---------
+const termsDir = path.join(ROOT, 'website/app/legal/terms');
+const termsSrc = (f) => fs.readFileSync(path.join(termsDir, f), 'utf8');
+const facts = JSON.parse(fs.readFileSync(path.join(ROOT, 'website/app/data/support-facts.json'), 'utf8')).facts;
+
+/** Mismatches between what a surface states for a SKU and what the catalog holds. */
+function skuDrift(s, stated) {
+  const bad = [];
+  if (stated.name !== undefined && stated.name !== s.name) bad.push(`name ${stated.name} != ${s.name}`);
+  if (stated.priceCents !== undefined && stated.priceCents !== s.priceCents) bad.push(`price ${stated.priceCents} != ${s.priceCents}`);
+  return bad;
+}
+describe('names, tax code, price ids and copy follow the catalog', () => {
+  it('control: skuDrift flags a planted wrong name or price and passes the real one', () => {
+    const s = cat.sku('quick');
+    assert.deepEqual(skuDrift(s, { name: s.name, priceCents: s.priceCents }), []);
+    assert.equal(skuDrift(s, { name: 'Quick Scan Pro' }).length, 1);
+    assert.equal(skuDrift(s, { priceCents: s.priceCents + 100 }).length, 1);
+  });
+  it('checkout TIERS names equal the catalog names (strict: no allowed drift)', () => {
+    for (const [key, t] of Object.entries(TIERS)) {
+      const s = cat.ALL_SKUS.find((x) => x.checkoutTier === key);
+      assert.deepEqual(skuDrift(s, { priceCents: t.priceInCents }), [], key);
+      assert.deepEqual(skuDrift(s, { name: t.name }), [], key);
+    }
+  });
+  it('the Terms price table reads only tier names and prices the catalog holds (read-only; legal copy is owner-only)', () => {
+    // terms-content.ts renders `usd(T.<k>.priceInCents)`; terms-facts.ts maps T.<k> to TIERS.<tier>; TIERS reads the catalog.
+    const map = Object.fromEntries([...termsSrc('terms-facts.ts').matchAll(/^\s+(\w+): TIERS\.(\w+),/gm)].map((m) => [m[1], m[2]]));
+    const used = [...new Set([...termsSrc('terms-content.ts').matchAll(/T\.(\w+)\.priceInCents/g)].map((m) => m[1]))];
+    assert.ok(used.length >= 6, 'positive control: the Terms table read as empty');
+    for (const k of used) {
+      assert.ok(map[k] && TIERS[map[k]], `Terms uses T.${k}, which is not a checkout tier`);
+      const s = cat.ALL_SKUS.find((x) => x.checkoutTier === map[k]);
+      assert.deepEqual(skuDrift(s, { name: TIERS[map[k]].name, priceCents: TIERS[map[k]].priceInCents }), [], k);
+    }
+    for (const f of fs.readdirSync(termsDir).filter((n) => n.endsWith('.ts'))) {
+      assert.deepEqual(termsSrc(f).split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n').match(/US\$[0-9]/g) || [], [], `${f} types a price; the table must read the catalog`);
+    }
+    assert.ok(/US\$[0-9]/.test('<td>US$119</td>'), 'control: the typed-price scan fires on a planted literal');
+    assert.equal(skuDrift(cat.sku('quick'), { priceCents: 11900 }).length, 1, 'control: a stale Terms price is flagged');
+  });
+  it('support facts price.<tier> state the catalog price and carry the catalog name', () => {
+    for (const [key] of Object.entries(TIERS)) {
+      const f = facts.find((x) => x.id === `price.${key}`);
+      const s = cat.ALL_SKUS.find((x) => x.checkoutTier === key);
+      assert.ok(f, `no support fact price.${key}`);
+      assert.ok(f.names.includes(s.name), `${key} fact lacks its checkout name (catalog: ${s.name})`);
+      assert.ok(f.claims.includes(`money:${s.priceCents / 100}`), `${key} fact states another price`);
+    }
+    assert.ok(!facts.find((x) => x.id === 'price.quick').claims.includes('money:119'), 'control: a stale claim is absent');
+  });
+  it('the Stripe tax code has one home: the catalog; the sync script reads it', () => {
+    assert.match(cat.STRIPE_TAX_CODE, /^txcd_[0-9]{8}$/);
+    assert.equal(require('../scripts/stripe/sandbox-catalog-sync.js').TAX_CODE, cat.STRIPE_TAX_CODE);
+    const typed = (t) => /txcd_[0-9]{8}/.test(t);
+    assert.ok(typed("const X = 'txcd_10103001';"), 'control: the scan sees a typed tax code');
+    const files = [...walk(path.join(ROOT, 'website/app'), []), ...walk(path.join(ROOT, 'scripts/stripe'), [])]
+      .map((f) => path.relative(ROOT, f).split(path.sep).join('/'))
+      .filter((r) => r !== 'website/app/lib/product-catalog.ts' && typed(fs.readFileSync(path.join(ROOT, r), 'utf8')));
+    assert.deepEqual(files, [], 'tax code typed outside the catalog');
+  });
+  it('Stripe price ids: none invented, lookup key in test, live fails closed when unset, ids win when set', () => {
+    for (const s of cat.ALL_SKUS) assert.equal(s.stripePriceIds, undefined, `${s.id}: an id was committed; owner supplies ids`);
+    const s = cat.sku('quick');
+    assert.deepEqual(cat.stripePriceRef(s, 'test'), { lookupKey: s.stripeLookupKey });
+    assert.throws(() => cat.stripePriceRef(s, 'live'), /no live Stripe price id/);
+    assert.throws(() => cat.stripePriceRef({ ...s, stripeLookupKey: undefined }, 'test'), /no test Stripe price id/);
+    assert.deepEqual(cat.stripePriceRef({ ...s, stripePriceIds: { live: 'price_planted' } }, 'live'), { id: 'price_planted' });
+  });
+});

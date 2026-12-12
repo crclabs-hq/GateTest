@@ -1,11 +1,8 @@
 /**
- * The ONE product catalog (GT-C.3; Craig D-C1 2026-12-09, D-C4 2026-12-10): every SKU's price (whole US
- * cents, ex tax), interval, committer cap, inclusions, sale mode and Stripe lookup key. Zero-dependency.
- * tests/product-catalog-sync.test.js fails when a surface states a price this file does not hold.
- * Sale: "checkout" fulfils today (never offered while sales are paused, Boss Rule 1); "waitlist" has no
- * entitlement path yet (GT-C.6); "contact" is quoted under a contract.
+ * The ONE product catalog (GT-C.3; Craig D-C1 2026-12-09, D-C4 2026-12-10): every SKU's price (whole US cents, ex tax),
+ * interval, committer cap, inclusions, sale mode, Stripe lookup key and tax code. Zero-dependency. Drift: tests/product-catalog-sync.test.js.
+ * Sale: "checkout" fulfils today (never while sales are paused, Boss Rule 1); "waitlist" has no entitlement path yet (GT-C.6); "contact" is quoted.
  */
-
 import noSlopProduct from "./no-slop-gate-product.js";
 
 export type SkuKind = "org-subscription" | "audit" | "addon-subscription" | "pack-suite" | "ma-pack" | "ma-bundle" | "appliance";
@@ -21,7 +18,9 @@ export interface Sku {
   checkoutTier?: string; suite?: SuiteId;
   /** Stripe price lookup_key; existing gatetest_* keys reused for the same product (GT-C.4 syncs them). */
   stripeLookupKey?: string;
+  stripePriceIds?: { test?: string; live?: string }; // unset = "not set", never invented (stripePriceRef)
 }
+export const STRIPE_TAX_CODE = "txcd_10103001"; // the one tax code every catalog product carries
 
 export const ORG_PLANS: Sku[] = [
   {
@@ -115,3 +114,8 @@ export const suiteOfPack = (packId: string): Sku | undefined => PACK_SUITES.find
 
 /** The M&A SKU for a pack id, when it is one. */
 export const maPack = (packId: string): Sku | undefined => MA_PACKS.find((x) => x.id === packId);
+export const stripePriceRef = (s: Sku, mode: "test" | "live"): { id?: string; lookupKey?: string } => {
+  const id = s.stripePriceIds?.[mode];
+  if (id || (mode === "test" && s.stripeLookupKey)) return id ? { id } : { lookupKey: s.stripeLookupKey };
+  throw new Error(`${s.id}: no ${mode} Stripe price id is set`);
+};
