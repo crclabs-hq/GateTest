@@ -5,18 +5,21 @@
  * JSX through `acorn-jsx`, TypeScript types stripped by the shared helper, then the TypeScript compiler
  * for TSX and decorators. A text neither parser accepts is `{ ok: false }`, never an empty pass (the
  * callers say "not checked"). Reasons: `compiler_unavailable` (no typescript to load), `compiler_budget`
- * (too big or too deep/decorator-heavy for the compiler), `parse_timeout` (the wall-clock bound below),
- * `parse_error`, `parser_unavailable`.
+ * (too big, too deep, or too angle/decorator-heavy for the compiler), `parse_timeout` (the wall-clock
+ * bound below), `parse_error`, `parser_unavailable`.
  *
  * Cost is bounded without `vm` or code execution of any kind:
  * - Acorn enforces the wall-clock deadline directly inside `onToken` (throwing `ParseTimeoutError`).
  * - The native TypeScript type stripper (`stripTypeScriptWithSourceMap`) only sees input up to
  *   `MAX_STRIP_CHARS` and `shallowEnoughToStrip`, and after any failure a canary call (`stripperStillWorks`)
  *   retires it for the process if its wasm instance was damaged.
- * - Before invoking `ts.transpileModule`, `inspectTsAstBudget` runs `ts.createSourceFile` (linear O(N) parse)
- *   and walks the AST iteratively (zero recursion) to reject pathological depth, node count, or decorator
- *   amplification (`compiler_budget`) and enforce the wall-clock deadline (`parse_timeout`). A `before`
- *   transformer enforces the same deadline during emit.
+ * - Before invoking `ts.createSourceFile`, `withinShapeBudget(code, false)` runs an O(N) linear scan
+ *   rejecting pathological bracket depth (`> MAX_NEST`) and `<`-operator runs (`> MAX_ANGLE_RUN`) that
+ *   otherwise trigger quadratic backtracking inside TypeScript's parser.
+ * - `inspectTsAstBudget` rejects any syntactic `parseDiagnostics` (three-state honesty: unparseable TS
+ *   never silently emits empty JS as `ok: true`), then walks the AST iteratively (zero recursion) to cap
+ *   depth, node count, decorator amplification, and wall-clock time; `ts.transpileModule` also enforces
+ *   `reportDiagnostics: true` and a `before` deadline transformer.
  */
 
 const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
@@ -75,17 +78,21 @@ function acornParse(acorn, code, deadline) {
 }
 
 /**
- * Iterative AST budget check on `ts.createSourceFile` before lowering/emitting:
- * stops deep binary/comma/else-if trees and decorator-amplification bombs in milliseconds
- * without recursion or `vm`.
+ * Pre-parse shape guard + iterative AST budget check on `ts.createSourceFile` before lowering/emitting:
+ * stops quadratic `<`/paren backtracking, syntactic error recovery, deep binary/comma/else-if trees,
+ * and decorator-amplification bombs in milliseconds without recursion or `vm`.
  */
 function inspectTsAstBudget(ts, code, deadline) {
   checkDeadline(deadline);
+  if (!withinShapeBudget(code, false)) return { ok: false, reason: 'compiler_budget' };
   let sf;
   try {
     sf = ts.createSourceFile('x.tsx', code, ts.ScriptTarget.ES2022, false, ts.ScriptKind.TSX);
   } catch (err) {
     if (err instanceof RangeError) return { ok: false, reason: 'compiler_budget' };
+    return { ok: false, reason: 'parse_error' };
+  }
+  if (Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length > 0) {
     return { ok: false, reason: 'parse_error' };
   }
   const stack = [[sf, 0]];
@@ -127,11 +134,15 @@ function compileAndParse(ts, acorn, code, deadline) {
     out = ts.transpileModule(code, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.Preserve, sourceMap: true, inlineSources: false },
       fileName: 'x.tsx',
+      reportDiagnostics: true,
       transformers: { before: [deadlineTransformer(ts, deadline)] },
     });
   } catch (err) {
     if (err instanceof ParseTimeoutError) throw err;
     if (err instanceof RangeError) return { program: null, reason: 'compiler_budget' };
+    return { program: null, reason: 'parse_error' };
+  }
+  if (Array.isArray(out.diagnostics) && out.diagnostics.some((d) => d && d.category === ts.DiagnosticCategory.Error)) {
     return { program: null, reason: 'parse_error' };
   }
   const program = acornParse(acorn, out.outputText.replace(/\/\/# sourceMappingURL=.*$/m, ''), deadline);
@@ -152,7 +163,7 @@ function stripperStillWorks() {
 
 const MAX_NEST = 300;
 const MAX_RUN = 3000; // measured 2026-12-13: the stripper overflows at about 5000 `==`/`+`/`in`/`&&` terms (10000 characters)
-const MAX_ANGLE_RUN = 300; // ... but at about 1000 `<` (generic-argument backtracking), and real runs reach 1600 characters
+const MAX_ANGLE_RUN = 300; // ... and TS/stripper backtrack quadratically on long `<` runs per statement
 const WORD_OPERATORS = new Set(['else', 'in', 'instanceof', 'as', 'satisfies']);
 const isWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
 const OPEN = new Set([40, 91, 123]); // ( [ {
@@ -160,31 +171,32 @@ const CLOSE = new Set([41, 93, 125]); // ) ] }
 const OPERATOR_CHARS = new Set([43, 45, 42, 47, 37, 38, 124, 94, 60, 62, 61, 33, 63]); // + - * / % & | ^ < > = ! ?
 
 /**
- * Is `code` shallow enough for the native stripper? A left-recursive chain (`a == b == ...`), an `else if` chain or
- * deep nesting overflows the stripper's wasm stack, and a couple of overflows damage it for the whole process. This
- * walks the raw text once: nesting depth, and the operator characters and operator words (`else`, `in`, `instanceof`, `as`) at one bracket level between
- * `;` (an array or call separator `,` also starts a new run). It only guards an accelerator: it is deliberately
- * not what makes parsing safe (`inspectTsAstBudget`, `onToken` deadline, and `stripperStillWorks` do), so a miss
- * costs a retired stripper, not a pass.
+ * Single-pass O(N) linear pre-parse shape guard shared by the native stripper (`checkOperators: true`)
+ * and `ts.createSourceFile` (`checkOperators: false`). Rejects bracket nesting above `MAX_NEST` and
+ * `<`-operator runs above `MAX_ANGLE_RUN` at one bracket level between `;`/`,`, and (for the stripper)
+ * general operator runs above `MAX_RUN`.
  */
-function shallowEnoughToStrip(code) {
-  const run = new Int32Array(MAX_NEST + 2);
+function withinShapeBudget(code, checkOperators) {
+  const run = checkOperators ? new Int32Array(MAX_NEST + 2) : null;
   const angle = new Int32Array(MAX_NEST + 2);
   let depth = 0;
   for (let i = 0; i < code.length; i += 1) {
     const c = code.charCodeAt(i);
-    if (OPERATOR_CHARS.has(c)) {
+    if (c === 60) {
+      angle[depth] += 1;
+      if (angle[depth] > MAX_ANGLE_RUN) return false;
+      if (run) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
+    } else if (run && OPERATOR_CHARS.has(c)) {
       run[depth] += 1;
-      if (c === 60) angle[depth] += 1;
-      if (run[depth] > MAX_RUN || angle[depth] > MAX_ANGLE_RUN) return false;
+      if (run[depth] > MAX_RUN) return false;
     } else if (OPEN.has(c)) {
       depth += 1;
       if (depth > MAX_NEST) return false;
-      run[depth] = 0;
       angle[depth] = 0;
+      if (run) run[depth] = 0;
     } else if (CLOSE.has(c)) depth = Math.max(0, depth - 1);
-    else if (c === 59 || (c === 44 && depth > 0)) { run[depth] = 0; angle[depth] = 0; }
-    else if (c >= 97 && c <= 122 && !isWord(code.charCodeAt(i - 1))) {
+    else if (c === 59 || (c === 44 && depth > 0)) { angle[depth] = 0; if (run) run[depth] = 0; }
+    else if (run && c >= 97 && c <= 122 && !isWord(code.charCodeAt(i - 1))) {
       let end = i + 1;
       while (end < code.length && isWord(code.charCodeAt(end))) end += 1;
       if (WORD_OPERATORS.has(code.slice(i, end))) { run[depth] += 1; if (run[depth] > MAX_RUN) return false; }
@@ -194,7 +206,7 @@ function shallowEnoughToStrip(code) {
   return true;
 }
 
-/** True when the compiler's size bound holds for `code` (AST depth/node/decorator + clock bound the rest). Needs no TypeScript. */
+/** True when the compiler's size bound holds for `code` (shape/AST/decorator + clock bound the rest). Needs no TypeScript. */
 function withinCompilerBudget(code) {
   return code.length <= MAX_COMPILER_CHARS;
 }
@@ -205,6 +217,9 @@ function stripAndParse(acorn, code, deadline) {
   if (!stripped.ok && stripped.reason !== 'parser_unavailable' && !stripperStillWorks()) stripperRetired = true;
   if (!stripped.ok) return { stripped, program: null };
   const program = acornParse(acorn, stripped.code, deadline);
+  if (program && stripped.sourceMap) {
+    try { remapAstLocations(program, stripped.sourceMap, code); } catch { /* error-ok: unmappable location keeps generated line */ }
+  }
   return { stripped, program };
 }
 
@@ -213,13 +228,13 @@ function parseEnvSource(code, opts = {}) {
   const acorn = loadAcorn();
   if (!acorn) return { ok: false, reason: 'parser_unavailable' };
   const budgetMs = opts.budgetMs !== undefined ? opts.budgetMs : PARSE_BUDGET_MS;
-  if (budgetMs <= 0) return { ok: false, reason: 'parse_timeout' };
+  if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { ok: false, reason: 'parse_timeout' };
   const deadline = Date.now() + budgetMs;
   try {
     const plain = acornParse(acorn, code, deadline);
     if (plain) return { ok: true, program: plain };
     let stripped = { ok: false, reason: 'parse_error' };
-    if (code.length <= MAX_STRIP_CHARS && !stripperRetired && shallowEnoughToStrip(code)) {
+    if (code.length <= MAX_STRIP_CHARS && !stripperRetired && withinShapeBudget(code, true)) {
       const via = stripAndParse(acorn, code, deadline);
       if (via.program) return { ok: true, program: via.program };
       stripped = via.stripped;
@@ -233,6 +248,7 @@ function parseEnvSource(code, opts = {}) {
     return { ok: false, reason: stripped.ok ? 'parse_error' : (stripped.reason || 'parse_error') };
   } catch (err) {
     if (err instanceof ParseTimeoutError) return { ok: false, reason: 'parse_timeout' };
+    if (err instanceof RangeError) return { ok: false, reason: 'compiler_budget' };
     throw err;
   }
 }

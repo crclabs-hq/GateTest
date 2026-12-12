@@ -300,10 +300,13 @@ function envSendSites(raw, opts) { return sitesOf(raw, opts).sites; }
 /** Hosts (null when the address is not a literal) that environment data is sent to. */
 function envSends(raw) { return envSendSites(raw).map((s) => s.host); }
 
-/** Text neither parser accepts: a crude count that still fails closed on a new env-plus-network mention. */
+/** Text neither parser accepts: a crude linear count that still fails closed on a new env-plus-network mention (including bracketed/escaped env keys). */
+const ENV_MENTION_SRC = '\\b(?:process|Deno)(?:\\s*\\.\\s*(?:env\\b|[A-Za-z_$]*\\\\[ux][0-9a-fA-F{}]+[A-Za-z0-9_$\\\\]*)|\\s*\\[\\s*(?:\'(?:env|[^\'\\n]{0,24}\\\\[ux0-7][^\'\\n]{0,24})\'|"(?:env|[^"\\n]{0,24}\\\\[ux0-7][^"\\n]{0,24})"|`(?:env|[^`\\n]{0,24}\\\\[ux0-7][^`\\n]{0,24})`)\\s*\\])';
+const ENV_MENTION = new RegExp(ENV_MENTION_SRC, 'g');
+const HAS_ENV_MENTION = new RegExp(ENV_MENTION_SRC);
 const NET_MENTION = /\b(?:fetch|got)\s*\(|\baxios\b|\bhttps?\.(?:request|get)\b|\bsendBeacon\b/g;
 function textSignal(text) {
-  const env = text.split('process.env').length + text.split('Deno.env').length - 2;
+  const env = (text.match(ENV_MENTION) || []).length;
   const net = (text.match(NET_MENTION) || []).length;
   return env > 0 && net > 0 ? env + net : 0;
 }
@@ -388,4 +391,4 @@ function envExfilFindings(raw) {
 
 const textSends = (raw) => textEnvSends(raw, secretName);
 
-module.exports = { envSends, envSendSites, sitesOf, textEnvSends: textSends, shellEnvSend, newEnvSend, envExfilFindings };
+module.exports = { envSends, envSendSites, sitesOf, textEnvSends: textSends, shellEnvSend, newEnvSend, envExfilFindings, HAS_ENV_MENTION };

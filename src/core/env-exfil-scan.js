@@ -2,7 +2,7 @@
 
 /** Engine rule `security:env-exfil` driver (analysis lives in `env-exfil.js`). */
 
-const { sitesOf } = require('./env-exfil');
+const { sitesOf, HAS_ENV_MENTION } = require('./env-exfil');
 const { repoRelative } = require('./repo-path');
 const { isOwnGateTestRepo } = require('./repo-root');
 const { honoured } = require('./inline-markers');
@@ -44,7 +44,7 @@ function scanEnvExfil(mod, projectRoot, result) {
     const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
     if (scannerPath.test(rel) || isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) continue;
     const content = mod._readSafe(file, rel, result);
-    if (content === null || !/\b(?:process|Deno)\.env\b/.test(content)) continue;
+    if (content === null || !HAS_ENV_MENTION.test(content)) continue;
     if (content.length > MAX_BYTES) { mod._recordNotChecked(result, rel, { reason: 'oversize', size: content.length, maxBytes: MAX_BYTES }); continue; }
     try {
       const lines = content.split(/\r?\n/);

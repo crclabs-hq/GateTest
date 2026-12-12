@@ -60,8 +60,9 @@ describe('B1: a TS-prefixed operator chain is bounded by the clock and never a p
 });
 
 describe('clock bound aborts long parses without vm and leaves nothing behind', () => {
-  it('stops on budgetMs <= 0 and on a large valid file when budgetMs expires mid-parse, and the next call is unaffected', () => {
+  it('stops on budgetMs <= 0 or NaN and on a large valid file when budgetMs expires mid-parse, and the next call is unaffected', () => {
     assert.deepEqual(parseEnvSource('const a = 1;', { budgetMs: 0 }), { ok: false, reason: 'parse_timeout' });
+    assert.deepEqual(parseEnvSource('const a = 1;', { budgetMs: Number.NaN }), { ok: false, reason: 'parse_timeout' });
     const largeFlat = 'a = 1;\n'.repeat(100000);
     const t = Date.now();
     const res = parseEnvSource(largeFlat, { budgetMs: 5 });
@@ -69,6 +70,19 @@ describe('clock bound aborts long parses without vm and leaves nothing behind', 
     assert.equal(res.reason, 'parse_timeout');
     assert.ok(Date.now() - t < 2000, `took ${Date.now() - t} ms`);
     assert.equal(parseEnvSource('const a = 1;', { budgetMs: 500 }).ok, true);
+  });
+  it('multi-statement 800-< and 800-nested-paren TS files fail fast with compiler_budget (no quadratic backtracking)', { skip: !HAS_TS && 'typescript not resolvable' }, () => {
+    const angleStmt = `a${'<b'.repeat(800)};\n`;
+    const multiAngle = `${PREFIX}${angleStmt.repeat(200)}`;
+    const parenStmt = `${'('.repeat(400)}a${')'.repeat(400)};\n`;
+    const multiParen = `${PREFIX}${parenStmt.repeat(200)}`;
+    for (const src of [multiAngle, multiParen]) {
+      const t = Date.now();
+      const r = parseEnvSource(src, { budgetMs: 1200 });
+      assert.deepEqual(r, { ok: false, reason: 'compiler_budget' });
+      assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+    }
+    assert.equal(parseEnvSource(`${PREFIX}const x = <div className="ok">{u}</div>;\n`).ok, true);
   });
   it('a normal parse right after budget refusals equals a parse in a fresh process (compiler and stripper paths)', { skip: !HAS_TS && 'typescript not resolvable' }, () => {
     const cases = [
