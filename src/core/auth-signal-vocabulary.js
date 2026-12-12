@@ -60,7 +60,7 @@ const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensu
 // Conservative: a body is a no-op only when it has no throw, no 4xx/5xx status,
 // no redirect, no `next(arg)`, no non-trivial return value, and no call other
 // than `next()` / logging (so a delegation to another guard is never judged here).
-const REJECT_TOKEN_RE = /\bthrow\b|\b[45]\d\d\b|\bredirect\w*\s*\(|\bnext\s*\(\s*[^)\s]|\b(?:sendStatus|abort|reject|unauthori[sz]ed|forbidden)\w*|\breturn\s+(?!next\s*\(\s*\)|;|\})/i;
+const REJECT_TOKEN_RE = /\bthrow\b|\b[45]\d\d\b|\bredirect\w*\s*\(|\bnext\s*\(\s*[^)\s]|\b(?:sendStatus|abort|reject|unauthori[sz]ed|forbidden)\w*|\.\s*(?:status|statusCode|writeHead)\b|\breturn\s+(?!next\s*\(\s*\)|;|\})/i;
 const BENIGN_CALL_RE = /\b(?:next|console\.\w+|log\w*|debug)\s*\((?:[^()]|\([^()]*\))*\)/g;
 const CONTROL_RE = /\b(?:if|for|while|switch|catch|function|return)\s*\(/g;
 function isNoopGuardBody(maskedBody) {

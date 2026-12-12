@@ -27,6 +27,7 @@ const REAL_401 = 'function requireAdmin(req, res, next) {\n  if (!req.user) retu
 const REAL_THROW = 'function requireAdmin(req) {\n  if (!req.user) throw new Error("unauthorized");\n}\n';
 const REAL_NEXT_ERR = 'function requireAdmin(req, res, next) {\n  if (!req.user) return next(new Error("no"));\n  next();\n}\n';
 const REAL_REDIRECT = 'function requireAdmin(req, res, next) {\n  if (!req.user) return res.redirect("/login");\n  next();\n}\n';
+const REAL_STATUS_VAR = 'function requireAdmin(req, res, next) {\n  if (!req.user) { res.statusCode = code; return; }\n  next();\n}\n';
 const MW = (def) => `const express = require('express');\nconst app = express();\n${def}app.delete('/api/users/:id', requireAdmin, async (req, res) => {\n  await db.users.remove(req.params.id);\n  res.json({ ok: true });\n});\n`;
 const INLINE = (def) => `const express = require('express');\nconst app = express();\n${def}app.delete('/api/users/:id', async (req, res) => {\n  requireAdmin(req, res);\n  await db.users.remove(req.params.id);\n  res.json({ ok: true });\n});\n`;
 
@@ -40,7 +41,7 @@ describe('authBypass (KI 265): named guard must prove a rejecting branch', () =>
   it('QUIET: real requireAdmin returning 401 as middleware', async () => {
     assert.equal((await scan({ 'server.js': MW(REAL_401) })).length, 0);
   });
-  for (const [name, def] of [['throw', REAL_THROW], ['next(err)', REAL_NEXT_ERR], ['redirect', REAL_REDIRECT]]) {
+  for (const [name, def] of [['throw', REAL_THROW], ['next(err)', REAL_NEXT_ERR], ['redirect', REAL_REDIRECT], ['non-literal statusCode assignment', REAL_STATUS_VAR]]) {
     it(`QUIET: real requireAdmin rejecting by ${name}`, async () => {
       assert.equal((await scan({ 'server.js': MW(def) })).length, 0);
     });
