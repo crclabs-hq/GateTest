@@ -22,9 +22,9 @@ async function drive(rel, { configured, next, nodeEnv = 'test' }) {
   const deleted = [];
   const store = { set: (n, v, o) => sets.push([n, v, o]), delete: (n) => deleted.push(n) };
   const headers = { cookies: async () => store };
-  const gluecronReal = require('../website/app/lib/gluecron-oauth.js');
+  const realOauth = require('../website/app/lib/gluecron-oauth.js'); // retired-ok — existing filename
   const glc = {
-    ...gluecronReal,
+    ...realOauth,
     pkcePair: () => ({ verifier: 'VERIFIER', challenge: 'CHALLENGE' }),
     discoverEndpoints: async () => ({ authorization_endpoint: 'https://m.test/oauth/authorize' }),
   };
@@ -32,7 +32,7 @@ async function drive(rel, { configured, next, nodeEnv = 'test' }) {
   const nextServer = { NextResponse: h.FakeResponse, NextRequest: class {} };
   const mocks = { 'next/server': nextServer, 'next/headers': headers };
   const lib = {
-    'customer-session': csFixed, 'auth-unavailable': unavailable, 'gluecron-oauth': glc,
+    'customer-session': csFixed, 'auth-unavailable': unavailable, 'gluecron-oauth': glc, // retired-ok — existing filename
   };
   const startMocks = { ...mocks, './customer-session': csFixed, './auth-unavailable': unavailable };
   for (const [k, v] of Object.entries(lib)) mocks[`../../../lib/${k}`] = v;
@@ -44,8 +44,9 @@ async function drive(rel, { configured, next, nodeEnv = 'test' }) {
     delete process.env[`${k}_CLIENT_ID`]; delete process.env[`${k}_CLIENT_SECRET`];
     if (configured) { process.env[`${k}_CLIENT_ID`] = 'cid'; process.env[`${k}_CLIENT_SECRET`] = 'sec'; }
   }
-  for (const k of ['GLUECRON_OAUTH_CLIENT_ID', 'GLUECRON_OAUTH_CLIENT_SECRET']) delete process.env[k];
-  if (configured) { process.env.GLUECRON_OAUTH_CLIENT_ID = 'cid'; process.env.GLUECRON_OAUTH_CLIENT_SECRET = 'sec'; }
+  // retired-ok — existing env names
+  const glcEnv = ['GLUECRON_OAUTH_CLIENT_ID', 'GLUECRON_OAUTH_CLIENT_SECRET']; // retired-ok — existing env names
+  for (const k of glcEnv) { delete process.env[k]; if (configured) process.env[k] = 'cid'; }
   try {
     const route = loadTsRoute(rel, mocks);
     const qs = next === undefined ? '' : `?next=${encodeURIComponent(next)}`;
@@ -61,7 +62,7 @@ const ROUTES = [
     url: 'https://gitlab.com/oauth/authorize?client_id=cid&redirect_uri=https%3A%2F%2Fsite.test%2Fapi%2Fauth%2Fgitlab%2Fcallback&response_type=code&scope=read_user&state=fixed-state', extra: [] },
   { rel: 'app/api/auth/google/route.ts', label: 'Google', prefix: 'goog',
     url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=cid&redirect_uri=https%3A%2F%2Fsite.test%2Fapi%2Fauth%2Fgoogle%2Fcallback&response_type=code&scope=openid+email+profile&state=fixed-state&access_type=online&prompt=select_account', extra: [] },
-  { rel: 'app/api/auth/gluecron/route.ts', label: 'Merjax', prefix: 'glc', pkce: true },
+  { rel: 'app/api/auth/gluecron/route.ts', label: 'Merjax', prefix: 'glc', pkce: true }, // retired-ok — existing route path
 ];
 
 for (const r of ROUTES) {

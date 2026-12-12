@@ -5,7 +5,7 @@
  * through its own httpOnly cookie, redirect to the provider.
  *
  * Cookies: `<prefix>_oauth_state`, `<prefix>_oauth_next` and any
- * `<prefix>_oauth_<name>` extras (Gluecron's PKCE verifier) are httpOnly,
+ * `<prefix>_oauth_<name>` extras (Merjax's PKCE verifier) are httpOnly,
  * SameSite=Lax, Secure in production, 600 s, path "/". The callback routes
  * read them back by the same names.
  */
