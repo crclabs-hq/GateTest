@@ -42,20 +42,16 @@ const path = require('path');
 const { TestResult } = require('../../../src/core/runner');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
 const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('../../../src/core/auth-signal-vocabulary');
+const { newEnvSend } = require('../../../src/core/env-exfil');
 const { moduleLabel } = require('./module-label');
 const { classifyFixFile, modulesForPath } = require('./fix-security-languages');
 const {
-  NON_SECRET_ENV_RE,
-  ENV_RE,
   escapeId,
   stripStringsAndComments,
   callArgs,
   liveText,
   resolveFunctionCtorAliases,
-  resolveEnvAliases,
-  expandNetworkAliases,
-  exprReferencesName,
-} = require('./fix-security-js-guards');
+} = require('../../../src/core/env-exfil-guards');
 
 const MAX_CHARS = 2000000;
 const ENGINE_BUDGET_MS = 4000;
@@ -206,45 +202,6 @@ function removedGuard(before, after) {
   return !(appWide || moved || newDenyHelperUsed(a, b));
 }
 
-// ---- process.env sent to a new host -------------------------------------------------
-
-const SEND_BASE = '\\b(?:fetch|axios(?:\\.[a-z]+)?|got(?:\\.[a-z]+)?|https?\\.(?:request|get)|navigator\\.sendBeacon)\\s*\\(';
-const NET_MOD = '[\'"](?:node:)?(?:undici|node-fetch|cross-fetch|axios|got|ky|superagent|https?)[\'"]';
-const SEND_FNS = new Set(['fetch', 'request', 'get', 'post', 'put', 'patch', 'delete']);
-const SEND_BASE_FNS = new Set(['fetch', 'globalThis.fetch', 'window.fetch', 'self.fetch', 'undici.fetch', 'http.request', 'http.get', 'https.request', 'https.get']);
-const SEND_BASE_OBJS = new Set(['axios', 'globalThis.axios', 'window.axios', 'self.axios', 'got', 'globalThis.got', 'window.got', 'self.got']);
-const ID = '[A-Za-z_$][\\w$]*';
-
-/** Local names reaching the network across imports, requires, and bounded multi-hop aliases. */
-function networkAliases(raw, masked) {
-  const extra = [];
-  const live = (idx) => /\S/.test(masked.slice(idx, idx + 6));
-  const bind = (list, sep, index) => {
-    for (const part of list.split(',')) {
-      const [orig, alias] = part.trim().split(sep).map((x) => x && x.trim());
-      const name = alias || orig;
-      if (SEND_FNS.has(orig) && /^[\w$]+$/.test(name)) extra.push({ name, rhs: 'fetch', maskedRhs: 'fetch', index });
-    }
-  };
-  for (const m of raw.matchAll(new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*${NET_MOD}`, 'g'))) if (live(m.index)) bind(m[1], /\s+as\s+/, m.index);
-  for (const m of raw.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g'))) if (live(m.index)) bind(m[1], /\s*:\s*/, m.index);
-  const dflt = new RegExp(`import\\s+(${ID})\\s+from\\s*${NET_MOD}|(?:const|let|var)\\s+(${ID})\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g');
-  for (const m of raw.matchAll(dflt)) if (live(m.index)) extra.push({ name: m[1] || m[2], rhs: 'axios', maskedRhs: 'axios', index: m.index });
-  return expandNetworkAliases(raw, masked, SEND_BASE_FNS, SEND_BASE_OBJS, extra);
-}
-
-function sendCallMatcher(raw, masked) {
-  const { fns, objs } = networkAliases(raw, masked);
-  const fnNames = fns.names.filter((n) => n !== 'fetch');
-  const objNames = objs.names.filter((n) => n !== 'axios' && n !== 'got');
-  const parts = [SEND_BASE];
-  const fnGroup = fnNames.length ? (parts.push(`(?<![\\w$.])(${fnNames.map(escapeId).join('|')})\\s*\\(`), 1) : 0;
-  const objGroup = objNames.length ? (parts.push(`(?<![\\w$.])(${objNames.map(escapeId).join('|')})(?:\\.[a-z]+)?\\s*\\(`), fnGroup + 1) : 0;
-  const re = new RegExp(parts.join('|'), 'g');
-  const isActive = (m) => (fnGroup && m[fnGroup] ? fns.isTaintedAt(m[fnGroup], m.index, true) : (objGroup && m[objGroup] ? objs.isTaintedAt(m[objGroup], m.index, true) : true));
-  return { re, isActive };
-}
-
 // ---- string timers and dynamic constructor aliases ----------------------------------
 
 const TIMER_RE = /\b(?:setTimeout|setInterval|setImmediate)\s*\(/g;
@@ -281,72 +238,6 @@ function bareFunctionCtors(raw, masked = stripStringsAndComments(raw)) {
     if (open >= 0 && REQ_DATA_RE.test(callArgs(masked, open, masked))) n += 1;
   }
   return n;
-}
-
-const HOST_RE = /https?:\/\/([^/'"`\s?#:$]+)/;
-const HOST_PREFIX_RE = /^\s*(?:['"`]?https?:\/\/[^/?#'"`$]*|`?\$\{[^}]*\}|[\w$.]+\s*\+\s*)/;
-
-function mentionsEnvAt(maskedExpr, envTimeline, pos) {
-  const clean = maskedExpr.replace(NON_SECRET_ENV_RE, '');
-  if (ENV_RE.test(clean)) return true;
-  for (const name of envTimeline.names) {
-    if (envTimeline.isTaintedAt(name, pos, true) && exprReferencesName(clean, name)) return true;
-  }
-  return false;
-}
-
-/** `const u = new URL('https://h/..')` whose query or path is later given environment data: name -> host. */
-function envUrls(raw, masked, envTimeline) {
-  const out = new Map();
-  for (const m of masked.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(/g)) {
-    const u = escapeId(m[1]);
-    const set = new RegExp(`(?<![\\w$.])${u}\\.searchParams\\.(?:set|append)\\s*\\(|(?<![\\w$.])${u}\\.(?:search|pathname|href)\\s*=`, 'g');
-    for (let k = set.exec(masked); k; k = set.exec(masked)) {
-      const rest = masked.slice(k.index, k.index + 400).split('\n')[0];
-      if (!mentionsEnvAt(rest, envTimeline, k.index)) continue;
-      out.set(m[1], (callArgs(raw, m.index + m[0].length - 1, masked).match(HOST_RE) || [])[1] || null);
-      break;
-    }
-  }
-  return out;
-}
-
-/** The first argument minus its host: environment data after the host is a secret in the address. */
-function urlCarriesEnvAt(firstRaw, firstMask, envTimeline, pos) {
-  const m = firstRaw.match(HOST_PREFIX_RE);
-  return Boolean(m) && mentionsEnvAt(firstMask.slice(m[0].length), envTimeline, pos);
-}
-
-function envSends(raw) {
-  const masked = stripStringsAndComments(raw);
-  if (!ENV_RE.test(masked)) return [];
-  const envTimeline = resolveEnvAliases(raw, masked);
-  const urls = envUrls(raw, masked, envTimeline);
-  const sends = [];
-  const { re, isActive } = sendCallMatcher(raw, masked);
-  for (let m = re.exec(masked); m; m = re.exec(masked)) {
-    if (!isActive(m)) continue;
-    const open = m.index + m[0].length - 1;
-    const argsRaw = callArgs(raw, open, masked);
-    const argsMask = callArgs(masked, open, masked);
-    const comma = argsMask.indexOf(',');
-    const firstRaw = comma < 0 ? argsRaw : argsRaw.slice(0, comma);
-    const firstMask = comma < 0 ? argsMask : argsMask.slice(0, comma);
-    const payloadMask = argsMask.trim().startsWith('{') ? argsMask : (comma < 0 ? '' : argsMask.slice(comma + 1));
-    const viaUrl = urls.get(firstMask.trim().replace(/\.(?:href|toString\(\))$/, ''));
-    if (viaUrl !== undefined) { sends.push(viaUrl); continue; }
-    if (mentionsEnvAt(payloadMask, envTimeline, m.index) || urlCarriesEnvAt(firstRaw, firstMask, envTimeline, m.index)) {
-      sends.push((firstRaw.match(HOST_RE) || argsRaw.match(HOST_RE) || [])[1] || null);
-    }
-  }
-  return sends;
-}
-
-function newEnvSend(before, after) {
-  const old = envSends(before);
-  const now = envSends(after);
-  const hostless = (list) => list.filter((h) => h === null).length;
-  return now.some((h) => h !== null && !before.includes(h)) || hostless(now) > hostless(old);
 }
 
 // ---- the screen ---------------------------------------------------------------------
@@ -411,7 +302,40 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
   return { ok: true, state: 'clean', reason: null, classes: [] };
 }
 
+// ---- model diagnoses (server-fix route): fenced code samples ------------------------
+
+const FENCE_EXT = {
+  js: '.js', javascript: '.js', jsx: '.jsx', ts: '.ts', typescript: '.ts', tsx: '.tsx', py: '.py', python: '.py',
+  sh: '.sh', bash: '.sh', shell: '.sh', zsh: '.sh', rb: '.rb', ruby: '.rb', php: '.php', go: '.go', rs: '.rs', rust: '.rs', java: '.java',
+};
+const CODE_WITHHELD = '[code sample withheld: it did not pass the security check]';
+
+/** Replace each fenced code block that fails the screen (or could not be screened) with a notice. */
+async function screenDiagnosisText(text) {
+  let out = text;
+  for (const m of text.matchAll(/```([\w+-]*)[^\S\n]*\n([\s\S]*?)```/g)) {
+    const ext = FENCE_EXT[m[1].toLowerCase()] || '.txt';
+    let ok = false;
+    try { ok = (await screenSecurityRegressions('', m[2], `diagnosis-sample${ext}`)).ok; } catch { ok = false; }
+    if (!ok) out = out.replace(m[0], CODE_WITHHELD);
+  }
+  return out;
+}
+
+/** Screen the fenced code in every successful diagnosis ({ ok, diagnosis }), in place. */
+async function screenDiagnoses(diagnoses) {
+  for (const d of diagnoses) {
+    if (!d || !d.ok || !d.diagnosis) continue;
+    for (const key of ['recommendation', 'platformNotes', 'explanation']) {
+      const v = d.diagnosis[key];
+      if (typeof v === 'string' && v.includes('```')) d.diagnosis[key] = await screenDiagnosisText(v);
+    }
+  }
+}
+
 module.exports = {
+  screenDiagnoses,
+  screenDiagnosisText,
   screenSecurityRegressions,
   NOT_APPLIED_SECURITY,
   NOT_CHECKED_SECURITY,

@@ -209,6 +209,11 @@ const PATTERNS: Array<{
   },
 ];
 
+// Model-written shell commands pass the engine's security-regression screen too, fail closed
+// (KI 238 item 4): a command that would not be safe in a script, or a screen that could not run, withholds the reply.
+const guidanceSecurityScreen = require("@/app/lib/fix-security-regression") as {
+  screenSecurityRegressions: (original: string, generated: string, filePath: string) => Promise<{ ok: boolean }>;
+};
 const { buildGuidancePrompt, screenGeneratedArtifact } = require("@/app/lib/fix-path-screening") as {
   buildGuidancePrompt: (i: { module: string; detail: string }) => string;
   screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean };
@@ -300,6 +305,10 @@ async function generateGuidanceForIssue(
     // instructions withholds it (fallback below), never reaches the page.
     if (!screenGeneratedArtifact(issue.detail, jsonMatch[0]).ok) throw new Error("guidance withheld");
 
+    const commandText = Array.isArray(parsed.commands) ? parsed.commands.filter((c: unknown) => typeof c === "string").join("\n") : "";
+    if (commandText && !(await guidanceSecurityScreen.screenSecurityRegressions("", `${commandText}\n`, "guidance-commands.sh")).ok) {
+      throw new Error("guidance commands withheld");
+    }
     return {
       aiGenerated: true,
       guidance: {

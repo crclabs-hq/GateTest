@@ -91,6 +91,8 @@ const { correlateFindings, renderCorrelationReport } = require("@/app/lib/cross-
 // Phase 3.1 — Nuclear diagnoser. Replaces the category-matched
 // shell-command templates below with real Claude-driven diagnosis
 // when the caller is on the $399 Forensic tier.
+// Code samples in model diagnoses pass the security-regression screen, fail closed (KI 238 item 4; lib/fix-security-regression.js).
+const { screenDiagnoses } = require("@/app/lib/fix-security-regression") as { screenDiagnoses: (d: unknown[]) => Promise<void> };
 const { diagnoseFindings, renderDiagnosesReport } = require("@/app/lib/nuclear-diagnoser") as {
   diagnoseFindings: (opts: {
     findings: Array<{ detail: string; module?: string; severity?: string }>;
@@ -429,12 +431,8 @@ export async function POST(req: NextRequest) {
   // free template path below.
   const forensicAllowed = body.tier === "nuclear" && await isAdminRequestSameOriginAsync(req);
 
-  // Phase 3.1 — Forensic-tier diagnosis branch. When the caller's tier
-  // is `nuclear`, replace category-matched shell templates with
-  // Claude-driven evidence-tied diagnosis. The Quick / Full flows
-  // continue to use the legacy template generators below — they ship
-  // free with those tiers and their snippets are useful starting
-  // points for non-Nuclear customers.
+  // Phase 3.1 — Forensic-tier diagnosis branch: when the caller's tier is `nuclear`, replace category-matched
+  // shell templates with Claude-driven evidence-tied diagnosis. Quick / Full keep the free template generators below.
   if (forensicAllowed && ANTHROPIC_API_KEY) {
     const spendCheck = await checkServerSpend({});
     if (!spendCheck.allowed) {
@@ -494,6 +492,7 @@ export async function POST(req: NextRequest) {
           askClaudeForCorrelation: askClaudeMetered, // same Claude wrapper, different prompt
         }),
       ]);
+      await screenDiagnoses(diagResult.diagnoses);
       // Executive summary depends on diagnoses + chains, so it runs
       // sequentially. Failures non-blocking — we still return the
       // technical sections.
