@@ -90,7 +90,7 @@ function hasIncompleteReportSignals(report) {
   const em = isPlainObj(report.engineMeta) ? report.engineMeta : null;
   if (em) {
     if (isDiffScoped(em.diffScope)) return true;
-    if (em.workspaceTruncated === true || em.resultTruncated === true || em.interrupted === true) return true;
+    if (em.workspaceTruncated === true || Boolean(em.resultTruncated) || Boolean(em.interrupted)) return true;
     if (em.coverage && em.coverage.truncated === true) return true;
     if (em.budget && Number(em.budget.deferredCount) > 0) return true;
     if (Array.isArray(em.deferred) && em.deferred.length > 0) return true;
@@ -99,8 +99,9 @@ function hasIncompleteReportSignals(report) {
     if (Array.isArray(em.modulesNotChecked) && em.modulesNotChecked.length > 0) return true;
     if (Array.isArray(em.modulesRequested) && em.modulesRequested.length > 0) return true;
   }
-  const gate = String((em && em.gateStatus) || report.gateStatus || '').trim().toUpperCase();
-  if (INCOMPLETE_GATE_STATUSES.has(gate)) return true;
+  const emGate = String((em && em.gateStatus) || '').trim().toUpperCase();
+  const repGate = String(report.gateStatus || '').trim().toUpperCase();
+  if (INCOMPLETE_GATE_STATUSES.has(emGate) || INCOMPLETE_GATE_STATUSES.has(repGate)) return true;
   if (typeof report.engine === 'string' && report.engine.trim() !== '' && report.engine !== 'cli') return true;
   if (Array.isArray(report.modules) && (report.modules.length === 0 || hasIncompleteStoredModules(report.modules))) return true;
   return false;
