@@ -152,15 +152,25 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
     }
   };
 
+  const recordParseFailure = (file, ecosystem, reason) => {
+    parseErrors.push(reason);
+    notChecked.push({ file, ecosystem, reason });
+  };
+  const lockfileEco = {
+    'yarn.lock': 'npm', 'pnpm-lock.yaml': 'npm', 'bun.lock': 'npm',
+    'poetry.lock': 'pypi', 'uv.lock': 'pypi', 'Cargo.lock': 'cargo',
+    'go.sum': 'go', 'Gemfile.lock': 'rubygems', 'composer.lock': 'packagist',
+  };
+
   // 1. package-lock.json (canonical tuples + full transitive dependency graph)
   const pkgLockPath = path.join(projectRoot, 'package-lock.json');
   if (fs.existsSync(pkgLockPath)) {
     let lockText = null;
-    try { lockText = fs.readFileSync(pkgLockPath, 'utf8'); } catch (err) { parseErrors.push(`package-lock.json unreadable: ${err.message}`); }
+    try { lockText = fs.readFileSync(pkgLockPath, 'utf8'); } catch (err) { recordParseFailure('package-lock.json', 'npm', `package-lock.json unreadable: ${err.message}`); }
     if (lockText !== null) {
       const res = parseLockfileTuples('package-lock.json', lockText);
       if (!res.ok) {
-        parseErrors.push(res.notChecked);
+        recordParseFailure('package-lock.json', 'npm', res.notChecked);
       } else {
         const lock = res.meta.lock;
         if (lock && lock.name) appName = String(lock.name);
@@ -172,7 +182,7 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
           for (const to of tos) edges.get(from).add(to);
         }
         if (entries.length > 0) parsed.push('package-lock.json');
-        else parseErrors.push('package-lock.json lists no installable packages (or an unknown lockfileVersion)');
+        else recordParseFailure('package-lock.json', 'npm', 'package-lock.json lists no installable packages (or an unknown lockfileVersion)');
       }
     }
   }
@@ -183,12 +193,12 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
     if (!fs.existsSync(full)) continue;
     let text;
     try { text = fs.readFileSync(full, 'utf8'); } catch (err) {
-      parseErrors.push(`${file} unreadable: ${err.message}`);
+      recordParseFailure(file, lockfileEco[file] || 'unknown', `${file} unreadable: ${err.message}`);
       continue;
     }
     const res = parseLockfileTuples(file, text);
     if (!res.ok) {
-      parseErrors.push(res.notChecked);
+      recordParseFailure(file, res.ecosystem || lockfileEco[file] || 'unknown', res.notChecked);
       continue;
     }
     if (res.tuples.length > 0) {
@@ -201,11 +211,11 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
   const reqPath = path.join(projectRoot, 'requirements.txt');
   if (fs.existsSync(reqPath)) {
     let reqText = null;
-    try { reqText = fs.readFileSync(reqPath, 'utf8'); } catch (err) { parseErrors.push(`requirements.txt unreadable: ${err.message}`); }
+    try { reqText = fs.readFileSync(reqPath, 'utf8'); } catch (err) { recordParseFailure('requirements.txt', 'pypi', `requirements.txt unreadable: ${err.message}`); }
     if (reqText !== null) {
       const res = parseManifestTuples('pip', reqText, 'requirements.txt');
       if (!res.ok) {
-        parseErrors.push(res.notChecked);
+        recordParseFailure('requirements.txt', 'pypi', res.notChecked);
       } else {
         const entries = res.tuples.filter((t) => t.pinned && t.version);
         for (const e of entries) addComponent(e, true);

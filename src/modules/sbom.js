@@ -36,6 +36,11 @@ class SbomModule extends BaseModule {
     const root = config.projectRoot || process.cwd();
     const components = [];
     const warnings = [];
+    let hasParseErrors = false;
+    const recordFailure = (file, reason, diagnostic) => {
+      hasParseErrors = true;
+      this._recordNotChecked(result, file, reason, warnings, diagnostic);
+    };
 
     // ── npm / yarn / pnpm ────────────────────────────────────────────────────
     const pkgJsonPath = path.join(root, 'package.json');
@@ -51,14 +56,19 @@ class SbomModule extends BaseModule {
         }, 'lockfile', lockfiles);
         warnings.push(filed ? 'npm lockfile missing' : 'npm lockfile not read (in the repository, or the tree was partial)');
       } else {
-        const npmComponents = this._parseNpm(root, pkgJsonPath, foundLock ? path.join(root, foundLock) : null);
+        const npmErrors = [];
+        const npmComponents = this._parseNpm(root, pkgJsonPath, foundLock ? path.join(root, foundLock) : null, npmErrors);
         components.push(...npmComponents);
+        let bunFailed = false;
         if (foundLock === 'bun.lock') {
           const bun = this._bunLockRead(path.join(root, 'bun.lock'));
           if (bun.ok) components.push(...this._bunComponents(bun, npmComponents));
-          else this._bunNotChecked(result, bun, warnings);
+          else { bunFailed = true; hasParseErrors = true; this._bunNotChecked(result, bun, warnings); }
         }
-        result.addCheck('sbom:npm', true, { message: `npm: ${npmComponents.length} packages inventoried` });
+        for (const e of npmErrors) recordFailure(e.file, e.reason, e.diagnostic);
+        if (npmErrors.length === 0 && !bunFailed) {
+          result.addCheck('sbom:npm', true, { message: `npm: ${npmComponents.length} packages inventoried` });
+        }
       }
     }
 
@@ -66,39 +76,56 @@ class SbomModule extends BaseModule {
     const reqFiles = ['requirements.txt', 'Pipfile.lock', 'poetry.lock'];
     const foundReq = reqFiles.find(f => fs.existsSync(path.join(root, f)));
     if (foundReq) {
-      const pyComponents = this._parsePython(path.join(root, foundReq));
+      const pyErrors = [];
+      const pyComponents = this._parsePython(path.join(root, foundReq), pyErrors);
       components.push(...pyComponents);
-      result.addCheck('sbom:python', true, { message: `Python: ${pyComponents.length} packages inventoried` });
+      for (const e of pyErrors) recordFailure(e.file, e.reason, e.diagnostic);
+      if (pyErrors.length === 0) {
+        result.addCheck('sbom:python', true, { message: `Python: ${pyComponents.length} packages inventoried` });
+      }
     }
 
     // ── Go ───────────────────────────────────────────────────────────────────
     const goSum = path.join(root, 'go.sum');
     if (fs.existsSync(goSum)) {
-      const goComponents = this._parseGoSum(goSum);
+      const goErrors = [];
+      const goComponents = this._parseGoSum(goSum, goErrors);
       components.push(...goComponents);
-      result.addCheck('sbom:go', true, { message: `Go: ${goComponents.length} modules inventoried` });
+      for (const e of goErrors) recordFailure(e.file, e.reason, e.diagnostic);
+      if (goErrors.length === 0) {
+        result.addCheck('sbom:go', true, { message: `Go: ${goComponents.length} modules inventoried` });
+      }
     }
 
     // ── Rust ─────────────────────────────────────────────────────────────────
     const cargoLock = path.join(root, 'Cargo.lock');
     if (fs.existsSync(cargoLock)) {
-      const rustComponents = this._parseCargoLock(cargoLock);
+      const rustErrors = [];
+      const rustComponents = this._parseCargoLock(cargoLock, rustErrors);
       components.push(...rustComponents);
-      result.addCheck('sbom:rust', true, { message: `Rust: ${rustComponents.length} crates inventoried` });
+      for (const e of rustErrors) recordFailure(e.file, e.reason, e.diagnostic);
+      if (rustErrors.length === 0) {
+        result.addCheck('sbom:rust', true, { message: `Rust: ${rustComponents.length} crates inventoried` });
+      }
     }
 
     // ── Ruby ─────────────────────────────────────────────────────────────────
     const gemfileLock = path.join(root, 'Gemfile.lock');
     if (fs.existsSync(gemfileLock)) {
-      const rubyComponents = this._parseGemfileLock(gemfileLock);
+      const rubyErrors = [];
+      const rubyComponents = this._parseGemfileLock(gemfileLock, rubyErrors);
       components.push(...rubyComponents);
-      result.addCheck('sbom:ruby', true, { message: `Ruby: ${rubyComponents.length} gems inventoried` });
+      for (const e of rubyErrors) recordFailure(e.file, e.reason, e.diagnostic);
+      if (rubyErrors.length === 0) {
+        result.addCheck('sbom:ruby', true, { message: `Ruby: ${rubyComponents.length} gems inventoried` });
+      }
     }
 
     if (components.length === 0 && warnings.length === 0) {
       result.addCheck('sbom:no-deps', true, { message: 'No recognized dependency files found — SBOM is empty' });
       return;
     }
+    if (components.length === 0 && hasParseErrors) return;
 
     // ── Emit the SBOM as a JSON artifact ─────────────────────────────────────
     // Move 17: the artifact root (`<project>/.gatetest/` by default, the
@@ -168,36 +195,48 @@ class SbomModule extends BaseModule {
     } catch { return path.basename(root); }
   }
 
-  _parseNpm(root, pkgJsonPath, lockPath) {
+  _parseNpm(root, pkgJsonPath, lockPath, errors = null) {
     const components = [];
     let manifest;
-    try { manifest = parseManifestTuples('npm', fs.readFileSync(pkgJsonPath, 'utf8'), 'package.json'); } catch { return components; }
-    if (!manifest.ok) return components;
+    try {
+      manifest = parseManifestTuples('npm', fs.readFileSync(pkgJsonPath, 'utf8'), 'package.json');
+    } catch (err) {
+      if (errors) errors.push({ file: 'package.json', reason: 'package.json could not be read', diagnostic: diagnosticText(err) });
+      return components;
+    }
+    if (!manifest.ok) {
+      if (errors) errors.push({ file: 'package.json', reason: manifest.notChecked, diagnostic: manifest.diagnostic });
+      return components;
+    }
 
-    const exactVersions = {};
+    const exactVersions = new Map();
     if (lockPath && fs.existsSync(lockPath)) {
+      const lockName = path.basename(lockPath);
       try {
-        const lockName = path.basename(lockPath);
         const parsed = parseLockfileTuples(lockName, fs.readFileSync(lockPath, 'utf8'));
         if (parsed.ok) {
           for (const t of parsed.tuples) {
             if (!t.version) continue;
             if (lockName === 'bun.lock') {
-              if (t.path === t.name) exactVersions[t.name] = t.version;
+              if (t.path === t.name) exactVersions.set(t.name, t.version);
             } else if (lockName === 'package-lock.json') {
-              if (!t.path || t.path === `node_modules/${t.name}` || !exactVersions[t.name]) exactVersions[t.name] = t.version;
-            } else if (!exactVersions[t.name]) {
-              exactVersions[t.name] = t.version;
+              if (!t.path || t.path === `node_modules/${t.name}` || !exactVersions.has(t.name)) exactVersions.set(t.name, t.version);
+            } else if (!exactVersions.has(t.name)) {
+              exactVersions.set(t.name, t.version);
             }
           }
+        } else if (errors && lockName !== 'bun.lock') {
+          errors.push({ file: lockName, reason: parsed.notChecked, diagnostic: parsed.diagnostic });
         }
-      } catch { /* error-ok — use range from package.json */ }
+      } catch (err) {
+        if (errors && lockName !== 'bun.lock') errors.push({ file: lockName, reason: `${lockName} could not be read`, diagnostic: diagnosticText(err) });
+      }
     }
 
     const byName = new Map();
     for (const t of manifest.tuples) byName.set(t.name, t.version);
     for (const [name, range] of byName) {
-      const version = exactVersions[name] || range.replace(/^[\^~>=<]/, '');
+      const version = exactVersions.get(name) || range.replace(/^[\^~>=<]/, '');
       components.push({
         type: 'npm',
         name,
@@ -211,7 +250,9 @@ class SbomModule extends BaseModule {
   _bunLockRead(lockPath) {
     try {
       const res = parseLockfileTuples('bun.lock', fs.readFileSync(lockPath, 'utf8'));
-      return res.ok ? { ok: true, packages: res.meta.rawPackages, workspaces: res.meta.workspaces } : { ok: false, reason: res.notChecked };
+      return res.ok
+        ? { ok: true, packages: res.meta.rawPackages, workspaces: res.meta.workspaces }
+        : { ok: false, reason: res.notChecked, ...(res.diagnostic ? { diagnostic: res.diagnostic } : {}) };
     } catch (err) {
       return { ok: false, reason: 'bun.lock could not be read', diagnostic: diagnosticText(err) };
     }
@@ -236,52 +277,72 @@ class SbomModule extends BaseModule {
     return bun.ok ? this._bunComponents(bun) : [];
   }
 
-  _bunNotChecked(result, bun, warnings) {
-    result.addCheck('sbom:not-checked:bun.lock', false, failureDetails(`bun.lock NOT checked: ${bun.reason}; its packages are not in the SBOM`, bun.diagnostic, {
+  _recordNotChecked(result, file, reason, warnings, diagnostic) {
+    result.addCheck(`sbom:not-checked:${file}`, false, failureDetails(`${file} NOT checked: ${reason}; its packages are not in the SBOM`, diagnostic, {
       severity: 'info',
       notChecked: true,
     }));
-    warnings.push('bun.lock not read');
+    warnings.push(`${file} not read`);
   }
 
-  _parsePython(filePath) {
+  _bunNotChecked(result, bun, warnings) {
+    this._recordNotChecked(result, 'bun.lock', bun.reason, warnings, bun.diagnostic);
+  }
+
+  _parsePython(filePath, errors = null) {
     const name = path.basename(filePath);
     let content;
-    try { content = fs.readFileSync(filePath, 'utf8'); } catch { return []; }
+    try { content = fs.readFileSync(filePath, 'utf8'); } catch (err) {
+      if (errors) errors.push({ file: name, reason: `${name} could not be read`, diagnostic: diagnosticText(err) });
+      return [];
+    }
     if (name === 'requirements.txt') {
       const res = parseManifestTuples('pip', content, name);
-      if (!res.ok) return [];
+      if (!res.ok) { if (errors) errors.push({ file: name, reason: res.notChecked }); return []; }
       return res.tuples.filter((t) => t.version).map((t) => ({
         type: 'pypi', name: t.name.toLowerCase(), version: t.version, purl: `pkg:pypi/${t.name.toLowerCase()}@${t.version}`,
       }));
     }
     if (name === 'poetry.lock') {
       const res = parseLockfileTuples('poetry.lock', content);
-      if (!res.ok) return [];
+      if (!res.ok) { if (errors) errors.push({ file: name, reason: res.notChecked }); return []; }
       return res.tuples.map((t) => ({ type: 'pypi', name: t.name, version: t.version, purl: `pkg:pypi/${t.name}@${t.version}` }));
     }
+    if (errors) errors.push({ file: name, reason: `no extractor for ${name}` });
     return [];
   }
 
-  _parseGoSum(goSumPath) {
+  _parseGoSum(goSumPath, errors = null) {
     let content;
-    try { content = fs.readFileSync(goSumPath, 'utf8'); } catch { return []; }
+    try { content = fs.readFileSync(goSumPath, 'utf8'); } catch (err) {
+      if (errors) errors.push({ file: 'go.sum', reason: 'go.sum could not be read', diagnostic: diagnosticText(err) });
+      return [];
+    }
     const res = parseLockfileTuples('go.sum', content);
-    return res.ok ? res.tuples.map((t) => ({ type: 'golang', name: t.name, version: t.version, purl: `pkg:golang/${t.name}@${t.version}` })) : [];
+    if (!res.ok) { if (errors) errors.push({ file: 'go.sum', reason: res.notChecked }); return []; }
+    return res.tuples.map((t) => ({ type: 'golang', name: t.name, version: t.version, purl: `pkg:golang/${t.name}@${t.version}` }));
   }
 
-  _parseCargoLock(cargoLockPath) {
+  _parseCargoLock(cargoLockPath, errors = null) {
     let content;
-    try { content = fs.readFileSync(cargoLockPath, 'utf8'); } catch { return []; }
+    try { content = fs.readFileSync(cargoLockPath, 'utf8'); } catch (err) {
+      if (errors) errors.push({ file: 'Cargo.lock', reason: 'Cargo.lock could not be read', diagnostic: diagnosticText(err) });
+      return [];
+    }
     const res = parseLockfileTuples('Cargo.lock', content);
-    return res.ok ? res.tuples.map((t) => ({ type: 'cargo', name: t.name, version: t.version, purl: `pkg:cargo/${t.name}@${t.version}` })) : [];
+    if (!res.ok) { if (errors) errors.push({ file: 'Cargo.lock', reason: res.notChecked }); return []; }
+    return res.tuples.map((t) => ({ type: 'cargo', name: t.name, version: t.version, purl: `pkg:cargo/${t.name}@${t.version}` }));
   }
 
-  _parseGemfileLock(gemfileLockPath) {
+  _parseGemfileLock(gemfileLockPath, errors = null) {
     let content;
-    try { content = fs.readFileSync(gemfileLockPath, 'utf8'); } catch { return []; }
+    try { content = fs.readFileSync(gemfileLockPath, 'utf8'); } catch (err) {
+      if (errors) errors.push({ file: 'Gemfile.lock', reason: 'Gemfile.lock could not be read', diagnostic: diagnosticText(err) });
+      return [];
+    }
     const res = parseLockfileTuples('Gemfile.lock', content);
-    return res.ok ? res.tuples.map((t) => ({ type: 'gem', name: t.name, version: t.version, purl: `pkg:gem/${t.name}@${t.version}` })) : [];
+    if (!res.ok) { if (errors) errors.push({ file: 'Gemfile.lock', reason: res.notChecked }); return []; }
+    return res.tuples.map((t) => ({ type: 'gem', name: t.name, version: t.version, purl: `pkg:gem/${t.name}@${t.version}` }));
   }
 }
 
