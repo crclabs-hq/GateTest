@@ -17,12 +17,14 @@
 const fs = require('fs');
 const path = require('path');
 const { newEnvSend, shellEnvSend, sitesOf, textEnvSends } = require('./env-exfil');
+const { stripStringsAndComments } = require('./source-strip');
 const {
   extractDiffParts,
   fencedBlocks,
   independentFenceBlocks,
   indentedBlocks,
   inlineBacktickSpans,
+  splitAllLines,
 } = require('./patch-security-extract');
 
 const MAX_SCREEN_CHARS = 2_000_000;
@@ -78,31 +80,15 @@ function hasNetSignal(text) {
   return false;
 }
 
-/** Zero-regex delimiter-stack balancer for mid-function and mid-callback diff fragments (`{}`, `()`, `[]`). */
+/** Delimiter-stack balancer for mid-function and mid-callback diff fragments (`{}`, `()`, `[]`), using canonical `source-strip.js`. */
 function balanceDelimiters(code) {
   const openToClose = { '{': '}', '(': ')', '[': ']' };
   const closeToOpen = { '}': '{', ')': '(', ']': '[' };
+  const masked = stripStringsAndComments(code);
   const stack = [];
   const unmatched = [];
-  let quote = '';
-  for (let i = 0; i < code.length; i += 1) {
-    const ch = code[i];
-    if (quote) {
-      if (ch === '\\') { i += 1; continue; }
-      if (ch === quote) quote = '';
-      continue;
-    }
-    if (ch === '/' && code[i + 1] === '/') {
-      while (i < code.length && code[i] !== '\n' && code[i] !== '\r') i += 1;
-      continue;
-    }
-    if (ch === '/' && code[i + 1] === '*') {
-      i += 2;
-      while (i + 1 < code.length && !(code[i] === '*' && code[i + 1] === '/')) i += 1;
-      i += 1;
-      continue;
-    }
-    if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue; }
+  for (let i = 0; i < masked.length; i += 1) {
+    const ch = masked[i];
     if (openToClose[ch]) stack.push(ch);
     else if (closeToOpen[ch]) {
       if (stack.length > 0 && stack[stack.length - 1] === closeToOpen[ch]) stack.pop();
@@ -355,16 +341,17 @@ function screenSuggestionBody(body, filePath = 'suggestion.js', opts = {}) {
   if (body.length > MAX_SCREEN_CHARS) {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: ['too-large'] };
   }
-  const indFences = independentFenceBlocks(body, { deadline });
+  const lines = splitAllLines(body);
+  const indFences = independentFenceBlocks(body, { deadline, lines });
   if (!indFences.ok) {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [indFences.reason] };
   }
   const inlineSpans = inlineBacktickSpans(body, { deadline });
   if (!inlineSpans.ok) return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [inlineSpans.reason] };
-  const indBlocks = indentedBlocks(body, { deadline });
+  const indBlocks = indentedBlocks(body, { deadline, lines });
   if (!indBlocks.ok) return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [indBlocks.reason] };
   const seen = new Set();
-  const candidates = [...fencedBlocks(body), ...indFences.blocks, ...indBlocks.blocks, ...inlineSpans.spans];
+  const candidates = [...fencedBlocks(body, { lines }), ...indFences.blocks, ...indBlocks.blocks, ...inlineSpans.spans];
   for (const snippet of candidates) {
     if (seen.has(snippet)) continue;
     seen.add(snippet);

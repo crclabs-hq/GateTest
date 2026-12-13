@@ -375,12 +375,21 @@ const INLINE_NET = /\b(?:fetch|axios|got|requests|urllib|urlopen|httpx|http\.cli
  * and sent by a later line is not followed.
  */
 function shellEnvSend(text) {
-  const lines = String(text).replace(/\\\r?\n/g, ' ').split(/\r?\n/);
-  return lines.some((raw) => {
-    const line = raw.replace(AUTH_HEADER, ' ').replace(AUTH_LOGIN, ' ').replace(AUTH_QUERY, ' ');
-    if (INLINE_RUN.test(line) && (INLINE_ENV.test(line) || SHELL_ENV.test(line)) && INLINE_NET.test(line)) return true;
-    return SHELL_NET.test(line) && SHELL_ENV.test(line);
-  });
+  const s = String(text);
+  const joined = s.includes('\\') ? s.replace(/\\\r?\n/g, ' ') : s;
+  for (let start = 0; start < joined.length;) {
+    let end = joined.indexOf('\n', start);
+    if (end < 0) end = joined.length;
+    const rawEnd = end > start && joined.charCodeAt(end - 1) === 13 ? end - 1 : end;
+    if (rawEnd - start >= 6) {
+      const raw = joined.slice(start, rawEnd);
+      const line = raw.replace(AUTH_HEADER, ' ').replace(AUTH_LOGIN, ' ').replace(AUTH_QUERY, ' ');
+      if (INLINE_RUN.test(line) && (INLINE_ENV.test(line) || SHELL_ENV.test(line)) && INLINE_NET.test(line)) return true;
+      if (SHELL_NET.test(line) && SHELL_ENV.test(line)) return true;
+    }
+    start = end + 1;
+  }
+  return false;
 }
 
 /** Engine rule: [{ line, host }] for body-carried environment data sent to a literal host. */

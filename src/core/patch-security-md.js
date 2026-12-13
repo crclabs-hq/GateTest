@@ -11,6 +11,7 @@ const MAX_FENCE_BLOCKS = 256;
 const MAX_INLINE_SPANS = 512;
 const MAX_STEP_WORK = 250_000;
 const MIN_TOTAL_EXTRACT_CHARS = 256_000;
+const EMPTY_STRIPPED = Object.freeze({ steps: Object.freeze([]), fenceIndent: 0, open: null });
 
 /** Zero-regex line splitter honouring CRLF, LF, and standalone CR. */
 function splitAllLines(text) {
@@ -201,11 +202,13 @@ function chargeWork(state, n, deadline) {
 }
 
 /** Extract all top-level fenced blocks (linear O(L)). */
-function fencedBlocks(text) {
-  const lines = splitAllLines(String(text));
+function fencedBlocks(text, opts = {}) {
+  const s = String(text || '');
+  if (!s.includes('```') && !s.includes('~~~')) return [];
+  const lines = opts && Array.isArray(opts.lines) ? opts.lines : splitAllLines(s);
   const blocks = [];
   for (let i = 0; i < lines.length;) {
-    const open = parseFenceOpen(lines[i]);
+    const open = lines[i].length >= 3 ? parseFenceOpen(lines[i]) : null;
     if (open) {
       let j = i + 1;
       while (j < lines.length && !isFenceClose(lines[j], open.marker, open.count)) j += 1;
@@ -251,8 +254,9 @@ function independentFenceBlocks(text, opts = {}) {
   const maxTotalChars = opts && Number.isFinite(opts.maxTotalChars) ? opts.maxTotalChars : Math.max(MIN_TOTAL_EXTRACT_CHARS, s.length * 4);
   const maxBlocks = opts && Number.isFinite(opts.maxBlocks) ? opts.maxBlocks : MAX_FENCE_BLOCKS;
   if (deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
+  if (!s.includes('```') && !s.includes('~~~')) return { ok: true, blocks: [] };
 
-  const lines = splitAllLines(s);
+  const lines = opts && Array.isArray(opts.lines) ? opts.lines : splitAllLines(s);
   const stripped = new Array(lines.length);
   const closers = { '`': [], '~': [] };
   const prefixLen = new Array(lines.length + 1);
@@ -260,9 +264,15 @@ function independentFenceBlocks(text, opts = {}) {
   let ticks = 0;
   for (let i = 0; i < lines.length; i += 1) {
     if ((++ticks & 1023) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
-    stripped[i] = stripContainerPrefix(lines[i]);
-    prefixLen[i + 1] = prefixLen[i] + lines[i].length + 1;
-    const cand = closerCandidateInfo(lines[i]);
+    const line = lines[i];
+    if (line.length === 0) {
+      stripped[i] = EMPTY_STRIPPED;
+      prefixLen[i + 1] = prefixLen[i] + 1;
+      continue;
+    }
+    stripped[i] = stripContainerPrefix(line);
+    prefixLen[i + 1] = prefixLen[i] + line.length + 1;
+    const cand = closerCandidateInfo(line);
     if (cand) closers[cand.marker].push({ idx: i, count: cand.count, markerStart: cand.markerStart });
   }
 
@@ -300,7 +310,7 @@ function independentFenceBlocks(text, opts = {}) {
   return { ok: true, blocks };
 }
 
-function isIndentedCodeLine(line) { return consumeCols(makeCursor(line), 4) >= 4; }
+function isIndentedCodeLine(line) { return line.length > 0 && (line[0] === ' ' || line[0] === '\t') && consumeCols(makeCursor(line), 4) >= 4; }
 
 function stripOneIndent(line) {
   const cur = makeCursor(line);
@@ -332,12 +342,24 @@ function extractIndentedFromLines(lines) {
 function indentedBlocks(text, opts = {}) {
   const deadline = opts && Number.isFinite(opts.deadline) ? opts.deadline : null;
   if (deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
-  const lines = splitAllLines(String(text));
+  const lines = opts && Array.isArray(opts.lines) ? opts.lines : splitAllLines(String(text));
   const out = extractIndentedFromLines(lines);
   let hasContainer = false; let ticks = 0;
   const stack = []; const bqIdx = []; const unboxed = [];
   for (const line of lines) {
     if ((++ticks & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
+    if (line.length === 0) {
+      if (stack.length > 0) {
+        const matched = bqIdx.length > 0 ? bqIdx[0] : stack.length;
+        if (matched < stack.length) {
+          stack.length = matched;
+          while (bqIdx.length > 0 && bqIdx[bqIdx.length - 1] >= matched) bqIdx.pop();
+          unboxed.push('x');
+        }
+      }
+      if (unboxed.length > 0 && unboxed[unboxed.length - 1] !== '') unboxed.push('');
+      continue;
+    }
     const cur = makeCursor(line, true);
     let matched = 0; let bqPos = 0;
     while (matched < stack.length) {
