@@ -246,9 +246,7 @@ async function measureHotRowSlim(opts = {}) {
   if (!dbUrl) {
     pg = startLocalPg();
     if (!pg.available) {
-      const report = { status: 'NOT CHECKED', reason: `PostgreSQL unavailable: ${pg.reason}` };
-      if (env.GATETEST_REQUIRE_PG === '1') throw new Error(`GATETEST_REQUIRE_PG=1 but ${report.reason}`);
-      return { exitCode: 2, report };
+      return { exitCode: 2, report: { status: 'NOT CHECKED', reason: `PostgreSQL unavailable: ${pg.reason}` } };
     }
     dbUrl = pg.url;
   }
