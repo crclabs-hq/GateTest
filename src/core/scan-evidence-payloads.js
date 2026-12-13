@@ -326,11 +326,11 @@ function buildStatusDownloadedEvent(opts = {}) {
 
 function buildClientReportDownloadedEvent({ email, login, reportId, period, format, req, ip: rawIp, hmacSecret } = {}) {
   if (typeof email !== 'string' || !email.trim().includes('@')) return null;
+  const actor = resolveCustomerActor({ email, login, hmacSecret });
+  if (!actor) return null;
   const safePeriod = cleanHandle(period, 16) || 'current';
   const safeId = cleanHandle(reportId, 64);
-  const resourceId = safeId ? `client:${safeId}:${safePeriod}` : `attribution:${safePeriod}`;
-  const actor = resolveCustomerActor({ email, login, sessionId: resourceId, hmacSecret });
-  if (!actor) return null;
+  const resourceId = safeId ? `client:${safeId}:${safePeriod}` : `attribution:${actor}:${safePeriod}`;
   const { ip, userAgent } = extractRequestPii(req, rawIp);
   return buildReportAccessEvent({
     action: EVIDENCE_ACTIONS.REPORT_DOWNLOADED,

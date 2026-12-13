@@ -47,6 +47,8 @@ async function recordEvidenceEvent(sql, { actor, action, resourceType = 'scan', 
 const CONSENT_RESOURCE_TYPE = 'consent_receipt';
 const CONSENT_EVENT_LIMIT = 10;
 
+const MOCK_SQL_INCOMPAT_RE = /^unexpected sql query:/i;
+
 async function resolveLinkedConsentReceiptId(sql, scanId) {
   if (typeof sql !== 'function') return null;
   try {
@@ -59,8 +61,12 @@ async function resolveLinkedConsentReceiptId(sql, scanId) {
       LIMIT 1`;
     const id = Array.isArray(rows) && rows[0] && typeof rows[0].receipt_id === 'string' ? rows[0].receipt_id.trim() : '';
     return id || null;
-  } catch { // error-ok — optional consent-receipt join degrades cleanly when table or mock SQL does not support it
-    return null;
+  } catch (err) {
+    const code = err && typeof err === 'object' ? err.code : null;
+    const msg = err && err.message ? err.message : String(err);
+    if (code === '42P01' || MOCK_SQL_INCOMPAT_RE.test(msg)) return null;
+    console.warn('[refund-evidence] linked consent receipt lookup failed:', msg);
+    throw err;
   }
 }
 
@@ -78,7 +84,7 @@ async function loadScanEvidence(sql, scanId, { auditStore = auditLog, limit = EV
   if (typeof resourceType !== 'string' || resourceType.trim().length === 0) throw new Error('resourceType is required');
   const effectiveLimit = Math.min(Math.max(parseInt(limit, 10) || EVIDENCE_LIMIT, 1), EVIDENCE_LIMIT);
   const rows = await auditStore.listEvents(sql, { resourceType, resourceId: scanId, limit: effectiveLimit });
-  const truncated = rows.length >= effectiveLimit;
+  let truncated = rows.length >= effectiveLimit;
   let hasNullRow = rows.some((r) => !r || typeof r !== 'object');
   const scopedRows = hasNullRow
     ? []
@@ -89,6 +95,7 @@ async function loadScanEvidence(sql, scanId, { auditStore = auditLog, limit = EV
     const linkedReceiptId = explicitReceipt || (auditStore === auditLog ? await resolveLinkedConsentReceiptId(sql, scanId) : null);
     if (linkedReceiptId) {
       const consentRows = await auditStore.listEvents(sql, { resourceType: CONSENT_RESOURCE_TYPE, resourceId: linkedReceiptId, limit: CONSENT_EVENT_LIMIT });
+      if (consentRows.length >= CONSENT_EVENT_LIMIT) truncated = true;
       if (consentRows.some((r) => !r || typeof r !== 'object')) {
         hasNullRow = true;
       } else {

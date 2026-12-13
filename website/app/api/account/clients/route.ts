@@ -19,9 +19,9 @@ export const dynamic = "force-dynamic";
 const NO_STORE = { "cache-control": "no-store" };
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: NO_STORE });
 
-async function requireSessionEmail(): Promise<{ email: string } | { refusal: NextResponse }> {
+async function requireSessionEmail(): Promise<{ email: string; login: string | null } | { refusal: NextResponse }> {
   const a = await sessionAccount();
-  if (a.state === "verified") return { email: a.email };
+  if (a.state === "verified") return { email: a.email, login: a.login ?? null };
   if (a.state === "unverified") return { refusal: emailNotVerified() };
   return { refusal: json({ error: "Sign in to manage clients" }, 401) };
 }
@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
       ? await store.listClientsWithAttribution(getDb(), who.email, range)
       : { clients: await store.listClients(getDb(), who.email, range), unattributed: null };
     if (format === "csv") {
-      await recordClientReportDownloaded({ getDb }, { email: who.email, period: range.period, format: "csv", req });
+      await recordClientReportDownloaded({ getDb }, { email: who.email, login: who.login, period: range.period, format: "csv", req });
       return new NextResponse(store.renderAttributionCsv(clients, range, unattributed), {
         headers: { ...NO_STORE, "content-type": "text/csv; charset=utf-8", "x-content-type-options": "nosniff",
           "content-disposition": `attachment; filename="client-attribution-${range.period}.csv"` },
@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
     const client = clients.find((c: { id: string }) => c.id === reportId);
     if (!client) return json({ error: "client not found" }, 404);
     const safeId = String(client.id).replace(/[^A-Za-z0-9_-]/g, "");
-    await recordClientReportDownloaded({ getDb }, { email: who.email, reportId: safeId, period: range.period, format: "html", req });
+    await recordClientReportDownloaded({ getDb }, { email: who.email, login: who.login, reportId: safeId, period: range.period, format: "html", req });
     return new NextResponse(store.renderClientReport(client, range), {
       headers: { ...NO_STORE, "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff",
         "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https:",

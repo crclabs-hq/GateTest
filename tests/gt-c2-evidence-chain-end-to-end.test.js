@@ -27,6 +27,7 @@ const { sendRepoDigest } = require('../website/app/lib/weekly-digest');
 const TEST_HMAC = 'gt-c2-e2e-hmac-secret-32-chars-ok';
 const SCHEMA_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
 const ALICE = 'alice@example.com';
+const BOB = 'bob@example.com';
 const EU_BUYER = 'hans@example.de';
 const REPO = 'https://github.com/acme/widget';
 const REPO_EU = 'https://github.com/berlin/shop';
@@ -37,10 +38,7 @@ function fakeStripeHttps() {
     request(_opts, cb) {
       const req = {
         on() { return req; }, setTimeout() {}, destroy() {}, write() {},
-        end() {
-          const res = { on(ev, fn) { if (ev === 'data') fn(Buffer.from('{}')); if (ev === 'end') fn(); return res; } };
-          cb(res);
-        },
+        end() { const res = { on(ev, fn) { if (ev === 'data') fn(Buffer.from('{}')); if (ev === 'end') fn(); return res; } }; cb(res); },
       };
       return req;
     },
@@ -48,15 +46,8 @@ function fakeStripeHttps() {
 }
 
 function makeNextServerMock() {
-  const mk = (body, init = {}) => ({
-    body,
-    status: init.status || 200,
-    headers: new Headers(init.headers || {}),
-  });
-  return {
-    NextResponse: Object.assign(function NextResponse(body, init) { return mk(body, init); }, { json: mk }),
-    NextRequest: class {},
-  };
+  const mk = (body, init = {}) => ({ body, status: init.status || 200, headers: new Headers(init.headers || {}) });
+  return { NextResponse: Object.assign(function NextResponse(body, init) { return mk(body, init); }, { json: mk }), NextRequest: class {} };
 }
 
 function loadConsentRouteWithSql(sql) {
@@ -67,25 +58,19 @@ function loadConsentRouteWithSql(sql) {
     '@/app/lib/db': { getDb: () => sql },
     '@/app/lib/sales-pause': { salesPaused: () => false, salesPausedBody: () => ({ error: 'paused' }) },
     '@/app/lib/password-auth-http': { csrfOk: () => true },
-    '@/app/lib/verified-account': {
-      accountFromToken: (tok) => (tok === 'tok-alice' ? { state: 'verified', email: ALICE, login: 'alice' } : { state: 'signed_out' }),
-    },
+    '@/app/lib/verified-account': { accountFromToken: (tok) => (tok === 'tok-alice' ? { state: 'verified', email: ALICE, login: 'alice' } : { state: 'signed_out' }) },
   });
 }
 
 function loadScanExecutorWithSql(sql, { engineResult, loadError } = {}) {
   const httpsMock = fakeStripeHttps();
   return loadTsRoute('app/lib/scan-executor.ts', {
-    https: { default: httpsMock, ...httpsMock },
-    './db': { getDb: () => sql },
+    https: { default: httpsMock, ...httpsMock }, './db': { getDb: () => sql },
     './paid-session': { decidePaidSession: (_a) => ({ ok: true, targetKey: (_a && _a.target && _a.target.repoUrl) || 'repo' }) },
     './paid-session-claims': { claim: async () => ({ state: 'won', attempts: 1 }), complete: async () => true, release: async () => true },
     './gluecron-client': { // retired-ok: compatibility filename imported by scan-executor.ts
       resolveRepoAuth: async () => ({ token: '', source: 'anonymous' }),
-      loadRepoFiles: async () => {
-        if (loadError) throw loadError;
-        return { paths: ['index.js'], fileContents: [{ path: 'index.js', content: 'export const ok = 1;\n' }], truncated: false };
-      },
+      loadRepoFiles: async () => { if (loadError) throw loadError; return { paths: ['index.js'], fileContents: [{ path: 'index.js', content: 'export const ok = 1;\n' }], truncated: false }; },
       isGitHostReadError: (e) => Boolean(e && e.isGitHostReadError),
       isRepoNotFound: (e) => Boolean(e && /not found/i.test(e.message || '')),
       withoutServerCredential: async (_h, _t, fn) => fn(),
@@ -93,24 +78,13 @@ function loadScanExecutorWithSql(sql, { engineResult, loadError } = {}) {
     './scan-modules': { TIERS: { quick: ['syntax'], full: ['syntax', 'secrets'] } },
     './scan-engine-dispatch': {
       CLI_ENGINE_TIERS: new Set(['full']),
-      runEngineForTier: async () => engineResult || {
-        modules: [{ name: 'syntax', status: 'passed', checks: 4, issues: 0, duration: 15 }],
-        totalIssues: 0, engineUsed: 'cli', engineMeta: { gateStatus: 'PASSED' },
-      },
+      runEngineForTier: async () => engineResult || { modules: [{ name: 'syntax', status: 'passed', checks: 4, issues: 0, duration: 15 }], totalIssues: 0, engineUsed: 'cli', engineMeta: { gateStatus: 'PASSED' } },
     },
-    './changed-lines': {},
-    './diff-scope': { planDiffScope: () => ({ scope: 'full', reason: 'not-eligible' }), BASE_SOURCES: {} },
+    './changed-lines': {}, './diff-scope': { planDiffScope: () => ({ scope: 'full', reason: 'not-eligible' }), BASE_SOURCES: {} },
     './pr-diff-scope-host': { resolveHostedPrCompare: async (a) => ({ baseRef: a.baseRef, prScopeMeta: null, prCompare: null }) },
     './scan-queue-store': { HOSTED_SCAN_BUDGET_MS: 30_000, HOSTED_LOAD_ALLOWANCE_MS: 10_000 },
-    './hosted-budget': {
-      hostedEngineBudget: ({ startTime, engineBudgetMs }) => ({ loadMs: 1, engineBudgetMs, engineDeadlineMs: startTime + engineBudgetMs }),
-      getHostedScanBudgetMs: () => 30_000,
-      normalizeExecutorTier: (t) => t,
-    },
-    './usage-ledger': {
-      recordUsageIfConfigured: async () => null, resolveAccountKey: () => 'acct-test',
-      aiTotalsFromModules: () => ({ aiCalls: 0, tokensIn: 0, tokensOut: 0, usd: 0 }), countBlockingFindings: () => 0,
-    },
+    './hosted-budget': { hostedEngineBudget: ({ startTime, engineBudgetMs }) => ({ loadMs: 1, engineBudgetMs, engineDeadlineMs: startTime + engineBudgetMs }), getHostedScanBudgetMs: () => 30_000, normalizeExecutorTier: (t) => t },
+    './usage-ledger': { recordUsageIfConfigured: async () => null, resolveAccountKey: () => 'acct-test', aiTotalsFromModules: () => ({ aiCalls: 0, tokensIn: 0, tokensOut: 0, usd: 0 }), countBlockingFindings: () => 0 },
   });
 }
 
@@ -161,51 +135,32 @@ describe('GT-C.2 pure consent & SARIF builders (control pairs)', () => {
 });
 
 describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClaim (control pairs)', () => {
-  let pg;
-  let sql;
-  let mailCaptureDir;
-  let savedEnv;
+  let pg; let sql; let mailCaptureDir; let savedEnv;
+  const ENV_KEYS = ['STRIPE_SECRET_KEY', 'GATETEST_EVIDENCE_HMAC_SECRET', 'MAIL_PROVIDER', 'GATETEST_MAIL_CAPTURE_DIR', 'SESSION_SECRET', 'RESEND_API_KEY'];
 
   before(async () => {
-    savedEnv = {
-      STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
-      GATETEST_EVIDENCE_HMAC_SECRET: process.env.GATETEST_EVIDENCE_HMAC_SECRET,
-      MAIL_PROVIDER: process.env.MAIL_PROVIDER,
-      GATETEST_MAIL_CAPTURE_DIR: process.env.GATETEST_MAIL_CAPTURE_DIR,
-      SESSION_SECRET: process.env.SESSION_SECRET,
-      RESEND_API_KEY: process.env.RESEND_API_KEY,
-    };
+    savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
     pg = startLocalPg();
     if (!pg.available) {
-      if (process.env.GATETEST_REQUIRE_PG === '1') {
-        throw new Error(`GATETEST_REQUIRE_PG=1 but PostgreSQL is unavailable: ${pg.reason}`);
-      }
+      if (process.env.GATETEST_REQUIRE_PG === '1') throw new Error(`GATETEST_REQUIRE_PG=1 but PostgreSQL is unavailable: ${pg.reason}`);
       return;
     }
     const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
-    const migrated = await runMigrations(adapter, SCHEMA_DIR);
-    assert.equal(migrated.status, 'applied');
+    assert.equal((await runMigrations(adapter, SCHEMA_DIR)).status, 'applied');
     gate.useAdapterForTests(adapter);
     sql = createSql(pg.url, {}, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
     mailCaptureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-c2-e2e-mail-'));
   });
 
   after(async () => {
-    for (const [k, v] of Object.entries(savedEnv || {})) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
+    for (const [k, v] of Object.entries(savedEnv || {})) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     if (mailCaptureDir) fs.rmSync(mailCaptureDir, { recursive: true, force: true });
     gate.useAdapterForTests(null);
     await closePools();
     if (pg && pg.available) pg.stop();
   });
 
-  const skipNoPg = (t) => {
-    if (pg && pg.available) return false;
-    t.skip(`NOT CHECKED: ${pg && pg.reason}`);
-    return true;
-  };
+  const skipNoPg = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
 
   it('POSITIVE CONTROL: consent -> session -> scan -> email -> status download -> verifyChain -> assessRefundClaim (B2B + EU consumer waiver)', async (t) => {
     if (skipNoPg(t)) return;
@@ -381,12 +336,12 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClai
       [EVIDENCE_ACTIONS.REPORT_DOWNLOADED, 'json'],
     ]);
 
-    // Agency client report HTML & attribution CSV downloads write client_report REPORT_DOWNLOADED rows.
-    const clientsRoute = loadTsRoute('app/api/account/clients/route.ts', {
+    // Agency client report HTML & two-tenant (Alice vs Bob) attribution CSV isolation (HMAC set + unset).
+    const makeClientsRoute = (acct) => loadTsRoute('app/api/account/clients/route.ts', {
       'next/server': makeNextServerMock(),
       '@/app/lib/db': { getDb: () => sql },
       '@/app/lib/password-auth-http': { csrfOk: () => true },
-      '@/app/lib/verified-account': { sessionAccount: async () => ({ state: 'verified', email: ALICE, login: 'alice' }), emailNotVerified: () => ({ status: 403 }) },
+      '@/app/lib/verified-account': { sessionAccount: async () => acct, emailNotVerified: () => ({ status: 403 }) },
       '@/app/lib/client-groups-store': {
         periodRange: () => ({ period: '2026-12' }),
         listClientsWithAttribution: async () => ({ clients: [{ id: 'cli_7', name: 'Acme Client' }], unattributed: null }),
@@ -394,20 +349,40 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClai
         renderClientReport: () => '<html>Acme</html>',
       },
     });
-    const htmlRes = await clientsRoute.GET({ nextUrl: new URL('https://gatetest.io/api/account/clients?period=2026-12&report=cli_7'), headers: new Headers({ 'user-agent': 'AgencyUA/1.0' }) });
-    assert.equal(htmlRes.status, 200);
-    const csvRes = await clientsRoute.GET({ nextUrl: new URL('https://gatetest.io/api/account/clients?period=2026-12&format=csv'), headers: new Headers({ 'user-agent': 'AgencyUA/1.0' }) });
-    assert.equal(csvRes.status, 200);
+    const aliceClients = makeClientsRoute({ state: 'verified', email: ALICE, login: 'alice' });
+    const bobClients = makeClientsRoute({ state: 'verified', email: BOB, login: 'bob' });
+    const ua = new Headers({ 'user-agent': 'AgencyUA/1.0' });
+    assert.equal((await aliceClients.GET({ nextUrl: new URL('https://gatetest.io/api/account/clients?period=2026-12&report=cli_7'), headers: ua })).status, 200);
+    assert.equal((await aliceClients.GET({ nextUrl: new URL('https://gatetest.io/api/account/clients?period=2026-12&format=csv'), headers: ua })).status, 200);
+    assert.equal((await bobClients.GET({ nextUrl: new URL('https://gatetest.io/api/account/clients?period=2026-12&format=csv'), headers: ua })).status, 200);
 
+    const aliceActor = payloads.resolveCustomerActor({ email: ALICE, login: 'alice', hmacSecret: TEST_HMAC });
+    const bobActor = payloads.resolveCustomerActor({ email: BOB, login: 'bob', hmacSecret: TEST_HMAC });
+    assert.notEqual(aliceActor, bobActor);
     const htmlEvidence = await loadScanEvidence(sql, 'client:cli_7:2026-12', { resourceType: 'client_report' });
     assert.equal(htmlEvidence.hashIntact, true);
     assert.equal(htmlEvidence.events.length, 1);
-    assert.equal(htmlEvidence.events[0].action, EVIDENCE_ACTIONS.REPORT_DOWNLOADED);
     assert.equal(htmlEvidence.events[0].metadata.format, 'html');
-    const csvEvidence = await loadScanEvidence(sql, 'attribution:2026-12', { resourceType: 'client_report' });
-    assert.equal(csvEvidence.hashIntact, true);
-    assert.equal(csvEvidence.events.length, 1);
-    assert.equal(csvEvidence.events[0].metadata.format, 'csv');
+    const aliceCsv = await loadScanEvidence(sql, `attribution:${aliceActor}:2026-12`, { resourceType: 'client_report' });
+    const bobCsv = await loadScanEvidence(sql, `attribution:${bobActor}:2026-12`, { resourceType: 'client_report' });
+    assert.equal(aliceCsv.events.length, 1);
+    assert.equal(aliceCsv.events[0].actor, aliceActor);
+    assert.equal(bobCsv.events.length, 1);
+    assert.equal(bobCsv.events[0].actor, bobActor);
+    assert.equal((await loadScanEvidence(sql, 'attribution:2026-12', { resourceType: 'client_report' })).events.length, 0, 'no shared cross-tenant CSV resourceId');
+
+    // Control with HMAC secret UNSET: Alice & Bob still isolated via login; missing login fails closed (null, no shared fallback).
+    delete process.env.GATETEST_EVIDENCE_HMAC_SECRET;
+    assert.equal((await aliceClients.GET({ nextUrl: new URL('https://gatetest.io/api/account/clients?period=2026-12&format=csv'), headers: ua })).status, 200);
+    assert.equal((await bobClients.GET({ nextUrl: new URL('https://gatetest.io/api/account/clients?period=2026-12&format=csv'), headers: ua })).status, 200);
+    const aliceNoHmac = await loadScanEvidence(sql, 'attribution:customer:alice:2026-12', { resourceType: 'client_report' });
+    const bobNoHmac = await loadScanEvidence(sql, 'attribution:customer:bob:2026-12', { resourceType: 'client_report' });
+    assert.equal(aliceNoHmac.events.length, 1);
+    assert.equal(aliceNoHmac.events[0].actor, 'customer:alice');
+    assert.equal(bobNoHmac.events.length, 1);
+    assert.equal(bobNoHmac.events[0].actor, 'customer:bob');
+    assert.equal(payloads.buildClientReportDownloadedEvent({ email: ALICE, login: null, period: '2026-12', format: 'csv', hmacSecret: '' }), null);
+    process.env.GATETEST_EVIDENCE_HMAC_SECRET = TEST_HMAC;
   });
 
   it('NEGATIVE CONTROL: failed / undelivered scan with consent accepted flags missing delivery honestly and qualifies for rerun/refund', async (t) => {
@@ -454,6 +429,29 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClai
     assert.equal(afterRerunClaim.evaluation.decision, 'QUALIFIES_REFUND');
     assert.equal(afterRerunClaim.evaluation.reason, 'NON_DELIVERED_RERUN_FAILED');
     assert.equal(afterRerunClaim.disputePacket, null);
+
+    // Fail-closed controls: (a) real DB errors in linked-consent lookup rethrow (never swallow as "no consent");
+    // (b) 42P01 (missing table) degrades cleanly; (c) consent rows hitting limit set truncated = true.
+    const makeFaultSql = (err) => Object.assign(async () => { throw err; }, { query: async () => [] });
+    await assert.rejects(() => assessRefundClaim(makeFaultSql(Object.assign(new Error('permission denied for table checkout_consent_receipts'), { code: '42501' })), 'scan-db-err'), /permission denied/);
+    const missingTbl = await assessRefundClaim(makeFaultSql(Object.assign(new Error('relation "checkout_consent_receipts" does not exist'), { code: '42P01' })), 'scan-no-tbl');
+    assert.equal(missingTbl.evaluation.reason, 'NO_EVIDENCE_EVENTS_RECORDED');
+
+    const truncReceipt = 'cr_e2e_trunc_limit';
+    const truncScan = 'scan-e2e-trunc-limit';
+    for (let i = 0; i < 10; i += 1) {
+      await hooks.recordConsentAccepted(sql, {
+        receiptId: truncReceipt, tier: 'full',
+        input: { termsAccepted: true, businessInTrade: 'business', immediateDeliveryWaiver: true, termsVersion: consentReceipt.CURRENT_TERMS_VERSION },
+      });
+    }
+    await hooks.recordScanCompleted(sql, { scanId: truncScan, tier: 'full', result: { modules: [{ name: 'syntax', status: 'passed' }], totalIssues: 0 } });
+    await hooks.recordReportEmailDelivered(sql, { scanId: truncScan, providerMessageId: 'msg-trunc' });
+    const truncRes = await assessRefundClaim(sql, truncScan, { reason: 'non_delivery', consentReceiptId: truncReceipt });
+    assert.equal(truncRes.truncated, true);
+    assert.equal(truncRes.evaluation.decision, 'HUMAN_LEGAL_REVIEW');
+    assert.equal(truncRes.evaluation.reason, 'LEDGER_HISTORY_TRUNCATED');
+    assert.equal(truncRes.disputePacket, null);
   });
 
   it('TAMPER CONTROL: mutating a PostgreSQL audit_log row breaks hash chain and fails closed with no dispute packet', async (t) => {
