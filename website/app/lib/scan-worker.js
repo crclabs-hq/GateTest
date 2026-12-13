@@ -28,7 +28,7 @@ const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
 const { isDataError } = require('../../../src/core/finding-text');
-const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
+const { TRUST, runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
 const { DEFAULT_MAX_DIFF_FILES, applyDiffSizeBreaker } = require('../../../src/core/diff-size-breaker');
 const { loggedFailure } = require('./api-error');
 const { noCiSectionFor } = require('./no-ci-test-run-wiring');
@@ -89,7 +89,7 @@ async function recordDelivery({ queueStore, sql, job, callback, ms, hasSender = 
 const MAX_DIFF_FILES = DEFAULT_MAX_DIFF_FILES;
 
 const { isGitRepoUrl } = require('./git-repo-url');
-const { requestTierOf, doorReadOf } = require('./scan-enqueue-poll');
+const { GRADE_RESCAN_KIND, requestTierOf, doorReadOf } = require('./scan-enqueue-poll');
 
 /** scan_queue.metadata comes back parsed (JSONB) from a real driver, but a
  *  test double or an older row may hand back a JSON string — accept both. */
@@ -365,16 +365,15 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
   // job.sha is a digest of the URL (enqueueScan's placeholder for a
   // repository-shaped row), not a real commit — passing it as `ref` would
   // ask runScan to check out a ref that does not exist. Default to HEAD.
-  // A request-door row (GT-F.116) may ask for the free `quick` suite, honoured only as a downgrade; never wider than the tick's tier.
+  const isGradeRescan = Boolean(metadata && metadata.requestKind === GRADE_RESCAN_KIND);
   const runTier = requestTierOf(metadata, tier);
   let scanResult;
   try {
-    // The engine stops at the hosted budget (always, GT-3.12): GET
-    // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
-    // budget-cut run reads "partial" or "not_checked" there, never a clean
-    // "completed" (review of PR 7173).
-    const { withoutServerCredential } = require('./host-credential'), runDoor = () => (door.merjax ? runScan(targetUrl, runTier, { ...door.opts, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }) : withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length + Object.keys(door.opts).length > 0 ? runScan(targetUrl, runTier, { ...scopedOpts, ...door.opts }) : runScan(targetUrl, runTier))));
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (door.merjax || door.opts.trust === 'untrusted' ? runWithTrust('untrusted', runDoor) : runDoor()) });
+    // Hosted budget applies (GT-3.12); public doors and grade-rescan rows run strictly untrusted (GT-F.105, GT-D.8).
+    const { withoutServerCredential } = require('./host-credential');
+    const runOpts = { ...scopedOpts, ...door.opts, ...(isGradeRescan ? { trust: TRUST.UNTRUSTED } : {}) };
+    const exec = () => (door.merjax ? runScan(targetUrl, runTier, { ...door.opts, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }) : withoutServerCredential('github', '', () => (Object.keys(runOpts).length > 0 ? runScan(targetUrl, runTier, runOpts) : runScan(targetUrl, runTier))));
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (isGradeRescan || door.merjax || door.opts.trust === TRUST.UNTRUSTED ? runWithTrust(TRUST.UNTRUSTED, exec) : exec()) });
   } catch (err) {
     scanResult = crashedScanResult(err && err.message ? err.message : err);
   }
@@ -399,9 +398,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
       if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
         return staleTickResult(job, reclaimed);
       }
-      // An API-submitted scan has no signed host payload behind it (the URL and metadata are the caller's), so
-      // it is never public: its visibility is not checked, and a public read never serves it.
-      await recordCompletedScan({ sql, repoUrl: targetUrl, tier: runTier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
+      // API-submitted scans carry no signed host payload so visibility stays NOT_CHECKED; grade-rescan rows skip
+      // scan_history so an anonymous rescan never overwrites a public repo's verified visibility with private (GT-D.8).
+      if (!isGradeRescan) await recordCompletedScan({ sql, repoUrl: targetUrl, tier: runTier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
