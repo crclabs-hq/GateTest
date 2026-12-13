@@ -8,9 +8,11 @@
 export const POLL_ACTION = "launch.poll";
 export const DRAFT_ACTION = "launch.draft";
 export const SEO_ACTION = "launch.seo-submit";
+export const COMMUNITY_DRAFT_ACTION = "community.draft";
 export const POLL_KIND = "launch_poll";
 export const DRAFT_KIND = "launch_draft";
 export const SEO_KIND = "launch_seo_submit";
+export const COMMUNITY_DRAFT_KIND = "community_draft";
 export const LAUNCH_KINDS = [POLL_KIND, DRAFT_KIND, SEO_KIND];
 
 export const MAX_SEEN = 500;
@@ -18,6 +20,7 @@ const MAX_TEXT = 8000;
 const MAX_NAME = 80;
 
 export interface PollInput { storyId: number; seen: number[] }
+export interface CommunityDraftInput { mentionId: number; hint?: string }
 export interface DraftInput {
   commentId: number; commentText: string; commentAuthor: string;
   parentText?: string; parentAuthor?: string; hint?: string;
@@ -78,6 +81,14 @@ export function normalizeDraft(raw: unknown): DraftInput | null {
   if (parentAuthor) out.parentAuthor = parentAuthor;
   if (hint) out.hint = hint.trim();
   return out;
+}
+
+/** Canonical community.draft input (mentionId + optional hint <= 300 chars) for step-up hashing & validation. */
+export function normalizeCommunityDraft(raw: unknown): CommunityDraftInput | null {
+  if (!isObj(raw) || !posInt(raw.mentionId)) return null;
+  const h = raw.hint === undefined || raw.hint === "" ? undefined : text(raw.hint, 300);
+  if (raw.hint !== undefined && raw.hint !== "" && !h) return null;
+  return h ? { mentionId: raw.mentionId, hint: h.trim() } : { mentionId: raw.mentionId };
 }
 
 interface Answer { status: number; ok: boolean; json(): Promise<unknown> }

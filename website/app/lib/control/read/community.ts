@@ -1,5 +1,14 @@
-/** Community Mentions read model (ADR-038 Stage 3, GT-C.38). Read-only, never spends, three-state honest. */
+/** Community Mentions read model (ADR-038 Stages 3–4, GT-C.38–39). Read-only, never spends, three-state honest. */
 import { empty, logFailure, notChecked, ok, type ReadResult, type Row, type Sql } from "../contracts";
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const spendGuard = require("../../server-spend-guard.js") as {
+  checkServerSpend: (a: { sql: unknown; now?: Date }) => Promise<{
+    allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string;
+  }>;
+  describeNotChecked: (r: unknown) => { message: string };
+};
+/* eslint-enable @typescript-eslint/no-require-imports */
 
 export const MENTION_STATES = ["new", "read", "replied", "ignored"] as const;
 export type MentionState = (typeof MENTION_STATES)[number];
@@ -15,14 +24,22 @@ export type CommunityMention = {
   points: number | null; matchedQueries: string[]; state: MentionState;
   stateBy: string | null; stateAt: string | null; repliedUrl: string | null;
 };
+export type CommunityDraft = {
+  id: number; mentionId: number; body: string; modelLabel: string;
+  costUsd: number; createdBy: string; createdAt: string | null;
+};
+export type SpendGuardSummary = {
+  state: "ok" | "not_checked"; label: string; reason?: string;
+  spentUsd: number; ceilingUsd: number | null;
+};
 export type CollectorHealth = {
   state: "ok" | "not_checked"; reason?: string;
   lastOkAt: string | null; lastError: string | null; sources: number;
 };
 export type MentionsFeedData = { items: CommunityMention[]; unread: number; collector: CollectorHealth };
 export type ThreadData = {
-  item: CommunityMention; parent: CommunityMention | null;
-  related: CommunityMention[]; collector: CollectorHealth;
+  item: CommunityMention; parent: CommunityMention | null; related: CommunityMention[];
+  drafts: CommunityDraft[]; spendGuard: SpendGuardSummary; collector: CollectorHealth;
 };
 
 export function safeExternalUrl(raw: unknown, hosts: ReadonlySet<string> = ALLOWED_COMMUNITY_HOSTS.hn): string | null {
@@ -30,11 +47,9 @@ export function safeExternalUrl(raw: unknown, hosts: ReadonlySet<string> = ALLOW
   if (!s || s.length > 500 || /[\u0000-\u001f\u007f]/.test(s)) return null;
   try {
     const u = new URL(s);
-    const allowed = u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.has(u.hostname.toLowerCase());
-    return allowed ? u.toString() : null;
-  } catch {
-    return null;
-  }
+    const okHost = u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.has(u.hostname.toLowerCase());
+    return okHost ? u.toString() : null;
+  } catch { return null; }
 }
 
 const iso = (v: unknown): string | null => {
@@ -42,15 +57,8 @@ const iso = (v: unknown): string | null => {
   const d = v instanceof Date ? v : new Date(String(v));
   return Number.isFinite(d.getTime()) ? d.toISOString() : null;
 };
-
-const pgArr = (v: unknown): string[] => {
-  if (Array.isArray(v)) return v.map(String);
-  if (typeof v === "string" && v.startsWith("{") && v.endsWith("}")) {
-    return v.slice(1, -1).split(",").filter(Boolean);
-  }
-  return [];
-};
-
+const pgArr = (v: unknown): string[] => Array.isArray(v) ? v.map(String)
+  : typeof v === "string" && v.startsWith("{") && v.endsWith("}") ? v.slice(1, -1).split(",").filter(Boolean) : [];
 const str = (v: unknown): string | null => (v == null ? null : String(v));
 
 const mapRow = (r: Row): CommunityMention => {
@@ -69,10 +77,36 @@ const mapRow = (r: Row): CommunityMention => {
   };
 };
 
-export function collectorHealth(rows: Row[], now: Date = new Date()): CollectorHealth {
-  if (!rows.length) {
-    return { state: "not_checked", reason: "collector has not run yet", lastOkAt: null, lastError: null, sources: 0 };
+const mapDraft = (r: Row): CommunityDraft => ({
+  id: Number(r.id), mentionId: Number(r.mention_id), body: str(r.body) ?? "",
+  modelLabel: "cheap tier", costUsd: Number(r.cost_usd ?? 0) || 0,
+  createdBy: str(r.created_by) ?? "operator", createdAt: iso(r.created_at),
+});
+
+export async function readSpendGuardStatus(sql: Sql | null, now?: Date): Promise<SpendGuardSummary> {
+  if (!sql) {
+    return {
+      state: "not_checked", label: "NOT CHECKED: database unavailable",
+      reason: "database_unavailable", spentUsd: 0, ceilingUsd: null,
+    };
   }
+  try {
+    const s = await spendGuard.checkServerSpend({ sql, now });
+    const spentUsd = Number(((s.spentMicros || 0) / 1e6).toFixed(4));
+    const ceilingUsd = s.ceilingMicros == null ? null : Number((s.ceilingMicros / 1e6).toFixed(2));
+    if (s.allowed) {
+      return { state: "ok", label: `$${spentUsd.toFixed(2)} / $${ceilingUsd?.toFixed(2) ?? "?"} daily ceiling`, spentUsd, ceilingUsd };
+    }
+    const reason = spendGuard.describeNotChecked(s).message;
+    return { state: "not_checked", label: `NOT CHECKED: ${reason}`, reason, spentUsd, ceilingUsd };
+  } catch (err) {
+    const reason = logFailure("community_spend_guard_unreadable", err);
+    return { state: "not_checked", label: `NOT CHECKED: ${reason}`, reason, spentUsd: 0, ceilingUsd: null };
+  }
+}
+
+export function collectorHealth(rows: Row[], now: Date = new Date()): CollectorHealth {
+  if (!rows.length) return { state: "not_checked", reason: "collector has not run yet", lastOkAt: null, lastError: null, sources: 0 };
   let newestMs = -1;
   let lastError: string | null = null;
   let problem: string | null = null;
@@ -120,8 +154,7 @@ export async function readMentions(
           AND (${srcFilter}::text IS NULL OR source = ${srcFilter})
           AND (${qLike}::text IS NULL OR title ILIKE ${qLike} ESCAPE '\\' OR body_text ILIKE ${qLike} ESCAPE '\\'
                OR author ILIKE ${qLike} ESCAPE '\\' OR ${qExact}::text = ANY(matched_queries))
-        ORDER BY posted_at DESC NULLS LAST, id DESC
-        LIMIT ${limit}
+        ORDER BY posted_at DESC NULLS LAST, id DESC LIMIT ${limit}
       `,
       sql`SELECT COUNT(*)::int AS n FROM community_mentions WHERE state = 'new' AND 'mention' = ANY(purposes)`,
       srcFilter
@@ -129,9 +162,7 @@ export async function readMentions(
         : sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state`,
     ]);
     return finish({ items: rows.map(mapRow), unread: Number(unreadRows[0]?.n ?? 0), collector: collectorHealth(stateRows, opts.now) });
-  } catch (err) {
-    return notChecked(logFailure("community_mentions_unreadable", err));
-  }
+  } catch (err) { return notChecked(logFailure("community_mentions_unreadable", err)); }
 }
 
 export async function readThread(
@@ -157,22 +188,26 @@ export async function readThread(
         : empty("mention not found");
     }
     const item = mapRow(found[0]);
-    const relRows = item.threadId
-      ? await sql`
-          SELECT id, source, item_id, kind, url, thread_id, parent_id, author, title, body_text,
-                 posted_at, points, matched_queries, state, state_by, state_at, replied_url
-          FROM community_mentions
-          WHERE source = ${s} AND thread_id = ${item.threadId} AND 'mention' = ANY(purposes)
-          ORDER BY posted_at ASC NULLS LAST, id ASC LIMIT 200
-        `
-      : [];
+    const [relRows, draftRows, spend] = await Promise.all([
+      item.threadId
+        ? sql`
+            SELECT id, source, item_id, kind, url, thread_id, parent_id, author, title, body_text,
+                   posted_at, points, matched_queries, state, state_by, state_at, replied_url
+            FROM community_mentions
+            WHERE source = ${s} AND thread_id = ${item.threadId} AND 'mention' = ANY(purposes)
+            ORDER BY posted_at ASC NULLS LAST, id ASC LIMIT 200
+          `
+        : Promise.resolve([] as Row[]),
+      sql`
+        SELECT id, mention_id, body, model, cost_usd, created_by, created_at
+        FROM community_drafts WHERE mention_id = ${item.id} ORDER BY created_at DESC, id DESC LIMIT 20
+      `,
+      readSpendGuardStatus(sql, opts.now),
+    ]);
     const related = relRows.map(mapRow).filter((r) => r.itemId !== item.itemId);
     const parent =
       related.find((r) => item.parentId && r.itemId === item.parentId) ??
-      related.find((r) => r.kind === "story") ??
-      null;
-    return finish({ item, parent, related, collector });
-  } catch (err) {
-    return notChecked(logFailure("community_thread_unreadable", err));
-  }
+      related.find((r) => r.kind === "story") ?? null;
+    return finish({ item, parent, related, drafts: draftRows.map(mapDraft), spendGuard: spend, collector });
+  } catch (err) { return notChecked(logFailure("community_thread_unreadable", err)); }
 }
