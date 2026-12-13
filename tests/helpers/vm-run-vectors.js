@@ -65,9 +65,20 @@ function bindingCounts(all) {
   return counts;
 }
 
-const isRequireVm = (n) => n && n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'require'
-  && n.arguments.length === 1 && n.arguments[0].type === 'Literal' && VM_NAMES.has(n.arguments[0].value);
-const isStringLiteral = (n) => n && n.type === 'Literal' && typeof n.value === 'string';
+const VM_LOADERS = new Set(['require', 'getBuiltinModule']);
+const isStringLiteral = (n) => Boolean(n && n.type === 'Literal' && typeof n.value === 'string');
+const isVmString = (n) => Boolean(n && (
+  (isStringLiteral(n) && VM_NAMES.has(n.value))
+  || (n.type === 'TemplateLiteral' && n.expressions.length === 0 && n.quasis.length === 1 && VM_NAMES.has(n.quasis[0].value.cooked))
+));
+const isRequireVm = (n) => Boolean(n && n.type === 'CallExpression' && n.arguments.length === 1 && isVmString(n.arguments[0]) && (
+  (n.callee.type === 'Identifier' && n.callee.name === 'require')
+  || (n.callee.type === 'MemberExpression' && (
+    n.callee.computed
+      ? (isStringLiteral(n.callee.property) && VM_LOADERS.has(n.callee.property.value))
+      : (n.callee.property.type === 'Identifier' && VM_LOADERS.has(n.callee.property.name))
+  ))
+));
 
 // The one trusted script text: a bare zero-argument call of one plain identifier (the shipped idiom is `job()`).
 // An allow-list, never a deny-list of bad text; the names below are evaluators or loaders, refused even then.
@@ -123,6 +134,10 @@ function vmRunsCode(source) {
   const counts = bindingCounts(all);
   const isVmRef = (o) => Boolean((o && o.type === 'Identifier' && vms.has(o.name)) || isRequireVm(o));
   const isVmScriptMember = (m) => Boolean(m && m.type === 'MemberExpression' && !m.computed && isVmRef(m.object) && m.property.name === 'Script');
+  const fixedScripts = new Set();
+  for (const { node: n } of all) {
+    if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && isFixedScript(all, counts, vms, n.id.name)) fixedScripts.add(n.id.name);
+  }
   for (const { node: n, parent } of all) {
     if (n.type === 'Identifier' && OTHER_ROUTES.test(n.name)) return true;
     if (n.type === 'MemberExpression' && n.computed && ((isStringLiteral(n.property) && ROUTE_NAME.test(n.property.value)) || (n.property.type === 'TemplateLiteral' && n.property.quasis.some((q) => ROUTE_NAME.test(q.value.cooked || ''))))) return true;
@@ -131,20 +146,28 @@ function vmRunsCode(source) {
       const used = parent.type === 'MemberExpression' && parent.object === n && !parent.computed && ['Script', 'createContext'].includes(parent.property.name);
       if (!declared && !used && !(parent.type === 'ImportDefaultSpecifier' || parent.type === 'ImportNamespaceSpecifier')) return true;
     }
+    if (n.type === 'Identifier' && fixedScripts.has(n.name) && parent) {
+      const isPropKey = (parent.type === 'MemberExpression' && parent.property === n && !parent.computed)
+        || (parent.type === 'Property' && parent.key === n && !parent.computed && !parent.shorthand);
+      const declared = parent.type === 'VariableDeclarator' && parent.id === n;
+      const runMember = parent.type === 'MemberExpression' && parent.object === n && !parent.computed
+        && parent.property.type === 'Identifier' && /^runIn/.test(parent.property.name);
+      if (!isPropKey && !declared && !runMember) return true;
+    }
     if (n.type === 'MemberExpression' && n.computed && isVmRef(n.object)) return true;
     if (isVmScriptMember(n) && !(parent && parent.type === 'NewExpression' && parent.callee === n)) return true;
     if (n.type === 'NewExpression' && isVmScriptMember(n.callee)) {
       const discarded = parent && parent.type === 'ExpressionStatement' && parent.expression === n;
-      const fixedBinding = parent && parent.type === 'VariableDeclarator' && parent.init === n && parent.id.type === 'Identifier' && isFixedScript(all, counts, vms, parent.id.name);
+      const fixedBinding = parent && parent.type === 'VariableDeclarator' && parent.init === n && parent.id.type === 'Identifier' && fixedScripts.has(parent.id.name);
       if (!discarded && !fixedBinding) return true;
     }
     if (n.type === 'MemberExpression' && !n.computed && /^runIn/.test(n.property.name)) {
-      if (n.object.type !== 'Identifier' || !isFixedScript(all, counts, vms, n.object.name)) return true;
+      if (n.object.type !== 'Identifier' || !fixedScripts.has(n.object.name)) return true;
       // Only a direct call keeps its receiver: `.call(other)`, `.apply`, `.bind`, `Reflect.apply(s.runInContext, ...)` and a bare reference rebind `this`.
       if (!(parent && parent.type === 'CallExpression' && parent.callee === n)) return true;
     }
     if (n.type === 'ObjectPattern' && n.properties.some((p) => p.type === 'Property' && (p.computed || /^runIn/.test(p.key.name || String(p.key.value))))) return true;
-    if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && isFixedScript(all, counts, vms, n.object.name)) return true;
+    if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && fixedScripts.has(n.object.name)) return true;
   }
   return false;
 }

@@ -243,6 +243,13 @@ describe('privacy: "the hosted engine does not execute your code"', () => {
       computedUntrustedChain: HEAD + "new vm.Script(src)['run' + 'InThisContext']();\n",
       scriptPrototypeCall: HEAD + "const s = new vm.Script(src);\nvm.Script.prototype['run' + 'InThisContext'].call(s);\n",
       scriptAliasRequire: "const S = require('vm').Script;\nconst s = new S(src);\ns['run' + 'InThisContext']();\n",
+      fixedScriptConstructor: HEAD + "const s = new vm.Script('job()');\nconst bad = new s.constructor(src);\nbad['run' + 'InThisContext']();\n",
+      fixedScriptProto: HEAD + "const s = new vm.Script('job()');\nconst S = Object.getPrototypeOf(s).constructor;\nnew S(src)['run' + 'InThisContext']();\n",
+      fixedScriptDestructure: HEAD + "const s = new vm.Script('job()');\nconst { constructor: S } = s;\nnew S(src)['run' + 'InThisContext']();\n",
+      templateRequireVm: "const v = require(`vm`);\nv['run' + 'InNewContext'](src);\n",
+      templateRequireNodeVm: "const S = require(`node:vm`).Script;\nconst s = new S(src);\ns['run' + 'InThisContext']();\n",
+      moduleRequireVm: "const v = module.require('vm');\nv['run' + 'InNewContext'](src);\n",
+      builtinModuleVm: "const v = process.getBuiltinModule('vm');\nv['run' + 'InNewContext'](src);\n",
       unparseable: HEAD + "const s = new vm.Script('job()');\ns.runInContext(ctx) @@@\n",
     };
     for (const [name, src] of Object.entries(flagged)) assert.ok(executionVectors(src).includes('vm runs code'), `${name} must be flagged`);
