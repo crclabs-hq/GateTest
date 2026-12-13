@@ -181,14 +181,27 @@ function closerIndentIfMatch(line, steps, cand, minCount) {
   return cur.virt === 0 && cur.pos === cand.markerStart ? extra : -1;
 }
 
+function isCursorBlank(cur) {
+  if (cur.virt > 0) return false;
+  for (let i = cur.pos; i < cur.line.length; i += 1) {
+    if (cur.line[i] !== ' ' && cur.line[i] !== '\t') return false;
+  }
+  return true;
+}
+
 function stripMatchingBodyPrefix(line, steps, fenceIndent) {
   const cur = makeCursor(line);
   for (const step of steps) {
-    if (step.kind === 'bq') { if (!consumeOneBlockquote(cur)) break; }
-    else consumeCols(cur, step.n);
+    if (step.kind === 'bq') {
+      if (!consumeOneBlockquote(cur)) return { ok: false, text: '', blank: false, indentCols: 0 };
+    } else {
+      if (isCursorBlank(cur)) return { ok: true, text: '', blank: true, indentCols: fenceIndent };
+      if (consumeCols(cur, step.n) < step.n) return { ok: false, text: '', blank: false, indentCols: 0 };
+    }
   }
-  if (fenceIndent > 0) consumeCols(cur, fenceIndent);
-  return materializeRest(cur);
+  const blank = isCursorBlank(cur);
+  const eaten = fenceIndent > 0 ? consumeCols(cur, fenceIndent) : 0;
+  return { ok: true, text: blank ? '' : materializeRest(cur), blank, indentCols: eaten };
 }
 
 function chargeWork(state, n, deadline) {
@@ -288,11 +301,20 @@ function independentFenceBlocks(text, opts = {}) {
       rawScanned += prefixLen[endIdx] - prefixLen[i + 1];
       if (rawScanned > maxTotalChars) return { ok: false, reason: 'too-large', blocks: [] };
       const body = [];
+      let dedentCut = -1;
       for (let m = i + 1; m < endIdx; m += 1) {
         const err = chargeWork(state, c.steps.length + 1, deadline);
         if (err) return { ok: false, reason: err, blocks: [] };
-        body.push(stripMatchingBodyPrefix(lines[m], c.steps, c.fenceIndent));
+        const sLine = stripMatchingBodyPrefix(lines[m], c.steps, c.fenceIndent);
+        if (!sLine.ok) break;
+        if (dedentCut < 0 && c.fenceIndent >= 2 && !sLine.blank && sLine.indentCols < c.fenceIndent) dedentCut = body.length;
+        body.push(sLine.text);
       }
+      if (dedentCut > 0) {
+        if (blocks.length >= maxBlocks) return { ok: false, reason: 'too-large', blocks: [] };
+        blocks.push(body.slice(0, dedentCut).join('\n'));
+      }
+      if (blocks.length >= maxBlocks) return { ok: false, reason: 'too-large', blocks: [] };
       blocks.push(body.join('\n'));
     }
   }
@@ -327,34 +349,42 @@ function extractIndentedFromLines(lines) {
   return blocks;
 }
 
-/** Extract CommonMark 4-column indented code blocks (raw, blockquote, and nested list stack). */
+/** Extract CommonMark 4-column indented code blocks (raw + ordered container stack with boundary flush). */
 function indentedBlocks(text) {
   const lines = splitAllLines(String(text));
   const out = extractIndentedFromLines(lines);
   let hasContainer = false;
-  const listStack = [];
-  const unboxed = lines.map((line) => {
+  const stack = [];
+  const unboxed = [];
+  for (const line of lines) {
     const cur = makeCursor(line);
-    let q = 0;
-    while (consumeOneBlockquote(cur)) q += 1;
-    if (q > 0) hasContainer = true;
-    if (cur.virt === 0 && (cur.pos >= line.length || line.slice(cur.pos).trim().length === 0)) return materializeRest(cur);
     let matched = 0;
-    while (matched < listStack.length) {
-      const { pos, col, virt } = cur;
-      if (consumeCols(cur, listStack[matched]) === listStack[matched]) { matched += 1; continue; }
-      cur.pos = pos; cur.col = col; cur.virt = virt;
-      break;
+    while (matched < stack.length) {
+      const step = stack[matched];
+      if (step.kind === 'bq') { if (!consumeOneBlockquote(cur)) break; matched += 1; }
+      else if (isCursorBlank(cur)) { matched += 1; }
+      else {
+        const { pos, col, virt } = cur;
+        if (consumeCols(cur, step.n) === step.n) { matched += 1; continue; }
+        cur.pos = pos; cur.col = col; cur.virt = virt;
+        break;
+      }
     }
-    listStack.length = matched;
-    while (cur.pos < line.length || cur.virt > 0) {
-      if (consumeOneBlockquote(cur)) { hasContainer = true; continue; }
-      const lm = consumeListMarker(cur);
-      if (lm) { hasContainer = true; listStack.push(lm.n); continue; }
-      break;
+    const shrank = matched < stack.length;
+    stack.length = matched;
+    let pushed = 0;
+    if (!isCursorBlank(cur)) {
+      while (cur.pos < line.length || cur.virt > 0) {
+        if (consumeOneBlockquote(cur)) { stack.push({ kind: 'bq' }); pushed += 1; continue; }
+        const lm = consumeListMarker(cur);
+        if (lm) { stack.push(lm); pushed += 1; continue; }
+        break;
+      }
     }
-    return hasContainer ? materializeRest(cur) : line;
-  });
+    if (stack.length > 0) hasContainer = true;
+    if (shrank || pushed > 0) unboxed.push('x');
+    unboxed.push(materializeRest(cur));
+  }
   return hasContainer ? [...out, ...extractIndentedFromLines(unboxed)] : out;
 }
 
