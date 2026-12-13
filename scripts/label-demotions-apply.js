@@ -1,21 +1,21 @@
 #!/usr/bin/env node
 'use strict';
 /** ADR-025 Stage 3 demote-only standing applier & protected-family human-review queue CLI (GT-F.223). Defaults to --dry-run. */
-
 const [crypto, fs, path] = ['node:crypto', 'node:fs', 'node:path'].map(require);
 const ROOT = path.join(__dirname, '..');
 const { DEFAULT_LEDGER_PATH } = require(path.join(ROOT, 'src', 'core', 'rule-standing'));
 const { planLabelDemotions, verifyDemoteOnlyInvariant, renderStandingLedger } = require(path.join(ROOT, 'src', 'core', 'finding-labels-demote'));
 const SHIPPED_LEDGER_PATH = path.join(ROOT, 'lib', 'rule-standing.json');
-
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const sortKeysDeep = (v) => (v === null || typeof v !== 'object' ? v : Array.isArray(v) ? v.map(sortKeysDeep) : Object.fromEntries(Object.keys(v).sort(cmpStr).filter((k) => v[k] !== undefined).map((k) => [k, sortKeysDeep(v[k])])));
 
 function parseCliArgs(argv) {
   const opts = { precision: null, standing: DEFAULT_LEDGER_PATH, queueOut: null, dryRun: true, write: false, explicitDryRun: false };
-  const strFlags = { '--precision': 'precision', '--standing': 'standing', '--queue-out': 'queueOut' };
-  const intFlags = { '--min-sample': ['minSample', 1, 100000], '--min-distinct-orgs': ['minDistinctOrgs', 1, 10000], '--max-age-days': ['maxAgeDays', 0, 3650] };
-  const floatFlags = { '--wilson-bar': 'wilsonBar', '--wilson-upper-bar': 'wilsonUpperBar' };
+  const [strFlags, intFlags, floatFlags] = [
+    { '--precision': 'precision', '--standing': 'standing', '--queue-out': 'queueOut' },
+    { '--min-sample': ['minSample', 1, 100000], '--min-distinct-orgs': ['minDistinctOrgs', 1, 10000], '--max-age-days': ['maxAgeDays', 0, 3650] },
+    { '--wilson-bar': 'wilsonBar', '--wilson-upper-bar': 'wilsonUpperBar' },
+  ];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dry-run') { opts.explicitDryRun = true; opts.dryRun = true; }
@@ -39,18 +39,12 @@ function parseCliArgs(argv) {
   return opts.precision ? { ok: true, opts } : { ok: false, reason: 'missing_precision_flag' };
 }
 
-const readJsonChecked = (filePath, tag) => {
-  try { return { ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) }; }
-  catch (err) { return { ok: false, reason: `${tag}_unreadable:${err && typeof err.code === 'string' ? err.code : 'invalid_json'}` }; }
-};
-
+const readJsonChecked = (filePath, tag) => { try { return { ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) }; } catch (err) { return { ok: false, reason: `${tag}_unreadable:${err && typeof err.code === 'string' ? err.code : 'invalid_json'}` }; } };
 function canonicalPath(p) {
-  let cur = path.resolve(p);
-  const tail = [];
+  let cur = path.resolve(p); const tail = [];
   while (!fs.existsSync(cur)) { const parent = path.dirname(cur); if (parent === cur) return path.join(cur, ...tail); tail.unshift(path.basename(cur)); cur = parent; }
   return path.join(fs.realpathSync(cur), ...tail);
 }
-
 const isSymlinkPath = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch (err) { return !(err && err.code === 'ENOENT'); } };
 
 function writeFileAtomic(targetPath, content) {
@@ -59,7 +53,7 @@ function writeFileAtomic(targetPath, content) {
   const tmpPath = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx' });
     fs.renameSync(tmpPath, targetPath);
     return { ok: true };
   } catch (err) {
@@ -78,10 +72,8 @@ function run(argv) {
   if (!standingRes.ok) return failNotChecked(standingRes.reason);
   const precisionRes = readJsonChecked(opts.precision, 'precision');
   if (!precisionRes.ok) return failNotChecked(precisionRes.reason);
-
   const plan = planLabelDemotions(standingRes.data, precisionRes.data, opts);
   if (plan.status !== 'PASSED') return failNotChecked(plan.reason);
-
   let [standingUpdated, queueWritten] = [false, false];
   if (opts.write) {
     const inv = verifyDemoteOnlyInvariant(standingRes.data, plan.updatedStanding);
@@ -92,24 +84,19 @@ function run(argv) {
         if (blocked.includes(canonicalPath(opts.queueOut))) return failNotChecked('refusing_queue_overwrite_of_standing_ledger');
       } catch (err) { return failNotChecked('write_failed', err && err.code ? err.code : 'io_error'); }
     }
+    if ((plan.demotions.length > 0 && isSymlinkPath(opts.standing)) || (opts.queueOut && isSymlinkPath(opts.queueOut))) return failNotChecked('refusing_symlink_output');
     if (plan.demotions.length > 0) {
       const w = writeFileAtomic(opts.standing, renderStandingLedger(plan.updatedStanding));
       if (!w.ok) return failNotChecked(w.reason, w.detail);
       standingUpdated = true;
     }
     if (opts.queueOut) {
-      const q = { schemaVersion: 1, status: 'PASSED', demoteOnly: true, totalQueued: plan.humanReviewQueue.length, humanReviewQueue: plan.humanReviewQueue };
-      const qw = writeFileAtomic(opts.queueOut, `${JSON.stringify(sortKeysDeep(q), null, 2)}\n`);
+      const qw = writeFileAtomic(opts.queueOut, `${JSON.stringify(sortKeysDeep({ schemaVersion: 1, status: 'PASSED', demoteOnly: true, totalQueued: plan.humanReviewQueue.length, humanReviewQueue: plan.humanReviewQueue }), null, 2)}\n`);
       if (!qw.ok) return failNotChecked(qw.reason, qw.detail);
       queueWritten = true;
     }
   }
-  const output = {
-    schemaVersion: 1, status: plan.status, mode: opts.write ? 'write' : 'dry-run', applied: opts.write && standingUpdated,
-    standingUpdated, queueWritten, demoteOnly: true, thresholds: plan.thresholds, summary: plan.summary,
-    demotions: plan.demotions, humanReviewQueue: plan.humanReviewQueue, heldOrgFloor: plan.heldOrgFloor, unchanged: plan.unchanged,
-  };
-  process.stdout.write(`${JSON.stringify(sortKeysDeep(output), null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify(sortKeysDeep({ schemaVersion: 1, status: plan.status, mode: opts.write ? 'write' : 'dry-run', applied: opts.write && standingUpdated, standingUpdated, queueWritten, demoteOnly: true, thresholds: plan.thresholds, summary: plan.summary, demotions: plan.demotions, humanReviewQueue: plan.humanReviewQueue, heldOrgFloor: plan.heldOrgFloor, unchanged: plan.unchanged }), null, 2)}\n`);
   return 0;
 }
 
