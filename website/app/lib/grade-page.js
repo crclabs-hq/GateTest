@@ -153,7 +153,10 @@ async function resolveGradePage({ owner, repo, env, getSql }) {
       SELECT repository, sha, host, completed_at, result_json
       FROM scan_queue
       WHERE lower(repository) = lower(${slug})
-        AND host = ${GRADE_HOST}
+        AND (
+          host = ${GRADE_HOST}
+          OR (host = 'api' AND metadata->>'requestKind' = 'grade-rescan' AND metadata->>'targetKind' = 'repo')
+        )
         AND status = 'done'
       ORDER BY completed_at DESC NULLS LAST, id DESC
       LIMIT 1
