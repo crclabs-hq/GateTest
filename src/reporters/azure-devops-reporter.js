@@ -14,32 +14,25 @@ const {
   normalizeScanSummary,
   redactSecrets,
 } = require('../core/ci-adapter-reports');
+const { redactText } = require('../core/redact');
 const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 
 const VALID_COMPLETE_RESULTS = new Set(['Succeeded', 'SucceededWithIssues', 'Failed']);
 const DEFAULT_MAX_VSO_ISSUES = 200;
+const VSO_SEVERITY_RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
 
 function redactLinePreservingBreaks(value) {
   const raw = String(value == null ? '' : value);
   if (!raw) return '';
-  return raw
+  const multiLineRedacted = redactText(raw);
+  return multiLineRedacted
     .split(/(\r\n|\r|\n)/)
     .map((part) => (part === '\r\n' || part === '\r' || part === '\n' ? part : redactSecrets(part)))
     .join('');
 }
 
-function escapeVsoProperty(value) {
+function escapeVsoData(value) {
   return String(value == null ? '' : value)
-    .replace(/\0/g, '')
-    .replace(/%/g, '%AZP25')
-    .replace(/\r/g, '%0D')
-    .replace(/\n/g, '%0A')
-    .replace(/\]/g, '%5D')
-    .replace(/;/g, '%3B');
-}
-
-function escapeVsoMessage(value) {
-  return redactLinePreservingBreaks(value)
     .replace(/\0/g, '')
     .replace(/%/g, '%AZP25')
     .replace(/\r/g, '%0D')
@@ -47,10 +40,55 @@ function escapeVsoMessage(value) {
     .replace(/\]/g, '%5D');
 }
 
+function escapeVsoProperty(value) {
+  return escapeVsoData(value).replace(/;/g, '%3B');
+}
+
+function escapeVsoMessage(value) {
+  return escapeVsoData(redactLinePreservingBreaks(value));
+}
+
+function findingSeverityBucket(item) {
+  const raw = String(item && item.severity || '').trim().toLowerCase();
+  if (raw === 'critical' || raw === 'blocker' || raw === 'fatal') return 'CRITICAL';
+  if (raw === 'high' || raw === 'error') return 'HIGH';
+  if (raw === 'medium' || raw === 'moderate' || raw === 'major' || raw === 'warning' || raw === 'warn') return 'MEDIUM';
+  if (raw === 'low' || raw === 'minor' || raw === 'info' || raw === 'note') return 'LOW';
+  return item && item.blocking === true ? 'HIGH' : 'LOW';
+}
+
+function isBlockingItem(item) {
+  if (typeof item.blocking === 'boolean') return item.blocking;
+  const sev = findingSeverityBucket(item);
+  return sev === 'CRITICAL' || sev === 'HIGH';
+}
+
+function sortFindingsForVso(rawFindings) {
+  if (!Array.isArray(rawFindings)) return [];
+  return rawFindings
+    .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    .slice()
+    .sort((a, b) => {
+      const blockDiff = Number(isBlockingItem(b)) - Number(isBlockingItem(a));
+      if (blockDiff !== 0) return blockDiff;
+      const sevDiff = VSO_SEVERITY_RANK[findingSeverityBucket(a)] - VSO_SEVERITY_RANK[findingSeverityBucket(b)];
+      if (sevDiff !== 0) return sevDiff;
+      const fileA = String(a.file || a.filePath || a.path || '');
+      const fileB = String(b.file || b.filePath || b.path || '');
+      if (fileA !== fileB) return fileA.localeCompare(fileB);
+      const lineDiff = (Number(a.line || a.startLine) || 1) - (Number(b.line || b.startLine) || 1);
+      if (lineDiff !== 0) return lineDiff;
+      const ruleA = String(a.ruleId || a.rule || a.module || '');
+      const ruleB = String(b.ruleId || b.rule || b.module || '');
+      if (ruleA !== ruleB) return ruleA.localeCompare(ruleB);
+      return String(a.message || '').localeCompare(String(b.message || ''));
+    });
+}
+
 function formatAzureDevOpsLogIssue(finding) {
   const item = finding && typeof finding === 'object' ? finding : {};
-  const sev = String(item.severity || '').trim().toUpperCase();
-  const isError = item.blocking === true || sev === 'CRITICAL' || sev === 'HIGH' || sev === 'ERROR';
+  const sev = findingSeverityBucket(item);
+  const isError = item.blocking === true || sev === 'CRITICAL' || sev === 'HIGH';
   const type = isError ? 'error' : 'warning';
   const props = [`type=${type}`];
   const rawFile = item.file || item.filePath || item.path || '';
@@ -73,7 +111,7 @@ function formatAzureDevOpsArtifactUpload(options = {}) {
   if (!filePath) throw new Error('formatAzureDevOpsArtifactUpload requires a non-empty filePath');
   const containerFolder = String(opts.containerFolder || 'gatetest').trim() || 'gatetest';
   const artifactName = String(opts.artifactName || 'CodeAnalysisLogs').trim() || 'CodeAnalysisLogs';
-  return `##vso[artifact.upload containerfolder=${escapeVsoProperty(containerFolder)};artifactname=${escapeVsoProperty(artifactName)};]${escapeVsoMessage(filePath)}`;
+  return `##vso[artifact.upload containerfolder=${escapeVsoProperty(containerFolder)};artifactname=${escapeVsoProperty(artifactName)};]${escapeVsoData(filePath)}`;
 }
 
 function formatAzureDevOpsComplete(result, message = '') {
@@ -91,9 +129,10 @@ function formatAzureDevOpsLoggingCommands(summary, options = {}) {
   const norm = normalizeScanSummary(scanSummary);
   const prStatus = formatAzureDevOpsPrStatus(norm, opts);
   const rawFindings = scanSummary && Array.isArray(scanSummary.findings) ? scanSummary.findings : norm.findings;
+  const sortedFindings = sortFindingsForVso(rawFindings);
   const commands = [];
 
-  const shown = rawFindings.slice(0, maxIssues);
+  const shown = sortedFindings.slice(0, maxIssues);
   for (const finding of shown) {
     commands.push(formatAzureDevOpsLogIssue(finding));
   }
@@ -136,7 +175,7 @@ function formatAzureDevOpsLoggingCommands(summary, options = {}) {
     exitCode,
     commands,
     prStatus,
-    truncatedIssues: Math.max(0, rawFindings.length - shown.length),
+    truncatedIssues: Math.max(0, sortedFindings.length - shown.length),
   };
 }
 

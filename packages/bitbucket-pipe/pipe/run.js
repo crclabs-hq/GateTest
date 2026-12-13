@@ -12,6 +12,7 @@
  */
 
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
@@ -20,11 +21,34 @@ const ANNOTATION_BATCH_SIZE = 100;
 const API_TIMEOUT_MS = 15000;
 const MAX_CLI_BUFFER = 50 * 1024 * 1024;
 
-const SUITE_RE = /^[a-z0-9-]+$/i;
-const MODULE_RE = /^[a-zA-Z0-9_-]+$/;
-const REPORT_ID_RE = /^[a-zA-Z0-9._-]{1,100}$/;
+const SUITE_RE = /^[a-z0-9][a-z0-9-]{0,63}$/i;
+const MODULE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const REPORT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
 const COMMIT_RE = /^[0-9a-fA-F]{7,64}$/;
-const REPO_FULL_NAME_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const REPO_SEGMENT_RE = /^[A-Za-z0-9._-]{1,100}$/;
+
+function isUnsafePathSegment(segment) {
+  return !segment || segment === '.' || segment === '..' || segment.includes('..');
+}
+
+function isBlockedIpLiteral(bareHost) {
+  if (bareHost === '0.0.0.0' || bareHost === '::') return true;
+  if (bareHost.startsWith('::ffff:')) return true;
+  if (net.isIPv4(bareHost)) {
+    if (bareHost === '127.0.0.1') return false;
+    const [a, b] = bareHost.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (net.isIPv6(bareHost)) {
+    if (bareHost === '::1') return false;
+    return /^fe[89ab][0-9a-f]?:/i.test(bareHost) || /^f[cd][0-9a-f]{2}:/i.test(bareHost) || /^ff[0-9a-f]{2}:/i.test(bareHost);
+  }
+  return false;
+}
 
 function loadBitbucketReporter() {
   const localPath = path.resolve(__dirname, '../../../src/reporters/bitbucket-reporter.js');
@@ -62,7 +86,7 @@ function parseMaxAnnotations(raw) {
   return n;
 }
 
-function validateApiBaseUrl(raw) {
+function validateApiBaseUrl(raw, hasAccessToken = false) {
   const candidate = raw && String(raw).trim() ? String(raw).trim() : DEFAULT_API_BASE_URL;
   let parsed;
   try {
@@ -75,6 +99,23 @@ function validateApiBaseUrl(raw) {
   }
   if (parsed.username || parsed.password) {
     throw new Error('API_BASE_URL must not embed credentials; pass BITBUCKET_ACCESS_TOKEN instead');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('API_BASE_URL must not include query string or fragment');
+  }
+  const bareHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isBlockedIpLiteral(bareHost)) {
+    throw new Error(`API_BASE_URL host is blocked (private/link-local/metadata/unspecified IP): ${bareHost}`);
+  }
+  const isBitbucketProxy = bareHost === 'host.docker.internal' && parsed.port === '29418';
+  const isLoopback = bareHost === '127.0.0.1' || bareHost === 'localhost' || bareHost === '::1';
+  if (parsed.protocol === 'http:') {
+    if (!isBitbucketProxy && !isLoopback) {
+      throw new Error(`API_BASE_URL must use https for remote host "${bareHost}"`);
+    }
+    if (hasAccessToken) {
+      throw new Error('BITBUCKET_ACCESS_TOKEN requires an https API_BASE_URL (cleartext http forbidden)');
+    }
   }
   return parsed.toString().replace(/\/+$/, '');
 }
@@ -115,7 +156,7 @@ function validateConfig(env, cwd) {
   const reportId = env.REPORT_ID != null && String(env.REPORT_ID).trim() !== ''
     ? String(env.REPORT_ID).trim()
     : 'gatetest-gate';
-  if (!REPORT_ID_RE.test(reportId)) {
+  if (!REPORT_ID_RE.test(reportId) || isUnsafePathSegment(reportId)) {
     throw new Error(`Invalid REPORT_ID: "${reportId}"`);
   }
 
@@ -124,14 +165,20 @@ function validateConfig(env, cwd) {
   if (commit && !COMMIT_RE.test(commit)) {
     throw new Error(`Invalid BITBUCKET_COMMIT format: "${commit}"`);
   }
-  if (repoFullName && !REPO_FULL_NAME_RE.test(repoFullName)) {
-    throw new Error(`Invalid BITBUCKET_REPO_FULL_NAME format: "${repoFullName}"`);
+  if (repoFullName) {
+    const parts = repoFullName.split('/');
+    if (parts.length !== 2 || !REPO_SEGMENT_RE.test(parts[0]) || !REPO_SEGMENT_RE.test(parts[1])
+      || isUnsafePathSegment(parts[0]) || isUnsafePathSegment(parts[1])) {
+      throw new Error(`Invalid BITBUCKET_REPO_FULL_NAME format: "${repoFullName}"`);
+    }
   }
 
   const outputPathRaw = env.REPORT_OUTPUT_PATH != null ? String(env.REPORT_OUTPUT_PATH).trim() : '';
   if (outputPathRaw.includes('\0')) {
     throw new Error('REPORT_OUTPUT_PATH contains invalid NUL byte');
   }
+
+  const accessToken = env.BITBUCKET_ACCESS_TOKEN != null ? String(env.BITBUCKET_ACCESS_TOKEN).trim() : '';
 
   return {
     targetPath,
@@ -143,10 +190,10 @@ function validateConfig(env, cwd) {
     maxAnnotations: parseMaxAnnotations(env.MAX_ANNOTATIONS),
     reportUrl: env.REPORT_URL != null ? String(env.REPORT_URL).trim() : '',
     outputPath: outputPathRaw ? path.resolve(cwd, outputPathRaw) : '',
-    apiBaseUrl: validateApiBaseUrl(env.API_BASE_URL),
+    apiBaseUrl: validateApiBaseUrl(env.API_BASE_URL, Boolean(accessToken)),
     commit,
     repoFullName,
-    accessToken: env.BITBUCKET_ACCESS_TOKEN != null ? String(env.BITBUCKET_ACCESS_TOKEN).trim() : '',
+    accessToken,
     outputFormat: env.PIPE_OUTPUT_FORMAT != null ? String(env.PIPE_OUTPUT_FORMAT).trim().toLowerCase() : 'text',
   };
 }
@@ -277,7 +324,11 @@ async function publishBitbucketCodeInsights(payload, cfg, fetchImpl) {
   if (typeof doFetch !== 'function') {
     throw new Error('HTTP fetch implementation unavailable in this Node runtime');
   }
-  const [workspace, repoSlug] = cfg.repoFullName.split('/');
+  const parts = String(cfg.repoFullName || '').split('/');
+  if (parts.length !== 2 || isUnsafePathSegment(parts[0]) || isUnsafePathSegment(parts[1]) || isUnsafePathSegment(cfg.reportId)) {
+    throw new Error('Refusing Bitbucket Code Insights publish with unsafe repository or report path segment');
+  }
+  const [workspace, repoSlug] = parts;
   const reportBase = `${cfg.apiBaseUrl}/2.0/repositories/${encodeURIComponent(workspace)}/${encodeURIComponent(repoSlug)}/commit/${encodeURIComponent(cfg.commit)}/reports/${encodeURIComponent(cfg.reportId)}`;
 
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
@@ -287,6 +338,7 @@ async function publishBitbucketCodeInsights(payload, cfg, fetchImpl) {
     method: 'PUT',
     headers,
     body: JSON.stringify(payload.report),
+    redirect: 'error',
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
   if (!reportRes || !reportRes.ok) {
@@ -301,6 +353,7 @@ async function publishBitbucketCodeInsights(payload, cfg, fetchImpl) {
       method: 'POST',
       headers,
       body: JSON.stringify(batch),
+      redirect: 'error',
       signal: AbortSignal.timeout(API_TIMEOUT_MS),
     });
     if (!annRes || !annRes.ok) {
@@ -313,10 +366,17 @@ async function publishBitbucketCodeInsights(payload, cfg, fetchImpl) {
   return { uploaded: true, reportUrl: reportBase, uploadedAnnotations };
 }
 
-function writeReportOutput(outputPath, payload) {
-  if (!outputPath) return;
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+function safeWriteReportOutput(outputPath, payload, stderrStream) {
+  if (!outputPath) return null;
+  try {
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    fs.writeFileSync(outputPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    return null;
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    stderrStream.write(`GateTest NOT CHECKED: Failed to write report output to ${outputPath}: ${msg}\n`);
+    return msg;
+  }
 }
 
 async function runBitbucketPipe(options = {}) {
@@ -354,7 +414,7 @@ async function runBitbucketPipe(options = {}) {
       unparsedFiles: 0,
       findings: [],
     }, { reportId: cfg.reportId, maxAnnotations: cfg.maxAnnotations });
-    writeReportOutput(cfg.outputPath, payload);
+    safeWriteReportOutput(cfg.outputPath, payload, stderrStream);
     stderrStream.write(`GateTest NOT CHECKED: ${err.message}\n`);
     return { exitCode: 2, gateStatus: 'NOT CHECKED', payload, uploaded: false, error: err.message };
   }
@@ -380,11 +440,11 @@ async function runBitbucketPipe(options = {}) {
     reportId: cfg.reportId,
     maxAnnotations: cfg.maxAnnotations,
   });
-  writeReportOutput(cfg.outputPath, payload);
+  const writeError = safeWriteReportOutput(cfg.outputPath, payload, stderrStream);
 
   let uploadResult = { uploaded: false };
   let uploadError = null;
-  if (cfg.commit && cfg.repoFullName) {
+  if (!writeError && cfg.commit && cfg.repoFullName) {
     try {
       uploadResult = await publishBitbucketCodeInsights(payload, cfg, options.fetchImpl);
     } catch (err) {
@@ -393,11 +453,12 @@ async function runBitbucketPipe(options = {}) {
     }
   }
 
+  const ioError = writeError || uploadError;
   let exitCode = 0;
   if (payload.gateStatus === 'BLOCKED') {
-    exitCode = cfg.failOnBlock ? 1 : (uploadError && cfg.failOnNotChecked ? 2 : 0);
-  } else if (payload.gateStatus === 'NOT CHECKED' || uploadError) {
-    exitCode = cfg.failOnNotChecked ? 2 : 0;
+    exitCode = cfg.failOnBlock ? 1 : (ioError && cfg.failOnNotChecked ? 2 : 0);
+  } else if (payload.gateStatus === 'NOT CHECKED' || ioError) {
+    exitCode = cfg.failOnNotChecked || Boolean(writeError) ? 2 : 0;
   }
 
   if (cfg.outputFormat === 'json') {
@@ -408,10 +469,11 @@ async function runBitbucketPipe(options = {}) {
 
   return {
     exitCode,
-    gateStatus: uploadError && payload.gateStatus === 'PASSED' ? 'NOT CHECKED' : payload.gateStatus,
+    gateStatus: ioError && payload.gateStatus === 'PASSED' ? 'NOT CHECKED' : payload.gateStatus,
     payload,
     uploaded: uploadResult.uploaded === true,
     uploadError,
+    writeError,
   };
 }
 
@@ -427,6 +489,7 @@ if (require.main === module) {
 module.exports = {
   runBitbucketPipe,
   validateConfig,
+  validateApiBaseUrl,
   fromCliJsonOutput,
   publishBitbucketCodeInsights,
   sanitizeAnnotationPath,

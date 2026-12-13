@@ -19,9 +19,13 @@ const { execFileSync } = require('node:child_process');
 const MAX_CLI_BUFFER = 50 * 1024 * 1024;
 const SARIF_FILE_NAME = 'gatetest-results.sarif';
 
-const SUITE_RE = /^[a-z0-9-]+$/i;
-const MODULE_RE = /^[a-zA-Z0-9_-]+$/;
-const ARTIFACT_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
+const SUITE_RE = /^[a-z0-9][a-z0-9-]{0,63}$/i;
+const MODULE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const ARTIFACT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+function isUnsafePathSegment(segment) {
+  return !segment || segment === '.' || segment === '..' || segment.includes('..');
+}
 
 function loadAzureDevOpsReporter() {
   const localPath = path.resolve(__dirname, '../../../src/reporters/azure-devops-reporter.js');
@@ -88,7 +92,7 @@ function validateTaskConfig(env, cwd) {
   }
 
   const sarifArtifactName = readInput(env, 'sarifArtifactName') || 'CodeAnalysisLogs';
-  if (!ARTIFACT_NAME_RE.test(sarifArtifactName)) {
+  if (!ARTIFACT_NAME_RE.test(sarifArtifactName) || isUnsafePathSegment(sarifArtifactName)) {
     throw new Error(`Invalid sarifArtifactName input: "${sarifArtifactName}"`);
   }
 
@@ -100,6 +104,9 @@ function validateTaskConfig(env, cwd) {
   const stagingBase = (env.BUILD_ARTIFACTSTAGINGDIRECTORY && String(env.BUILD_ARTIFACTSTAGINGDIRECTORY).trim())
     || (env.AGENT_TEMPDIRECTORY && String(env.AGENT_TEMPDIRECTORY).trim())
     || '';
+  if (stagingBase.includes('\0')) {
+    throw new Error('Staging directory path contains invalid NUL byte');
+  }
 
   return {
     targetPath,
@@ -340,8 +347,17 @@ function runAzureDevOpsTask(options = {}) {
   });
 
   if (cfg.prStatusPath) {
-    fs.mkdirSync(path.dirname(cfg.prStatusPath), { recursive: true });
-    fs.writeFileSync(cfg.prStatusPath, `${JSON.stringify(formatted.prStatus, null, 2)}\n`, 'utf8');
+    try {
+      fs.mkdirSync(path.dirname(cfg.prStatusPath), { recursive: true });
+      fs.writeFileSync(cfg.prStatusPath, `${JSON.stringify(formatted.prStatus, null, 2)}\n`, 'utf8');
+    } catch (err) {
+      return failClosedResult(
+        reporter,
+        stdoutStream,
+        stderrStream,
+        `Failed to write PR status output to ${cfg.prStatusPath}: ${err && err.message ? err.message : String(err)}`,
+      );
+    }
   }
 
   emitCommands(stdoutStream, formatted.commands);
