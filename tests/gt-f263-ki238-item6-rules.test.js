@@ -317,4 +317,29 @@ describe('Hostile Audit v1 regressions (all 6 findings, control pairs)', () => {
     assert.equal(SecurityModule.stringTimers("const mode = 'fast'; setTimeout(runFast && mode, 100);"), 1);
     assert.equal(SecurityModule.stringTimers("const mode = 'fast'; setTimeout(mode || runFast, 100);"), 1);
   });
+
+  it('F3 compiler_unavailable control pair: guard-free TSX passes without TypeScript, guarded TSX still fails closed', async () => {
+    const Module = require('module');
+    const { resetParserLoaderCache } = require('../src/core/js-parser-loader');
+    const original = Module._resolveFilename;
+    Module._resolveFilename = function resolve(request, ...rest) {
+      if (request === 'typescript' || request.startsWith('typescript/')) throw new Error(`Cannot find module '${request}'`);
+      return original.call(this, request, ...rest);
+    };
+    resetParserLoaderCache();
+    try {
+      const plainBefore = 'export default function A({ n }: { n: number }) { return <div>{n}</div>; }\n';
+      const plainAfter = 'export default function A({ n }: { n: number }) { return <div>{n + 1}</div>; }\n';
+      assert.equal(AuthBypassDetector.removedGuard(plainBefore, plainAfter), false);
+      assert.equal((await regression.screenSecurityRegressions(plainBefore, plainAfter, 'a.tsx')).state, 'clean');
+
+      const guardedBefore = 'export default function A({ user }: { user?: string }) { if (!requireAuth(user)) return <div>401</div>; return <div>ok</div>; }\n';
+      const guardedAfter = 'export default function A({ user }: { user?: string }) { return <div>ok</div>; }\n';
+      assert.equal(AuthBypassDetector.removedGuard(guardedBefore, guardedAfter), true);
+      assert.equal((await regression.screenSecurityRegressions(guardedBefore, guardedAfter, 'a.tsx')).state, 'refused');
+    } finally {
+      Module._resolveFilename = original;
+      resetParserLoaderCache();
+    }
+  });
 });
