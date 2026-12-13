@@ -13,8 +13,6 @@ export interface CommunityDraftInput { mentionId: number; hint?: string }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
-const text = (v: unknown, max: number): string | undefined =>
-  typeof v === "string" && v.trim() !== "" && v.length <= max ? v : undefined;
 
 /** An HN item id, or an HN item URL carrying `id=`; anything else is not a story. */
 export function storyIdOf(raw: unknown): number | null {
