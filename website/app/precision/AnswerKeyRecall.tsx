@@ -86,7 +86,9 @@ export default function AnswerKeyRecall({ view }: { view: AnswerKeyRecallView })
         </>
       ) : (
         <p className="text-sm text-warning max-w-[66ch] leading-relaxed">
-          Answer-key recall: NOT CHECKED &mdash; benchmark figures are withheld until the generated answer-key artifact passes verification.
+          {view.status === "BLOCKED"
+            ? "Answer-key recall: BLOCKED — benchmark figures failed honesty verification and are withheld."
+            : "Answer-key recall: NOT CHECKED — benchmark figures are withheld until the generated answer-key artifact passes verification."}
         </p>
       )}
     </section>

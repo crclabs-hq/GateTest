@@ -49,22 +49,24 @@ describe('GT-F.323 answer-key recall data & real-corpus loading', () => {
 
   it('supersedes older dates per dataset and renders unrun/untrusted datasets as explicit NOT CHECKED rows', () => {
     const older = {
-      date: '2026-11-25', generatedAt: '2026-11-25T07:00:00Z', engine: '1.64.0',
+      date: '2026-11-25', generatedAt: '2026-11-25T07:00:00Z', engine: '1.64.0', caveat: 'Older caveat',
       datasets: [
         { id: 'owasp-benchmark-java', title: 'OWASP Java', status: 'scored', trusted: true, vulnerableItems: 1415, totals: { tp: 0, fn: 1203, fp: 0, notCheckedVulnerable: 212 }, cwes: [] },
         { id: 'untrusted-bench', title: 'Untrusted', status: 'scored-untrusted', trusted: false, totals: { tp: 5, fn: 5, fp: 0, notCheckedVulnerable: 0 }, cwes: [] },
+        { id: 'missing-trusted', title: 'Missing Trusted', status: 'scored', totals: { tp: 10, fn: 0, fp: 0, notCheckedVulnerable: 0 }, cwes: [] },
       ],
     };
     const newer = {
-      date: '2026-12-12', generatedAt: '2026-12-12T08:00:00Z', engine: '1.65.0',
+      date: '2026-12-12', generatedAt: '2026-12-12T08:00:00Z', engine: '1.65.0', caveat: 'Newest caveat',
       datasets: [{ id: 'owasp-benchmark-java', title: 'OWASP Java', status: 'scored', trusted: true, vulnerableItems: 1415, totals: { tp: 120, fn: 1083, fp: 3, notCheckedVulnerable: 212 }, cwes: [] }],
     };
     const manifest = { datasets: [{ id: 'owasp-benchmark-java', extension: '.java' }, { id: 'go-bench', title: 'Go Bench', extension: '.go' }] };
     const out = buildAnswerKeyRecallData([newer, older], { datasetsManifest: manifest });
-    assert.equal(out.status, 'PASSED');
+    assert.deepEqual([out.status, out.caveat], ['PASSED', 'Newest caveat']);
     const java = out.datasets.find((d) => d.id === 'owasp-benchmark-java');
     assert.deepEqual([java.date, java.caught], ['2026-12-12', 120]);
     assert.equal(out.datasets.find((d) => d.id === 'untrusted-bench').status, 'NOT CHECKED');
+    assert.equal(out.datasets.find((d) => d.id === 'missing-trusted').status, 'NOT CHECKED');
     assert.deepEqual([out.datasets.find((d) => d.id === 'go-bench').status, out.datasets.find((d) => d.id === 'go-bench').caught], ['NOT CHECKED', null]);
   });
 
@@ -80,10 +82,21 @@ describe('GT-F.323 answer-key recall data & real-corpus loading', () => {
       assert.deepEqual([view.verified, view.status, view.datasets, view.totals], [false, 'NOT CHECKED', [], null]);
     }
     const base = JSON.parse(fs.readFileSync(COMMITTED_JSON, 'utf8'));
-    const blocked = resolveAnswerKeyRecall({ ...base, datasets: base.datasets.map((d) => (d.id === 'owasp-benchmark-java' ? { ...d, scoredRecall: 0.99 } : d)) });
-    assert.equal(blocked.verified, false);
-    assert.equal(blocked.status, 'BLOCKED');
-    assert.ok(blocked.audit.violations.some((v) => v.code === 'INCONSISTENT_RECALL_RATE'));
+    const tamperCases = [
+      ['INCONSISTENT_RECALL_RATE', { ...base, datasets: base.datasets.map((d) => (d.id === 'owasp-benchmark-java' ? { ...d, scoredRecall: 0.99 } : d)) }],
+      ['INCONSISTENT_DATASET_COUNTS', { ...base, datasets: base.datasets.map((d) => (d.id === 'owasp-benchmark-java' ? { ...d, notCheckedVulnerable: 0 } : d)) }],
+      ['DUPLICATE_DATASET_ID', { ...base, datasets: [...base.datasets, base.datasets[0]] }],
+      ['TOTALS_MISMATCH', { ...base, totals: { ...base.totals, caught: 3308 } }],
+      ['INVALID_CLASS_ROW', { ...base, classes: [null] }],
+      ['INCONSISTENT_CLASS_RECALL', { ...base, classes: base.classes.map((c, i) => (i === 0 ? { ...c, recall: 0.01 } : c)) }],
+      ['INVALID_TOP_LEVEL_STATUS', { ...base, status: 'FAILED' }],
+    ];
+    for (const [code, payload] of tamperCases) {
+      const res = resolveAnswerKeyRecall(payload);
+      assert.equal(res.verified, false, code);
+      assert.equal(res.status, 'BLOCKED', `${code} must never return PASSED`);
+      assert.ok(res.audit.violations.some((v) => v.code === code), `expected violation ${code}, got ${JSON.stringify(res.audit.violations)}`);
+    }
   });
 });
 
@@ -95,6 +108,7 @@ describe('GT-F.323 /precision wiring & anti-hand-typed copy control pair', () =>
     assert.match(pageSrc, /resolveAnswerKeyRecall\(answerKeyRecall\)/);
     assert.match(pageSrc, /<AnswerKeyRecall\s+view=\{answerKeyView\}\s*\/>/);
     assert.match(compSrc, /Answer-key recall: NOT CHECKED/);
+    assert.match(compSrc, /Answer-key recall: BLOCKED/);
     assert.doesNotMatch(pageSrc, /\b0 of 1415\b/);
     assert.doesNotMatch(compSrc, /\b0 of 1415\b/);
 

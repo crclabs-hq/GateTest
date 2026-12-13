@@ -54,8 +54,8 @@ function normalizeDatasetRow(raw, meta, manifestEntry) {
   const date = isIsoDate(meta.date) ? meta.date.trim() : null;
   const engineVersion = trimStr(meta.engine);
   const matcher = trimStr(raw.matcher) || 'file + CWE';
-  if (raw.status !== 'scored' || raw.trusted === false) {
-    return { ok: true, cwes: [], row: makeNotCheckedRow(id, title, language, url, sha, date, engineVersion, matcher, raw.trusted === false ? 'Control check failed; score withheld as NOT CHECKED.' : 'Dataset was not scored on this run.') };
+  if (raw.status !== 'scored' || raw.trusted !== true) {
+    return { ok: true, cwes: [], row: makeNotCheckedRow(id, title, language, url, sha, date, engineVersion, matcher, raw.trusted !== true ? 'Control check missing or failed; score withheld as NOT CHECKED.' : 'Dataset was not scored on this run.') };
   }
   if (!date || !isObj(raw.totals)) return { ok: false, reason: `Scored dataset "${id}" is missing measurement date or totals.` };
   const { tp: caught, fn: missed, fp = 0, notCheckedVulnerable: ncVuln = 0 } = raw.totals;
@@ -63,7 +63,7 @@ function normalizeDatasetRow(raw, meta, manifestEntry) {
   const scoredVulnerable = caught + missed;
   const totalVulnerable = isInt(raw.vulnerableItems) ? raw.vulnerableItems : scoredVulnerable + ncVuln;
   if (totalVulnerable !== scoredVulnerable + ncVuln) return { ok: false, reason: `Scored dataset "${id}" has inconsistent vulnerableItems.` };
-  return { ok: true, cwes: Array.isArray(raw.cwes) ? raw.cwes : [], row: { id, title, language, url, sha, date, engineVersion, status: 'scored', trusted: raw.trusted !== false, caught, missed, scoredVulnerable, notCheckedVulnerable: ncVuln, totalVulnerable, falsePositives: fp, scoredRecall: scoredVulnerable > 0 ? round4(caught / scoredVulnerable) : null, overallRecall: totalVulnerable > 0 ? round4(caught / totalVulnerable) : null, precision: caught + fp > 0 ? round4(caught / (caught + fp)) : null, matcher, statusNote: null } };
+  return { ok: true, cwes: Array.isArray(raw.cwes) ? raw.cwes : [], row: { id, title, language, url, sha, date, engineVersion, status: 'scored', trusted: true, caught, missed, scoredVulnerable, notCheckedVulnerable: ncVuln, totalVulnerable, falsePositives: fp, scoredRecall: scoredVulnerable > 0 ? round4(caught / scoredVulnerable) : null, overallRecall: totalVulnerable > 0 ? round4(caught / totalVulnerable) : null, precision: caught + fp > 0 ? round4(caught / (caught + fp)) : null, matcher, statusNote: null } };
 }
 
 function buildClassRows(scoredCweLists) {
@@ -107,12 +107,12 @@ function buildAnswerKeyRecallData(resultDocs, options = {}) {
     for (const d of opts.datasetsManifest.datasets) { const id = isObj(d) ? trimStr(d.id) : null; if (id) manifestById.set(id, d); }
   }
   const ordered = docs.slice().sort((a, b) => cmp(trimStr(a && a.date) || '', trimStr(b && b.date) || '') || cmp(trimStr(a && a.generatedAt) || '', trimStr(b && b.generatedAt) || ''));
-  const latest = new Map(); let latestGeneratedAt = null; let caveat = trimStr(opts.caveat);
+  const latest = new Map(); let latestGeneratedAt = null; const explicitCaveat = trimStr(opts.caveat); let caveat = explicitCaveat;
   for (const doc of ordered) {
     if (!isObj(doc) || !Array.isArray(doc.datasets)) return notCheckedRecall('Answer-key benchmark results payload is corrupt.', methodNote);
     const g = trimStr(doc.generatedAt);
     if (g && (latestGeneratedAt === null || g > latestGeneratedAt)) latestGeneratedAt = g;
-    if (!caveat) caveat = trimStr(doc.caveat);
+    if (!explicitCaveat) { const nextCaveat = trimStr(doc.caveat); if (nextCaveat) caveat = nextCaveat; }
     for (const ds of doc.datasets) {
       const norm = normalizeDatasetRow(ds, { date: doc.date, engine: doc.engine }, isObj(ds) ? manifestById.get(trimStr(ds.id)) : null);
       if (!norm.ok) return notCheckedRecall(norm.reason, methodNote);
@@ -160,24 +160,68 @@ function loadAnswerKeyRecall(answerKeysDir, options = {}) {
   return buildAnswerKeyRecallData(docs, { ...opts, datasetsManifest, methodNote });
 }
 
+const rateMatches = (actual, num, den) => (den === 0 ? actual === null : (isUnit(actual) && Math.abs(actual - round4(num / den)) <= 0.0002));
+const TOTAL_INT_KEYS = ['datasetsTotal', 'datasetsScored', 'datasetsNotChecked', 'caught', 'missed', 'scoredVulnerable', 'notCheckedVulnerable', 'totalVulnerable'];
+
+function auditDatasetsAndTotals(data, violations) {
+  const exp = { datasetsTotal: 0, datasetsScored: 0, datasetsNotChecked: 0, caught: 0, missed: 0, scoredVulnerable: 0, notCheckedVulnerable: 0, totalVulnerable: 0 };
+  if (!Array.isArray(data.datasets) || !data.datasets.length) { violations.push({ code: 'MISSING_DATASETS', message: 'Answer-key recall data must include at least one dataset row.' }); return; }
+  const seenIds = new Set();
+  for (const d of data.datasets) {
+    const id = isObj(d) ? trimStr(d.id) : null;
+    if (!id) { violations.push({ code: 'INVALID_DATASET_ROW', message: 'Every dataset row must have a non-empty id.' }); continue; }
+    if (seenIds.has(id)) { violations.push({ code: 'DUPLICATE_DATASET_ID', datasetId: id, message: `Duplicate dataset id "${id}".` }); continue; }
+    seenIds.add(id); exp.datasetsTotal += 1;
+    if (d.status === 'scored') {
+      exp.datasetsScored += 1;
+      if (!isIsoDate(d.date)) violations.push({ code: 'MISSING_DATASET_DATE', datasetId: id, message: `Scored dataset "${id}" must carry a YYYY-MM-DD date.` });
+      if (d.trusted !== true) violations.push({ code: 'UNTRUSTED_SCORED_DATASET', datasetId: id, message: `Dataset "${id}" cannot report "scored" when trusted !== true.` });
+      const intsOk = isInt(d.caught) && isInt(d.missed) && isInt(d.scoredVulnerable) && isInt(d.notCheckedVulnerable) && isInt(d.totalVulnerable);
+      if (!intsOk) violations.push({ code: 'INVALID_DATASET_COUNTS', datasetId: id, message: `Scored dataset "${id}" has invalid integer counts.` });
+      else {
+        if (d.caught + d.missed !== d.scoredVulnerable || d.scoredVulnerable + d.notCheckedVulnerable !== d.totalVulnerable) violations.push({ code: 'INCONSISTENT_DATASET_COUNTS', datasetId: id, message: `Scored dataset "${id}" counts do not reconcile.` });
+        if (!rateMatches(d.scoredRecall, d.caught, d.scoredVulnerable)) violations.push({ code: 'INCONSISTENT_RECALL_RATE', datasetId: id, message: `Scored dataset "${id}" scoredRecall mismatches caught / scoredVulnerable.` });
+        if (!rateMatches(d.overallRecall, d.caught, d.totalVulnerable)) violations.push({ code: 'INCONSISTENT_OVERALL_RECALL', datasetId: id, message: `Scored dataset "${id}" overallRecall mismatches caught / totalVulnerable.` });
+        exp.caught += d.caught; exp.missed += d.missed; exp.scoredVulnerable += d.scoredVulnerable; exp.notCheckedVulnerable += d.notCheckedVulnerable; exp.totalVulnerable += d.totalVulnerable;
+      }
+    } else if (d.status === 'NOT CHECKED') exp.datasetsNotChecked += 1;
+    else violations.push({ code: 'INVALID_DATASET_STATUS', datasetId: id, message: `Dataset "${id}" has unrecognized status "${d.status}".` });
+  }
+  if (!isObj(data.totals)) { violations.push({ code: 'MISSING_TOTALS', message: 'Answer-key recall data must include a valid totals object.' }); return; }
+  for (const k of TOTAL_INT_KEYS) {
+    if (!isInt(data.totals[k])) violations.push({ code: 'INVALID_TOTALS', field: k, message: `totals.${k} must be a non-negative integer.` });
+    else if (data.totals[k] !== exp[k]) violations.push({ code: 'TOTALS_MISMATCH', field: k, message: `totals.${k} (${data.totals[k]}) does not match datasets sum (${exp[k]}).` });
+  }
+  if (!rateMatches(data.totals.scoredRecall, exp.caught, exp.scoredVulnerable)) violations.push({ code: 'TOTALS_MISMATCH', field: 'scoredRecall', message: 'totals.scoredRecall does not reconcile with datasets.' });
+  if (!rateMatches(data.totals.overallRecall, exp.caught, exp.totalVulnerable)) violations.push({ code: 'TOTALS_MISMATCH', field: 'overallRecall', message: 'totals.overallRecall does not reconcile with datasets.' });
+}
+
+function auditClasses(classes, violations) {
+  if (!Array.isArray(classes)) { violations.push({ code: 'MISSING_CLASSES', message: 'Answer-key recall data must include a classes array.' }); return; }
+  const seenCwes = new Set();
+  for (const c of classes) {
+    const cwe = isObj(c) ? trimStr(c.cwe) : null;
+    if (!cwe || !trimStr(c.name)) { violations.push({ code: 'INVALID_CLASS_ROW', message: 'Every class row must be an object with non-empty cwe and name.' }); continue; }
+    if (seenCwes.has(cwe)) { violations.push({ code: 'DUPLICATE_CLASS_CWE', cwe, message: `Duplicate class cwe "${cwe}".` }); continue; }
+    seenCwes.add(cwe);
+    if (!isInt(c.notCheckedVulnerable)) violations.push({ code: 'INVALID_CLASS_COUNTS', cwe, message: `Class "${cwe}" has invalid notCheckedVulnerable.` });
+    if (c.status === 'scored') {
+      if (!isInt(c.caught) || !isInt(c.missed) || !isInt(c.scoredVulnerable) || c.caught + c.missed !== c.scoredVulnerable) violations.push({ code: 'INVALID_CLASS_COUNTS', cwe, message: `Scored class "${cwe}" has invalid or inconsistent counts.` });
+      else if (!rateMatches(c.recall, c.caught, c.scoredVulnerable)) violations.push({ code: 'INCONSISTENT_CLASS_RECALL', cwe, message: `Scored class "${cwe}" recall mismatches caught / scoredVulnerable.` });
+    } else if (c.status === 'NOT CHECKED') {
+      if (c.caught !== null || c.missed !== null || c.recall !== null || c.scoredVulnerable !== 0) violations.push({ code: 'INVALID_CLASS_COUNTS', cwe, message: `NOT CHECKED class "${cwe}" must have null caught/missed/recall and 0 scoredVulnerable.` });
+    } else violations.push({ code: 'INVALID_CLASS_STATUS', cwe, message: `Class "${cwe}" has unrecognized status "${c.status}".` });
+  }
+}
+
 function auditAnswerKeyRecallHonesty(data) {
   if (!isObj(data) || (data.status === undefined && !Array.isArray(data.datasets))) return { status: 'NOT CHECKED', violations: [{ code: 'MISSING_RECALL_DATA', message: 'Answer-key recall data is missing or invalid.' }] };
   if (data.status === 'NOT CHECKED') return { status: 'NOT CHECKED', violations: [{ code: 'UPSTREAM_NOT_CHECKED', message: data.reason || 'Answer-key recall was not checked.' }] };
   const violations = [];
+  if (data.status !== 'PASSED') violations.push({ code: 'INVALID_TOP_LEVEL_STATUS', message: `Top-level status must be "PASSED" or "NOT CHECKED", got "${data.status}".` });
   if (!trimStr(data.methodNote) || data.methodNote.trim().length < 20) violations.push({ code: 'MISSING_METHOD_NOTE', message: 'Answer-key recall data must include an explicit methodNote.' });
-  if (!Array.isArray(data.datasets) || !data.datasets.length) violations.push({ code: 'MISSING_DATASETS', message: 'Answer-key recall data must include at least one dataset row.' });
-  else for (const d of data.datasets) {
-    if (!isObj(d) || !trimStr(d.id)) { violations.push({ code: 'INVALID_DATASET_ROW', message: 'Every dataset row must have a non-empty id.' }); continue; }
-    if (d.status === 'scored') {
-      if (!isIsoDate(d.date)) violations.push({ code: 'MISSING_DATASET_DATE', datasetId: d.id, message: `Scored dataset "${d.id}" must carry a YYYY-MM-DD date.` });
-      if (d.trusted !== true) violations.push({ code: 'UNTRUSTED_SCORED_DATASET', datasetId: d.id, message: `Dataset "${d.id}" cannot report "scored" when trusted !== true.` });
-      if (!isInt(d.caught) || !isInt(d.missed) || !isInt(d.scoredVulnerable) || !isInt(d.totalVulnerable)) violations.push({ code: 'INVALID_DATASET_COUNTS', datasetId: d.id, message: `Scored dataset "${d.id}" has invalid integer counts.` });
-      else if (d.caught + d.missed !== d.scoredVulnerable || d.totalVulnerable < d.scoredVulnerable) violations.push({ code: 'INCONSISTENT_DATASET_COUNTS', datasetId: d.id, message: `Scored dataset "${d.id}" counts do not reconcile.` });
-      if (d.scoredVulnerable > 0 && (!isUnit(d.scoredRecall) || Math.abs(d.scoredRecall - round4(d.caught / d.scoredVulnerable)) > 0.0002)) violations.push({ code: 'INCONSISTENT_RECALL_RATE', datasetId: d.id, message: `Scored dataset "${d.id}" scoredRecall mismatches caught / scoredVulnerable.` });
-    } else if (d.status !== 'NOT CHECKED') violations.push({ code: 'INVALID_DATASET_STATUS', datasetId: d.id, message: `Dataset "${d.id}" has unrecognized status "${d.status}".` });
-  }
-  if (!isObj(data.totals) || !isInt(data.totals.datasetsTotal)) violations.push({ code: 'MISSING_TOTALS', message: 'Answer-key recall data must include a valid totals object.' });
-  if (!Array.isArray(data.classes)) violations.push({ code: 'MISSING_CLASSES', message: 'Answer-key recall data must include a classes array.' });
+  auditDatasetsAndTotals(data, violations);
+  auditClasses(data.classes, violations);
   return { status: violations.length ? 'BLOCKED' : 'PASSED', violations };
 }
 
@@ -185,8 +229,9 @@ function resolveAnswerKeyRecall(answerKeyDoc) {
   const validObj = isObj(answerKeyDoc) ? answerKeyDoc : null;
   const audit = auditAnswerKeyRecallHonesty(validObj);
   const verified = Boolean(validObj && validObj.status === 'PASSED' && audit.status === 'PASSED');
+  const status = verified ? 'PASSED' : (audit.status === 'PASSED' ? 'BLOCKED' : audit.status);
   return {
-    verified, status: verified ? 'PASSED' : audit.status,
+    verified, status,
     generatedDate: verified && trimStr(validObj.generatedAt) ? validObj.generatedAt.slice(0, 10) : null,
     source: verified ? trimStr(validObj.source) : null, methodNote: (validObj && trimStr(validObj.methodNote)) || ANSWER_KEY_METHOD_NOTE,
     caveat: verified ? trimStr(validObj.caveat) : null, totals: verified ? validObj.totals : null,
