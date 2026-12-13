@@ -112,12 +112,15 @@ describe('[GT-F.163] Finding 4: requirements.txt PEP 508 / VCS / local paths vs 
     const req = [
       'requests==2.32.3 \\',
       '  --hash=sha256:abcdef',
+      'httpx==0.27.2 --hash=sha256:123456 --hash=sha256:7890ab',
       'urllib3>=2.0.0,<3.0.0',
       'django>=4.2; python_version >= "3.10"',
       'my-direct @ https://example.invalid/my_direct-1.0.0-py3-none-any.whl',
       'git+https://github.com/org/repo.git@v1.0#egg=vcs-pkg',
       'https://example.invalid/bare-1.0.whl',
       '.',
+      '.[dev]',
+      '..[test]',
       './local-pkg',
       '../shared-pkg',
     ].join('\n');
@@ -127,12 +130,22 @@ describe('[GT-F.163] Finding 4: requirements.txt PEP 508 / VCS / local paths vs 
       res.tuples.map((t) => [t.name, t.version, t.pinned]),
       [
         ['requests', '2.32.3', true],
+        ['httpx', '0.27.2', true],
         ['urllib3', '2.0.0', false],
         ['django', '4.2', false],
         ['my-direct', '', false],
         ['vcs-pkg', '', false],
       ],
     );
+  });
+
+  it('finishes < 50ms on a 40k-space adversarial requirements.txt line (anti-ReDoS)', () => {
+    const evil = `a${' '.repeat(40000)}!`;
+    const start = performance.now();
+    const res = parseManifestTuples('requirements.txt', evil);
+    const elapsed = performance.now() - start;
+    assert.equal(res.ok, false);
+    assert.ok(elapsed < 50, `expected linear time (<50ms), took ${elapsed.toFixed(1)}ms`);
   });
 
   it('rejects corrupt plaintext garbage and incomplete operator lines as notChecked', () => {
@@ -191,11 +204,14 @@ describe('[GT-F.163] Finding 5: Three-state honesty in SbomModule & buildCyclone
       name: 'poly-app', lockfileVersion: 3, packages: { '': {}, 'node_modules/lodash': { version: '4.17.21' } },
     }));
     fs.writeFileSync(path.join(dir, 'Cargo.lock'), '[[package]]\nname = "truncated"\n');
+    fs.writeFileSync(path.join(dir, 'go.sum'), 'binary\0corrupt');
     const res = buildCycloneDx(dir);
     assert.equal(res.status, 'generated');
     assert.deepEqual(res.parsed, ['package-lock.json']);
     const cargoNc = res.notChecked.find((n) => n.file === 'Cargo.lock');
     assert.ok(cargoNc && cargoNc.ecosystem === 'cargo' && /truncated/.test(cargoNc.reason));
+    const goNc = res.notChecked.find((n) => n.file === 'go.sum');
+    assert.ok(goNc && goNc.ecosystem === 'go' && /binary/.test(goNc.reason));
   });
 });
 

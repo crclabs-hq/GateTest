@@ -198,7 +198,7 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
     }
     const res = parseLockfileTuples(file, text);
     if (!res.ok) {
-      recordParseFailure(file, res.ecosystem || lockfileEco[file] || 'unknown', res.notChecked);
+      recordParseFailure(file, (res.ecosystem && res.ecosystem !== 'unknown') ? res.ecosystem : (lockfileEco[file] || 'unknown'), res.notChecked);
       continue;
     }
     if (res.tuples.length > 0) {

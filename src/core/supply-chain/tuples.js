@@ -34,6 +34,17 @@ function parseJsonManifest(text, eco, sourceFile, blocks, filter = null) {
   return mkOk(eco, sourceFile, tuples);
 }
 
+function stripTrailingPipOptions(line) {
+  const tokens = line.trim().split(/\s+/);
+  while (tokens.length > 1) {
+    const last = tokens[tokens.length - 1];
+    if (/^--(?:hash|config-settings|global-option|install-option)=\S+$/.test(last)) { tokens.pop(); continue; }
+    if (tokens.length > 2 && /^--(?:hash|config-settings|global-option|install-option)$/.test(tokens[tokens.length - 2])) { tokens.pop(); tokens.pop(); continue; }
+    break;
+  }
+  return tokens.join(' ');
+}
+
 function parsePipManifest(text, sourceFile = 'requirements.txt') {
   const tuples = [];
   for (const raw of text.split(/\r?\n/)) {
@@ -44,12 +55,12 @@ function parsePipManifest(text, sourceFile = 'requirements.txt') {
       if (egg) tuples.push(mkTuple('pypi', egg[1], '', sourceFile, { block: 'requirements', pinned: false, spec: trimmed }));
       continue;
     }
-    const clean = trimmed.split('#')[0].replace(/\\$/, '').trim();
-    if (!clean || /^(?:\.\.?|\.\.?\/[^\s]+|\/[^\s]+)$/.test(clean)) continue;
-    const direct = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[A-Za-z0-9._,\s-]+\])?\s*@\s*(\S+)(?:\s*;.*)?$/.exec(clean);
+    const clean = stripTrailingPipOptions(trimmed.split('#')[0].replace(/\\$/, '').trim());
+    if (!clean || /^(?:\.\.?(?:\[[A-Za-z0-9._,\s-]+\])?|\.\.?\/[^\s]+|\/[^\s]+)$/.test(clean)) continue;
+    const direct = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[A-Za-z0-9._,\s-]+\])?\s*@\s*(\S+)(?:\s*;.*)?$/.exec(clean);
     if (direct) { tuples.push(mkTuple('pypi', direct[1], '', sourceFile, { block: 'requirements', pinned: false, spec: `@ ${direct[2]}` })); continue; }
     const reqPart = clean.split(';')[0].trim();
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[A-Za-z0-9._,\s-]+\])?\s*(?:(===?|!=|>=|<=|~=|==|>|<)\s*([A-Za-z0-9.*+_!-]+)(?:\s*,\s*(?:===?|!=|>=|<=|~=|==|>|<)\s*[A-Za-z0-9.*+_!-]+)*)?$/.exec(reqPart);
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[A-Za-z0-9._,\s-]+\])?(?:\s*(===?|!=|>=|<=|~=|==|>|<)\s*([A-Za-z0-9.*+_!-]+)(?:\s*,\s*(?:===?|!=|>=|<=|~=|==|>|<)\s*[A-Za-z0-9.*+_!-]+)*)?$/.exec(reqPart);
     if (!m) return mkFail('pypi', sourceFile, `${sourceFile} malformed requirement line: ${clean.slice(0, 60)}`);
     const op = m[2] || ''; const ver = m[3] || '';
     tuples.push(mkTuple('pypi', m[1], ver, sourceFile, { block: 'requirements', pinned: (op === '==' || op === '===') && Boolean(ver) && !ver.includes('*'), ...(op ? { spec: `${op}${ver}` } : {}) }));
@@ -59,7 +70,7 @@ function parsePipManifest(text, sourceFile = 'requirements.txt') {
 
 function parsePyprojectManifest(text, sourceFile = 'pyproject.toml') {
   const tuples = []; let section = ''; let inArr = false;
-  const addPep508 = (s) => { const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:(?:===?|!=|>=|<=|~=|==|>|<)\s*([^\s;,'"]+))?/.exec(s); if (m) tuples.push(mkTuple('pypi', m[1], m[2] || '', sourceFile, { block: 'project.dependencies' })); };
+  const addPep508 = (s) => { const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?(?:\s*(?:===?|!=|>=|<=|~=|==|>|<)\s*([^\s;,'"]+))?/.exec(s); if (m) tuples.push(mkTuple('pypi', m[1], m[2] || '', sourceFile, { block: 'project.dependencies' })); };
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.split('#')[0].trim();
     if (!line) continue;
