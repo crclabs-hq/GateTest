@@ -76,7 +76,8 @@ export async function runCommunityDraft(
 }
 
 export const communityDraftHandler: JobHandler = async (job, { sql }) => {
-  try { return await runCommunityDraft(sql, job.input, job.actor); }
-  catch (err) { return { state: "not_checked", reason: errMessage(err) }; }
+  const res = await runCommunityDraft(sql, job.input, job.actor);
+  if (res.state === "not_checked") throw new Error(res.reason);
+  return res;
 };
 export const handlers: Record<string, JobHandler> = { [COMMUNITY_DRAFT_KIND]: communityDraftHandler };

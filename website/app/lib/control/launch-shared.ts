@@ -86,9 +86,10 @@ export function normalizeDraft(raw: unknown): DraftInput | null {
 /** Canonical community.draft input (mentionId + optional hint <= 300 chars) for step-up hashing & validation. */
 export function normalizeCommunityDraft(raw: unknown): CommunityDraftInput | null {
   if (!isObj(raw) || !posInt(raw.mentionId)) return null;
-  const h = raw.hint === undefined || raw.hint === "" ? undefined : text(raw.hint, 300);
-  if (raw.hint !== undefined && raw.hint !== "" && !h) return null;
-  return h ? { mentionId: raw.mentionId, hint: h.trim() } : { mentionId: raw.mentionId };
+  if (raw.hint === undefined) return { mentionId: raw.mentionId };
+  if (typeof raw.hint !== "string" || raw.hint.length > 300) return null;
+  const trimmed = raw.hint.trim();
+  return trimmed ? { mentionId: raw.mentionId, hint: trimmed } : { mentionId: raw.mentionId };
 }
 
 interface Answer { status: number; ok: boolean; json(): Promise<unknown> }

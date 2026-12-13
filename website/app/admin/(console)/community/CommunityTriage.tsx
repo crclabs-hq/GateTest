@@ -103,19 +103,20 @@ export function CommunityDraftPanel({
     } catch { setNote("Refused: network error"); } finally { setBusy(false); }
   }
 
-  const blocked = spendGuard && spendGuard.state === "not_checked";
+  const blocked = !spendGuard || spendGuard.state === "not_checked";
+  const blockedMsg = spendGuard?.label ?? "NOT CHECKED: spend guard unavailable";
   return (
     <section className="mc-tile" aria-label="Reply drafts">
       <h2 className="mc-tile-title">Draft a reply (never posted automatically)</h2>
       <p className="mc-note" role="status">
-        model: cheap tier · Spend guard: {spendGuard?.label ?? "NOT CHECKED: spend guard unavailable"}
+        model: cheap tier · Spend guard: {blockedMsg}
       </p>
       <div className="mc-field">
         <input className="mc-input" value={hint} maxLength={300} onChange={(e) => setHint(e.target.value)}
           placeholder="Optional hint (e.g. shorter, cite benchmark)" aria-label="Draft hint" />
         <ActionButton label="Draft a reply" action={COMMUNITY_DRAFT_ACTION} inputSha256={sha} role="operator" stepUp
           onRun={queueDraft}
-          disabledReason={busy ? "Drafting in flight" : blocked ? spendGuard.label : !sha ? "Preparing step-up" : undefined} />
+          disabledReason={busy ? "Drafting in flight" : blocked ? blockedMsg : !sha ? "Preparing step-up" : undefined} />
       </div>
       {note ? <p className="mc-note" role="status">{note}</p> : null}
       {drafts.length === 0 ? <p className="mc-note">No saved drafts for this mention yet.</p> : drafts.map((d) => (

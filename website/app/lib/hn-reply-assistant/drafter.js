@@ -156,9 +156,11 @@ async function defaultAnthropicCall({
     const outTok = Number(data.usage.output_tokens || 0);
     if (!isByok) {
       costUsd = Number(usdFor(model, inTok, outTok).toFixed(6));
-      await settle(reservation, { ...sqlArg, route: spendRoute, model, inputTokens: inTok, outputTokens: outTok });
+      if (reservation && reservation.allowed) {
+        await settle(reservation, { ...sqlArg, route: spendRoute, model, inputTokens: inTok, outputTokens: outTok });
+      }
     }
-  } else if (!isByok) {
+  } else if (!isByok && reservation && reservation.allowed) {
     await release(reservation, { ...sqlArg, reason: "usage-missing" });
   }
   const text = data.content.filter((c) => c && c.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n").trim();
