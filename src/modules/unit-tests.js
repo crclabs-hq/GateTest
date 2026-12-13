@@ -11,7 +11,7 @@ const { repoRelative } = require('../core/repo-path');
 const { diagnosticText } = require('../core/diagnostic');
 const { planTestRun } = require('../core/test-impact');
 const { customerSuiteEnv } = require('../core/suite-env');
-const { dependenciesMissing, offlineEnv, environmentFailureLine } = require('./unit-tests-env');
+const { dependenciesMissing, offlineEnv, environmentFailureLine, unitTestTimeoutMs } = require('./unit-tests-env');
 const flakyLedger = require('../core/flaky-ledger');
 const { parseTestOutcomes } = require('../core/test-outcomes');
 
@@ -31,18 +31,6 @@ class UnitTestsModule extends BaseModule {
   constructor() {
     super('unitTests', 'Unit Test Execution');
     this._testTimeoutMs = 300000; // overridable for tests
-  }
-
-  /**
-   * The test-command time limit: `modules.unitTests.timeoutSeconds` when it is a
-   * positive finite number, else the 300 s default (issue #25431: a 450 s suite was
-   * always NOT CHECKED under the fixed limit).
-   */
-  _timeoutMsFor(config) {
-    const cfg = config && typeof config.getModuleConfig === 'function' ? config.getModuleConfig('unitTests') : null;
-    const seconds = cfg ? cfg.timeoutSeconds : undefined;
-    if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000);
-    return this._testTimeoutMs;
   }
 
   async run(result, config) {
@@ -134,12 +122,8 @@ class UnitTestsModule extends BaseModule {
       command = plan.command;
       narrowed = plan.impact.mode === 'selected';
     }
-    const timeoutMs = this._timeoutMsFor(config);
-    const { exitCode, stdout, stderr, timedOut } = this._exec(command, {
-      cwd: projectRoot,
-      timeout: timeoutMs,
-      env,
-    });
+    const timeoutMs = unitTestTimeoutMs(config, this._testTimeoutMs);
+    const { exitCode, stdout, stderr, timedOut } = this._exec(command, { cwd: projectRoot, timeout: timeoutMs, env });
 
     const out = stdout + stderr;
     if (exitCode === 0) {
