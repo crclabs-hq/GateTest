@@ -2,21 +2,23 @@
 /**
  * Answer-Key Harness Stage 2 Dataset Loaders (GT-F.316 / ADR-034):
  * CodeQL MIT query tests, OpenSSF CVE Benchmark, and GHSA/OSV CleanVul filter.
- * Fail-closed: missing `.expected`, unpinned SHAs, non-MIT licenses, or malformed
- * metadata always return `NOT CHECKED`, never a quiet pass.
+ * Fail-closed: missing/corrupt `.expected`, unpinned SHAs, non-MIT licenses, or
+ * malformed/unreadable metadata always return `NOT CHECKED`, never a quiet pass.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { CLEANVUL_LIMITS } = require('../../src/core/answer-key-stage2');
 
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 const CVE_ID_RE = /^CVE-\d{4}-\d{4,}$/i;
 const MIT_RE = /MIT License|Permission is hereby granted, free of charge/i;
 const POS_INT_RE = /^[1-9]\d*$/;
+const NON_NEG_INT_RE = /^\d+$/;
+const SECTION_HDR_RE = /^#?[A-Za-z_][A-Za-z0-9_-]*$/;
 const CWE_RE = /^(?:cwe-)?0*([1-9]\d*)$/i;
 const PATH_CWE_RE = /^cwe-0*([1-9]\d*)(?:$|[-_])/i;
 const GOOD_RE = /(?:\/\/|#)\s*GOOD\b/;
-const STAGE2_CLEANVUL_LIMITS = Object.freeze({ maxCodeFiles: 3, maxHunks: 6, maxChangedLines: 120 });
 const CODEQL_LANG = Object.freeze({ '.js': 'javascript', '.ts': 'typescript', '.py': 'python', '.go': 'go', '.java': 'java' });
 const CODE_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.java', '.rb', '.php', '.cs', '.rs', '.c', '.cc', '.cpp', '.h', '.hpp', '.kt', '.scala', '.swift']);
 const MANIFEST_NAMES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'setup.py', 'setup.cfg', 'pyproject.toml', 'pipfile', 'pipfile.lock', 'poetry.lock', 'uv.lock', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'go.mod', 'go.sum', 'cargo.toml', 'cargo.lock', 'composer.json', 'composer.lock', 'gemfile', 'gemfile.lock', 'packages.lock.json', 'flake.lock', 'version']);
@@ -53,10 +55,8 @@ function verifyMitLicense(rootDir, opts = {}) {
   if (!r.ok) return { ok: false, reason: `missing LICENSE file (MIT required): ${r.error}` };
   return MIT_RE.test(r.text) ? { ok: true } : { ok: false, reason: 'LICENSE file does not contain MIT license text' };
 }
-
 function walkDirs(rootDir, maxDepth = 10) {
-  const dirs = [];
-  const stack = [{ abs: rootDir, rel: '', depth: 0 }];
+  const dirs = []; const stack = [{ abs: rootDir, rel: '', depth: 0 }];
   while (stack.length > 0) {
     const cur = stack.pop();
     const rd = readDirSafe(cur.abs);
@@ -75,25 +75,35 @@ function walkDirs(rootDir, maxDepth = 10) {
 }
 
 function parseCodeqlExpected(text) {
-  const lines = String(text || '').split(/\r?\n/);
-  const hasSelect = lines.some((l) => l.trim() === '#select');
+  const rawLines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (rawLines.length === 0) return { ok: true, hits: [], errors: [] };
+  const hasSelect = rawLines.includes('#select');
   let inSection = !hasSelect;
-  const hits = []; const seen = new Set();
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (!line.startsWith('|')) { if (hasSelect) inSection = line === '#select'; continue; }
+  const hits = []; const seen = new Set(); const errors = [];
+  for (const line of rawLines) {
+    if (!line.startsWith('|')) {
+      if (!SECTION_HDR_RE.test(line)) errors.push(`malformed non-table line in .expected: "${line.slice(0, 60)}"`);
+      else if (hasSelect) inSection = line === '#select';
+      continue;
+    }
     if (!inSection) continue;
-    const parts = (line.split('|').map((c) => c.trim()).find(Boolean) || '').split(':');
-    const filePart = parts.length >= 2 ? normPath(parts[0]) : '';
+    const cell = line.split('|').map((c) => c.trim()).find(Boolean) || '';
+    const parts = cell.split(':');
+    const rawFile = (parts[0] || '').trim();
+    const filePart = normPath(rawFile);
+    if (!rawFile || rawFile.startsWith('/') || rawFile.startsWith('\\') || filePart.split('/').includes('..')) { errors.push(`unsafe file path in .expected: "${rawFile}"`); continue; }
     const lang = CODEQL_LANG[path.posix.extname(filePart).toLowerCase()];
-    if (!lang || !POS_INT_RE.test(parts[1])) continue;
+    if (parts.length < 2 || !lang || !POS_INT_RE.test(parts[1])) { errors.push(`unparseable .expected location: "${cell.slice(0, 60)}"`); continue; }
     const startLine = Number(parts[1]);
-    const endLine = parts[3] && POS_INT_RE.test(parts[3]) ? Math.max(startLine, Number(parts[3])) : startLine;
+    const hasEnd = parts.length >= 4 && parts[3] !== '';
+    if (hasEnd && (!POS_INT_RE.test(parts[3]) || Number(parts[3]) < startLine)) { errors.push(`invalid endLine in .expected: "${cell.slice(0, 60)}"`); continue; }
+    if ((parts[2] && !NON_NEG_INT_RE.test(parts[2])) || (parts[4] && !NON_NEG_INT_RE.test(parts[4]))) { errors.push(`invalid column in .expected: "${cell.slice(0, 60)}"`); continue; }
+    const endLine = hasEnd ? Number(parts[3]) : startLine;
     const key = `${filePart}:${startLine}:${endLine}`;
     if (!seen.has(key)) { seen.add(key); hits.push({ file: filePart, line: startLine, endLine, language: lang }); }
   }
-  return hits;
+  if (hits.length === 0 && errors.length === 0) errors.push('non-empty .expected produced zero valid alert rows');
+  return { ok: errors.length === 0, hits, errors };
 }
 
 function loadCodeqlQueryTests(rootDir, opts = {}) {
@@ -111,35 +121,43 @@ function loadCodeqlQueryTests(rootDir, opts = {}) {
     const expectedFiles = d.files.filter((f) => f.endsWith('.expected'));
     if (codeFiles.length === 0) continue;
     const relLabel = d.rel || '.';
-    if (expectedFiles.length === 0) { unchecked.push({ dir: relLabel, status: 'NOT CHECKED', reason: 'missing .expected table file' }); continue; }
+    let dirFailed = false;
+    const markBad = (file, reason) => { unchecked.push({ dir: relLabel, ...(file ? { file } : {}), status: 'NOT CHECKED', reason }); dirFailed = true; };
+    if (expectedFiles.length === 0) { markBad(null, 'missing .expected table file'); continue; }
     const pathCwe = normPath(relLabel).split('/').map((s) => PATH_CWE_RE.exec(s)).find(Boolean);
     const cwe = explicitCwe || (opts.cweMap && normalizeCwe(opts.cweMap[relLabel])) || (pathCwe ? pathCwe[1] : null);
-    if (!cwe) { unchecked.push({ dir: relLabel, status: 'NOT CHECKED', reason: 'missing CWE mapping for CodeQL query test directory' }); continue; }
-    const hits = [];
+    if (!cwe) { markBad(null, 'missing CWE mapping for CodeQL query test directory'); continue; }
+    const fileSet = new Set(d.files); const hits = [];
     for (const ef of expectedFiles) {
       const r = readTextSafe(path.join(d.abs, ef));
-      if (!r.ok) unchecked.push({ dir: relLabel, file: ef, status: 'NOT CHECKED', reason: r.error });
-      else hits.push(...parseCodeqlExpected(r.text));
+      if (!r.ok) { markBad(ef, r.error); continue; }
+      const parsed = parseCodeqlExpected(r.text);
+      if (!parsed.ok) { markBad(ef, parsed.errors.join('; ')); continue; }
+      for (const h of parsed.hits) { if (!fileSet.has(h.file)) markBad(h.file, `referenced file missing in test dir: ${h.file}`); else hits.push(h); }
     }
-    const badByFile = new Map(); const dirBad = []; const dirGood = [];
-    for (const h of hits) {
-      const relFile = d.rel ? normPath(`${d.rel}/${h.file}`) : h.file;
-      dirBad.push({ id: `codeql:${relFile}:${h.line}`, label: 'BAD', vulnerable: true, file: relFile, line: h.line, endLine: h.endLine, cwe, language: h.language });
-      if (!badByFile.has(h.file)) badByFile.set(h.file, new Set());
-      for (let ln = h.line; ln <= h.endLine; ln += 1) badByFile.get(h.file).add(ln);
-    }
+    if (dirFailed) continue;
+    const badRangesByFile = new Map();
+    for (const h of hits) { if (!badRangesByFile.has(h.file)) badRangesByFile.set(h.file, []); badRangesByFile.get(h.file).push({ start: h.line, end: h.endLine }); }
+    const dirBad = []; const dirGood = [];
     for (const cf of codeFiles) {
       const relFile = d.rel ? normPath(`${d.rel}/${cf}`) : cf;
       const language = CODEQL_LANG[path.extname(cf).toLowerCase()];
-      const badLines = badByFile.get(cf);
-      if (!badLines) { dirGood.push({ id: `codeql:${relFile}:clean`, label: 'GOOD', vulnerable: false, file: relFile, line: null, endLine: null, cwe, language }); continue; }
+      const ranges = badRangesByFile.get(cf);
       const src = readTextSafe(path.join(d.abs, cf));
-      if (src.ok) src.text.split(/\r?\n/).forEach((txt, idx) => { if (!badLines.has(idx + 1) && GOOD_RE.test(txt)) dirGood.push({ id: `codeql:${relFile}:${idx + 1}`, label: 'GOOD', vulnerable: false, file: relFile, line: idx + 1, endLine: idx + 1, cwe, language }); });
+      if (!src.ok) { markBad(relFile, src.error); continue; }
+      const srcLines = src.text.split(/\r?\n/);
+      if (!ranges) { dirGood.push({ id: `codeql:${relFile}:clean`, label: 'GOOD', vulnerable: false, file: relFile, line: null, endLine: null, cwe, language }); continue; }
+      const oob = ranges.find((r) => r.end > srcLines.length);
+      if (oob) { markBad(relFile, `endLine ${oob.end} exceeds file length (${srcLines.length})`); continue; }
+      for (const r of ranges) dirBad.push({ id: `codeql:${relFile}:${r.start}`, label: 'BAD', vulnerable: true, file: relFile, line: r.start, endLine: r.end, cwe, language });
+      srcLines.forEach((txt, idx) => { const ln = idx + 1; if (GOOD_RE.test(txt) && !ranges.some((r) => ln >= r.start && ln <= r.end)) dirGood.push({ id: `codeql:${relFile}:${ln}`, label: 'GOOD', vulnerable: false, file: relFile, line: ln, endLine: ln, cwe, language }); });
     }
+    if (dirFailed) continue;
     badCases.push(...dirBad); goodCases.push(...dirGood);
-    if (dirBad.length > 0 && dirGood.length > 0) {
+    if (dirBad.length > 0) {
       const posFile = dirBad[0].file;
-      pairs.push({ id: `codeql:${relLabel}`, cwe, controls: { positive: { file: posFile, changedRanges: dirBad.filter((b) => b.file === posFile).map((b) => ({ start: b.line, end: b.endLine })) }, quiet: { file: dirGood[0].file } } });
+      const quiet = dirGood.find((g) => g.line === null && g.file !== posFile);
+      if (quiet) pairs.push({ id: `codeql:${relLabel}`, cwe, controls: { positive: { file: posFile, changedRanges: dirBad.filter((b) => b.file === posFile).map((b) => ({ start: b.line, end: b.endLine })) }, quiet: { file: quiet.file } } });
     }
   }
   const cases = [...badCases, ...goodCases];
@@ -149,10 +167,7 @@ function loadCodeqlQueryTests(rootDir, opts = {}) {
 
 function loadOpenssfCveBenchmark(rootDir, opts = {}) {
   if (opts.sha !== undefined && !SHA40_RE.test(String(opts.sha).trim())) return { status: 'NOT CHECKED', reason: 'unpinned OpenSSF repository: 40-char hex sha required', pairs: [], unchecked: [] };
-  if (opts.license !== undefined || opts.requireLicense === true) {
-    const lic = verifyMitLicense(rootDir, opts);
-    if (!lic.ok) return { status: 'NOT CHECKED', reason: lic.reason, pairs: [], unchecked: [] };
-  }
+  if (opts.license !== undefined || opts.requireLicense === true) { const lic = verifyMitLicense(rootDir, opts); if (!lic.ok) return { status: 'NOT CHECKED', reason: lic.reason, pairs: [], unchecked: [] }; }
   const walked = walkDirs(rootDir);
   if (!walked.ok) return { status: 'NOT CHECKED', reason: `unreadable OpenSSF directory: ${walked.error}`, pairs: [], unchecked: [] };
   const pairs = []; const unchecked = [];
@@ -160,8 +175,7 @@ function loadOpenssfCveBenchmark(rootDir, opts = {}) {
   for (const d of walked.dirs) {
     for (const f of d.files) {
       if (!/^CVE-.+\.json$/i.test(f)) continue;
-      const rel = d.rel ? `${d.rel}/${f}` : f;
-      const baseId = f.replace(/\.json$/i, '');
+      const rel = d.rel ? `${d.rel}/${f}` : f; const baseId = f.replace(/\.json$/i, '');
       const raw = readTextSafe(path.join(d.abs, f));
       if (!raw.ok) { unchecked.push({ id: baseId, file: rel, status: 'NOT CHECKED', reasons: [raw.error] }); continue; }
       let doc;
@@ -169,8 +183,7 @@ function loadOpenssfCveBenchmark(rootDir, opts = {}) {
       if (!doc || typeof doc !== 'object' || Array.isArray(doc)) { unchecked.push({ id: baseId, file: rel, status: 'NOT CHECKED', reasons: ['metadata must be a JSON object'] }); continue; }
       const cve = String(doc.cve || doc.CVE || doc.id || baseId).trim();
       const prePatch = shaField(doc.prePatch); const postPatch = shaField(doc.postPatch);
-      const cwes = extractCwes(doc);
-      const repoUrl = String(doc.repoUrl || doc.repository || '').trim();
+      const cwes = extractCwes(doc); const repoUrl = String(doc.repoUrl || doc.repository || '').trim();
       const wFile = doc.prePatch && Array.isArray(doc.prePatch.weaknesses) && doc.prePatch.weaknesses[0] && doc.prePatch.weaknesses[0].location ? doc.prePatch.weaknesses[0].location.file : '';
       const language = typeof doc.language === 'string' ? doc.language.trim() : ((wFile && CODEQL_LANG[path.posix.extname(normPath(wFile)).toLowerCase()]) || (typeof opts.defaultLanguage === 'string' ? opts.defaultLanguage.trim() : ''));
       const reasons = [];
@@ -188,16 +201,13 @@ function loadOpenssfCveBenchmark(rootDir, opts = {}) {
   const ok = pairs.length > 0 && unchecked.length === 0;
   return { status: ok ? 'PASSED' : 'NOT CHECKED', reason: ok ? null : (unchecked.length > 0 ? `${unchecked.length} CVE metadata file(s) failed validation: ${unchecked[0].reasons.join('; ')}` : 'no CVE-*.json metadata files found'), pairs, unchecked };
 }
-
 function isManifestFile(filePath) {
   const base = path.posix.basename(normPath(filePath)).toLowerCase();
   return MANIFEST_NAMES.has(base) || (base.startsWith('requirements') && base.endsWith('.txt'));
 }
 function isDocOrTestFile(filePath) {
-  const rawSegs = normPath(filePath).split('/');
-  const rawBase = rawSegs[rawSegs.length - 1] || '';
-  const segs = rawSegs.map((s) => s.toLowerCase());
-  const base = segs[segs.length - 1] || '';
+  const rawSegs = normPath(filePath).split('/'); const rawBase = rawSegs[rawSegs.length - 1] || '';
+  const segs = rawSegs.map((s) => s.toLowerCase()); const base = segs[segs.length - 1] || '';
   if (segs.slice(0, -1).some((s) => DOC_DIRS.has(s)) || DOC_EXTS.has(path.posix.extname(base)) || DOC_BASES.has(base.replace(/\.[^.]+$/, ''))) return true;
   return base.includes('.test.') || base.includes('.spec.') || base.endsWith('_test.go') || rawBase.endsWith('Test.java') || (base.startsWith('test_') && base.endsWith('.py'));
 }
@@ -215,8 +225,7 @@ function filterCleanVulFixCommit(commit, opts = {}) {
   if (!commit || typeof commit !== 'object') return { accepted: false, reasons: ['no_code_change'], metrics: { changedCodeFiles: 0, hunks: 0, changedLines: 0 }, cwes: [] };
   const diffStats = typeof commit.diff === 'string' && commit.diff.length > 0 ? parseUnifiedDiffStats(commit.diff) : null;
   const files = Array.isArray(commit.files) ? commit.files.map(normPath).filter(Boolean) : (diffStats ? diffStats.files : []);
-  const manifestFiles = files.filter(isManifestFile);
-  const nonManifest = files.filter((f) => !isManifestFile(f));
+  const manifestFiles = files.filter(isManifestFile); const nonManifest = files.filter((f) => !isManifestFile(f));
   const docTestFiles = nonManifest.filter(isDocOrTestFile);
   const codeFiles = nonManifest.filter((f) => !isDocOrTestFile(f) && CODE_EXTS.has(path.posix.extname(f).toLowerCase()));
   const changedCodeFiles = files.length > 0 ? codeFiles.length : (Number.isInteger(commit.changedCodeFiles) ? commit.changedCodeFiles : (Number.isInteger(commit.changedFiles) ? commit.changedFiles : 0));
@@ -232,43 +241,43 @@ function filterCleanVulFixCommit(commit, opts = {}) {
   const isVersionBump = commit.versionBumpOnly === true || (files.length > 0 && manifestFiles.length > 0 && codeFiles.length === 0);
   if (isVersionBump) reasons.push('version_bump_only');
   else if (changedCodeFiles < 1 || hunks < 1 || changedLines < 1) reasons.push('no_code_change');
-  if (commit.isRefactor === true || commit.largeRefactor === true || changedCodeFiles > STAGE2_CLEANVUL_LIMITS.maxCodeFiles || hunks > STAGE2_CLEANVUL_LIMITS.maxHunks || changedLines > STAGE2_CLEANVUL_LIMITS.maxChangedLines) reasons.push('large_refactor');
+  if (commit.isRefactor === true || commit.largeRefactor === true || changedCodeFiles > CLEANVUL_LIMITS.maxFiles || hunks > CLEANVUL_LIMITS.maxHunks || changedLines > CLEANVUL_LIMITS.maxChangedLines) reasons.push('large_refactor');
   const hasShas = commit.prePatch !== undefined || commit.postPatch !== undefined || commit.preFixSha !== undefined || commit.fixSha !== undefined;
   if (hasShas || opts.requireShas === true) {
-    const pre = String(commit.prePatch ?? commit.preFixSha ?? '').trim();
-    const post = String(commit.postPatch ?? commit.fixSha ?? '').trim();
+    const pre = String(commit.prePatch ?? commit.preFixSha ?? '').trim(); const post = String(commit.postPatch ?? commit.fixSha ?? '').trim();
     if (!SHA40_RE.test(pre) || !SHA40_RE.test(post) || pre.toLowerCase() === post.toLowerCase()) reasons.push('invalid_sha');
   }
   return { accepted: reasons.length === 0, reasons, metrics: { changedCodeFiles, hunks, changedLines, codeFiles, manifestFiles, docTestFiles }, cwes };
 }
 
 function readAdvisoryRecords(input) {
-  if (Array.isArray(input)) return { ok: true, records: input };
-  if (typeof input !== 'string') return { ok: false, reason: 'advisory input must be an array or path' };
+  if (Array.isArray(input)) return { ok: true, records: input, unchecked: [] };
+  if (typeof input !== 'string') return { ok: false, reason: 'advisory input must be an array or path', records: [], unchecked: [] };
   const f = readTextSafe(input);
   if (f.ok) {
-    try { const p = JSON.parse(f.text); return { ok: true, records: Array.isArray(p) ? p : (Array.isArray(p && p.records) ? p.records : [p]) }; }
-    catch (e) { return { ok: false, reason: `malformed advisory JSON: ${e.message}` }; }
+    try { const p = JSON.parse(f.text); return { ok: true, records: Array.isArray(p) ? p : (Array.isArray(p && p.records) ? p.records : [p]), unchecked: [] }; }
+    catch (e) { return { ok: false, reason: `malformed advisory JSON: ${e.message}`, records: [], unchecked: [{ id: path.basename(input), file: input, status: 'NOT CHECKED', reason: `malformed JSON: ${e.message}` }] }; }
   }
   const walked = walkDirs(input);
-  if (!walked.ok) return { ok: false, reason: `unreadable advisory input: ${walked.error}` };
-  const records = [];
+  if (!walked.ok) return { ok: false, reason: `unreadable advisory input: ${walked.error}`, records: [], unchecked: [] };
+  const records = []; const unchecked = [];
   for (const d of walked.dirs) {
     for (const name of d.files) {
       if (!name.endsWith('.json')) continue;
+      const rel = d.rel ? `${d.rel}/${name}` : name;
       const r = readTextSafe(path.join(d.abs, name));
-      if (!r.ok) continue;
-      try { records.push(JSON.parse(r.text)); } catch (e) { records.push({ id: name, _parseError: e.message }); }
+      if (!r.ok) { unchecked.push({ id: name, file: rel, status: 'NOT CHECKED', reason: r.error }); continue; }
+      try { records.push(JSON.parse(r.text)); } catch (e) { unchecked.push({ id: name, file: rel, status: 'NOT CHECKED', reason: `malformed JSON: ${e.message}` }); }
     }
   }
-  return { ok: true, records };
+  return { ok: true, records, unchecked };
 }
 
 function loadGhsaOsvFixPairs(input, opts = {}) {
   const rejectionCounts = { version_bump_only: 0, large_refactor: 0, no_code_change: 0, missing_cwe: 0 };
   const src = readAdvisoryRecords(input);
-  if (!src.ok) return { status: 'NOT CHECKED', reason: src.reason, total: 0, accepted: [], rejected: [], rejectionCounts };
-  const accepted = []; const rejected = [];
+  if (!src.ok) return { status: 'NOT CHECKED', reason: src.reason, total: src.unchecked.length, accepted: [], rejected: [], unchecked: src.unchecked, rejectionCounts };
+  const accepted = []; const rejected = []; const unchecked = src.unchecked;
   for (const rec of src.records) {
     const id = rec && (rec.id || rec.advisoryId || rec.ghsa || rec.osv) ? String(rec.id || rec.advisoryId || rec.ghsa || rec.osv) : '(missing-id)';
     const res = filterCleanVulFixCommit(rec, opts);
@@ -281,7 +290,8 @@ function loadGhsaOsvFixPairs(input, opts = {}) {
       rejected.push({ id, status: 'REJECTED', reasons: res.reasons, metrics: res.metrics });
     }
   }
-  return { status: accepted.length > 0 ? 'PASSED' : 'NOT CHECKED', reason: accepted.length > 0 ? null : 'no advisory fix commits passed CleanVul filter', total: src.records.length, accepted, rejected, rejectionCounts };
+  const ok = unchecked.length === 0 && accepted.length > 0;
+  const reason = ok ? null : (unchecked.length > 0 ? `${unchecked.length} advisory file(s) failed to read or parse: ${unchecked[0].reason}` : 'no advisory fix commits passed CleanVul filter');
+  return { status: ok ? 'PASSED' : 'NOT CHECKED', reason, total: src.records.length + unchecked.length, accepted, rejected, unchecked, rejectionCounts };
 }
-
-module.exports = { STAGE2_CLEANVUL_LIMITS, parseCodeqlExpected, loadCodeqlQueryTests, loadOpenssfCveBenchmark, parseUnifiedDiffStats, filterCleanVulFixCommit, loadGhsaOsvFixPairs };
+module.exports = { CLEANVUL_LIMITS, STAGE2_CLEANVUL_LIMITS: CLEANVUL_LIMITS, parseCodeqlExpected, loadCodeqlQueryTests, loadOpenssfCveBenchmark, parseUnifiedDiffStats, filterCleanVulFixCommit, loadGhsaOsvFixPairs };

@@ -43,8 +43,9 @@ function fetchTree(ds, dest) {
 /** Throws a NOT CHECKED reason when the tree at `dir` is not the pinned one. */
 function verifyTree(ds, dir) {
   const head = git(['rev-parse', 'HEAD'], dir);
-  if (head.status !== 0 || head.stdout.trim() !== ds.sha) {
-    throw new Error(`the fetched commit is ${head.stdout.trim() || 'unreadable'}, not the pinned ${ds.sha}`);
+  const headSha = String(head.stdout || '').trim();
+  if (head.status !== 0 || headSha !== ds.sha) {
+    throw new Error(`the fetched commit is ${headSha || 'unreadable'}, not the pinned ${ds.sha}`);
   }
   for (const [rel, want] of Object.entries(ds.files || {})) {
     const file = path.join(dir, rel);
@@ -81,16 +82,19 @@ function ensureDataset(ds, env = process.env) {
   return { dir: dest, reused: false };
 }
 
+const STAGE2_KINDS = new Set(['codeql-query-tests', 'openssf-cve-benchmark', 'ghsa-osv-cleanvul']);
+
 /** Fetch/verify (or use `opts.dir`) and dispatch a Stage 2 answer-key dataset loader. Fail-closed to NOT CHECKED. */
 function loadStage2Dataset(ds, opts = {}) {
   if (!ds || typeof ds !== 'object') return { status: 'NOT CHECKED', reason: 'stage-2 dataset descriptor must be an object' };
+  if (!STAGE2_KINDS.has(ds.kind)) return { status: 'NOT CHECKED', reason: `unsupported stage-2 dataset kind: ${ds.kind}` };
   let dir = opts.dir || null;
   let reused = false;
   if (dir) {
     if (opts.verify === true) {
       try { verifyTree(ds, dir); } catch (err) { return { status: 'NOT CHECKED', reason: String(err && err.message ? err.message : err) }; }
     }
-  } else if (!(ds.kind === 'ghsa-osv-cleanvul' && Array.isArray(opts.records))) {
+  } else if (!(ds.kind === 'ghsa-osv-cleanvul' && opts.records !== undefined)) {
     try { ({ dir, reused } = ensureDataset(ds, opts.env)); } catch (err) {
       return { status: 'NOT CHECKED', reason: String(err && err.message ? err.message : err) };
     }
@@ -98,11 +102,8 @@ function loadStage2Dataset(ds, opts = {}) {
   const merged = { ...ds, ...opts };
   if (ds.kind === 'codeql-query-tests') return { ...stage2Loaders.loadCodeqlQueryTests(dir, merged), datasetId: ds.id, cacheReused: reused };
   if (ds.kind === 'openssf-cve-benchmark') return { ...stage2Loaders.loadOpenssfCveBenchmark(dir, merged), datasetId: ds.id, cacheReused: reused };
-  if (ds.kind === 'ghsa-osv-cleanvul') {
-    const src = opts.records !== undefined ? opts.records : dir;
-    return { ...stage2Loaders.loadGhsaOsvFixPairs(src, merged), datasetId: ds.id, cacheReused: reused };
-  }
-  return { status: 'NOT CHECKED', reason: `unsupported stage-2 dataset kind: ${ds.kind}` };
+  const src = opts.records !== undefined ? opts.records : dir;
+  return { ...stage2Loaders.loadGhsaOsvFixPairs(src, merged), datasetId: ds.id, cacheReused: reused };
 }
 
 module.exports = { cacheDir, ensureDataset, verifyTree, sha256File, loadStage2Dataset };
