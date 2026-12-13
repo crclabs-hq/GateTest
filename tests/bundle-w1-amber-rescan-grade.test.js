@@ -437,7 +437,7 @@ describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /sit
     assert.ok(res.model.notChecked.some((n) => n.name === 'Coverage' && /4 file\(s\)/.test(n.reason)));
   });
 
-  it('Control 5: grade-page-site.js fails closed when isEnabled is omitted; /r page is dark, guarded, and unlinked', async () => {
+  it('Control 5: grade-page-site.js fails closed when isEnabled is omitted; /r and /site pages are dark, guarded, and unlinked', async () => {
     const directSite = require('../website/app/lib/grade-page-site');
     let dbCalls = 0;
     const noFlagFn = await directSite.resolveSiteGradePage({ domain: 'example.com', env: ON, getSql: () => { dbCalls += 1; return () => []; } });
@@ -450,7 +450,12 @@ describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /sit
     assert.match(repoPage, /X-Robots-Tag/);
     assert.match(repoPage, /notFound\(\)/);
     assert.doesNotMatch(repoPage, /claude|anthropic|openai/i);
-    assert.equal(fs.existsSync(path.join(ROOT, 'website/app/site/[domain]/page.tsx')), false);
+    const sitePage = fs.readFileSync(path.join(ROOT, 'website/app/site/[domain]/page.tsx'), 'utf8');
+    assert.match(sitePage, /resolveSiteGradePage/);
+    assert.match(sitePage, /guard\.eligible/);
+    assert.match(sitePage, /X-Robots-Tag/);
+    assert.match(sitePage, /notFound\(\)/);
+    assert.doesNotMatch(sitePage, /claude|anthropic|openai/i);
     for (const f of ['sitemap.ts', 'components/Footer.tsx', 'components/Nav.tsx']) {
       const p = path.join(ROOT, 'website/app', f);
       if (fs.existsSync(p)) assert.ok(!/['"`]\/(?:r|site)\//.test(fs.readFileSync(p, 'utf8')), f);

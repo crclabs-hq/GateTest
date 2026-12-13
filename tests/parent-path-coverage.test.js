@@ -26,6 +26,7 @@ const ALLOWED = {
   // page (or redirect) in the PR that turns the flag on.
   '/r': 'dark grade pages (GT-D.8): no public parent while the flag is off',
   '/r/[owner]': 'dark grade pages (GT-D.8): no public parent while the flag is off',
+  '/site': 'dark grade pages (GT-D.8): no public parent while the flag is off',
 };
 
 // Gaps whose fix is in another open PR (#9769, branch fix/public-index-nav,
