@@ -124,3 +124,23 @@ describe('Audit v5 Fixes 1–2: linear DoS bounds, entry pre-checks, mid-try/if 
     }
   });
 });
+
+describe('Audit v6 Fixes 1–2: container-matched fence closers & strict O(N) distinct-length backtick spans', () => {
+  it('Fix 1: inner mismatched `  > ~~~`, `> - ~~~`, and `>     ~~~` cannot prematurely close an outer fence (with clean twin)', () => {
+    assert.equal(screenSuggestionBody(`- ~~~js\n  const s = \`\n  > ~~~\n  \`;\n  ${AST_ONLY_EXFIL}\n  ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`> ~~~js\n> const s = \`\n> - ~~~\n> \`;\n> ${AST_ONLY_EXFIL}\n> ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`> ~~~js\n> const s = \`\n>     ~~~\n> \`;\n> ${AST_ONLY_EXFIL}\n> ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody('- ~~~js\n  const x = user?.id;\n  ~~~', 'src/a.js').ok, true);
+  });
+
+  it('Fix 2: distinct-length unmatched backtick storm (lengths 1..800 + padding ~500 KB) finishes fast (< 1000ms)', () => {
+    let storm = '';
+    for (let k = 1; k <= 800; k += 1) storm += `${'`'.repeat(k)}a`;
+    storm += 'x'.repeat(200_000);
+    const t0 = Date.now();
+    const res = screenSuggestionBody(storm, 'src/a.js');
+    const ms = Date.now() - t0;
+    assert.equal(res.ok, true);
+    assert.ok(ms < 1000, `distinct-length backtick storm (${storm.length} bytes) took ${ms}ms`);
+  });
+});

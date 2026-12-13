@@ -8,6 +8,7 @@
 
 const MAX_FENCE_BLOCKS = 256;
 const MAX_INLINE_SPANS = 512;
+const MAX_CLOSER_PROBES = 65_536;
 const MIN_TOTAL_EXTRACT_CHARS = 256_000;
 
 /** Zero-regex line splitter honouring CRLF, LF, and standalone CR. */
@@ -70,10 +71,10 @@ function isFenceClose(line, marker, minCount) {
   return isFenceCloseRaw(line.slice(indent), marker, minCount);
 }
 
-/** CommonMark 4-column tab-stop indentation measurement. */
-function leadingIndentInfo(line) {
+/** CommonMark 4-column tab-stop indentation measurement starting at `start`. */
+function leadingIndentInfo(line, start = 0) {
   let col = 0;
-  let idx = 0;
+  let idx = start;
   let cutIdx = -1;
   let extraSpaces = 0;
   while (idx < line.length) {
@@ -82,7 +83,7 @@ function leadingIndentInfo(line) {
     else break;
     if (cutIdx < 0 && col >= 4) { cutIdx = idx; extraSpaces = col - 4; }
   }
-  return { col, idx, cutIdx, extraSpaces };
+  return { col, idx: idx - start, cutIdx: cutIdx < 0 ? -1 : cutIdx - start, extraSpaces };
 }
 
 function stripColumns(str, maxCols) {
@@ -129,7 +130,7 @@ function stripContainerPrefix(line) {
   let quoteDepth = 0;
   let leadCols = 0;
   while (i < line.length) {
-    const indent = leadingIndentInfo(line.slice(i));
+    const indent = leadingIndentInfo(line, i);
     const j = i + indent.idx;
     if (line[j] === '>') {
       quoteDepth += 1;
@@ -167,7 +168,12 @@ function fencedBlocks(text) {
   return blocks;
 }
 
-function findCloserLine(closerList, startIdx, minCount) {
+function matchesContainerCloser(line, quoteDepth, leadCols, marker, minCount) {
+  const q = stripBlockquotes(line, quoteDepth);
+  return q.quoteDepth === quoteDepth && isFenceClose(stripColumns(q.rest, leadCols), marker, minCount);
+}
+
+function findCloserLine(closerList, startIdx, minCount, lines, c, marker, deadline, state) {
   let lo = 0;
   let hi = closerList.length;
   while (lo < hi) {
@@ -176,13 +182,19 @@ function findCloserLine(closerList, startIdx, minCount) {
     else hi = mid;
   }
   for (let k = lo; k < closerList.length; k += 1) {
-    if (closerList[k].count >= minCount) return closerList[k].idx;
+    state.probes += 1;
+    if (state.probes > MAX_CLOSER_PROBES) return { err: 'too-large', idx: -1 };
+    if ((state.probes & 1023) === 0 && deadline !== null && Date.now() > deadline) return { err: 'screen-timeout', idx: -1 };
+    if (closerList[k].count < minCount) continue;
+    const candIdx = closerList[k].idx;
+    if (matchesContainerCloser(lines[candIdx], c.quoteDepth, c.leadCols, marker, minCount)) return { err: null, idx: candIdx };
   }
-  return -1;
+  return { err: null, idx: -1 };
 }
 
 /**
- * Bounded, budget-aware independent fence extractor (O(L) prefix/closer indexing).
+ * Bounded, budget-aware independent fence extractor (O(L) prefix/closer indexing,
+ * container-matched closers so inner quotes/lists/indented lines cannot close an outer fence).
  * Returns `{ ok: true, blocks }` or `{ ok: false, reason: 'screen-timeout'|'too-large', blocks: [] }`.
  */
 function independentFenceBlocks(text, opts = {}) {
@@ -197,8 +209,9 @@ function independentFenceBlocks(text, opts = {}) {
   const closers = { '`': [], '~': [] };
   const prefixLen = new Array(lines.length + 1);
   prefixLen[0] = 0;
+  let ticks = 0;
   for (let i = 0; i < lines.length; i += 1) {
-    if ((i & 1023) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
+    if ((++ticks & 1023) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
     const c = stripContainerPrefix(lines[i]);
     stripped[i] = c;
     prefixLen[i + 1] = prefixLen[i] + lines[i].length + 1;
@@ -211,15 +224,17 @@ function independentFenceBlocks(text, opts = {}) {
   }
 
   const blocks = [];
+  const state = { probes: 0 };
   let totalChars = 0;
   for (let i = 0; i < lines.length; i += 1) {
-    if ((i & 255) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
+    if ((++ticks & 255) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
     const c = stripped[i];
     const open = parseFenceOpenRaw(c.rest);
     if (!open) continue;
     if (blocks.length >= maxBlocks) return { ok: false, reason: 'too-large', blocks: [] };
-    const closeIdx = findCloserLine(closers[open.marker], i, open.count);
-    const endIdx = closeIdx >= 0 ? closeIdx : lines.length;
+    const found = findCloserLine(closers[open.marker], i, open.count, lines, c, open.marker, deadline, state);
+    if (found.err) return { ok: false, reason: found.err, blocks: [] };
+    const endIdx = found.idx >= 0 ? found.idx : lines.length;
     if (totalChars + (prefixLen[endIdx] - prefixLen[i + 1]) > maxTotalChars) return { ok: false, reason: 'too-large', blocks: [] };
     const joined = lines.slice(i + 1, endIdx).map((l) => stripMatchingBodyPrefix(l, c.quoteDepth, c.leadCols)).join('\n');
     totalChars += joined.length;
@@ -266,7 +281,7 @@ function indentedBlocks(text) {
 }
 
 /**
- * Linear, budget-aware inline backtick span extractor (memoizes unmatched run lengths).
+ * Strict O(N) single-pass indexed inline backtick span extractor.
  * Returns `{ ok: true, spans }` or `{ ok: false, reason: 'screen-timeout'|'too-large', spans: [] }`.
  */
 function inlineBacktickSpans(text, opts = {}) {
@@ -276,32 +291,45 @@ function inlineBacktickSpans(text, opts = {}) {
   const maxSpans = opts && Number.isFinite(opts.maxSpans) ? opts.maxSpans : MAX_INLINE_SPANS;
   if (deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', spans: [] };
 
-  const spans = [];
-  const noCloseLen = new Set();
-  let totalChars = 0;
+  const runs = [];
+  const byLen = new Map();
+  let ticks = 0;
   for (let i = 0; i < s.length;) {
-    if ((i & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', spans: [] };
+    if ((++ticks & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', spans: [] };
     if (s[i] !== '`') { i += 1; continue; }
-    let len = 0;
-    while (i + len < s.length && s[i + len] === '`') len += 1;
-    if (noCloseLen.has(len)) { i += len; continue; }
-    let j = i + len;
-    let closed = -1;
-    while (j < s.length) {
-      if (s[j] !== '`') { j += 1; continue; }
-      let run = 0;
-      while (j + run < s.length && s[j + run] === '`') run += 1;
-      if (run === len) { closed = j; break; }
-      j += run;
-    }
-    if (closed > i + len) {
-      if (spans.length >= maxSpans) return { ok: false, reason: 'too-large', spans: [] };
-      const spanLen = closed - (i + len);
-      if (totalChars + spanLen > maxTotalChars) return { ok: false, reason: 'too-large', spans: [] };
-      spans.push(s.slice(i + len, closed));
-      totalChars += spanLen;
-      i = closed + len;
-    } else { noCloseLen.add(len); i += len; }
+    const start = i;
+    while (i < s.length && s[i] === '`') i += 1;
+    const len = i - start;
+    const idx = runs.length;
+    runs.push({ start, end: i, len });
+    let list = byLen.get(len);
+    if (!list) { list = []; byLen.set(len, list); }
+    list.push(idx);
+  }
+
+  const cursor = new Map();
+  const spans = [];
+  let totalChars = 0;
+  for (let r = 0; r < runs.length;) {
+    if ((++ticks & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', spans: [] };
+    const run = runs[r];
+    const list = byLen.get(run.len);
+    let pos = cursor.get(run.len) || 0;
+    while (pos < list.length && list[pos] <= r) pos += 1;
+    cursor.set(run.len, pos);
+    if (pos < list.length) {
+      const closeIdx = list[pos];
+      cursor.set(run.len, pos + 1);
+      const closeRun = runs[closeIdx];
+      if (closeRun.start > run.end) {
+        if (spans.length >= maxSpans) return { ok: false, reason: 'too-large', spans: [] };
+        const spanLen = closeRun.start - run.end;
+        if (totalChars + spanLen > maxTotalChars) return { ok: false, reason: 'too-large', spans: [] };
+        spans.push(s.slice(run.end, closeRun.start));
+        totalChars += spanLen;
+      }
+      r = closeIdx + 1;
+    } else r += 1;
   }
   return { ok: true, spans };
 }

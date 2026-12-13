@@ -334,6 +334,9 @@ function screenPatchDiff(diffText, filePath = 'patch.js', opts = {}) {
         const msg = err instanceof Error ? err.message : String(err);
         return { ok: false, state: 'not_checked', reason: `${NOT_CHECKED_SCREEN} (${msg})`, classes: ['screen-error'] };
       }
+      if (Date.now() > deadline) {
+        return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: ['screen-timeout'] };
+      }
     }
   }
   return { ok: true, state: 'clean', reason: null, classes: [] };
