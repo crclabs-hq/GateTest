@@ -1,6 +1,7 @@
 'use strict';
 
 const { MIN_JUDGED, PROVEN_BOUND } = require('./rule-standing');
+const answerKeyRecall = require('./answer-key-recall-data');
 
 const STANDING_MAP = Object.freeze({
   proven: 'blocking',
@@ -251,4 +252,4 @@ function auditPublicPrecisionHonesty(pageData) {
   return { status: violations.length > 0 ? 'BLOCKED' : 'PASSED', violations };
 }
 
-module.exports = { DEFAULT_METHOD_NOTE, buildPublicPrecisionPageData, auditPublicPrecisionHonesty };
+module.exports = { DEFAULT_METHOD_NOTE, buildPublicPrecisionPageData, auditPublicPrecisionHonesty, ...answerKeyRecall };

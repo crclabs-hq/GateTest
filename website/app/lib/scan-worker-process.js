@@ -27,6 +27,7 @@ const { SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 const { workerWallClockMs, normalizeExecutorTier } = require('./hosted-budget');
 const { egressCanary } = require('./scan-egress-canary');
 const { validateScanResult } = require('./scan-result-schema');
+const { FREE_SUITE_KINDS, doorReadOf } = require('./scan-enqueue-poll');
 
 // off-by-default: 2026-11-19 ADR-010 stage 2: the hosted scan runner and the box wiring are not built (class c, d); docs/ops/FEATURE-SWITCHES.md
 const FLAG = 'GATETEST_SCAN_WORKER';
@@ -160,16 +161,31 @@ async function loadCredential(api, job, now = Date.now(), margin = DEFAULT_LIMIT
   return { state: 'ok', token: c.token };
 }
 
+function parseJobMeta(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  if (typeof raw === 'string' && raw.trim()) { try { return JSON.parse(raw); } catch { return null; } }
+  return null;
+}
+
 /** Run one job in a fresh child over `transport`. Resolves { ok, result } | { ok:false, error, terminal }. */
 async function runJobInChild({ job, token, runnerPath, transport, requireWall, limits = DEFAULT_LIMITS }) {
-  const meta = job && typeof job.metadata === 'object' && job.metadata ? job.metadata : null;
+  const meta = parseJobMeta(job && job.metadata);
   const rawTier = [job && job.tier, meta && meta.tier, meta && meta.suite]
     .find((v) => typeof v === 'string' && v.trim() !== '');
   const jobTier = normalizeExecutorTier(rawTier, 'deterministic');
   const effectiveLimits = limits === DEFAULT_LIMITS ? limitsForTier(jobTier, DEFAULT_LIMITS) : limits;
+  const doorUrl = (meta && typeof meta.url === 'string' ? meta.url : null) || (job && job.repo_url) || '';
+  const door = doorReadOf(meta, doorUrl);
+  const forceUntrusted = Boolean(
+    (meta && FREE_SUITE_KINDS.includes(meta.requestKind))
+    || (typeof (job && job.event_id) === 'string' && /^req:(?:playground|preview):/.test(job.event_id))
+    || door.merjax
+    || door.opts.trust === 'untrusted'
+  );
   const doc = {
     repoUrl: repoUrlFor(hostDomainOf(job.host), job.repository), tier: jobTier, ref: job.sha || null,
     baseRef: job.base_sha || null, token: token || null, runnerPath, requireWall, wallClockMs: effectiveLimits.wallClockMs,
+    ...(forceUntrusted ? { trust: 'untrusted' } : {}),
   };
   const ex = await transport.exchange(doc, effectiveLimits);
   if (ex.error) return { ok: false, error: ex.error, terminal: ex.terminal };

@@ -215,6 +215,13 @@ const PATTERNS: Array<{
   },
 ];
 
+// The reply's commands pass the security-regression screen as a script (engine shell modules plus the
+// environment-send check) and its title, why and steps pass the fenced, inline and indented code screen; any
+// refusal, or a screen that could not run, withholds the whole reply (KI 238 item 4). Not covered: a read
+// sent by a later command, and commands in languages other than shell, node/python/ruby/perl/php one-liners.
+const guidanceSecurityScreen = require("@/app/lib/fix-security-regression") as {
+  guidanceReplyOk: (parsed: unknown) => Promise<boolean>;
+};
 const { buildGuidancePrompt, screenGeneratedArtifact } = require("@/app/lib/fix-path-screening") as {
   buildGuidancePrompt: (i: { module: string; detail: string }) => string;
   screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean };
@@ -306,6 +313,7 @@ async function generateGuidanceForIssue(
     // instructions withholds it (fallback below), never reaches the page.
     if (!screenGeneratedArtifact(issue.detail, jsonMatch[0]).ok) throw new Error("guidance withheld");
 
+    if (!(await guidanceSecurityScreen.guidanceReplyOk(parsed))) throw new Error("guidance withheld");
     return {
       aiGenerated: true,
       guidance: {

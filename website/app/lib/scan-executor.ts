@@ -385,11 +385,8 @@ const GITLAB_URL_RE = /^https?:\/\/(?:www\.)?gitlab\.com\/([^?#]+)/i;
  * retry/terminal classification any other host's scan does.
  */
 async function runGitlabScan(
-  projectPath: string,
-  ref: string,
-  tier: string,
-  startTime: number,
-  scopedModules?: string[]
+  projectPath: string, ref: string, tier: string, startTime: number,
+  scopedModules?: string[], trust?: "trusted" | "untrusted",
 ): Promise<ScanResult> {
   const normalisedTier = resolveExecutorTier(tier);
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
@@ -439,6 +436,7 @@ async function runGitlabScan(
     fileContents,
     deadlineMs,
     coverage: { truncated: loaded.truncated, unreadWhy: loaded.unreadWhy },
+    trust,
     ...(scopedModules ? { modules: scopedModules } : {}),
   });
   const engineStopped = engineNotCheckedResult(startTime, engineMeta, "gitlab");
@@ -493,7 +491,7 @@ export async function runScan(
     if (!projectPath || !projectPath.includes("/")) {
       return emptyResult(startTime, "Invalid gitlab.com repository URL (expected gitlab.com/<group>[/<subgroup>...]/<project>)");
     }
-    return runGitlabScan(projectPath, ref, tier, startTime, opts.modules);
+    return runGitlabScan(projectPath, ref, tier, startTime, opts.modules, opts.trust);
   }
 
   // The URL's PARSED host decides the platform (repo-url.js); anything unrecognised is invalid, never a guess.
@@ -993,7 +991,7 @@ export async function runScanJob(params: {
     // checkout e-mail is not a verified identity), so it reads ANONYMOUSLY, always: never the App
     // installation (that would read a private repository for whoever named it, and say whether
     // the App is installed there) and never the server token.
-    result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" } });
+    result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" }, trust: "untrusted" });
   } catch (err) {
     // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
     result = {

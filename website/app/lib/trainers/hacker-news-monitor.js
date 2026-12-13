@@ -11,8 +11,8 @@ const { redactSecrets } = require("../../../../src/modules/secrets");
 const { maskForPush } = require("./push-scan-policy");
 const { notCheckedLines, createWarnOnce, runTrainerCli } = require("./not-checked");
 const { mdTable, escapeRegex } = require("./trainer-io");
+const { searchAlgolia, stripHtml, hitText, normaliseMention } = require("../community/sources/hn");
 
-const HN_ALGOLIA_BASE = "https://hn.algolia.com/api/v1/search_by_date";
 const warnOnce = createWarnOnce("hacker-news-monitor");
 
 // Both domains deliberately kept so legacy .ai mentions still surface.
@@ -53,21 +53,11 @@ async function searchHN({ query, windowHours = 24, _fetch, _now, hitsPerPage = 5
   if (!fetchImpl) throw new Error("searchHN: no fetch available; pass _fetch for tests");
   const now = _now ? _now() : Date.now();
   const sinceUnix = Math.floor((now - windowHours * 3600_000) / 1000);
-  const params = new URLSearchParams({
-    query,
-    hitsPerPage: String(Math.min(hitsPerPage, 1000)),
-    numericFilters: `created_at_i>${sinceUnix}`,
-    tags: "(story,comment)",
-    // Exact words only: default typo tolerance matched "Snyk" to "Skyking"/"Snake".
-    typoTolerance: "false",
-  });
-  const url = `${HN_ALGOLIA_BASE}?${params.toString()}`;
-  const res = await fetchImpl(url);
-  if (!res || !res.ok) {
-    return { hits: [], queryUsed: url, error: `HN API returned ${res ? res.status : "no response"}` };
+  const res = await searchAlgolia({ query, sinceUnix, exclusiveSince: true, hitsPerPage, _fetch });
+  if (res.state !== "ok") {
+    return { hits: [], queryUsed: res.queryUsed, error: res.reason };
   }
-  const data = await res.json();
-  return { hits: Array.isArray(data.hits) ? data.hits : [], queryUsed: url };
+  return { hits: res.rawHits, queryUsed: res.queryUsed };
 }
 
 function classifyIntent(text) {
@@ -78,39 +68,22 @@ function classifyIntent(text) {
   return "neutral";
 }
 
-const HTML_ENTITIES = {
-  "&quot;": '"', "&#x27;": "'", "&#39;": "'",
-  "&amp;": "&", "&lt;": "<", "&gt;": ">", "&#x2f;": "/",
-};
-
-function stripHtml(s) {
-  if (!s || typeof s !== "string") return "";
-  return s
-    .replace(/<[^>]+>/g, "")
-    .replace(/&(?:quot|#x27|#39|amp|lt|gt|#x2F);/gi, (m) => HTML_ENTITIES[m.toLowerCase()] || m)
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function hitText(hit) {
-  return hit ? stripHtml(hit.comment_text || hit.story_text || hit.title || "") : "";
-}
-
 // Redact real secrets and host push-scan shapes before keeping scraped text.
 const keep = (value) => maskForPush(redactSecrets(value));
 function normaliseHit(hit) {
+  const m = normaliseMention(hit) || {};
   return {
-    objectId: hit.objectID || null,
-    author: keep(hit.author || "unknown"),
-    type: hit.comment_text ? "comment" : "story",
+    objectId: m.item_id || null,
+    author: keep(m.author || "unknown"),
+    type: m.kind || "story",
     title: hit.title ? keep(stripHtml(hit.title)) : null,
-    text: keep(hitText(hit)),
-    url: keep(hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : null)),
-    points: typeof hit.points === "number" ? hit.points : null,
-    numComments: typeof hit.num_comments === "number" ? hit.num_comments : null,
+    text: keep(m.body_text || ""),
+    url: keep(m.url || null),
+    points: m.points ?? null,
+    numComments: m.num_comments ?? null,
     storyId: hit.story_id || null,
     createdAt: hit.created_at || null,
-    createdAtUnix: typeof hit.created_at_i === "number" ? hit.created_at_i : null,
+    createdAtUnix: m.created_at_i ?? null,
   };
 }
 
