@@ -16,7 +16,7 @@ export async function CommunityView({ search = {}, sql, now }: { search?: Commun
       {related.length > 0 ? <div className="mc-table-wrap"><table className="mc-table"><thead><tr><th>Related in thread</th><th>Body</th></tr></thead><tbody>{related.map((r) => <tr key={r.id}><td><strong>{r.author}</strong><div className="mc-note">{r.kind} · {r.state}</div></td><td>{r.bodyText}</td></tr>)}</tbody></table></div> : null}</>);
   }
   const read = await readMentions(db, { state: search.state, source: search.source, q: search.q, now }), items = read.data?.items ?? [];
-  return (<><h1 className="mc-h1">Community</h1><p className="mc-sub">Mentions monitor (unread: {read.data?.unread ?? 0}). Escaped plain text only; nothing posts externally.</p>
+  return (<><h1 className="mc-h1">Community</h1><p className="mc-sub">Mentions monitor (unread: {read.state === "ok" && read.data ? read.data.unread : "not checked"}). Escaped plain text only; nothing posts externally.</p>
     {read.state === "not_checked"
       ? <section className="mc-tile" data-state="NOT CHECKED" role="alert"><div className="mc-tile-head"><h2 className="mc-tile-title">Collector status</h2><StatusDot state="NOT CHECKED" /></div><p className="mc-tile-reason">NOT CHECKED: {read.reason ?? "collector unavailable"}</p></section>
       : <p className="mc-note" role="status"><StatusDot state="LIVE" label="CHECKED" /> Last poll OK: {read.data?.collector.lastOkAt ?? "unknown"}</p>}

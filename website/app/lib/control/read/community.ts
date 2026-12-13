@@ -3,19 +3,23 @@ import { empty, logFailure, notChecked, ok, type ReadResult, type Row, type Sql 
 export const MENTION_STATES = ["new", "read", "replied", "ignored"] as const;
 export type MentionState = (typeof MENTION_STATES)[number];
 export const COLLECTOR_STALE_MS = 30 * 60 * 1000;
+export const ALLOWED_COMMUNITY_HOSTS: Readonly<Record<string, ReadonlySet<string>>> = { hn: new Set(["news.ycombinator.com"]) };
 export type CommunityMention = { id: number; source: string; itemId: string; kind: "story" | "comment"; url: string | null; threadId: string | null; parentId: string | null; author: string; title: string | null; bodyText: string; postedAt: string | null; points: number | null; matchedQueries: string[]; state: MentionState; stateBy: string | null; stateAt: string | null; repliedUrl: string | null };
 export type CollectorHealth = { state: "ok" | "not_checked"; reason?: string; lastOkAt: string | null; lastError: string | null; sources: number };
 export type MentionsFeedData = { items: CommunityMention[]; unread: number; collector: CollectorHealth };
 export type ThreadData = { item: CommunityMention; parent: CommunityMention | null; related: CommunityMention[]; collector: CollectorHealth };
-export function safeExternalUrl(raw: unknown, hosts?: ReadonlySet<string>, httpsOnly = false): string | null {
+export function safeExternalUrl(raw: unknown, hosts: ReadonlySet<string> = ALLOWED_COMMUNITY_HOSTS.hn): string | null {
   const s = typeof raw === "string" ? raw.trim() : "";
   if (!s || s.length > 500 || /[\u0000-\u001f\u007f]/.test(s)) return null;
-  try { const u = new URL(s); return (httpsOnly ? u.protocol === "https:" : (u.protocol === "https:" || u.protocol === "http:")) && !u.username && !u.password && (!hosts || (!u.port && hosts.has(u.hostname.toLowerCase()))) ? u.toString() : null; } catch { return null; }
+  try { const u = new URL(s); return u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.has(u.hostname.toLowerCase()) ? u.toString() : null; } catch { return null; }
 }
 const iso = (v: unknown): string | null => { if (v == null || v === "") return null; const d = v instanceof Date ? v : new Date(String(v)); return Number.isFinite(d.getTime()) ? d.toISOString() : null; };
 const pgArr = (v: unknown): string[] => Array.isArray(v) ? v.map(String) : typeof v === "string" && v.startsWith("{") && v.endsWith("}") ? v.slice(1, -1).split(",").filter(Boolean) : [];
 const str = (v: unknown): string | null => (v == null ? null : String(v));
-const mapRow = (r: Row): CommunityMention => ({ id: Number(r.id), source: String(r.source), itemId: String(r.item_id), kind: r.kind === "story" ? "story" : "comment", url: safeExternalUrl(r.url), threadId: str(r.thread_id), parentId: str(r.parent_id), author: str(r.author) ?? "unknown", title: str(r.title), bodyText: str(r.body_text) ?? "", postedAt: iso(r.posted_at), points: r.points == null ? null : Number(r.points), matchedQueries: pgArr(r.matched_queries), state: MENTION_STATES.includes(String(r.state) as MentionState) ? (String(r.state) as MentionState) : "new", stateBy: str(r.state_by), stateAt: iso(r.state_at), repliedUrl: safeExternalUrl(r.replied_url) });
+const mapRow = (r: Row): CommunityMention => {
+  const source = String(r.source), hosts = ALLOWED_COMMUNITY_HOSTS[source.toLowerCase()];
+  return { id: Number(r.id), source, itemId: String(r.item_id), kind: r.kind === "story" ? "story" : "comment", url: hosts ? safeExternalUrl(r.url, hosts) : null, threadId: str(r.thread_id), parentId: str(r.parent_id), author: str(r.author) ?? "unknown", title: str(r.title), bodyText: str(r.body_text) ?? "", postedAt: iso(r.posted_at), points: r.points == null ? null : Number(r.points), matchedQueries: pgArr(r.matched_queries), state: MENTION_STATES.includes(String(r.state) as MentionState) ? (String(r.state) as MentionState) : "new", stateBy: str(r.state_by), stateAt: iso(r.state_at), repliedUrl: hosts ? safeExternalUrl(r.replied_url, hosts) : null };
+};
 export function collectorHealth(rows: Row[], now: Date = new Date()): CollectorHealth {
   if (!rows.length) return { state: "not_checked", reason: "collector has not run yet", lastOkAt: null, lastError: null, sources: 0 };
   let newestMs = -1, lastError: string | null = null, problem: string | null = null;
@@ -47,11 +51,12 @@ export async function readThread(sql: Sql | null, source: string, itemId: string
   const s = typeof source === "string" ? source.trim() : "", id = typeof itemId === "string" ? itemId.trim() : "";
   if (!s || s.length > 40 || !id || id.length > 64) return empty("invalid mention reference");
   try {
-    const found = await sql.query(`SELECT ${COLS} FROM community_mentions WHERE source = $1 AND item_id = $2 AND 'mention' = ANY(purposes) LIMIT 1`, [s, id]);
-    if (!found[0]) return empty("mention not found");
+    const [found, stateRows] = await Promise.all([sql.query(`SELECT ${COLS} FROM community_mentions WHERE source = $1 AND item_id = $2 AND 'mention' = ANY(purposes) LIMIT 1`, [s, id]), sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${s}`]);
+    const collector = collectorHealth(stateRows, opts.now);
+    if (!found[0]) return collector.state === "not_checked" ? notChecked(collector.reason ?? "collector unavailable") : empty("mention not found");
     const item = mapRow(found[0]);
-    const [relRows, stateRows] = await Promise.all([item.threadId ? sql.query(`SELECT ${COLS} FROM community_mentions WHERE source = $1 AND thread_id = $2 AND 'mention' = ANY(purposes) ORDER BY posted_at ASC NULLS LAST, id ASC LIMIT 200`, [s, item.threadId]) : Promise.resolve([]), sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${s}`]);
+    const relRows = item.threadId ? await sql.query(`SELECT ${COLS} FROM community_mentions WHERE source = $1 AND thread_id = $2 AND 'mention' = ANY(purposes) ORDER BY posted_at ASC NULLS LAST, id ASC LIMIT 200`, [s, item.threadId]) : [];
     const related = relRows.map(mapRow).filter((r) => r.itemId !== item.itemId);
-    return finish({ item, parent: related.find((r) => item.parentId && r.itemId === item.parentId) ?? related.find((r) => r.kind === "story") ?? null, related, collector: collectorHealth(stateRows, opts.now) });
+    return finish({ item, parent: related.find((r) => item.parentId && r.itemId === item.parentId) ?? related.find((r) => r.kind === "story") ?? null, related, collector });
   } catch (err) { return notChecked(logFailure("community_thread_unreadable", err)); }
 }

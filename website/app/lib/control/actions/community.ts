@@ -1,13 +1,13 @@
 /** Community triage actions (ADR-038 §6, GT-C.38): `community.mark` and `community.replied`. */
 import { defineAction, empty, expectRows, isRecord, logFailure, notChecked, ok, type Validated } from "../contracts";
-import { MENTION_STATES, safeExternalUrl, type MentionState } from "../read/community";
+import { ALLOWED_COMMUNITY_HOSTS, MENTION_STATES, safeExternalUrl, type MentionState } from "../read/community";
 export const MARK_STATES = ["new", "read", "ignored"] as const;
 export type MarkState = (typeof MARK_STATES)[number];
 export const MAX_BULK_IDS = 100;
-export const REPLY_HOSTS = new Set(["news.ycombinator.com"]);
+export const REPLY_HOSTS = ALLOWED_COMMUNITY_HOSTS.hn;
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 const isState = (v: unknown): v is MentionState => typeof v === "string" && MENTION_STATES.includes(v as MentionState);
-export const validateRepliedUrl = (raw: unknown): string | null => safeExternalUrl(raw, REPLY_HOSTS, true);
+export const validateRepliedUrl = (raw: unknown): string | null => safeExternalUrl(raw, REPLY_HOSTS);
 type Snap = { id: number; source: string; itemId: string; state: string; repliedUrl?: string | null };
 type MarkInput = { ids: number[]; state: MarkState; expectedState?: MentionState };
 type RepliedInput = { id: number; repliedUrl: string; expectedState?: MentionState };
@@ -38,8 +38,8 @@ export const communityMark = defineAction<MarkInput, Snap[]>({
   },
   blastRadius: (i, b) => `marks ${b.length} mention${b.length === 1 ? "" : "s"} as ${i.state}; writes community_mentions only and never posts externally`,
   apply(sql, input, before, actor) {
-    const guard = input.expectedState ?? (new Set(before.map((b) => b.state)).size === 1 ? before[0].state : null);
-    const upd = guard ? expectRows(sql, { exactly: input.ids.length })`UPDATE community_mentions SET state = ${input.state}, state_by = ${actor.login}, state_at = NOW() WHERE id = ANY(${input.ids}::bigint[]) AND 'mention' = ANY(purposes) AND state = ${guard}` : expectRows(sql, { exactly: input.ids.length })`UPDATE community_mentions SET state = ${input.state}, state_by = ${actor.login}, state_at = NOW() WHERE id = ANY(${input.ids}::bigint[]) AND 'mention' = ANY(purposes)`;
+    const ids = before.map((b) => b.id), states = before.map((b) => input.expectedState ?? b.state);
+    const upd = expectRows(sql, { exactly: before.length })`UPDATE community_mentions AS m SET state = ${input.state}, state_by = ${actor.login}, state_at = NOW() FROM unnest(${ids}::bigint[], ${states}::text[]) AS g(id, expected_state) WHERE m.id = g.id AND m.state = g.expected_state AND 'mention' = ANY(m.purposes)`;
     return { queries: [upd], after: { ids: input.ids, state: input.state, stateBy: actor.login } };
   },
   describe: (i) => `mark ${i.ids.length} mention${i.ids.length === 1 ? "" : "s"} ${i.state}`,

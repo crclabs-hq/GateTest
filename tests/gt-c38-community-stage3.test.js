@@ -44,11 +44,19 @@ function neonLike(pg) {
     return String(v);
   };
   const lazy = (text, values) => {
-    const strings = text.split(/\$\d+/);
+    const strings = [];
+    const bound = [];
+    let last = 0;
+    for (const m of text.matchAll(/\$(\d+)/g)) {
+      strings.push(text.slice(last, m.index));
+      bound.push(values[Number(m[1]) - 1]);
+      last = m.index + m[0].length;
+    }
+    strings.push(text.slice(last));
     return {
       text, values,
-      exec: () => pg.sql(strings, ...values).then(parse),
-      then: (a, b) => pg.sql(strings, ...values).then(parse).then(a, b),
+      exec: () => pg.sql(strings, ...bound).then(parse),
+      then: (a, b) => pg.sql(strings, ...bound).then(parse).then(a, b),
     };
   };
   const sql = (strings, ...values) => lazy(strings.reduce((t, s, i) => t + (i ? `$${i}` : '') + s, ''), values);
@@ -117,9 +125,21 @@ describe('GT-C.38 action registry, validation, and static security contracts', (
       communityActions.validateRepliedUrl('https://news.ycombinator.com/item?id=42001234'),
       'https://news.ycombinator.com/item?id=42001234',
     );
+    // safeExternalUrl enforces identical HTTPS + no-port + no-userinfo + host allowlist rules
+    for (const badUrl of [
+      'http://news.ycombinator.com/item?id=1',
+      'https://news.ycombinator.com:8443/item?id=1',
+      'https://user:pass@news.ycombinator.com/item?id=1',
+      'https://evil.example/item?id=1',
+      'javascript:alert(1)',
+      'data:text/html,hi',
+    ]) {
+      assert.equal(readMod.safeExternalUrl(badUrl), null, `safeExternalUrl must reject ${badUrl}`);
+    }
+    assert.equal(readMod.safeExternalUrl('https://news.ycombinator.com/item?id=42001234'), 'https://news.ycombinator.com/item?id=42001234');
   });
 
-  it('static hygiene: zero dangerouslySetInnerHTML, zero external POSTs to HN, /admin/hn-launch redirect preserved', () => {
+  it('static hygiene: zero dangerouslySetInnerHTML, zero external POSTs to HN, fetch failure unlocks busy state, /admin/hn-launch redirect preserved', () => {
     for (const file of [
       ['admin', '(console)', 'community', 'CommunityView.tsx'],
       ['admin', '(console)', 'community', 'CommunityTriage.tsx'],
@@ -130,6 +150,8 @@ describe('GT-C.38 action registry, validation, and static security contracts', (
       assert.doesNotMatch(text, /dangerouslySetInnerHTML/);
       assert.doesNotMatch(text, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/);
     }
+    const triageSrc = src('admin', '(console)', 'community', 'CommunityTriage.tsx');
+    assert.match(triageSrc, /try\s*\{[\s\S]*withConsoleSession[\s\S]*\}\s*catch\s*\{[\s\S]*Refused: network error[\s\S]*\}\s*finally\s*\{\s*setBusy\(false\);\s*\}/);
     assert.match(fs.readFileSync(path.join(WEB, 'next.config.ts'), 'utf8'), /source:\s*"\/admin\/hn-launch",\s*destination:\s*"\/admin\/launch"/);
   });
 
@@ -217,19 +239,35 @@ pgSuite('GT-C.38 real PostgreSQL 16 + real React SSR proofs', () => {
     assert.ok(storyRowId > 0 && hostileCommentRowId > 0 && plainCommentRowId > 0 && threatOnlyRowId > 0);
   });
 
-  it('Three-State Honesty: missing / null / stale / error collector -> NOT CHECKED (never "no new mentions"); fresh -> ok', async () => {
+  it('Three-State Honesty: missing / null / stale / error / backfill_ceiling collector & null/throwing sql -> NOT CHECKED (never "no new mentions" or fabricated unread: 0)', async () => {
     const CommunityView = loadCommunityView();
 
-    // 1. Missing collector row -> not_checked
+    // 0. Null sql and throwing sql render unread: not checked (never unread: 0)
+    const htmlNullSql = render(await CommunityView({ search: {}, sql: null, now: T0 }));
+    assert.match(htmlNullSql, /unread: not checked/);
+    assert.doesNotMatch(htmlNullSql, /unread: 0/);
+    assert.match(htmlNullSql, /NOT CHECKED/);
+    assert.doesNotMatch(htmlNullSql, /No new mentions/i);
+    const boomSql = () => { throw new Error('DB_OFFLINE'); };
+    boomSql.query = () => { throw new Error('DB_OFFLINE'); };
+    const htmlBoomSql = render(await CommunityView({ search: {}, sql: boomSql, now: T0 }));
+    assert.match(htmlBoomSql, /unread: not checked/);
+    assert.doesNotMatch(htmlBoomSql, /unread: 0/);
+    assert.match(htmlBoomSql, /NOT CHECKED/);
+
+    // 1. Missing collector row -> not_checked (both readMentions AND readThread for a missing item!)
     const missing = await readMod.readMentions(sql, { now: T0 });
     assert.equal(missing.state, 'not_checked');
     assert.match(missing.reason, /collector has not run yet/);
-    // Security-only row NEVER appears
     assert.equal(missing.data.items.some((i) => i.itemId === '42009999'), false);
+    const missingThread = await readMod.readThread(sql, 'hn', 'does-not-exist', { now: T0 });
+    assert.equal(missingThread.state, 'not_checked');
+    assert.match(missingThread.reason, /collector has not run yet/);
 
-    // UI with 0 matching mentions + missing collector -> NOT CHECKED, NEVER "No new mentions"
+    // UI with 0 matching mentions + missing collector -> NOT CHECKED, NEVER "No new mentions" or "unread: 0"
     const htmlMissingEmpty = render(await CommunityView({ search: { state: 'replied' }, sql, now: T0 }));
     assert.match(htmlMissingEmpty, /NOT CHECKED/);
+    assert.match(htmlMissingEmpty, /unread: not checked/);
     assert.doesNotMatch(htmlMissingEmpty, /No new mentions/i);
 
     // 2. Collector row with last_ok_at = NULL -> not_checked
@@ -238,11 +276,14 @@ pgSuite('GT-C.38 real PostgreSQL 16 + real React SSR proofs', () => {
     assert.equal(nullOk.state, 'not_checked');
     assert.match(nullOk.reason, /no successful poll/);
 
-    // 3. Stale collector (> 30 min old) -> not_checked
+    // 3. Stale collector (> 30 min old) -> not_checked (both feed and missing-item thread!)
     await pg.sql`UPDATE community_collector_state SET last_ok_at = ${'2026-12-13T01:10:00Z'}, last_error = NULL WHERE source = 'hn'`;
     const stale = await readMod.readMentions(sql, { now: T0 });
     assert.equal(stale.state, 'not_checked');
     assert.match(stale.reason, /collector stale/);
+    const staleThread = await readMod.readThread(sql, 'hn', 'does-not-exist', { now: T0 });
+    assert.equal(staleThread.state, 'not_checked');
+    assert.match(staleThread.reason, /collector stale/);
     const htmlStaleEmpty = render(await CommunityView({ search: { state: 'replied' }, sql, now: T0 }));
     assert.match(htmlStaleEmpty, /NOT CHECKED/);
     assert.doesNotMatch(htmlStaleEmpty, /No new mentions/i);
@@ -252,8 +293,21 @@ pgSuite('GT-C.38 real PostgreSQL 16 + real React SSR proofs', () => {
     const errored = await readMod.readMentions(sql, { now: T0 });
     assert.equal(errored.state, 'not_checked');
     assert.match(errored.reason, /429 rate limited/);
+    const errThread = await readMod.readThread(sql, 'hn', 'does-not-exist', { now: T0 });
+    assert.equal(errThread.state, 'not_checked');
+    assert.match(errThread.reason, /429 rate limited/);
 
-    // 5. CONTROL: Fresh collector (5 min ago, no error) -> ok; 0 filtered mentions renders "No new mentions."
+    // 5. Backfill ceiling set (page-cap backlog remaining) -> not_checked + NOT CHECKED banner
+    await pg.sql`UPDATE community_collector_state SET last_ok_at = ${'2026-12-13T01:55:00Z'}, last_error = NULL, backfill_ceiling = 1765588000 WHERE source = 'hn'`;
+    const capped = await readMod.readMentions(sql, { now: T0 });
+    assert.equal(capped.state, 'not_checked');
+    assert.match(capped.reason, /page-cap, backlog remaining/);
+    const htmlCapped = render(await CommunityView({ search: { state: 'replied' }, sql, now: T0 }));
+    assert.match(htmlCapped, /NOT CHECKED/);
+    assert.match(htmlCapped, /page-cap, backlog remaining/);
+    assert.doesNotMatch(htmlCapped, /No new mentions/i);
+
+    // 6. CONTROL: Fresh collector (5 min ago, no error, no backfill_ceiling) -> ok; 0 filtered mentions renders "No new mentions."
     await pg.sql`UPDATE community_collector_state SET last_ok_at = ${'2026-12-13T01:55:00Z'}, last_error = NULL, backfill_ceiling = NULL WHERE source = 'hn'`;
     const fresh = await readMod.readMentions(sql, { now: T0 });
     assert.equal(fresh.state, 'ok');
@@ -264,11 +318,45 @@ pgSuite('GT-C.38 real PostgreSQL 16 + real React SSR proofs', () => {
     assert.equal(hostileItem.url, null);
     const htmlFreshEmpty = render(await CommunityView({ search: { state: 'replied' }, sql, now: T0 }));
     assert.match(htmlFreshEmpty, /No new mentions\./);
+    assert.match(htmlFreshEmpty, /unread: 3/);
     assert.doesNotMatch(htmlFreshEmpty, /NOT CHECKED/);
+
+    // 7. Search query filter `q` in readMentions (positive match + LIKE wildcard escaping + no threat-intel leak)
+    const qMatch = await readMod.readMentions(sql, { q: 'auth bypass', now: T0 });
+    assert.equal(qMatch.state, 'ok');
+    assert.deepEqual(qMatch.data.items.map((i) => i.itemId), ['42000003']);
+    const qQueryTag = await readMod.readMentions(sql, { q: 'gatetest.io', now: T0 });
+    assert.deepEqual(qQueryTag.data.items.map((i) => i.itemId), ['42000003']);
+    const qWildcard = await readMod.readMentions(sql, { q: '%', now: T0 });
+    assert.deepEqual(qWildcard.data.items, [], 'literal % must be escaped, never matching every row');
+    const qThreat = await readMod.readMentions(sql, { q: 'Critical CVE', now: T0 });
+    assert.deepEqual(qThreat.data.items, [], 'search must never leak threat-intel-only rows');
   });
 
-  it('Hostile HTML control pair + Thread view + security-only exclusion in SSR', async () => {
+  it('Hostile HTML & unsafe rendered URL control pairs + Thread view + security-only exclusion in SSR', async () => {
     const CommunityView = loadCommunityView();
+    // Seed temporary rows with disallowed http:, :8443, user:pass@, and evil.example URLs on url & replied_url
+    const badUrls = [
+      ['42000010', 'http://news.ycombinator.com/item?id=10', 'http://news.ycombinator.com/item?id=11'],
+      ['42000011', 'https://news.ycombinator.com:8443/item?id=11', 'https://user:pass@news.ycombinator.com/item?id=12'],
+      ['42000012', 'https://evil.example/item?id=12', 'https://evil.example/reply?id=12'],
+    ];
+    for (const [itemId, url, repliedUrl] of badUrls) {
+      await pg.sql`
+        INSERT INTO community_mentions (source, item_id, kind, url, replied_url, thread_id, author, body_text, posted_at, purposes, state)
+        VALUES ('hn', ${itemId}, 'comment', ${url}, ${repliedUrl}, '42000001', 'tester', 'url check', '2026-12-13T01:20:00Z', ${['mention']}, 'read')
+      `;
+    }
+    const urlCheckFeed = await readMod.readMentions(sql, { state: 'read', now: T0 });
+    assert.equal(urlCheckFeed.data.items.length, 3);
+    for (const item of urlCheckFeed.data.items) {
+      assert.equal(item.url, null, `${item.itemId} url must be stripped`);
+      assert.equal(item.repliedUrl, null, `${item.itemId} repliedUrl must be stripped`);
+    }
+    const badUrlHtml = render(await CommunityView({ search: { state: 'read' }, sql, now: T0 }));
+    assert.doesNotMatch(badUrlHtml, /evil\.example|:8443|user:pass@|http:\/\/news\.ycombinator/);
+    await pg.sql`DELETE FROM community_mentions WHERE item_id IN ('42000010', '42000011', '42000012')`;
+
     const feedHtml = render(await CommunityView({ search: {}, sql, now: T0 }));
     // Hostile HTML is escaped as literal text, never executable markup
     assert.match(feedHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;&lt;img src=x onerror=alert\(1\)&gt;/);
@@ -280,13 +368,15 @@ pgSuite('GT-C.38 real PostgreSQL 16 + real React SSR proofs', () => {
     // Threat-intel-only item never appears in feed
     assert.doesNotMatch(feedHtml, /Threat intel only row/);
 
-    // Thread view loads item + parent + related items; refuses threat-intel-only item
+    // Thread view loads item + parent + related items; healthy collector returns empty for missing or threat-intel-only item
     const thread = await readMod.readThread(sql, 'hn', '42000002', { now: T0 });
     assert.equal(thread.state, 'ok');
     assert.equal(thread.data.parent.itemId, '42000001');
     assert.deepEqual(thread.data.related.map((r) => r.itemId), ['42000001', '42000003']);
     const deniedThread = await readMod.readThread(sql, 'hn', '42009999', { now: T0 });
     assert.equal(deniedThread.state, 'empty');
+    const missingHealthyThread = await readMod.readThread(sql, 'hn', 'does-not-exist', { now: T0 });
+    assert.equal(missingHealthyThread.state, 'empty');
 
     const threadHtml = render(await CommunityView({ search: { source: 'hn', item: '42000002' }, sql, now: T0 }));
     assert.match(threadHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
@@ -361,6 +451,29 @@ pgSuite('GT-C.38 real PostgreSQL 16 + real React SSR proofs', () => {
     const raceRep = await actions.executeAction('community.replied', { id: hostileCommentRowId, repliedUrl: replyUrl }, actor('operator'), { sql: racingRepSql, now: T0, env });
     assert.deepEqual([raceRep.ok, raceRep.status, raceRep.error], [false, 409, 'nothing_changed']);
     assert.equal(await count('control_audit'), aRace2, 'rolled-back replied writes no audit row');
+
+    // MIXED-STATE BULK RACE control on community.mark:
+    // storyRowId is 'ignored', plainCommentRowId is 'replied'; racer flips plainCommentRowId to 'new' between load and commit
+    const aRaceMixed = await count('control_audit');
+    const racingMixedSql = (...args) => sql(...args);
+    Object.assign(racingMixedSql, sql);
+    racingMixedSql.transaction = async (list) => {
+      await pg.sql`UPDATE community_mentions SET state = 'new' WHERE id = ${plainCommentRowId}`;
+      return sql.transaction(list);
+    };
+    const raceMixed = await actions.executeAction('community.mark', { ids: [storyRowId, plainCommentRowId], state: 'read' }, actor('operator'), { sql: racingMixedSql, now: T0, env });
+    assert.deepEqual([raceMixed.ok, raceMixed.status, raceMixed.error], [false, 409, 'nothing_changed']);
+    assert.equal(await count('control_audit'), aRaceMixed, 'mixed-state bulk race writes 0 audit rows');
+    assert.equal((await pg.sql`SELECT state FROM community_mentions WHERE id = ${storyRowId}`)[0].state, 'ignored', 'first row rolled back too');
+    assert.equal((await pg.sql`SELECT state FROM community_mentions WHERE id = ${plainCommentRowId}`)[0].state, 'new', 'racer state stands');
+
+    // CONTROL: mixed-state bulk mark without race ('ignored' + 'new' -> 'read') succeeds atomically
+    const aMixedOk = await count('control_audit');
+    const mixedOk = await actions.executeAction('community.mark', { ids: [storyRowId, plainCommentRowId], state: 'read' }, actor('operator'), { sql, now: T0, env });
+    assert.equal(mixedOk.ok, true, JSON.stringify(mixedOk));
+    assert.equal(await count('control_audit'), aMixedOk + 1);
+    assert.equal((await pg.sql`SELECT state FROM community_mentions WHERE id = ${storyRowId}`)[0].state, 'read');
+    assert.equal((await pg.sql`SELECT state FROM community_mentions WHERE id = ${plainCommentRowId}`)[0].state, 'read');
 
     // Verify full audit hash chain integrity on real PG16
     const verified = await audit.verify(sql, {}, env);
