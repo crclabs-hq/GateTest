@@ -12,8 +12,7 @@ import { cookies } from "next/headers";
 import {
   getGoogleOAuthConfig,
   signCustomerSession,
-  CUSTOMER_COOKIE_NAME,
-  CUSTOMER_MAX_AGE_SECONDS,
+  buildCustomerSessionCookieHeader,
 } from "../../../../lib/customer-session";
 import { loginErrorPath, safeNext } from "../../../../lib/session-gate";
 import { CLAIM_COOKIE, saveClaimOnSignIn } from "../../../../lib/scan-claim-server";
@@ -94,7 +93,6 @@ export async function GET(req: NextRequest) {
   }
 
   const token = signCustomerSession(login, email, sessionSecret, undefined, emailVerified);
-  const isProduction = process.env.NODE_ENV === "production";
 
   // Scope-isolated admin session: only when signing in explicitly for /admin
   // with a provider-verified allowlisted email do we mint a dedicated,
@@ -123,17 +121,7 @@ export async function GET(req: NextRequest) {
   if (adminSessionUnavailable) {
     response.headers.set("Location", `${baseUrl}/admin?error=admin_session_unavailable`);
   }
-  response.headers.set(
-    "Set-Cookie",
-    [
-      `${CUSTOMER_COOKIE_NAME}=${token}`,
-      `Max-Age=${CUSTOMER_MAX_AGE_SECONDS}`,
-      "Path=/",
-      "HttpOnly",
-      "SameSite=Lax",
-      ...(isProduction ? ["Secure"] : []),
-    ].join("; ")
-  );
+  response.headers.set("Set-Cookie", buildCustomerSessionCookieHeader(token));
   if (adminCookieHeader) {
     response.headers.append("Set-Cookie", adminCookieHeader);
   }
