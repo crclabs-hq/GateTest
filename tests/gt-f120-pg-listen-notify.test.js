@@ -6,7 +6,9 @@ const { EventEmitter } = require('node:events');
 
 const {
   SCAN_QUEUE_NOTIFY_CHANNEL,
+  MAX_NOTIFY_PAYLOAD_BYTES,
   isValidPgChannel,
+  serializeNotifyPayload,
   notifyScanQueueReady,
   createScanQueueListener,
 } = require('../src/core/scan-queue-notify');
@@ -14,7 +16,7 @@ const { createLongLivedScanWorker } = require('../src/core/long-lived-scan-worke
 const store = require('../website/app/lib/scan-queue-store');
 
 const SHA = 'a'.repeat(40);
-const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+const defer = () => { let resolve; let reject; const promise = new Promise((res, rej) => { resolve = res; reject = rej; }); return { promise, resolve, reject }; };
 const awaitWithin = (promise, ms, label) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error(`${label} did not settle within ${ms}ms`)), ms);
   Promise.resolve(promise).then(
@@ -140,7 +142,7 @@ describe('[GT-F.120] PG LISTEN/NOTIFY queue wake-up (control pairs)', () => {
     const closed = await listener.close();
     assert.equal(closed.closed, true);
     assert.equal(worker.getWakeStats().subscribed, false);
-    assert.ok(bus.clients[0].queries.includes(`UNLISTEN ${SCAN_QUEUE_NOTIFY_CHANNEL}`));
+    assert.ok(bus.clients[0].queries.includes(`UNLISTEN "${SCAN_QUEUE_NOTIFY_CHANNEL}"`));
     assert.equal(bus.clients[0].ended, true);
   });
 
@@ -321,5 +323,101 @@ describe('[GT-F.120] PG LISTEN/NOTIFY queue wake-up (control pairs)', () => {
     const closed = await listener.close();
     assert.equal(closed.closed, true);
     assert.equal(bus.clients[2].ended, true);
+  });
+
+  it('Env Switch Control: omitted notify respects GATETEST_SCAN_QUEUE_NOTIFY=1 while explicit notify:false opts out', async () => {
+    const makeSpy = () => {
+      const calls = [];
+      const sql = async (strings, ...values) => {
+        const text = strings.join('?');
+        calls.push({ text, values });
+        return /SELECT pg_notify/i.test(text) ? [{ pg_notify: '' }] : [{ id: 12, superseded: 0, superseded_ids: [] }];
+      };
+      return { sql, calls };
+    };
+    const on = makeSpy();
+    const resOn = await store.enqueueScan({ eventId: 'env-1', repository: 'acme/a', sha: SHA, env: { GATETEST_SCAN_QUEUE_NOTIFY: '1' }, sql: on.sql });
+    assert.deepEqual([resOn.duplicate, resOn.notified, on.calls.length], [false, true, 2]);
+    assert.match(on.calls[1].text, /SELECT pg_notify/i);
+
+    const off = makeSpy();
+    const resOff = await store.enqueueScan({ eventId: 'env-2', repository: 'acme/a', sha: SHA, env: {}, sql: off.sql });
+    assert.deepEqual([resOff.duplicate, 'notified' in resOff, off.calls.length], [false, false, 1]);
+
+    const optOut = makeSpy();
+    const resOptOut = await store.enqueueScan({ eventId: 'env-3', repository: 'acme/a', sha: SHA, notify: false, env: { GATETEST_SCAN_QUEUE_NOTIFY: '1' }, sql: optOut.sql });
+    assert.deepEqual([resOptOut.duplicate, 'notified' in resOptOut, optOut.calls.length], [false, false, 1]);
+  });
+
+  it('Teardown & Lifecycle Control: late disposed-client error never crashes, stale end() rejection never corrupts live connected state, and concurrent close() disposes in-flight connect', async () => {
+    let idx = 0;
+    const endGate = defer();
+    const firstClient = new EventEmitter();
+    firstClient.connect = async () => {};
+    firstClient.query = async () => ({ rows: [] });
+    firstClient.end = async () => { await endGate.promise; throw new Error('late socket close error'); };
+    const secondClient = new EventEmitter();
+    secondClient.connect = async () => {};
+    secondClient.query = async () => ({ rows: [] });
+    secondClient.end = async () => {};
+
+    const listener = createScanQueueListener({
+      channel: 'user', // reserved PG keyword must be quoted in LISTEN/UNLISTEN
+      clientFactory: () => { idx += 1; return idx === 1 ? firstClient : secondClient; },
+      reconnectMinMs: 10,
+      reconnectMaxMs: 20,
+      sleep: async () => new Promise((r) => setTimeout(r, 5)),
+    });
+    const queries = [];
+    const origQuery = secondClient.query;
+    secondClient.query = async (q) => { queries.push(q); return origQuery(q); };
+
+    assert.equal((await listener.start()).connected, true);
+    firstClient.emit('error', new Error('dropped'));
+    for (let i = 0; i < 40 && !listener.getState().connected; i += 1) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(listener.getState().connected, true);
+    assert.ok(queries.includes('LISTEN "user"'));
+    // Late rejection from firstClient.end() and late 'error' event on disposed firstClient must not crash or corrupt live state.
+    endGate.resolve();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.doesNotThrow(() => firstClient.emit('error', new Error('late post-end error')));
+    assert.equal(listener.getState().connected, true);
+    await listener.close();
+    assert.ok(queries.includes('UNLISTEN "user"'));
+
+    // In-flight connect() aborted promptly by concurrent close() calls, keeping status CLOSED.
+    const stuckConnect = defer();
+    const stuckClient = new EventEmitter();
+    stuckClient.ended = false;
+    stuckClient.connect = async () => stuckConnect.promise;
+    stuckClient.query = async () => ({ rows: [] });
+    stuckClient.end = async () => { stuckClient.ended = true; };
+    const l2 = createScanQueueListener({ clientFactory: () => stuckClient, connectTimeoutMs: 5000 });
+    const startP = l2.start();
+    const [c1, c2] = await Promise.all([l2.close(), l2.close()]);
+    assert.deepEqual([c1.closed, c2.closed, stuckClient.ended, l2.getState().status], [true, true, true, 'CLOSED']);
+    stuckConnect.reject(new Error('aborted'));
+    await startP;
+    assert.equal(l2.getState().status, 'CLOSED');
+  });
+
+  it('Notify Timeout & UTF-8 Truncation Control: hung pg_notify times out cleanly and >1024B UTF-8 payloads stay valid and bounded', async () => {
+    const hung = defer();
+    const hungSql = () => hung.promise;
+    const res = await awaitWithin(notifyScanQueueReady({ id: 5 }, { sql: hungSql, timeoutMs: 25, silent: true }), 1000, 'notify timeout');
+    assert.deepEqual([res.ok, res.notified], [false, false]);
+    assert.match(res.reason, /timed out/i);
+    // Rejecting the abandoned promise after timeout must not cause an unhandled rejection.
+    hung.reject(new Error('late timeout failure'));
+    await new Promise((r) => setTimeout(r, 10));
+
+    const longUtf8 = 'é'.repeat(900); // 1800 UTF-8 bytes
+    const truncatedStr = serializeNotifyPayload(longUtf8);
+    assert.ok(Buffer.byteLength(truncatedStr, 'utf8') <= MAX_NOTIFY_PAYLOAD_BYTES);
+    assert.ok(!truncatedStr.includes('\uFFFD'), 'truncated UTF-8 must not end with replacement character');
+
+    const bigObj = serializeNotifyPayload({ id: 88, blob: 'x'.repeat(2000) });
+    assert.ok(Buffer.byteLength(bigObj, 'utf8') <= MAX_NOTIFY_PAYLOAD_BYTES);
+    assert.deepEqual(JSON.parse(bigObj), { id: 88, truncated: true });
   });
 });

@@ -431,7 +431,7 @@ async function enqueueScan({
   eventId, repository, sha, ref = null, pullRequestNumber = null, baseSha = null, host = DEFAULT_HOST,
   triggeredBy = null, metadata = null, diffFiles = null, diffFilesTruncated = false, supersedes = false,
   supersedesEventId = null, dailyQuota = null, shardCount = null, checkPaused = false, emit = false,
-  notify = false, sink = undefined, env = process.env, sql,
+  notify = undefined, sink = undefined, env = process.env, sql,
 }) {
   if (!sql || typeof sql !== 'function') throw new Error('enqueueScan: sql tagged-template is required');
   if (!eventId) throw new Error('enqueueScan: eventId is required');

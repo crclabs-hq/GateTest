@@ -115,65 +115,72 @@ suite('[GT-F.120] real PostgreSQL 16 LISTEN/NOTIFY + long-lived worker loop', ()
     });
 
     const run = worker.start();
-    await idleReached.promise;
-    // Allow worker to enter its 5000ms idle sleep.
-    await new Promise((r) => setTimeout(r, 40));
+    let out;
+    let closed;
+    try {
+      await idleReached.promise;
+      // Allow worker to enter its 5000ms idle sleep.
+      await new Promise((r) => setTimeout(r, 40));
 
-    const t0 = Date.now();
-    const enq = await store.enqueueScan({
-      eventId: 'pg16-notify-1',
-      repository: 'acme/real-pg',
-      sha: SHA,
-      host: 'github',
-      notify: true,
-      sql,
-    });
-    const finished = await awaitWithin(jobDone.promise, 3000, 'real PG notify job');
-    const totalMs = finished.completedAt - t0;
+      const t0 = Date.now();
+      const enq = await store.enqueueScan({
+        eventId: 'pg16-notify-1',
+        repository: 'acme/real-pg',
+        sha: SHA,
+        host: 'github',
+        notify: true,
+        sql,
+      });
+      const finished = await awaitWithin(jobDone.promise, 3000, 'real PG notify job');
+      const totalMs = finished.completedAt - t0;
 
-    assert.equal(enq.duplicate, false);
-    assert.equal(enq.notified, true);
-    assert.equal(String(finished.jobId), String(enq.id));
-    assert.ok(totalMs < 1500, `expected PG NOTIFY wake+claim+heartbeat+done << 5000ms poll, got ${totalMs}ms`);
-    assert.ok(receivedEvents.length >= 1, 'real PG LISTEN client must have received NOTIFY');
-    assert.equal(receivedEvents[0].channel, store.SCAN_QUEUE_NOTIFY_CHANNEL);
-    assert.equal(String(receivedEvents[0].parsedPayload.id), String(enq.id));
-    assert.ok(heartbeats.length >= 1 && heartbeats.every((h) => h.alive === true), 'heartbeatSlot must refresh the held slot');
-    assert.ok(worker.getWakeStats().wakes >= 1);
+      assert.equal(enq.duplicate, false);
+      assert.equal(enq.notified, true);
+      assert.equal(String(finished.jobId), String(enq.id));
+      assert.ok(totalMs < 1500, `expected PG NOTIFY wake+claim+heartbeat+done << 5000ms poll, got ${totalMs}ms`);
+      assert.ok(receivedEvents.length >= 1, 'real PG LISTEN client must have received NOTIFY');
+      assert.equal(receivedEvents[0].channel, store.SCAN_QUEUE_NOTIFY_CHANNEL);
+      assert.equal(String(receivedEvents[0].parsedPayload.id), String(enq.id));
+      assert.ok(heartbeats.length >= 1 && heartbeats.every((h) => h.alive === true), 'heartbeatSlot must refresh the held slot');
+      assert.ok(worker.getWakeStats().wakes >= 1);
 
-    const [row] = await sql`SELECT status, attempts, completed_at IS NOT NULL AS done FROM scan_queue WHERE id = ${enq.id}`;
-    assert.deepEqual(row, { status: 'done', attempts: 1, done: true });
-    const held = await sql`SELECT COUNT(*)::int AS n FROM scan_slots WHERE job_id IS NOT NULL`;
-    assert.equal(held[0].n, 0, 'slot freed atomically on markDone');
+      const [row] = await sql`SELECT status, attempts, completed_at IS NOT NULL AS done FROM scan_queue WHERE id = ${enq.id}`;
+      assert.deepEqual(row, { status: 'done', attempts: 1, done: true });
+      const held = await sql`SELECT COUNT(*)::int AS n FROM scan_slots WHERE job_id IS NOT NULL`;
+      assert.equal(held[0].n, 0, 'slot freed atomically on markDone');
 
-    // Duplicate enqueue (ON CONFLICT DO NOTHING) must emit zero additional notifications.
-    const countBeforeDup = receivedEvents.length;
-    const dup = await store.enqueueScan({
-      eventId: 'pg16-notify-1',
-      repository: 'acme/real-pg',
-      sha: SHA,
-      host: 'github',
-      notify: true,
-      sql,
-    });
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(dup.duplicate, true);
-    assert.equal(receivedEvents.length, countBeforeDup, 'duplicate enqueue must not emit PG NOTIFY');
-
-    await worker.stop();
-    const out = await run;
+      // Duplicate enqueue (ON CONFLICT DO NOTHING) must emit zero additional notifications.
+      const countBeforeDup = receivedEvents.length;
+      const dup = await store.enqueueScan({
+        eventId: 'pg16-notify-1',
+        repository: 'acme/real-pg',
+        sha: SHA,
+        host: 'github',
+        notify: true,
+        sql,
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(dup.duplicate, true);
+      assert.equal(receivedEvents.length, countBeforeDup, 'duplicate enqueue must not emit PG NOTIFY');
+    } finally {
+      await worker.stop();
+      out = await run;
+      closed = await listener.close();
+    }
+    assert.equal(closed.closed, true);
     assert.equal(out.status, 'PASSED');
     assert.equal(out.metrics.completed, 1);
-    const closed = await listener.close();
-    assert.equal(closed.closed, true);
   });
 
   it('Negative Control: after listener closes, poll fallback still drains newly enqueued PG rows', async () => {
     await resetQueue();
 
     const listener = store.createScanQueueListener({ connectionString: pg.url });
-    assert.equal((await listener.start()).connected, true);
-    await listener.close();
+    try {
+      assert.equal((await listener.start()).connected, true);
+    } finally {
+      await listener.close();
+    }
 
     const completed = defer();
     const worker = createLongLivedScanWorker({
@@ -190,21 +197,25 @@ suite('[GT-F.120] real PostgreSQL 16 LISTEN/NOTIFY + long-lived worker loop', ()
     });
 
     const run = worker.start();
-    const enq = await store.enqueueScan({
-      eventId: 'pg16-fallback-1',
-      repository: 'acme/fallback',
-      sha: SHA,
-      host: 'github',
-      notify: true,
-      sql,
-    });
-    assert.equal(enq.duplicate, false);
-    assert.equal(enq.notified, true);
+    let out;
+    try {
+      const enq = await store.enqueueScan({
+        eventId: 'pg16-fallback-1',
+        repository: 'acme/fallback',
+        sha: SHA,
+        host: 'github',
+        notify: true,
+        sql,
+      });
+      assert.equal(enq.duplicate, false);
+      assert.equal(enq.notified, true);
 
-    const doneId = await awaitWithin(completed.promise, 2000, 'real PG poll-fallback job');
-    assert.equal(String(doneId), String(enq.id));
-    await worker.stop();
-    const out = await run;
+      const doneId = await awaitWithin(completed.promise, 2000, 'real PG poll-fallback job');
+      assert.equal(String(doneId), String(enq.id));
+    } finally {
+      await worker.stop();
+      out = await run;
+    }
     assert.equal(out.status, 'PASSED');
     assert.equal(out.metrics.completed, 1);
   });

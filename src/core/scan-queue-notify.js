@@ -59,19 +59,28 @@ function defaultSleep(ms, signal) {
   });
 }
 
-function raceWithTimeout(promise, timeoutMs) {
+function raceWithTimeout(promise, timeoutMs, signal) {
+  if (signal && signal.aborted) return Promise.resolve({ timedOut: false, aborted: true });
   let timer = null;
+  let onAbort = null;
   const timed = new Promise((resolve) => {
-    timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+    timer = setTimeout(() => resolve({ timedOut: true, aborted: false }), timeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
+    if (signal) {
+      onAbort = () => resolve({ timedOut: false, aborted: true });
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
   return Promise.race([
-    Promise.resolve(promise).then((value) => ({ timedOut: false, value })),
+    Promise.resolve(promise).then((value) => ({ timedOut: false, aborted: false, value })),
     timed,
   ]).finally(() => {
     if (timer) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   });
 }
+
+function swallowDisposedClientError() { return false; }
 
 function logWarn(logger, msg) {
   const fn = logger && typeof logger.warn === 'function' ? logger.warn.bind(logger) : console.warn;
@@ -140,9 +149,9 @@ function loadPgClientCtor() {
 function buildListenStatement(verb, channel) {
   if (!isValidPgChannel(channel)) throw new Error('invalid notification channel identifier');
   if (channel === SCAN_QUEUE_NOTIFY_CHANNEL) {
-    return verb === 'LISTEN' ? 'LISTEN gatetest_scan_queue_ready' : 'UNLISTEN gatetest_scan_queue_ready';
+    return verb === 'LISTEN' ? 'LISTEN "gatetest_scan_queue_ready"' : 'UNLISTEN "gatetest_scan_queue_ready"';
   }
-  return [verb, channel].join(' ');
+  return [verb, `"${channel}"`].join(' ');
 }
 
 function makeInvalidListener(reason) {
@@ -185,13 +194,16 @@ function createScanQueueListener(options = {}) {
 
   const metrics = { notifications: 0, reconnects: 0, disconnects: 0, errors: 0 };
   const closeCtrl = new AbortController();
+  const disposedClients = new WeakSet();
   let status = 'IDLE';
   let connected = false;
   let closed = false;
   let started = false;
   let activeClient = null;
+  let connectingClient = null;
   let startPromise = null;
   let reconnectPromise = null;
+  let closePromise = null;
   let backoffMs = reconnectMinMs;
 
   function reportError(err) {
@@ -206,31 +218,38 @@ function createScanQueueListener(options = {}) {
     return new Client({
       connectionString: opts.connectionString,
       connectionTimeoutMillis: connectTimeoutMs,
+      keepAlive: true,
       application_name: 'gatetest-scan-worker-listen',
     });
   }
 
   async function disposeClient(client, shouldUnlisten) {
-    if (!client) return;
+    if (!client || disposedClients.has(client)) return false;
+    disposedClients.add(client);
+    let hadError = false;
     if (shouldUnlisten && typeof client.query === 'function') {
       try {
         const p = Promise.resolve(client.query(buildListenStatement('UNLISTEN', channel)));
         const r = await raceWithTimeout(p, UNLISTEN_TIMEOUT_MS);
         if (r.timedOut) p.catch(() => {}); // error-ok — best-effort UNLISTEN on shutdown
-      } catch (_err) { connected = false; }
+      } catch (_err) { hadError = true; }
     }
     if (typeof client.removeAllListeners === 'function') {
       client.removeAllListeners('notification');
-      client.removeAllListeners('error');
       client.removeAllListeners('end');
+      client.removeAllListeners('error');
+    }
+    if (typeof client.on === 'function') {
+      client.on('error', swallowDisposedClientError);
     }
     if (typeof client.end === 'function') {
       try {
         const endP = Promise.resolve(client.end());
         const r = await raceWithTimeout(endP, UNLISTEN_TIMEOUT_MS);
         if (r.timedOut) endP.catch(() => {}); // error-ok — client end timed out during teardown
-      } catch (_err) { connected = false; }
+      } catch (_err) { hadError = true; }
     }
+    return !hadError;
   }
 
   function handleNotification(msg) {
@@ -271,11 +290,32 @@ function createScanQueueListener(options = {}) {
       client.on('error', (err) => { if (settled) onClientDrop(err); else onPreReadyError(err); });
       client.on('end', () => { if (settled) onClientDrop(null); });
     }
+    connectingClient = client;
     try {
-      await client.connect();
-      if (closed) { await disposeClient(client, false); return false; }
-      await client.query(buildListenStatement('LISTEN', channel));
-      if (closed) { await disposeClient(client, true); return false; }
+      const connectP = Promise.resolve(client.connect());
+      const connRes = await raceWithTimeout(connectP, connectTimeoutMs, closeCtrl.signal);
+      if (connRes.aborted || closed) {
+        connectP.catch(() => {}); // error-ok — listener closed during connect
+        await disposeClient(client, false);
+        return false;
+      }
+      if (connRes.timedOut) {
+        connectP.catch(() => {}); // error-ok — listener connect timed out
+        throw new Error(`listener connect timed out after ${connectTimeoutMs} ms`);
+      }
+
+      const listenP = Promise.resolve(client.query(buildListenStatement('LISTEN', channel)));
+      const listenRes = await raceWithTimeout(listenP, connectTimeoutMs, closeCtrl.signal);
+      if (listenRes.aborted || closed) {
+        listenP.catch(() => {}); // error-ok — listener closed during LISTEN
+        await disposeClient(client, true);
+        return false;
+      }
+      if (listenRes.timedOut) {
+        listenP.catch(() => {}); // error-ok — LISTEN timed out
+        throw new Error(`listener LISTEN timed out after ${connectTimeoutMs} ms`);
+      }
+
       activeClient = client;
       settled = true;
       connected = true;
@@ -285,6 +325,8 @@ function createScanQueueListener(options = {}) {
     } catch (err) {
       await disposeClient(client, false);
       throw err;
+    } finally {
+      if (connectingClient === client) connectingClient = null;
     }
   }
 
@@ -301,7 +343,7 @@ function createScanQueueListener(options = {}) {
           if (ok) { metrics.reconnects += 1; break; }
         } catch (err) { // error-ok — bounded reconnect backoff keeps retrying until close()
           reportError(err);
-          status = 'RECONNECTING';
+          status = closed ? 'CLOSED' : 'RECONNECTING';
         }
       }
     })().finally(() => {
@@ -336,8 +378,8 @@ function createScanQueueListener(options = {}) {
     return startPromise;
   }
 
-  async function close() {
-    if (closed) return { ok: true, closed: true, metrics: { ...metrics } };
+  function close() {
+    if (closePromise) return closePromise;
     closed = true;
     status = 'CLOSED';
     const wasConnected = connected;
@@ -345,13 +387,20 @@ function createScanQueueListener(options = {}) {
     closeCtrl.abort();
     const client = activeClient;
     activeClient = null;
+    const pending = connectingClient;
+    connectingClient = null;
     subscribers.clear();
-    await disposeClient(client, wasConnected);
-    if (reconnectPromise) await reconnectPromise;
-    if (started && startPromise) {
-      try { await startPromise; } catch (_err) { status = 'CLOSED'; }
-    }
-    return { ok: true, closed: true, metrics: { ...metrics } };
+    closePromise = (async () => {
+      await disposeClient(client, wasConnected);
+      if (pending && pending !== client) await disposeClient(pending, false);
+      if (reconnectPromise) await reconnectPromise;
+      if (started && startPromise) {
+        try { await startPromise; } catch (_err) { status = 'CLOSED'; }
+      }
+      status = 'CLOSED';
+      return { ok: true, closed: true, metrics: { ...metrics } };
+    })();
+    return closePromise;
   }
 
   return {
