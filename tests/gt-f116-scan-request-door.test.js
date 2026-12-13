@@ -137,7 +137,7 @@ describe('GT-F.116 request door -> real worker -> poll', () => {
       assert.equal(post.status, 202, repoUrl);
       const seen = [];
       const qs = await runTick(store.rows.get(post.body.id), async (url, tier, opts) => { seen.push([url, tier, opts]); return COMPLETE; });
-      assert.deepEqual(seen, [[repoUrl, 'quick', { freeSuite: true, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }]]);
+      assert.deepEqual(seen, [[repoUrl, 'quick', { freeSuite: true, trust: 'untrusted', credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }]]);
       assert.equal(qs.calls.markDone.length, 1);
     }
     // CONTROL: the same url on a row with no request kind keeps the old behaviour (not a git url to the worker: never run).
@@ -152,7 +152,7 @@ describe('GT-F.116 request door -> real worker -> poll', () => {
     const post = await handleScanRequestPost({ kind: 'preview', body: { repoUrl: 'https://github.com/o/r', tier: 'quick' }, requesterKey: 'ip8', sql, store });
     const seen = [];
     await runTick(store.rows.get(post.body.id), async (...a) => { seen.push(a); return COMPLETE; });
-    assert.deepEqual(seen[0].slice(1), ['quick', { freeSuite: true }]);
+    assert.deepEqual(seen[0].slice(1), ['quick', { freeSuite: true, trust: 'untrusted' }]);
     const plain = { id: 12, event_id: 'api:y', repository: 'github.com/o/r', sha: 'HEAD', host: 'api', attempts: 1, triggered_by: 'k', metadata: { url: 'https://github.com/o/r' }, status: 'queued' };
     const plainSeen = [];
     await runTick(plain, async (...a) => { plainSeen.push(a); return COMPLETE; });

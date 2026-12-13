@@ -84,12 +84,10 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
     assert.match(worker, /runScan\(targetUrl, runTier\)/, 'the api-host job (a request-door row may only downgrade to quick)');
     const exec = read('website/app/lib/scan-executor.ts');
     assert.doesNotMatch(exec, /enforceBudget/);
-    assert.match(exec, /runGitlabScan\(projectPath, ref, tier, startTime, opts\.modules\)/);
-    // gitlab passes the deadline (and the module scope when asked); github also
-    // passes the caller's trust option (GT-F.105: absent = the worker's scope,
-    // else trusted). `modules` is spread in only when the caller named some, so
-    // the unscoped call is unchanged.
-    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    coverage: \{ truncated: loaded\.truncated, unreadWhy: loaded\.unreadWhy \},\n    \.\.\.\(scopedModules \? \{ modules: scopedModules \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the gitlab engine call passes the deadline and the optional module scope');
+    assert.match(exec, /runGitlabScan\(projectPath, ref, tier, startTime, opts\.modules, opts\.trust\)/);
+    // Both gitlab and github pass the deadline, the caller's trust option (GT-F.105:
+    // absent = the worker's scope, else trusted), and the optional module scope.
+    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    coverage: \{ truncated: loaded\.truncated, unreadWhy: loaded\.unreadWhy \},\n    trust,\n    \.\.\.\(scopedModules \? \{ modules: scopedModules \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the gitlab engine call passes the deadline, the trust option and the optional module scope');
     assert.strictEqual((exec.match(/^\s+deadlineMs: budgetPlan\.engineDeadlineMs,\n    coverage: \{ truncated: loaded\.truncated, unreadWhy: loaded\.unreadWhy \},\n    trust: opts\.trust,\n    \.\.\.\(opts\.licensedModules \? \{ licensedModules: opts\.licensedModules \} : \{\}\),\n    \.\.\.\(opts\.modules \? \{ modules: opts\.modules \} : \{\}\),\n    \.\.\.\(diffPlan\.scope === \"diff\" \? \{ diffScope: \{ base: diffPlan\.base, changed: diffPlan\.changed, \.\.\.\(diffPlan\.oversized \? \{ oversized: true \} : \{\}\), \.\.\.\(diffPlan\.deleted \? \{ deleted: diffPlan\.deleted \} : \{\}\), \.\.\.\(diffPlan\.deletedNotLookedFor \? \{ deletedNotLookedFor: diffPlan\.deletedNotLookedFor \} : \{\}\), \.\.\.\(diffPlan\.treeCapped \? \{ treeCapped: true, filesInTree: files\.length \} : \{\}\) \} \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the github engine call passes the deadline, the trust option and the optional module scope');
     const dispatch = read('website/app/lib/scan-engine-dispatch.ts');
     assert.doesNotMatch(dispatch, /enforceBudget/);

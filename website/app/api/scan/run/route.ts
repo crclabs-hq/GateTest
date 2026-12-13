@@ -290,7 +290,7 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
     // The engine stops at this deadline; the response, the stored result and
     // the scan page all say "partial" / "not checked" for a cut run
     // (`partial`, `checked`).
-    deadlineMs: deadline,
+    deadlineMs: deadline, ...(credential?.source === "anonymous" ? { trust: "untrusted" as const } : {}),
   }));
   if (engineMeta && typeof (engineMeta as Record<string, unknown>).engineReason === "string") {
     const engineError = String((engineMeta as Record<string, unknown>).error || "Scan engine did not complete");

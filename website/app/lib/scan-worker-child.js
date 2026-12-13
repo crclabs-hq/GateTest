@@ -32,7 +32,7 @@ async function runChild(text, { canary = egressCanary, loadRunner = (p) => requi
   const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-'));
   try {
     const runner = loadRunner(job.runnerPath);
-    const result = await runner.runScan(job.repoUrl, job.tier, { ref: job.ref || undefined, baseRef: job.baseRef || undefined, token: job.token || undefined, workdir });
+    const result = await runner.runScan(job.repoUrl, job.tier, { ref: job.ref || undefined, baseRef: job.baseRef || undefined, token: job.token || undefined, workdir, ...(job.trust === 'untrusted' ? { trust: 'untrusted' } : {}) });
     return { ok: true, result: result === undefined ? null : result };
   } catch (err) {
     return { ok: false, error: `scan crashed: ${err && err.message ? err.message : err}`, terminal: false };

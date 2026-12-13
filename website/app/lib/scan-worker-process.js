@@ -27,6 +27,7 @@ const { SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 const { workerWallClockMs, normalizeExecutorTier } = require('./hosted-budget');
 const { egressCanary } = require('./scan-egress-canary');
 const { validateScanResult } = require('./scan-result-schema');
+const { FREE_SUITE_KINDS } = require('./scan-enqueue-poll');
 
 // off-by-default: 2026-11-19 ADR-010 stage 2: the hosted scan runner and the box wiring are not built (class c, d); docs/ops/FEATURE-SWITCHES.md
 const FLAG = 'GATETEST_SCAN_WORKER';
@@ -170,6 +171,7 @@ async function runJobInChild({ job, token, runnerPath, transport, requireWall, l
   const doc = {
     repoUrl: repoUrlFor(hostDomainOf(job.host), job.repository), tier: jobTier, ref: job.sha || null,
     baseRef: job.base_sha || null, token: token || null, runnerPath, requireWall, wallClockMs: effectiveLimits.wallClockMs,
+    ...(meta && FREE_SUITE_KINDS.includes(meta.requestKind) ? { trust: 'untrusted' } : {}),
   };
   const ex = await transport.exchange(doc, effectiveLimits);
   if (ex.error) return { ok: false, error: ex.error, terminal: ex.terminal };

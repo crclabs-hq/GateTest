@@ -100,7 +100,11 @@ function modelFromRow(row) {
   if (!row) return null;
   const result = parseJson(row.result_json) || {};
   const modules = Array.isArray(result.modules) ? result.modules : [];
-  const trust = result.summary && result.summary.trust;
+  const summaryTrust = result.summary && result.summary.trust;
+  const metaTrust = result.engineMeta && result.engineMeta.trust;
+  const trust = summaryTrust && metaTrust && summaryTrust.mode !== metaTrust.mode
+    ? { mode: TRUST.TRUSTED }
+    : (summaryTrust || metaTrust || null);
   const untrusted = Boolean(trust && trust.mode === TRUST.UNTRUSTED);
   const hasFindings = Array.isArray(result.findings);
 
