@@ -10,6 +10,7 @@ const { startLocalPg } = require("./helpers/pg-local");
 const hnSource = require("../website/app/lib/community/sources/hn.js");
 
 const community = loadControl("app/lib/control/jobs/community.ts");
+const limits = loadControl("app/lib/control/jobs/limits.ts");
 const registry = loadControl("app/lib/control/jobs/registry.ts");
 const jobs = loadControl("app/lib/control/stores/jobs.ts");
 const migrate = loadControl("app/lib/control/migrate.ts");
@@ -26,7 +27,7 @@ function makeAlgoliaFetch(dataset, opts = {}) {
   const requests = [];
   const fn = async (rawUrl, init) => {
     const u = new URL(rawUrl); requests.push({ url: u, headers: init?.headers || {} });
-    if (opts.onRequest) { const ov = await opts.onRequest(u, requests.length); if (ov) return ov; }
+    if (opts.onRequest) { const ov = await opts.onRequest(u, requests.length, init); if (ov) return ov; }
     const q = (u.searchParams.get("query") || "").toLowerCase();
     const tags = u.searchParams.get("tags") || "";
     const hitsPerPage = Number(u.searchParams.get("hitsPerPage") || 50);
@@ -57,11 +58,12 @@ const makeHnSource = (fetchFn) => ({
 const parsePgArray = (val) => (Array.isArray(val) ? val : (typeof val === "string" && val.startsWith("{") && val.length > 2
   ? val.slice(1, -1).split(",").map((s) => s.replace(/^"|"$/g, "")) : []));
 
-describe("GT-C.37: community_poll registry and contract guards", () => {
-  it("registers community_poll in jobs/registry.ts and enqueueJob accepts it", async () => {
+describe("GT-C.37: community_poll registry, budget, and contract guards", () => {
+  it("registers community_poll in jobs/registry.ts, budgets under HANDLER_MS, and enqueueJob accepts it", async () => {
     assert.equal(registry.isRegisteredKind("community_poll"), true);
     assert.equal(typeof registry.allHandlers().community_poll, "function");
     assert.equal(registry.OWNERS.community.community_poll.name, "communityPollHandler");
+    assert.ok(community.POLL_BUDGET_MS < limits.HANDLER_MS, "handler budget must be strictly under HANDLER_MS");
     const calls = [];
     const sql = (strings, ...values) => { calls.push({ text: strings.join("?"), values }); return Promise.resolve([{ id: 77, fresh: true }]); };
     const enq = await jobs.enqueueJob(sql, { kind: "community_poll", dedupeKey: "hn:2026-12-12T00:00", actor: "timer" });
@@ -70,7 +72,7 @@ describe("GT-C.37: community_poll registry and contract guards", () => {
     assert.equal(calls.length, 1);
   });
 
-  it("refuses non-transactional sql, clamps pause >= 1000ms, sends botUserAgent, and respects AbortSignal", async () => {
+  it("refuses non-transactional sql, clamps pause/NaN options, sends botUserAgent, and aborts under handler budget", async () => {
     const bare = await community.runCommunityPoll(() => Promise.resolve([]));
     assert.equal(bare.state, "not_checked"); assert.match(bare.notChecked[0].reason, /transaction/);
     const sleeps = [];
@@ -78,12 +80,33 @@ describe("GT-C.37: community_poll registry and contract guards", () => {
       ? [{ source: "hn", kind: "search", query: "gatetest", purpose: "mention" }, { source: "hn", kind: "search", query: "gatetest.io", purpose: "mention" }] : []);
     mockSql.transaction = async (fn) => Promise.all(fn(() => Promise.resolve([{ inserted: true }])));
     const alg = makeAlgoliaFetch([makeHit(1, 1796910001)]);
-    const res = await community.runCommunityPoll(mockSql, { sources: { hn: makeHnSource(alg.fetch) }, sleep: async (ms) => { sleeps.push(ms); }, pauseMs: 50 });
+    const res = await community.runCommunityPoll(mockSql, {
+      sources: { hn: makeHnSource(alg.fetch) }, sleep: async (ms) => { sleeps.push(ms); },
+      pauseMs: Number.NaN, hitsPerPage: Number.NaN, maxPages: Number.NaN,
+    });
     assert.deepEqual([res.state, alg.requests.length, sleeps], ["ok", 2, [1000]]);
+    assert.equal(alg.requests[0].url.searchParams.get("hitsPerPage"), "50");
     assert.match(alg.requests[0].headers["user-agent"], /^GateTest\/1\.0 \(\+https:\/\//);
-    const ac = new AbortController(); ac.abort(new Error("cancelled"));
-    const ab = await community.runCommunityPoll(mockSql, { sources: { hn: makeHnSource(alg.fetch) }, sleep: async () => {}, signal: ac.signal });
-    assert.equal(ab.state, "not_checked"); assert.match(ab.notChecked[0].reason, /cancelled/);
+
+    const stalledSource = {
+      name: "hn", hosts: ["hn.algolia.com"],
+      fetchSince: (_spec, _cursor, opts) => new Promise((resolve) => {
+        const hang = setTimeout(() => resolve({ state: "ok", items: [] }), 10_000);
+        opts.signal.addEventListener("abort", () => {
+          clearTimeout(hang);
+          resolve({ state: "not_checked", reason: String(opts.signal.reason?.message || opts.signal.reason) });
+        }, { once: true });
+      }),
+    };
+    const budgeted = community.createPollHandler({
+      budgetMs: 40,
+      poll: (sql, o) => community.runCommunityPoll(sql, { ...o, sources: { hn: stalledSource }, sleep: async () => {} }),
+    });
+    const t0 = Date.now();
+    const out = await budgeted({ id: 1, kind: "community_poll", attempt: 1, input: {}, actor: "timer" }, { sql: mockSql });
+    assert.ok(Date.now() - t0 < 2000, "budgeted handler aborted promptly");
+    assert.equal(out.state, "not_checked");
+    assert.match(out.notChecked[0].reason, /budget exceeded/i);
   });
 });
 
@@ -101,7 +124,7 @@ function neonLike(pgInst) {
   return sql;
 }
 
-pgSuite("GT-C.37: community_poll on real PostgreSQL 16 (all 7 ADR-038 Stage 2 requirements)", () => {
+pgSuite("GT-C.37: community_poll on real PostgreSQL 16 (all Stage 2 + hostile-audit contracts)", () => {
   const { sql } = pg;
   const reset = () => sql`TRUNCATE community_drafts, community_mentions, community_queries, community_collector_state RESTART IDENTITY CASCADE`;
   after(() => { pg.stop(); });
@@ -111,12 +134,15 @@ pgSuite("GT-C.37: community_poll on real PostgreSQL 16 (all 7 ADR-038 Stage 2 re
     assert.ok(m.applied.includes("0035_community_mentions.sql"));
   });
 
-  it("1. Duplicate run inserts once (UNIQUE source+item_id), zero duplicates", async () => {
+  it("1. Duplicate run inserts once (UNIQUE source+item_id), zero duplicates, and sanitizes invalid posted_at", async () => {
     await reset();
     await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn', 'search', 'gatetest', 'mention', TRUE)`;
-    const sources = { hn: makeHnSource(makeAlgoliaFetch([makeHit(42901001, 1796910100, { points: 10 }), makeHit(42901002, 1796910200, { points: 25 })]).fetch) };
+    const badDateHit = makeHit(42901001, 1796910100, { points: 10, raw: { created_at: "not-a-valid-date" } });
+    const sources = { hn: makeHnSource(makeAlgoliaFetch([badDateHit, makeHit(42901002, 1796910200, { points: 25 })]).fetch) };
     const r1 = await community.runCommunityPoll(sql, { sources, sleep: async () => {} });
     assert.deepEqual([r1.state, r1.fetched, r1.inserted, r1.updated], ["ok", 2, 2, 0]);
+    const p1 = (await sql`SELECT posted_at FROM community_mentions WHERE item_id = '42901001'`)[0];
+    assert.equal(new Date(p1.posted_at).toISOString(), new Date(1796910100 * 1000).toISOString());
     await sql`UPDATE community_collector_state SET cursor = 0 WHERE source = 'hn'`;
     const r2 = await community.runCommunityPoll(sql, { sources, sleep: async () => {} });
     assert.deepEqual([r2.state, r2.fetched, r2.inserted, r2.updated], ["ok", 2, 0, 2]);
@@ -169,6 +195,41 @@ pgSuite("GT-C.37: community_poll on real PostgreSQL 16 (all 7 ADR-038 Stage 2 re
     assert.ok(new Date(st2.last_ok_at).getTime() > new Date(prevOk).getTime());
   });
 
+  it("3b. Saturated second (>=250 items in one second) steps backfill_ceiling down without infinite loop and drains older items; saturated cursor clears ceiling", async () => {
+    await reset();
+    await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn', 'search', 'gatetest', 'mention', TRUE)`;
+    const prevOk = "2026-12-01T00:00:00.000Z"; const startCursor = 1796900000;
+    await sql`INSERT INTO community_collector_state (source, scope_key, last_ok_at, last_attempt_at, cursor) VALUES ('hn', 'search:gatetest', ${prevOk}::timestamptz, ${prevOk}::timestamptz, ${startCursor}::bigint)`;
+    const saturated = Array.from({ length: 260 }, (_, i) => makeHit(550000 + i, 1796900100));
+    const older = Array.from({ length: 15 }, (_, i) => makeHit(540000 + i, 1796900050 + i));
+    const dataset = [...saturated, ...older];
+
+    const run1 = await community.runCommunityPoll(sql, { sources: { hn: makeHnSource(makeAlgoliaFetch(dataset).fetch) }, sleep: async () => {} });
+    assert.deepEqual([run1.state, run1.inserted], ["not_checked", 250]);
+    assert.match(run1.notChecked[0].reason, /saturated second 1796900100.*1796900099/);
+    const st1 = (await sql`SELECT cursor, backfill_ceiling, last_ok_at FROM community_collector_state WHERE scope_key = 'search:gatetest'`)[0];
+    assert.deepEqual([Number(st1.cursor), Number(st1.backfill_ceiling), new Date(st1.last_ok_at).toISOString()], [startCursor, 1796900099, prevOk]);
+
+    const run2 = await community.runCommunityPoll(sql, { sources: { hn: makeHnSource(makeAlgoliaFetch(dataset).fetch) }, sleep: async () => {} });
+    assert.deepEqual([run2.state, run2.inserted], ["ok", 15]);
+    assert.equal((await sql`SELECT COUNT(*)::int AS n FROM community_mentions`)[0].n, 265);
+    const st2 = (await sql`SELECT cursor, backfill_ceiling FROM community_collector_state WHERE scope_key = 'search:gatetest'`)[0];
+    assert.deepEqual([Number(st2.cursor), st2.backfill_ceiling], [1796900100, null]);
+
+    // Sub-case B: saturation at the cursor second itself clears backfill_ceiling & advances past wedged second without advancing last_ok_at.
+    await reset();
+    await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn', 'search', 'gatetest', 'mention', TRUE)`;
+    await sql`INSERT INTO community_collector_state (source, scope_key, last_ok_at, last_attempt_at, cursor, backfill_ceiling) VALUES ('hn', 'search:gatetest', ${prevOk}::timestamptz, ${prevOk}::timestamptz, 1796900100, 1796900100)`;
+    const dsB = [...saturated, makeHit(560001, 1796900105)];
+    const rB1 = await community.runCommunityPoll(sql, { sources: { hn: makeHnSource(makeAlgoliaFetch(dsB).fetch) }, sleep: async () => {} });
+    assert.equal(rB1.state, "not_checked"); assert.match(rB1.notChecked[0].reason, /cleared backfill_ceiling/);
+    const stB1 = (await sql`SELECT cursor, backfill_ceiling, last_ok_at FROM community_collector_state WHERE scope_key = 'search:gatetest'`)[0];
+    assert.deepEqual([Number(stB1.cursor), stB1.backfill_ceiling, new Date(stB1.last_ok_at).toISOString()], [1796900101, null, prevOk]);
+    const rB2 = await community.runCommunityPoll(sql, { sources: { hn: makeHnSource(makeAlgoliaFetch(dsB).fetch) }, sleep: async () => {} });
+    assert.deepEqual([rB2.state, rB2.inserted], ["ok", 1]);
+    assert.equal(Number((await sql`SELECT cursor FROM community_collector_state WHERE scope_key = 'search:gatetest'`)[0].cursor), 1796900105);
+  });
+
   it("4. Same-second items (created_at_i === cursor) survive >= cursor boundary", async () => {
     await reset();
     await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn', 'search', 'gatetest', 'mention', TRUE)`;
@@ -202,19 +263,30 @@ pgSuite("GT-C.37: community_poll on real PostgreSQL 16 (all 7 ADR-038 Stage 2 re
     assert.equal((await sql`SELECT points FROM community_mentions WHERE item_id = '700001'`)[0].points, 99);
   });
 
-  it("6. 429 and 5xx back off for remainder of run, leave last_ok_at & cursor unchanged, return not_checked", async () => {
+  it("6. 429/503 back off and keep cursor, last_ok_at, & backfill_ceiling intact; invalid thread-watch or HTTP 400 does NOT starve valid siblings", async () => {
     for (const status of [429, 503]) {
       await reset();
       await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn','search','gatetest','mention',TRUE),('hn','search','gatetest.io','mention',TRUE),('hn','thread-watch','42900000','mention',TRUE)`;
       const prevOk = "2026-12-09T12:00:00.000Z";
-      await sql`INSERT INTO community_collector_state (source, scope_key, last_ok_at, last_attempt_at, cursor) VALUES ('hn', 'search:gatetest', ${prevOk}::timestamptz, ${prevOk}::timestamptz, 1796910000)`;
+      await sql`INSERT INTO community_collector_state (source, scope_key, last_ok_at, last_attempt_at, cursor, backfill_ceiling) VALUES ('hn', 'search:gatetest', ${prevOk}::timestamptz, ${prevOk}::timestamptz, 1796910000, 1796910500)`;
       const alg = makeAlgoliaFetch([], { onRequest: async () => ({ ok: false, status }) });
       const res = await community.runCommunityPoll(sql, { sources: { hn: makeHnSource(alg.fetch) }, sleep: async () => {} });
       assert.deepEqual([res.state, alg.requests.length, res.notChecked.length, res.notChecked[0].httpStatus], ["not_checked", 1, 3, status]);
-      const st = (await sql`SELECT cursor, last_ok_at, last_error FROM community_collector_state WHERE scope_key = 'search:gatetest'`)[0];
-      assert.deepEqual([Number(st.cursor), new Date(st.last_ok_at).toISOString()], [1796910000, prevOk]);
+      const st = (await sql`SELECT cursor, backfill_ceiling, last_ok_at, last_error FROM community_collector_state WHERE scope_key = 'search:gatetest'`)[0];
+      assert.deepEqual([Number(st.cursor), Number(st.backfill_ceiling), new Date(st.last_ok_at).toISOString()], [1796910000, 1796910500, prevOk]);
       assert.match(st.last_error, new RegExp(String(status)));
     }
+
+    // Sibling isolation: invalid thread-watch & HTTP 400 fail ONLY themselves; valid sibling scopes still succeed.
+    await reset();
+    await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn','search','bad400','mention',TRUE),('hn','search','gatetest','mention',TRUE),('hn','thread-watch','!invalid','mention',TRUE),('hn','thread-watch','42900000','mention',TRUE)`;
+    const ds = [makeHit(750001, 1796914100, { story_id: 42900000 })];
+    const alg = makeAlgoliaFetch(ds, { onRequest: async (u) => (u.searchParams.get("query") === "bad400" ? { ok: false, status: 400 } : null) });
+    const res = await community.runCommunityPoll(sql, { sources: { hn: makeHnSource(alg.fetch) }, sleep: async () => {} });
+    assert.deepEqual([res.state, res.inserted, res.notChecked.length], ["not_checked", 1, 2]);
+    assert.deepEqual(res.notChecked.map((e) => e.scopeKey).sort(), ["search:bad400", "thread-watch:!invalid"]);
+    assert.ok(res.notChecked.every((e) => !/backed off/.test(e.reason)));
+    assert.equal((await sql`SELECT COUNT(*)::int AS n FROM community_mentions WHERE item_id = '750001'`)[0].n, 1);
   });
 
   it("7. Transaction rollback leaves cursor & last_ok_at unchanged (CONTROL: succeeds once trigger removed) + real pg Pool parity", async () => {
