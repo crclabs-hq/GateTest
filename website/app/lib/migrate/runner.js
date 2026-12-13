@@ -28,7 +28,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const LOCK_KEY = 80003001; // ADR-003; distinct from control's 80008001
+const LOCK_KEY = 80003001; // ADR-003 / GT-4.3 unified advisory lock for all schema + Mission Control migrations
 const FILE = /^(\d{4})_([a-z0-9_]+)\.sql$/;
 const SEPARATOR = /^--#[ \t]*(.*)$/gm;
 const UNIQUE_VIOLATION = '23505';
@@ -67,7 +67,7 @@ function listMigrations(dir) {
   if (names.length === 0) throw new MigrationError('no_files', `no migration files in ${dir}`);
   const seen = new Map();
   const files = names.map((file) => {
-    const [, v, name] = FILE.exec(file);
+    const [, v] = FILE.exec(file);
     const version = Number(v);
     if (seen.has(version)) throw new MigrationError('duplicate_version', `version ${v} is used by both ${seen.get(version)} and ${file}`);
     seen.set(version, file);
@@ -140,6 +140,7 @@ async function applyPending(adapter, pending) {
       outcome = await applyOrPeer(adapter, f);
     } catch (err) {
       err.migration = f.name;
+      err.applied = applied;
       throw err;
     }
     (outcome === 'applied' ? applied : peer).push(f.name);
@@ -170,7 +171,7 @@ async function runMigrations(adapter, dir) {
   try {
     return await applyPending(adapter, files.filter((f) => !ledger.has(f.version)));
   } catch (err) {
-    return result('not_checked', [], [`migration ${err.migration || 'unknown'} failed and was rolled back: ${err.message}`], { code: 'apply_failed' });
+    return result('not_checked', Array.isArray(err.applied) ? err.applied : [], [`migration ${err.migration || 'unknown'} failed and was rolled back: ${err.message}`], { code: 'apply_failed' });
   }
 }
 
