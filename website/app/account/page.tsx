@@ -11,7 +11,10 @@ import EuReadinessPanel from "./EuReadinessPanel";
 import { AccountCatalog } from "@/app/components/AccountCatalog";
 import { loadAccountCatalog } from "@/app/lib/account-catalog-load";
 import { AccountDataActions } from "./data/AccountDataActions";
-import { AccountCancelAction } from "./data/AccountCancelAction";
+import { AccountCancelAction, type AccountCancelItem } from "./data/AccountCancelAction";
+import { getDb } from "@/app/lib/db";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { loadAccountCancelStatus } = require("@/app/lib/account-cancel-policy") as { loadAccountCancelStatus: (sql: unknown, email: string) => Promise<{ state: "ok" | "error"; items: AccountCancelItem[] }> };
 
 /**
  * /account — the index of the signed-in customer's settings pages, so
@@ -50,6 +53,9 @@ export default async function AccountIndexPage() {
   ];
 
   const catalog = await loadAccountCatalog(account.login);
+  const cancelStatus = account.state === "verified"
+    ? await loadAccountCancelStatus(getDb(), account.email)
+    : { state: "unverified" as const, items: [] as AccountCancelItem[] };
 
   return (
     <PanelShell width="narrow">
@@ -89,7 +95,7 @@ export default async function AccountIndexPage() {
         <EuReadinessPanel email={account.state === "verified" ? account.email : null} />
       </Suspense>
       <AccountDataActions />
-      <AccountCancelAction />
+      <AccountCancelAction subscriptions={cancelStatus.items} statusState={cancelStatus.state} />
       <ClientsSection />
       <p className="cp-foot"><Link href="/dashboard">&larr; Back to your scans</Link></p>
     </PanelShell>
