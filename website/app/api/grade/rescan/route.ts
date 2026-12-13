@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
   if (!route.ok || (route.kind === ALLOWED_KINDS.SITE && literalHostBlockReason(route.domain))) {
     return NextResponse.json({ ok: false, code: "invalid_target" }, { status: 400, headers: NO_STORE });
   }
-  const cd = await targetLimiter.limiter.check(`${route.kind}:${route.target}`);
+  const cd = await targetLimiter.limiter.check(`${route.kind}:${route.target.toLowerCase()}`);
   if (!cd.allowed) {
     const retry = Math.max(1, Math.ceil((cd.resetMs || COOLDOWN_MS) / 1000));
     return NextResponse.json({ ok: false, code: "target_cooldown", retryAfterSeconds: retry }, { status: 429, headers: { ...NO_STORE, "Retry-After": String(retry) } });

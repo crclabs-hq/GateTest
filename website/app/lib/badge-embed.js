@@ -20,6 +20,7 @@ const { withRef } = require('./attribution');
 const BADGE_LINK_PATH = '/score';
 const GRADE_PAGE_LINK_PATH = '/r';
 const GRADE_PAGES_FLAG = 'GATETEST_GRADE_PAGES_ENABLED';
+// off-by-default: 2026-11-22 GT-D.8 dark grade pages; see docs/ops/FEATURE-SWITCHES.md (class c)
 const isGradePagesEnabled = (env) => (env && typeof env === 'object' ? env : (typeof process !== 'undefined' && process.env ? process.env : {}))[GRADE_PAGES_FLAG] === '1';
 
 /** The image URL for `owner/repo`. */

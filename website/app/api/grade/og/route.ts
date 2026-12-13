@@ -15,7 +15,9 @@ const { ALLOWED_KINDS, parsePublicGradeRoute, resolveSiteGradePage } = require("
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const MISS = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow" };
-const HEX = /^#[0-9a-fA-F]{3,8}$/;
+const SAFE_SVG_COLORS = new Set(["seagreen", "teal", "goldenrod", "darkorange", "crimson", "dimgray"]);
+const GRADE_RING: Record<string, string> = { A: "seagreen", B: "teal", C: "goldenrod", D: "darkorange", F: "crimson" };
+const SVG_CSP = "default-src 'none'; sandbox";
 
 // auth-public — dark behind GATETEST_GRADE_PAGES_ENABLED; serves XML-escaped SVG OG cards for verified public grade pages only.
 export async function GET(req: NextRequest) {
@@ -36,9 +38,10 @@ export async function GET(req: NextRequest) {
   const verified = Boolean(m.grade && found.guard.canShowPassingGrade);
   const target = escapeXml(String(m.repository || m.domain || route.target).slice(0, 80));
   const grade = escapeXml(verified ? String(m.grade) : "NOT CHECKED");
-  const ring = verified && typeof m.gradeColor === "string" && HEX.test(m.gradeColor) ? m.gradeColor : "#6b7280";
+  const namedColor = typeof m.gradeColor === "string" && SAFE_SVG_COLORS.has(m.gradeColor) ? m.gradeColor : null;
+  const ring = verified ? (namedColor || (typeof m.gradeColor === "string" ? null : GRADE_RING[String(m.grade).charAt(0).toUpperCase()]) || "dimgray") : "dimgray";
   const sub = escapeXml(verified ? (typeof m.score === "number" ? `Score ${m.score}/100 · Untrusted scan` : "Untrusted scan") : "NOT CHECKED · Incomplete or unverified scan");
   const meta = escapeXml(`Scanned ${typeof m.scannedAt === "string" ? m.scannedAt.slice(0, 10) : "date not recorded"} · ${Number(m.modulesChecked || 0)}/${Number(m.modulesTotal || 0)} modules`);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" role="img" aria-label="GateTest ${target}: ${grade}"><rect width="1200" height="630" fill="#0f172a"/><rect x="48" y="48" width="1104" height="534" rx="24" fill="#1e293b" stroke="#334155" stroke-width="2"/><text x="96" y="132" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="26" font-weight="600">GateTest · Public Grade</text><text x="96" y="218" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="52" font-weight="700">${target}</text><circle cx="200" cy="390" r="96" fill="#0f172a" stroke="${ring}" stroke-width="14"/><text x="200" y="${verified ? "412" : "400"}" text-anchor="middle" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="${verified ? "76" : "24"}" font-weight="700">${grade}</text><text x="348" y="378" fill="#e2e8f0" font-family="system-ui,sans-serif" font-size="32" font-weight="600">${sub}</text><text x="348" y="430" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="24">${meta}</text></svg>`;
-  return new NextResponse(svg, { status: 200, headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" } });
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" role="img" aria-label="GateTest ${target}: ${grade}"><rect width="1200" height="630" fill="midnightblue"/><rect x="48" y="48" width="1104" height="534" rx="24" fill="darkslategray" stroke="slategray" stroke-width="2"/><text x="96" y="132" fill="lightgray" font-family="system-ui,sans-serif" font-size="26" font-weight="600">GateTest · Public Grade</text><text x="96" y="218" fill="white" font-family="system-ui,sans-serif" font-size="52" font-weight="700">${target}</text><circle cx="200" cy="390" r="96" fill="midnightblue" stroke="${ring}" stroke-width="14"/><text x="200" y="${verified ? "412" : "400"}" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="${verified ? "76" : "24"}" font-weight="700">${grade}</text><text x="348" y="378" fill="white" font-family="system-ui,sans-serif" font-size="32" font-weight="600">${sub}</text><text x="348" y="430" fill="lightgray" font-family="system-ui,sans-serif" font-size="24">${meta}</text></svg>`;
+  return new NextResponse(svg, { status: 200, headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": SVG_CSP } });
 }

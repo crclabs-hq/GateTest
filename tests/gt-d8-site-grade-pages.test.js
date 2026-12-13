@@ -35,12 +35,9 @@ const makePublicSiteRow = (over = {}) => ({
   visibility: 'public', scannedAt: '2026-12-10T12:00:00Z', ...over,
 });
 
-function loadSitePage(getDbMock) {
+function makeSitePageEnv(getDbMock) {
   const file = path.join(WEB, 'app/site/[domain]/page.tsx');
-  const { outputText } = TS.transpileModule(fs.readFileSync(file, 'utf8'), {
-    fileName: file,
-    compilerOptions: { module: TS.ModuleKind.CommonJS, target: TS.ScriptTarget.ES2020, jsx: TS.JsxEmit.ReactJSX, esModuleInterop: true },
-  });
+  const { outputText } = TS.transpileModule(fs.readFileSync(file, 'utf8'), { fileName: file, compilerOptions: { module: TS.ModuleKind.CommonJS, target: TS.ScriptTarget.ES2020, jsx: TS.JsxEmit.ReactJSX, esModuleInterop: true } });
   const m = new Module(file, module);
   m.filename = file;
   m.paths = Module._nodeModulePaths(path.dirname(file));
@@ -55,24 +52,19 @@ function loadSitePage(getDbMock) {
   m._compile(outputText, file);
   return m.exports;
 }
-
-function makeJsonReq(body, { ip = '203.0.113.7', origin = 'https://gatetest.io', secFetchSite = 'same-origin' } = {}) {
-  const headers = new Headers({ 'content-type': 'application/json', 'x-forwarded-for': ip });
-  if (origin) headers.set('origin', origin);
-  if (secFetchSite) headers.set('sec-fetch-site', secFetchSite);
-  return new Request('https://gatetest.io/api/grade/rescan', { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
-}
-const makeGetReq = (qs) => ({ url: `https://gatetest.io/api/grade/og${qs ? `?${qs}` : ''}`, headers: new Headers() });
-
-function withFlag(val, fn) {
-  const saved = process.env.GATETEST_GRADE_PAGES_ENABLED;
-  if (val === undefined) delete process.env.GATETEST_GRADE_PAGES_ENABLED;
-  else process.env.GATETEST_GRADE_PAGES_ENABLED = val;
-  return Promise.resolve().then(fn).finally(() => {
-    if (saved === undefined) delete process.env.GATETEST_GRADE_PAGES_ENABLED;
-    else process.env.GATETEST_GRADE_PAGES_ENABLED = saved;
+const loadSitePage = makeSitePageEnv;
+const makeJsonReq = (body, { ip = '203.0.113.7', origin = 'https://gatetest.io', secFetchSite = 'same-origin' } = {}) =>
+  new Request('https://gatetest.io/api/grade/rescan', {
+    method: 'POST',
+    headers: new Headers({ 'content-type': 'application/json', 'x-forwarded-for': ip, ...(origin ? { origin } : {}), ...(secFetchSite ? { 'sec-fetch-site': secFetchSite } : {}) }),
+    body: typeof body === 'string' ? body : JSON.stringify(body),
   });
-}
+const makeGetReq = (qs) => ({ url: `https://gatetest.io/api/grade/og${qs ? `?${qs}` : ''}`, headers: new Headers() });
+const withFlag = (val, fn) => {
+  const saved = process.env.GATETEST_GRADE_PAGES_ENABLED;
+  if (val === undefined) delete process.env.GATETEST_GRADE_PAGES_ENABLED; else process.env.GATETEST_GRADE_PAGES_ENABLED = val;
+  return Promise.resolve().then(fn).finally(() => { if (saved === undefined) delete process.env.GATETEST_GRADE_PAGES_ENABLED; else process.env.GATETEST_GRADE_PAGES_ENABLED = saved; });
+};
 
 beforeEach(() => ledger.at(store.VISIBILITY_SCHEMA_VERSION));
 afterEach(() => ledger.reset());
@@ -192,6 +184,8 @@ describe('GT-D.8 POST /api/grade/rescan (dark flag, CSRF, IP/target rate limits,
 
       const repoRes = await POST(makeJsonReq({ kind: 'repo', owner: 'acme', repo: 'widget', trust: 'trusted' }));
       assert.deepEqual([repoRes.status, repoRes.body.trust, enqueued[1].repository, enqueued[1].metadata.trust, enqueued[1].metadata.url], [202, 'untrusted', 'acme/widget', 'untrusted', 'https://github.com/acme/widget']);
+      const mixedCaseDup = await POST(makeJsonReq({ kind: 'repo', owner: 'Acme', repo: 'Widget' }));
+      assert.deepEqual([mixedCaseDup.status, mixedCaseDup.body.code, mixedCaseDup.headers.get('cache-control')], [429, 'target_cooldown', 'private, no-store']);
     });
   });
 });
@@ -211,8 +205,8 @@ describe('GT-D.8 GET /api/grade/og (dark flag, SVG card, NOT CHECKED, XML escapi
     });
   }
 
-  it('dark flag returns 404 + no-store; flag on renders deterministic SVG (public cache) and NOT CHECKED when unverified', async () => {
-    const siteResult = { kind: 'page', model: { domain: 'example.com', grade: 'A', gradeColor: '#22c55e', score: 96, scannedAt: '2026-12-10T00:00:00Z', modulesChecked: 4, modulesTotal: 4 }, guard: { eligible: true, canShowPassingGrade: true } };
+  it('dark flag returns 404 + no-store; flag on renders deterministic SVG (public cache + sandbox CSP) and NOT CHECKED when unverified', async () => {
+    const siteResult = { kind: 'page', model: { domain: 'example.com', grade: 'A', gradeColor: 'seagreen', score: 96, scannedAt: '2026-12-10T00:00:00Z', modulesChecked: 4, modulesTotal: 4 }, guard: { eligible: true, canShowPassingGrade: true } };
     const repoResult = { kind: 'page', model: { repository: 'acme/widget', grade: null, gradeColor: null, score: null, scannedAt: '2026-12-10T00:00:00Z', modulesChecked: 1, modulesTotal: 3 }, guard: { eligible: true, canShowPassingGrade: false } };
     for (const off of [undefined, '0']) {
       await withFlag(off, async () => {
@@ -228,9 +222,11 @@ describe('GT-D.8 GET /api/grade/og (dark flag, SVG card, NOT CHECKED, XML escapi
       assert.equal(ok1.status, 200);
       assert.equal(ok1.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
       assert.equal(ok1.headers.get('cache-control'), 'public, max-age=300');
+      assert.equal(ok1.headers.get('content-security-policy'), "default-src 'none'; sandbox");
       assert.equal(ok1.body, ok2.body);
       assert.match(ok1.body, /example\.com/);
       assert.match(ok1.body, />A</);
+      assert.match(ok1.body, /stroke="seagreen"/);
       const unverified = await GET(makeGetReq('kind=repo&owner=acme&repo=widget'));
       assert.equal(unverified.status, 200);
       assert.match(unverified.body, /NOT CHECKED/);
@@ -252,7 +248,7 @@ describe('GT-D.8 GET /api/grade/og (dark flag, SVG card, NOT CHECKED, XML escapi
       assert.equal(escaped.status, 200);
       assert.ok(!escaped.body.includes('<script>'));
       assert.ok(escaped.body.includes('&lt;script&gt;'));
-      assert.ok(escaped.body.includes('stroke="#6b7280"'));
+      assert.ok(escaped.body.includes('stroke="dimgray"'));
     });
   });
 });
