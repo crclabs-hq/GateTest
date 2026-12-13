@@ -54,6 +54,7 @@ const {
   assignTenantShard, parseWorkerShardsConfig, resolveQueueShardCount, claimNextJobInShards, withShardScopedClaim,
   selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
 } = require('./scan-queue-fairness');
+const { SCAN_QUEUE_NOTIFY_CHANNEL, notifyScanQueueReady, createScanQueueListener } = require('../../../src/core/scan-queue-notify');
 
 const MAX_ATTEMPTS = 5; /** Per-tier stuck thresholds (minutes) from hosted-budget.js (D-AS), bound as JSONB in reclaimStuck/countRunning. */
 const STUCK_TIER_MINUTES_JSON = jsonbSafeStringify(STUCK_TIER_MINUTES_MAP);
@@ -427,45 +428,30 @@ async function afterWrite(sql, opts, kind, id, attempts, outcome) {
  * @returns {Promise<{duplicate: boolean, id: number|null, superseded: number, supersededIds: number[]}>}
  */
 async function enqueueScan({
-  eventId,
-  repository,
-  sha,
-  ref = null,
-  pullRequestNumber = null,
-  baseSha = null,
-  host = DEFAULT_HOST,
+  eventId, repository, sha, ref = null, pullRequestNumber = null, baseSha = null, host = DEFAULT_HOST,
   triggeredBy = null, metadata = null, diffFiles = null, diffFilesTruncated = false, supersedes = false,
-  supersedesEventId = null,
-  dailyQuota = null, shardCount = null, checkPaused = false, emit = false, sink = undefined, env = process.env, sql,
+  supersedesEventId = null, dailyQuota = null, shardCount = null, checkPaused = false, emit = false,
+  notify = false, sink = undefined, env = process.env, sql,
 }) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('enqueueScan: sql tagged-template is required');
-  }
+  if (!sql || typeof sql !== 'function') throw new Error('enqueueScan: sql tagged-template is required');
   if (!eventId) throw new Error('enqueueScan: eventId is required');
   if (!repository) throw new Error('enqueueScan: repository is required');
   if (!sha) throw new Error('enqueueScan: sha is required');
 
   const prNum = pullRequestNumber === null || pullRequestNumber === undefined ? null : Number(pullRequestNumber);
-
   const safeHost = normalizeHost(host);
   const safeBase = typeof baseSha === 'string' && /^[0-9a-f]{40}$/i.test(baseSha) ? baseSha : null;
 
   let safeTriggeredBy = null;
   if (triggeredBy !== null && triggeredBy !== undefined) {
-    if (typeof triggeredBy !== 'string' || !triggeredBy.trim()) {
-      throw new Error('enqueueScan: triggeredBy must be a non-empty string when supplied');
-    }
-    if (triggeredBy.length > TRIGGERED_BY_MAX_LEN) {
-      throw new Error(`enqueueScan: triggeredBy exceeds ${TRIGGERED_BY_MAX_LEN} chars`);
-    }
+    if (typeof triggeredBy !== 'string' || !triggeredBy.trim()) throw new Error('enqueueScan: triggeredBy must be a non-empty string when supplied');
+    if (triggeredBy.length > TRIGGERED_BY_MAX_LEN) throw new Error(`enqueueScan: triggeredBy exceeds ${TRIGGERED_BY_MAX_LEN} chars`);
     safeTriggeredBy = triggeredBy;
   }
 
   let metaObj = null;
   if (metadata !== null && metadata !== undefined) {
-    if (typeof metadata !== 'object' || Array.isArray(metadata)) {
-      throw new Error('enqueueScan: metadata must be a plain object when supplied');
-    }
+    if (typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('enqueueScan: metadata must be a plain object when supplied');
     metaObj = { ...metadata };
   }
   if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metaObj = { ...(metaObj || {}), supersedable: true };
@@ -544,6 +530,14 @@ async function enqueueScan({
       for (const sid of supersededIds) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.notChecked, sid, undefined, safeHost, sink);
     }
     const base = { duplicate: false, id: rows[0].id ?? null, superseded: Number(rows[0].superseded) || 0, supersededIds };
+    // off-by-default: 2026-12-13 GT-F.120 PG LISTEN/NOTIFY wake-up; see docs/ops/FEATURE-SWITCHES.md
+    const shouldNotify = notify === true || (notify && typeof notify === 'object') || (notify !== false && env && env.GATETEST_SCAN_QUEUE_NOTIFY === '1');
+    if (shouldNotify) {
+      const nOpts = notify && typeof notify === 'object' ? notify : {};
+      const nRes = await notifyScanQueueReady({ id: base.id, host: safeHost, ...(shardKey !== null ? { shardKey } : {}) }, { ...nOpts, sql: nOpts.sql || sql });
+      base.notified = nRes.notified;
+      if (!nRes.notified && nRes.reason) base.notifyReason = nRes.reason;
+    }
     if (checkPaused === true) {
       const pauseState = await readScanQueuePauseState(sql);
       return { ...base, queuePaused: Boolean(pauseState.paused), pauseState };
@@ -1872,4 +1866,5 @@ module.exports = {
   STUCK_MARGIN_MINUTES, STUCK_GRACE_MS, HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS,
   TIER_SCAN_BUDGET_MS, normalizeBudgetTier, getHostedScanBudgetMs,
   getStuckScanThresholdMinutes, getStuckScanThresholdMs, RETRY_BACKOFF_SECONDS,
+  SCAN_QUEUE_NOTIFY_CHANNEL, notifyScanQueueReady, createScanQueueListener,
 };
