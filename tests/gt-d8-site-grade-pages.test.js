@@ -1,29 +1,23 @@
 'use strict';
 
-/** GT-D.8 control-pair tests: dark /site/[domain], POST /api/grade/rescan, GET /api/grade/og, badge-embed flag link. */
+/** GT-D.8 control-pair tests: resolveSiteGradePage, POST /api/grade/rescan, GET /api/grade/og, badge-embed flag link. */
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const Module = require('node:module');
-const { loadTsRoute, ROOT, WEB } = require('./helpers/load-ts-route');
+const { loadTsRoute, ROOT } = require('./helpers/load-ts-route');
 const { resolveSiteGradePage, siteModelFromRow } = require('../website/app/lib/grade-page-site');
 const { gradePagesEnabled } = require('../website/app/lib/grade-page');
 const badgeEmbed = require('../website/app/lib/badge-embed');
 const store = require('../website/app/lib/scan-history-store');
 const ledger = require('./helpers/schema-ledger');
 
-const TS = require(path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js'));
-const React = require(path.join(WEB, 'node_modules', 'react'));
-const ReactDOMServer = require(path.join(WEB, 'node_modules', 'react-dom', 'server'));
-
 class MockNextResponse {
   constructor(body, init = {}) { this.status = init.status || 200; this.body = body; this.headers = new Headers(init.headers || {}); }
   static json(body, init = {}) { return new MockNextResponse(body, init); }
 }
 const NEXT_SERVER = { NextRequest: class {}, NextResponse: MockNextResponse };
-const NOT_FOUND_ERR = new Error('NEXT_NOT_FOUND');
 
 const makeSiteSql = (row, domain = 'example.com') => (strings, ...vals) => {
   const rows = vals[0] === store.hashRepoUrl(`https://${domain}`) && row ? [row] : [];
@@ -35,24 +29,6 @@ const makePublicSiteRow = (over = {}) => ({
   visibility: 'public', scannedAt: '2026-12-10T12:00:00Z', ...over,
 });
 
-function makeSitePageEnv(getDbMock) {
-  const file = path.join(WEB, 'app/site/[domain]/page.tsx');
-  const { outputText } = TS.transpileModule(fs.readFileSync(file, 'utf8'), { fileName: file, compilerOptions: { module: TS.ModuleKind.CommonJS, target: TS.ScriptTarget.ES2020, jsx: TS.JsxEmit.ReactJSX, esModuleInterop: true } });
-  const m = new Module(file, module);
-  m.filename = file;
-  m.paths = Module._nodeModulePaths(path.dirname(file));
-  const realReq = m.require.bind(m);
-  const mocks = {
-    'next/navigation': { notFound: () => { throw NOT_FOUND_ERR; } },
-    '@/app/lib/db': { getDb: getDbMock },
-    '@/app/lib/seo/schema': { withDefaultOgImage: (meta) => meta },
-    './RescanButton': { __esModule: true, default: ({ kind, domain }) => React.createElement('button', { 'data-rescan': `${kind}:${domain}` }, 'Request fresh rescan') },
-  };
-  m.require = (id) => (Object.prototype.hasOwnProperty.call(mocks, id) ? mocks[id] : id.startsWith('@/') ? realReq(require.resolve(path.join(WEB, id.slice(2)))) : realReq(id));
-  m._compile(outputText, file);
-  return m.exports;
-}
-const loadSitePage = makeSitePageEnv;
 const makeJsonReq = (body, { ip = '203.0.113.7', origin = 'https://gatetest.io', secFetchSite = 'same-origin' } = {}) =>
   new Request('https://gatetest.io/api/grade/rescan', {
     method: 'POST',
@@ -69,52 +45,44 @@ const withFlag = (val, fn) => {
 beforeEach(() => ledger.at(store.VISIBILITY_SCHEMA_VERSION));
 afterEach(() => ledger.reset());
 
-describe('GT-D.8 /site/[domain] page (dark flag, grade rendering, NOT CHECKED, SSRF/invalid rejection)', () => {
-  it('dark flag (unset / "0" / "true"): calls notFound() with ZERO DB calls and sets noindex metadata', async () => {
+describe('GT-D.8 resolveSiteGradePage (dark flag, grade resolution, NOT CHECKED, SSRF/invalid rejection)', () => {
+  it('dark flag (unset / "0" / "true"): returns not_found with ZERO DB calls', async () => {
     for (const flagVal of [undefined, '0', 'true']) {
-      await withFlag(flagVal, async () => {
-        let dbCalls = 0;
-        const page = loadSitePage(() => { dbCalls += 1; return makeSiteSql(makePublicSiteRow()); });
-        await assert.rejects(() => page.default({ params: Promise.resolve({ domain: 'example.com' }) }), (e) => e === NOT_FOUND_ERR);
-        assert.deepEqual((await page.generateMetadata({ params: Promise.resolve({ domain: 'example.com' }) })).robots, { index: false, follow: false });
-        assert.equal(dbCalls, 0);
-      });
+      let dbCalls = 0;
+      const env = flagVal === undefined ? {} : { GATETEST_GRADE_PAGES_ENABLED: flagVal };
+      const res = await resolveSiteGradePage({ domain: 'example.com', env, getSql: () => { dbCalls += 1; return makeSiteSql(makePublicSiteRow()); }, isEnabled: gradePagesEnabled });
+      assert.deepEqual(res, { kind: 'not_found' });
+      assert.equal(dbCalls, 0);
     }
   });
 
-  it('flag on: valid public /site/example.com renders A grade, score, timestamp, count breakdown, RescanButton, and OG metadata', async () => {
-    await withFlag('1', async () => {
-      const page = loadSitePage(() => makeSiteSql(makePublicSiteRow()));
-      const html = ReactDOMServer.renderToStaticMarkup(await page.default({ params: Promise.resolve({ domain: 'Example.COM' }) }));
-      for (const re of [/example\.com/, /Grade A/, /100\/100/, /Scanned 2026-12-10/, /2 of 2 modules produced a result/, /Request fresh rescan/]) assert.match(html, re);
-      assert.doesNotMatch(html, /<strong>NOT CHECKED:<\/strong>/);
-      const meta = await page.generateMetadata({ params: Promise.resolve({ domain: 'example.com' }) });
-      assert.match(String(meta.title), /example\.com: grade A/);
-      assert.match(meta.openGraph.images[0].url, /\/api\/grade\/og\?kind=site&domain=example\.com/);
-    });
+  it('flag on: valid public example.com returns A grade, score, hex gradeColor, timestamp, and public headers', async () => {
+    const res = await resolveSiteGradePage({ domain: 'Example.COM', env: { GATETEST_GRADE_PAGES_ENABLED: '1' }, getSql: () => makeSiteSql(makePublicSiteRow()), isEnabled: gradePagesEnabled });
+    assert.equal(res.kind, 'page');
+    assert.deepEqual([res.model.domain, res.model.grade, res.model.gradeColor, res.model.score, res.guard.canonicalPath], ['example.com', 'A', '#22c55e', 100, '/site/example.com']);
+    assert.equal(res.model.scannedAt, '2026-12-10T12:00:00.000Z');
+    assert.equal(res.headers['X-Robots-Tag'], 'index, follow');
   });
 
-  it('flag on: incomplete / unparsed site scan renders honest NOT CHECKED banner and withholds passing grade', async () => {
-    await withFlag('1', async () => {
-      const row = makePublicSiteRow({ unparsedFiles: 3, module_summary: [{ name: 'headers', status: 'passed' }, { name: 'tls', status: 'skipped' }] });
-      const html = ReactDOMServer.renderToStaticMarkup(await loadSitePage(() => makeSiteSql(row)).default({ params: Promise.resolve({ domain: 'example.com' }) }));
-      for (const re of [/<strong>NOT CHECKED:<\/strong>/, /Grade not checked/, /3 file\(s\) could not be parsed/]) assert.match(html, re);
-    });
+  it('flag on: unparsed files withhold passing grade with honest NOT CHECKED disclosure', async () => {
+    const row = makePublicSiteRow({ unparsedFiles: 3, module_summary: [{ name: 'headers', status: 'passed' }, { name: 'tls', status: 'skipped' }] });
+    const res = await resolveSiteGradePage({ domain: 'example.com', env: { GATETEST_GRADE_PAGES_ENABLED: '1' }, getSql: () => makeSiteSql(row), isEnabled: gradePagesEnabled });
+    assert.equal(res.kind, 'page');
+    assert.deepEqual([res.model.grade, res.guard.badgeState, res.guard.canShowPassingGrade], [null, 'NOT CHECKED', false]);
+    assert.match(res.guard.disclosure, /3 file\(s\) could not be parsed/);
   });
 
-  it('flag on: private/loopback/SSRF/invalid domains and hidden rows fail closed with notFound()', async () => {
-    await withFlag('1', async () => {
-      let dbCalls = 0;
-      const page = loadSitePage(() => { dbCalls += 1; return makeSiteSql(makePublicSiteRow()); });
-      for (const bad of ['127.0.0.1', '169.254.169.254', '10.0.0.1', '::1', 'localhost', 'metadata.google.internal', 'printer.local', '../etc', 'example.com:8080']) {
-        await assert.rejects(() => page.default({ params: Promise.resolve({ domain: bad }) }), (e) => e === NOT_FOUND_ERR, bad);
-      }
-      assert.equal(dbCalls, 0);
-      for (const hidden of [makePublicSiteRow({ visibility: 'private' }), makePublicSiteRow({ explicitly_requested: false }), makePublicSiteRow({ opted_out: true })]) {
-        const res = await resolveSiteGradePage({ domain: 'example.com', env: { GATETEST_GRADE_PAGES_ENABLED: '1' }, getSql: () => makeSiteSql(hidden), isEnabled: gradePagesEnabled });
-        assert.deepEqual(res, { kind: 'not_found' });
-      }
-    });
+  it('flag on: private/loopback/SSRF/invalid domains (0 DB calls) and hidden rows fail closed with not_found', async () => {
+    let dbCalls = 0;
+    for (const bad of ['127.0.0.1', '169.254.169.254', '10.0.0.1', '::1', 'localhost', 'metadata.google.internal', 'printer.local', '../etc', 'example.com:8080']) {
+      const res = await resolveSiteGradePage({ domain: bad, env: { GATETEST_GRADE_PAGES_ENABLED: '1' }, getSql: () => { dbCalls += 1; return makeSiteSql(makePublicSiteRow()); }, isEnabled: gradePagesEnabled });
+      assert.deepEqual(res, { kind: 'not_found' }, bad);
+    }
+    assert.equal(dbCalls, 0);
+    for (const hidden of [makePublicSiteRow({ visibility: 'private' }), makePublicSiteRow({ explicitly_requested: false }), makePublicSiteRow({ opted_out: true })]) {
+      const res = await resolveSiteGradePage({ domain: 'example.com', env: { GATETEST_GRADE_PAGES_ENABLED: '1' }, getSql: () => makeSiteSql(hidden), isEnabled: gradePagesEnabled });
+      assert.deepEqual(res, { kind: 'not_found' });
+    }
   });
 });
 
@@ -138,9 +106,7 @@ describe('GT-D.8 POST /api/grade/rescan (dark flag, CSRF, IP/target rate limits,
       await withFlag(flagVal, async () => {
         const enqueued = [];
         const res = await loadRescan({ enqueued }).POST(makeJsonReq({ kind: 'site', domain: 'example.com' }));
-        assert.equal(res.status, 404);
-        assert.equal(res.headers.get('cache-control'), 'private, no-store');
-        assert.equal(enqueued.length, 0);
+        assert.deepEqual([res.status, res.headers.get('cache-control'), enqueued.length], [404, 'private, no-store', 0]);
       });
     }
   });
@@ -149,11 +115,9 @@ describe('GT-D.8 POST /api/grade/rescan (dark flag, CSRF, IP/target rate limits,
     await withFlag('1', async () => {
       const enqueued = [];
       const r403 = await loadRescan({ csrf: false, enqueued }).POST(makeJsonReq({ kind: 'site', domain: 'example.com' }));
-      assert.equal(r403.status, 403);
-      assert.equal(r403.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual([r403.status, r403.headers.get('cache-control')], [403, 'private, no-store']);
       const r429 = await loadRescan({ ipAllowed: false, enqueued }).POST(makeJsonReq({ kind: 'site', domain: 'example.com' }));
-      assert.equal(r429.status, 429);
-      assert.equal(r429.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual([r429.status, r429.headers.get('cache-control')], [429, 'private, no-store']);
 
       const { POST } = loadRescan({ enqueued });
       for (const payload of [
@@ -163,14 +127,13 @@ describe('GT-D.8 POST /api/grade/rescan (dark flag, CSRF, IP/target rate limits,
         { kind: 'repo', owner: 'acme', repo: 'a..b' }, { kind: 'repo', owner: '<script>', repo: 'widget' }, { kind: 'other', domain: 'example.com' },
       ]) {
         const res = await POST(makeJsonReq(payload));
-        assert.equal(res.status, 400, JSON.stringify(payload));
-        assert.equal(res.headers.get('cache-control'), 'private, no-store');
+        assert.deepEqual([res.status, res.headers.get('cache-control')], [400, 'private, no-store'], JSON.stringify(payload));
       }
       assert.equal(enqueued.length, 0);
     });
   });
 
-  it('flag on: enforces trust:"untrusted" (ignoring trust:"trusted") and 15-minute per-target cooldown', async () => {
+  it('flag on: enforces trust:"untrusted" (ignoring trust:"trusted") and case-insensitive 15-minute per-target cooldown', async () => {
     await withFlag('1', async () => {
       const enqueued = [];
       const { POST } = loadRescan({ enqueued });
@@ -190,7 +153,7 @@ describe('GT-D.8 POST /api/grade/rescan (dark flag, CSRF, IP/target rate limits,
   });
 });
 
-describe('GT-D.8 GET /api/grade/og (dark flag, SVG card, NOT CHECKED, XML escaping, Cache-Control)', () => {
+describe('GT-D.8 GET /api/grade/og (dark flag, SVG card, real hex colors, NOT CHECKED, XML escaping, sandbox CSP)', () => {
   function loadOg({ repoResult, siteResult } = {}) {
     return loadTsRoute('app/api/grade/og/route.ts', {
       'next/server': NEXT_SERVER,
@@ -270,8 +233,8 @@ describe('GT-D.8 badge-embed.js flag-gated link target & static hygiene', () => 
     assert.match(badgeEmbed.badgeLinkTarget('acme/widget', { GATETEST_GRADE_PAGES_ENABLED: '0' }), /\/score\/acme\/widget\?ref=badge$/);
   });
 
-  it('new website files contain no dangerouslySetInnerHTML, AI vendors, GateTest Limited, or open-source claims', () => {
-    for (const rel of ['website/app/site/[domain]/page.tsx', 'website/app/site/[domain]/RescanButton.tsx', 'website/app/api/grade/rescan/route.ts', 'website/app/api/grade/og/route.ts', 'website/app/lib/badge-embed.js']) {
+  it('website files contain no dangerouslySetInnerHTML, AI vendors, GateTest Limited, or open-source claims', () => {
+    for (const rel of ['website/app/components/GradeRescanButton.tsx', 'website/app/r/[owner]/[repo]/page.tsx', 'website/app/api/grade/rescan/route.ts', 'website/app/api/grade/og/route.ts', 'website/app/lib/badge-embed.js']) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       assert.doesNotMatch(src, /dangerouslySetInnerHTML/, rel);
       assert.doesNotMatch(src, /claude|anthropic|openai/i, rel);

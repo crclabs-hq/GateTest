@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 type Props = { kind: "site"; domain: string } | { kind: "repo"; owner: string; repo: string };
-export default function RescanButton(props: Props) {
+export default function GradeRescanButton(props: Props) {
   const [state, setState] = useState<"idle" | "busy" | "queued" | "limited" | "error">("idle");
   const [note, setNote] = useState("");
   async function requestRescan() {
