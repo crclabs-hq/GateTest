@@ -48,7 +48,9 @@ export function safePublicHttpsUrl(raw: unknown): string | null {
 }
 
 export function collectorHealth(rows: Row[], now: Date = new Date()): CollectorHealth {
-  if (!rows.length) return { state: "not_checked", reason: "no enabled collector scopes configured", lastOkAt: null, lastError: null, sources: 0 };
+  if (!rows.length) {
+    return { state: "not_checked", reason: "no enabled collector scopes configured", lastOkAt: null, lastError: null, sources: 0 };
+  }
   let newestMs = -1;
   let lastError: string | null = null;
   let problem: string | null = null;
