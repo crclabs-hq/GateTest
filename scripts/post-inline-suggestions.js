@@ -37,7 +37,12 @@
 
 const fs = require('fs');
 const path = require('path');
-const { screenPatchContent, screenSuggestionBody } = require('../src/core/patch-security-screen');
+const {
+  resolveContainedFile,
+  isLexicallyContainedPath,
+  screenPatches,
+  screenSuggestionBody,
+} = require('../src/core/patch-security-screen');
 
 // The REST base is the caller's: the entry script reads it from the job's
 // GITHUB_API_URL / GITHUB_SERVER_URL (src/core/git-host-api.js), so the same
@@ -113,8 +118,18 @@ function computeSingleHunk(originalText, fixedText) {
  * caller posts this body via POST /repos/.../pulls/N/comments to get
  * the inline "Commit suggestion" button in GitHub's UI.
  */
+function sanitizeSuggestionReason(reason) {
+  if (!reason) return '';
+  return String(reason)
+    .replace(/\r?\n/g, ' ')
+    .replace(/`{3,}/g, '``')
+    .replace(/~{3,}/g, '~~')
+    .trim();
+}
+
 function renderSuggestionCommentBody({ reason, replacement }) {
-  const reasonLine = reason ? `**GateTest auto-fix** — ${reason}` : '**GateTest auto-fix**';
+  const cleanReason = sanitizeSuggestionReason(reason);
+  const reasonLine = cleanReason ? `**GateTest auto-fix** — ${cleanReason}` : '**GateTest auto-fix**';
   return [
     reasonLine,
     '',
@@ -247,11 +262,16 @@ async function postInlineSuggestionsForPatches(opts) {
     result.total += 1;
     try {
       const filePath = patch.file;
-      const newContent = patch.newContent || patch.content;
+      const newContent = patch.newContent ?? patch.content;
       const reason = patch.reason || '';
       if (!filePath || typeof newContent !== 'string') {
         result.skipped += 1;
         result.details.push({ file: filePath, reason: 'missing-fields' });
+        continue;
+      }
+      if (!isLexicallyContainedPath(workspace, filePath)) {
+        result.skipped += 1;
+        result.details.push({ file: filePath, reason: 'path-escapes-workspace' });
         continue;
       }
       // Prefer the snapshot's pre-write originalContent over disk —
@@ -263,26 +283,33 @@ async function postInlineSuggestionsForPatches(opts) {
       if (typeof patch.originalContent === 'string') {
         originalText = patch.originalContent;
       } else {
-        const absFile = path.resolve(workspace, filePath);
-        if (!fs.existsSync(absFile)) {
+        const resolved = resolveContainedFile(workspace, filePath);
+        if (!resolved.ok) {
           result.skipped += 1;
-          result.details.push({ file: filePath, reason: 'file-not-on-disk' });
+          result.details.push({ file: filePath, reason: resolved.reason });
           continue;
         }
-        originalText = fs.readFileSync(absFile, 'utf-8');
+        try {
+          originalText = fs.readFileSync(resolved.realPath, 'utf-8');
+        } catch (err) {
+          result.skipped += 1;
+          result.details.push({ file: filePath, reason: 'file-unreadable', message: err && err.message });
+          continue;
+        }
       }
-      const screen = screenPatchContent(originalText, newContent, filePath, {
+      const batchScreen = screenPatches([patch], { [filePath]: originalText }, {
         screenFn: screenPatch,
         timeoutMs: screenTimeoutMs,
       });
-      if (!screen.ok) {
+      if (!batchScreen.ok) {
+        const w = batchScreen.withheld[0] || {};
         result.skipped += 1;
         result.details.push({
           file: filePath,
           reason: 'security-screen-withheld',
-          state: screen.state,
-          message: screen.reason,
-          classes: screen.classes,
+          state: w.state || 'not_checked',
+          message: w.reason,
+          classes: w.classes || [],
         });
         continue;
       }

@@ -37,7 +37,11 @@ const path = require('path');
 
 const { postInlineSuggestionsForPatches } = require('./post-inline-suggestions');
 const { gitHostApiBase, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
-const { screenPatches } = require('../src/core/patch-security-screen');
+const {
+  resolveContainedFile,
+  isLexicallyContainedPath,
+  screenPatches,
+} = require('../src/core/patch-security-screen');
 
 function log(...args) { console.log('[post-suggestions]', ...args); }
 
@@ -87,30 +91,47 @@ async function main(_argv = [], deps = {}) {
     return skip(`patch snapshot could not be parsed (fail-closed): ${err && err.message ? err.message : err}`);
   }
   const originals = {};
-  const resolvedRoot = path.resolve(workspace);
+  const pathWithheld = [];
+  const candidates = [];
   if (Array.isArray(rawPatches)) {
     for (const p of rawPatches) {
-      if (!p || !p.file || typeof p.originalContent === 'string') continue;
-      const absFile = path.resolve(resolvedRoot, p.file);
-      if ((absFile === resolvedRoot || absFile.startsWith(resolvedRoot + path.sep)) && fs.existsSync(absFile)) {
-        originals[p.file] = fs.readFileSync(absFile, 'utf-8');
+      const file = p && (p.file ?? p.path ?? '');
+      if (!isLexicallyContainedPath(workspace, file)) {
+        pathWithheld.push({ file: file || null, state: 'refused', reason: 'path-escapes-workspace', classes: ['path-escape'] });
+        continue;
       }
+      if (typeof p.originalContent === 'string') {
+        candidates.push(p);
+        continue;
+      }
+      const resolved = resolveContainedFile(workspace, file);
+      if (!resolved.ok) {
+        pathWithheld.push({ file, state: 'refused', reason: resolved.reason, classes: ['path-rejected'] });
+        continue;
+      }
+      try {
+        originals[file] = fs.readFileSync(resolved.realPath, 'utf-8');
+      } catch (err) {
+        pathWithheld.push({ file, state: 'not_checked', reason: `file-unreadable: ${err && err.message ? err.message : err}`, classes: ['read-error'] });
+        continue;
+      }
+      candidates.push(p);
     }
   }
-  const screened = screenPatches(rawPatches, originals, {
-    screenFn: deps.screenPatch,
-    timeoutMs: deps.screenTimeoutMs,
-  });
-  for (const w of screened.withheld) {
+  const screened = Array.isArray(rawPatches)
+    ? screenPatches(candidates, originals, { screenFn: deps.screenPatch, timeoutMs: deps.screenTimeoutMs })
+    : screenPatches(rawPatches, originals, { screenFn: deps.screenPatch, timeoutMs: deps.screenTimeoutMs });
+  const allWithheld = [...pathWithheld, ...screened.withheld];
+  for (const w of allWithheld) {
     log(`withheld patch for ${w.file || '<unknown>'} (${w.state}): ${w.reason}`);
   }
   if (screened.passed.length === 0) {
     return {
       code: 0,
       posted: 0,
-      withheld: screened.withheld.length,
-      reason: screened.withheld.length > 0 ? 'all patches withheld by security screen' : 'no patches in snapshot',
-      details: screened.withheld,
+      withheld: allWithheld.length,
+      reason: allWithheld.length > 0 ? 'all patches withheld by security screen' : 'no patches in snapshot',
+      details: allWithheld,
     };
   }
 
@@ -125,7 +146,7 @@ async function main(_argv = [], deps = {}) {
     });
     log(`outcome: posted=${r.posted}, skipped=${r.skipped}, errors=${r.errors}, total=${r.total}`);
     for (const d of r.details || []) log('  •', d);
-    return { code: 0, posted: r.posted, withheld: screened.withheld.length, reason: 'done' };
+    return { code: 0, posted: r.posted, withheld: allWithheld.length, reason: 'done' };
   } catch (err) {
     return skip(`unexpected error (non-fatal): ${err && err.message ? err.message : err}`);
   }

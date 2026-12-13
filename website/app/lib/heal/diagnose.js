@@ -258,7 +258,7 @@ async function parsedOrRefused(answer, { filePath = '', screenText, screenPatch 
     } catch (err) {
       return { ...rest, ok: false, reason: `security screen failed on patch: ${err instanceof Error ? err.message : String(err)}` };
     }
-    if (!verdict || !verdict.ok) {
+    if (!verdict || verdict.ok !== true) {
       return { ...rest, ok: false, reason: `security screen refused patch: ${(verdict && verdict.reason) || 'not checked'}` };
     }
   }

@@ -172,7 +172,7 @@ async function proposeDraftPr(host, repoCfg, { repoPath, content, patch, branch,
   } catch (err) {
     return { ok: false, reason: `security screen failed: ${err instanceof Error ? err.message : String(err)}` };
   }
-  if (!screen || !screen.ok) {
+  if (!screen || screen.ok !== true) {
     return { ok: false, reason: `security screen refused patch: ${(screen && screen.reason) || 'not checked'}` };
   }
 
