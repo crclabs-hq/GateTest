@@ -85,6 +85,17 @@ describe('GT-C.12: portal configuration validator control pair (verifyPortalCanc
     assert.equal(inactive.state, 'BLOCKED');
     assert.equal(inactive.reason, 'no_active_default_configuration');
 
+    for (const omittedActive of [
+      { id: 'bpc_omit', is_default: true, features: { subscription_cancel: { enabled: true, mode: 'at_period_end' } } },
+      { id: 'bpc_undef', is_default: true, active: undefined, features: { subscription_cancel: { enabled: true, mode: 'at_period_end' } } },
+      { id: 'bpc_null', is_default: true, active: null, features: { subscription_cancel: { enabled: true, mode: 'at_period_end' } } },
+    ]) {
+      const r = policy.verifyPortalCancelConfig([omittedActive]);
+      assert.equal(r.state, 'BLOCKED');
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, 'no_active_default_configuration');
+    }
+
     const nonDef = policy.verifyPortalCancelConfig([{ id: 'bpc_nd', is_default: false, active: true, features: { subscription_cancel: { enabled: true, mode: 'at_period_end' } } }]);
     assert.equal(nonDef.state, 'BLOCKED');
     assert.equal(nonDef.reason, 'no_active_default_configuration');
@@ -256,6 +267,12 @@ pgSuite('GT-C.12: real PostgreSQL 16 export & period-end cancellation lifecycle'
     await noSlopStore.upsertSubscription(migratorSql, { stripeSubscriptionId: SUB_A, stripeCustomerId: 'cus_C12ALPHA111', ownerScope: 'github.com/acme-alpha', email: TENANT_A, apiKey: noSlopKeyA, status: 'active' });
     await noSlopStore.upsertSubscription(migratorSql, { stripeSubscriptionId: SUB_B, stripeCustomerId: 'cus_C12BETA2222', ownerScope: 'github.com/other-beta', email: TENANT_B, apiKey: noSlopKeyB, status: 'active' });
 
+    // Seed complimentary / non-Stripe / already-cancelled rows for Tenant A: must NEVER appear in loadAccountCancelStatus
+    await mcpStore.upsertMcpSubscription(migratorSql, { stripeSubscriptionId: 'sub_c12_mcp_comp', stripeCustomerId: 'complimentary:mcp1', apiKey: mcpStore.generateApiKey(), status: 'active', customerEmail: TENANT_A });
+    await noSlopStore.upsertSubscription(migratorSql, { stripeSubscriptionId: 'complimentary:ns1', stripeCustomerId: null, ownerScope: 'github.com/acme-alpha-comp', email: TENANT_A, apiKey: noSlopStore.generateApiKey(), status: 'active' });
+    await noSlopStore.upsertSubscription(migratorSql, { stripeSubscriptionId: 'sub_c12_ns_cancelled_ts', stripeCustomerId: 'cus_C12ALPHA111', ownerScope: 'github.com/acme-alpha-old', email: TENANT_A, apiKey: noSlopStore.generateApiKey(), status: 'active' });
+    await migratorSql`UPDATE no_slop_gate_subscriptions SET cancelled_at = NOW() WHERE stripe_subscription_id = 'sub_c12_ns_cancelled_ts'`;
+
     const seedPack = async (session) => assert.equal((await packFulfil.fulfilPackCheckout({ session, sql: migratorSql, env: {}, catalog: packCatalog, log: { error() {} } })).status, 200);
     await seedPack({ id: 'cs_c12_pack_sub_a', subscription: SUB_A, customer: 'cus_C12ALPHA111', customer_email: TENANT_A, metadata: { product: 'pack', sku: 'agency-wp', account: 'acme-alpha' } });
     await seedPack({ id: 'cs_c12_pack_onetime_a', subscription: null, customer: 'cus_C12ALPHA111', customer_email: TENANT_A, metadata: { product: 'pack', sku: 'tech-dd-license', account: 'acme-alpha' } });
@@ -322,7 +339,10 @@ pgSuite('GT-C.12: real PostgreSQL 16 export & period-end cancellation lifecycle'
 
     const statusA = await policy.loadAccountCancelStatus(appSql, TENANT_A);
     assert.equal(statusA.state, 'ok');
+    assert.deepEqual(statusA.items.map((i) => i.product).sort(), ['continuous', 'mcp', 'no-slop-gate', 'packs'], 'exactly 4 active Stripe-billed products; complimentary/cancelled/one-time excluded');
     assert.ok(statusA.items.some((i) => i.product === 'continuous' && i.periodEndDate === '2027-01-31' && i.entitled === true));
+    assert.ok(statusA.items.some((i) => i.product === 'mcp' && i.entitled === true));
+    assert.ok(statusA.items.some((i) => i.product === 'no-slop-gate' && i.entitled === true));
     assert.ok(statusA.items.some((i) => i.product === 'packs' && i.entitled === true));
 
     const portalCalls = [];
@@ -340,7 +360,14 @@ pgSuite('GT-C.12: real PostgreSQL 16 export & period-end cancellation lifecycle'
     const packsAfter = await packStore.listActivePacks(migratorSql, 'acme-alpha');
     assert.ok(!packsAfter.includes('wordpress-agency') && packsAfter.includes('tech-dd-license'));
 
-    // Negative controls: Tenant B untouched; stale active replay ignored; DB outage reports state:'error'
+    // Post-deleted: Tenant A cancel status is cleanly empty (complimentary & one-time rows excluded); Tenant B retains all 4 active Stripe-billed products
+    const statusAAfter = await policy.loadAccountCancelStatus(appSql, TENANT_A);
+    assert.deepEqual(statusAAfter, { state: 'ok', items: [] });
+    const statusBAfter = await policy.loadAccountCancelStatus(appSql, TENANT_B);
+    assert.equal(statusBAfter.state, 'ok');
+    assert.deepEqual(statusBAfter.items.map((i) => i.product).sort(), ['continuous', 'mcp', 'no-slop-gate', 'packs']);
+
+    // Negative controls: Tenant B untouched; stale active replay ignored; DB outages on sub-queries report state:'error'
     assert.ok(await continuousStore.findActiveByRepo(migratorSql, 'https://github.com/other-beta/vault'));
     assert.equal((await mcpStore.findByApiKey(migratorSql, mcpKeyB)).status, 'active');
     assert.ok(await noSlopStore.findActiveByKey(migratorSql, noSlopKeyB));
@@ -352,5 +379,26 @@ pgSuite('GT-C.12: real PostgreSQL 16 export & period-end cancellation lifecycle'
 
     const brokenSql = Object.assign(() => { throw new Error('db outage'); }, { transaction: async () => { throw new Error('db outage'); } });
     assert.deepEqual(await policy.loadAccountCancelStatus(brokenSql, TENANT_A), { state: 'error', items: [] });
+
+    // Sub-query outage control pair: real DB errors on no_slop_gate_subscriptions or account_entitlements return state:'error'; 42P01/42703 degrade cleanly
+    const fakeSubErrSql = (failingTable, errCode) => Object.assign(() => { throw new Error('use tx'); }, {
+      transaction: async (fn) => fn((strings) => {
+        const q = strings.join('?').replace(/\s+/g, ' ');
+        if (/set_config/.test(q)) return [];
+        const tbl = /FROM (\w+)/.exec(q)[1];
+        if (tbl === failingTable) throw Object.assign(new Error(`err ${errCode}`), { code: errCode });
+        return tbl === 'continuous_subscriptions' ? [{ stripe_customer_id: 'cus_C12ALPHA111', status: 'active', current_period_end: PERIOD_END_ISO }] : [];
+      }),
+    });
+    for (const tbl of ['no_slop_gate_subscriptions', 'account_entitlements']) {
+      for (const outage of ['57P01', 'ECONNRESET', 'schema_not_checked']) {
+        assert.deepEqual(await policy.loadAccountCancelStatus(fakeSubErrSql(tbl, outage), TENANT_A), { state: 'error', items: [] }, `${tbl} ${outage} must fail closed`);
+      }
+      for (const missing of ['42P01', '42703']) {
+        const degraded = await policy.loadAccountCancelStatus(fakeSubErrSql(tbl, missing), TENANT_A);
+        assert.equal(degraded.state, 'ok', `${tbl} ${missing} degrades cleanly`);
+        assert.deepEqual(degraded.items.map((i) => i.product), ['continuous']);
+      }
+    }
   });
 });

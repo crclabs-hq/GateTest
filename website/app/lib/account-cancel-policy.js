@@ -3,11 +3,13 @@
  * Period-end cancellation policy & account status helpers (GT-C.12).
  * Pure portal-config validator (PASSED/BLOCKED/NOT_CHECKED), period-end state evaluator
  * (handles DB rows, classic subscriptions, and 2025-03-31.basil item-level current_period_end),
- * and tenant-scoped active-subscription status loader for /account.
+ * and tenant-scoped active Stripe-billed subscription status loader for /account.
  */
 const { withTenantTransaction } = require('./tenant-rls.js');
 
 const PRODUCT_LABELS = { continuous: 'Continuous', mcp: 'MCP', 'no-slop-gate': 'No-Slop Gate', packs: 'Packs' };
+const STRIPE_CUSTOMER_RE = /^cus_[A-Za-z0-9]{6,120}$/;
+const isMissingSchemaErr = (err) => Boolean(err && (err.code === '42P01' || err.code === '42703'));
 
 function toIsoTimestamp(v) {
   if (v == null || v === '') return null;
@@ -37,7 +39,7 @@ function extractPeriodEndIso(sub) {
 function verifyPortalCancelConfig(input) {
   const list = Array.isArray(input) ? input : (input && Array.isArray(input.data) ? input.data : null);
   if (!list) return { state: 'NOT_CHECKED', ok: false, reason: 'missing_configurations', configId: null, mode: null, prorationBehavior: null };
-  const def = list.find((c) => c && typeof c === 'object' && c.is_default === true && c.active !== false);
+  const def = list.find((c) => c && typeof c === 'object' && c.is_default === true && c.active === true);
   if (!def) return { state: 'BLOCKED', ok: false, reason: 'no_active_default_configuration', configId: null, mode: null, prorationBehavior: null };
   const configId = typeof def.id === 'string' ? def.id : null;
   const sc = def.features && typeof def.features === 'object' ? def.features.subscription_cancel : null;
@@ -71,31 +73,36 @@ async function loadAccountCancelStatus(sql, email) {
   if (!sql || typeof sql !== 'function' || !e) return { state: 'error', items: [] };
   try {
     const [continuous, mcp] = await withTenantTransaction(sql, e, (tx) => [
-      tx`SELECT status, current_period_end FROM continuous_subscriptions WHERE LOWER(customer_email) = ${e} AND status = 'active' ORDER BY updated_at DESC`,
-      tx`SELECT status FROM mcp_subscriptions WHERE LOWER(customer_email) = ${e} AND status = 'active' ORDER BY updated_at DESC`,
+      tx`SELECT stripe_customer_id, status, current_period_end FROM continuous_subscriptions WHERE LOWER(customer_email) = ${e} AND status = 'active' AND stripe_customer_id IS NOT NULL ORDER BY updated_at DESC`,
+      tx`SELECT stripe_customer_id, status FROM mcp_subscriptions WHERE LOWER(customer_email) = ${e} AND status = 'active' AND stripe_customer_id IS NOT NULL ORDER BY updated_at DESC`,
     ]);
     const rows = [
-      ...(continuous || []).map((r) => ({ product: 'continuous', status: r.status, currentPeriodEnd: r.current_period_end || null })),
-      ...(mcp || []).map((r) => ({ product: 'mcp', status: r.status, currentPeriodEnd: null })),
+      ...(continuous || []).map((r) => ({ product: 'continuous', customerId: r.stripe_customer_id, status: r.status, currentPeriodEnd: r.current_period_end || null })),
+      ...(mcp || []).map((r) => ({ product: 'mcp', customerId: r.stripe_customer_id, status: r.status, currentPeriodEnd: null })),
     ];
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      for (const r of await require('./no-slop-gate-store.js').describeByEmail(sql, e)) {
-        if (r.status === 'active') rows.push({ product: 'no-slop-gate', status: r.status, currentPeriodEnd: null });
-      }
-    } catch { /* error-ok — optional store behind migration */ }
+      const [noSlop] = await withTenantTransaction(sql, e, (tx) => [
+        tx`SELECT stripe_customer_id, status FROM no_slop_gate_subscriptions WHERE LOWER(email) = ${e} AND status = 'active' AND cancelled_at IS NULL AND stripe_customer_id IS NOT NULL ORDER BY updated_at DESC`,
+      ]);
+      for (const r of noSlop || []) rows.push({ product: 'no-slop-gate', customerId: r.stripe_customer_id, status: r.status, currentPeriodEnd: null });
+    } catch (err) {
+      if (!isMissingSchemaErr(err)) throw err;
+    }
     try {
       const [packs] = await withTenantTransaction(sql, e, (tx) => [
-        tx`SELECT DISTINCT stripe_subscription_id FROM account_entitlements WHERE LOWER(customer_email) = ${e} AND status = 'active' AND stripe_subscription_id IS NOT NULL`,
+        tx`SELECT DISTINCT stripe_customer_id, stripe_subscription_id FROM account_entitlements WHERE LOWER(customer_email) = ${e} AND status = 'active' AND stripe_subscription_id IS NOT NULL AND stripe_customer_id IS NOT NULL`,
       ]);
-      for (const _r of packs || []) rows.push({ product: 'packs', status: 'active', currentPeriodEnd: null });
+      for (const r of packs || []) rows.push({ product: 'packs', customerId: r.stripe_customer_id, status: 'active', currentPeriodEnd: null });
     } catch (err) {
-      if (!err || (err.code !== '42P01' && err.code !== '42703')) throw err;
+      if (!isMissingSchemaErr(err)) throw err;
     }
-    return { state: 'ok', items: rows.map((r) => ({ product: r.product, productLabel: PRODUCT_LABELS[r.product] || r.product, ...evaluatePeriodEndState(r) })) };
-  } catch { /* error-ok — reported honestly as state:'error' */
+    const items = rows
+      .filter((r) => STRIPE_CUSTOMER_RE.test(String(r.customerId || '')))
+      .map((r) => ({ product: r.product, productLabel: PRODUCT_LABELS[r.product] || r.product, ...evaluatePeriodEndState(r) }));
+    return { state: 'ok', items };
+  } catch { /* error-ok — real DB/schema outage reported honestly as state:'error' */
     return { state: 'error', items: [] };
   }
 }
 
-module.exports = { PRODUCT_LABELS, extractPeriodEndIso, verifyPortalCancelConfig, evaluatePeriodEndState, loadAccountCancelStatus };
+module.exports = { PRODUCT_LABELS, STRIPE_CUSTOMER_RE, extractPeriodEndIso, verifyPortalCancelConfig, evaluatePeriodEndState, loadAccountCancelStatus };

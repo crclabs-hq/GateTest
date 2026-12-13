@@ -53,9 +53,10 @@ export default async function AccountIndexPage() {
   ];
 
   const catalog = await loadAccountCatalog(account.login);
-  const cancelStatus = account.state === "verified"
-    ? await loadAccountCancelStatus(getDb(), account.email)
-    : { state: "unverified" as const, items: [] as AccountCancelItem[] };
+  let cancelStatus: { state: "ok" | "error" | "unverified"; items: AccountCancelItem[] } = { state: "unverified", items: [] };
+  if (account.state === "verified") {
+    try { cancelStatus = await loadAccountCancelStatus(getDb(), account.email); } catch { /* error-ok — missing/invalid DATABASE_URL falls back to error notice */ cancelStatus = { state: "error", items: [] }; }
+  }
 
   return (
     <PanelShell width="narrow">
