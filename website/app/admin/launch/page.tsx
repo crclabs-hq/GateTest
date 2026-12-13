@@ -21,7 +21,11 @@ import { CommunityView } from "../(console)/community/CommunityView";
 import "../(console)/_ui/tokens.css";
 import "../(console)/_ui/ui.css";
 
-export default async function LaunchPage({ searchParams }: { searchParams?: Promise<{ view?: string; state?: string; source?: string; q?: string; item?: string }> } = {}) {
+export default async function LaunchPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ view?: string; state?: string; source?: string; q?: string; item?: string }>;
+} = {}) {
   const sp = (await searchParams) ?? {};
   const body = sp.view === "community" ? <CommunityView search={sp} /> : <LaunchView />;
   if (consoleEnabled()) return <ConsoleRoot>{body}</ConsoleRoot>;
