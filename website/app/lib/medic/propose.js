@@ -206,6 +206,30 @@ async function recordStoreFailure(deps, ctx, row, err) {
   return { id: row.id, status: 'failed', reason };
 }
 
+function buildMedicPrBody({ heading, metaLines, diagnosis, evidence, sentence }) {
+  return [
+    heading, '', ...metaLines, '', '### Diagnosis', diagnosis, '',
+    '### Evidence', '```json', JSON.stringify(evidence ?? null, null, 2), '```', '', sentence,
+  ].join('\n');
+}
+
+async function finalizeRowProposal(deps, ctx, row, summary, proposal) {
+  if (!proposal.ok) {
+    await healStore.markFailed(deps.sql, { id: row.id, reason: proposal.reason, medicRunId: ctx.runId });
+    return { ...summary, status: 'failed', reason: proposal.reason };
+  }
+  await healStore.markProposed(deps.sql, { id: row.id, proposalUrl: proposal.url });
+  return { ...summary, status: 'proposed', proposalUrl: proposal.url, branch: proposal.branch };
+}
+
+function formatStopReasons({ ledgerWriteFailed, storeWriteFailed, notProposed }) {
+  return [
+    ledgerWriteFailed ? 'spend could not be booked in the usage ledger — rung stopped' : null,
+    storeWriteFailed ? 'a heal_log write failed — rung stopped' : null,
+    ...notProposed,
+  ].filter(Boolean).join('; ');
+}
+
 module.exports = {
   MEDIC_HOST,
   MEDIC_BRANCH_PREFIX,
@@ -220,4 +244,7 @@ module.exports = {
   bookDiagnosis,
   proposeDraftPr,
   recordStoreFailure,
+  buildMedicPrBody,
+  finalizeRowProposal,
+  formatStopReasons,
 };

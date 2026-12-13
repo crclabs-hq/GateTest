@@ -2,35 +2,18 @@
 import Link from "next/link";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_LABEL } from "@/app/components/ScanCta";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { MarketingPage, Block } from "../../components/marketing/MarketingPage";
 import { ModuleGrid, ExampleList } from "../../components/marketing/blocks";
 
-const DESCRIPTION = `Next.js-aware checks from GateTest's ${TOTAL_MODULES}-module engine: App Router conventions, import cycles, TypeScript strict mode, performance budgets, security headers, NEXT_PUBLIC_* exposure, accessibility. AI-powered fixes at the Scan + Fix tier and above.`;
-
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "Code Quality for Next.js Apps — GateTest",
-  description: DESCRIPTION,
+  description: `Next.js-aware checks from GateTest's ${TOTAL_MODULES}-module engine: App Router conventions, import cycles, TypeScript strict mode, performance budgets, security headers, NEXT_PUBLIC_* exposure, accessibility. AI-powered fixes at the Scan + Fix tier and above.`,
+  path: "/for/nextjs",
   keywords: [
-    "Next.js code quality",
-    "Next.js testing",
-    "Next.js security scanning",
-    "App Router validation",
-    "Next.js CI/CD",
-    "Next.js accessibility",
-    "Core Web Vitals scanning",
-    "Next.js TypeScript strict mode",
+    "Next.js code quality", "Next.js testing", "Next.js security scanning", "App Router validation",
+    "Next.js CI/CD", "Next.js accessibility", "Core Web Vitals scanning", "Next.js TypeScript strict mode",
   ],
-  alternates: {
-    canonical: "/for/nextjs",
-  },
-  openGraph: {
-    title: "Code Quality for Next.js Apps — GateTest",
-    description: DESCRIPTION,
-    url: "/for/nextjs",
-    siteName: "GateTest",
-    type: "website",
-  },
 });
 
 const nextjsModules = [

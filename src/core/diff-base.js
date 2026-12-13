@@ -43,7 +43,7 @@
  */
 
 const fs = require('fs');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 
 // A revision, as far as this engine will hand one to git. ONE definition
 // (Doctrine #4). A ref reaches git as an argv element, which stops a shell
@@ -72,18 +72,15 @@ function unsafeRevisions(...refs) {
 }
 
 // `hosted` is explicit (GT-3.11): hosted scans route every git call through the
-// hosted guard (src/core/hosted-mode.js). A hosted refusal reads as "no answer"
-// like a missing ref — right here, because the hosted workspace is a one-commit
-// seeded repository with no remote, so the reads the allow-list refuses
-// (`config --get`, `symbolic-ref`, `for-each-ref`) have no remote to report.
-// Set for the duration of one `resolveDiffBase({ hardened: true })` call (synchronous, so never interleaved): every
-// git call it makes then goes through src/core/safe-git.js, which switches off the repository's own fsmonitor and hooks.
-let hardened = false;
-
+// hosted guard (src/core/hosted-mode.js). Every git call here ALSO goes through
+// src/core/safe-git.js (KI #219), switching off the repository's own fsmonitor
+// and hooks unconditionally. A hosted refusal reads as "no answer" like a
+// missing ref — right here, because the hosted workspace is a one-commit seeded
+// repository with no remote, so the reads the allow-list refuses (`config --get`,
+// `symbolic-ref`, `for-each-ref`) have no remote to report.
 function git(projectRoot, args, hosted = false) {
   try {
-    if (hardened) return require('./safe-git').safeGitSync(args, projectRoot, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
-    return gitSync(args, { hosted, cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
+    return safeGitSync(args, projectRoot, { hosted, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
   } catch { return null; } // error-ok — a missing ref or no repo is an answer, not a crash
 }
 
@@ -169,9 +166,7 @@ function mergeGroupBase(env = process.env) {
  * @returns {{ref:string, mergeBase:string, source:string}|null}
  */
 function resolveDiffBase(opts = {}) {
-  const prior = hardened;
-  hardened = opts.hardened === true;
-  try { return resolveDiffBaseOnce(opts); } finally { hardened = prior; }
+  return resolveDiffBaseOnce(opts);
 }
 
 function resolveDiffBaseOnce({ projectRoot, explicit, incrementalSince, env = process.env, hosted = false, accept = null, remoteOnly = false } = {}) {

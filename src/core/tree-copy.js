@@ -18,7 +18,7 @@
 
 const fs = require('fs');
 const os = require('os');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { scrubbedSuiteEnv, sandboxGitEnv } = require('./suite-env');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
@@ -85,7 +85,7 @@ function copyTreeForSandbox(projectRoot, opts = {}) {
 
   const carryTracked = () => {
     let listed = '';
-    try { listed = gitSync(['ls-files', '-z'], { hosted: false, cwd: root, env: scrubbedSuiteEnv(), encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 }); } catch { return; } // error-ok — no index: nothing is known to be tracked
+    try { listed = safeGitSync(['ls-files', '-z'], root, { hosted: false, env: scrubbedSuiteEnv(), encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 }); } catch { return; } // error-ok — no index: nothing is known to be tracked
     for (const rel of listed.split('\0').filter(Boolean)) {
       const segs = rel.split('/');
       if (!segs.slice(0, -1).some((n) => SKIP.has(n)) || segs.includes('node_modules')) continue;
@@ -124,7 +124,7 @@ function initSandboxIndex(dir) {
   try {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sbhome-'));
     const env = sandboxGitEnv(dir, home);
-    const run = (args) => gitSync(args, { hosted: false, cwd: dir, env, stdio: 'pipe', timeout: 120000 });
+    const run = (args) => safeGitSync(args, dir, { hosted: false, env, stdio: 'pipe', timeout: 120000 });
     run(['init', '-q']);
     run(['add', '-A']);
     run(['commit', '-q', '--no-gpg-sign', '--no-verify', '-m', 'sandbox snapshot']);

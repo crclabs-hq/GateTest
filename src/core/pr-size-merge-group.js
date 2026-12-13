@@ -12,7 +12,7 @@
  */
 
 const { resolveDiffBase, isSafeRevision } = require('./diff-base');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { honoured } = require('./inline-markers');
 
 function readEventName(env = process.env) {
@@ -24,9 +24,8 @@ const MAX_BASELINE_BYTES = 5 * 1024 * 1024;
 
 function tryGit(projectRoot, args, opts = {}) {
   try {
-    const out = gitSync(args, {
+    const out = safeGitSync(args, projectRoot, {
       hosted: false,
-      cwd: projectRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: opts.timeout || 10000,

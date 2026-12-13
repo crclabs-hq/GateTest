@@ -299,7 +299,7 @@ export function verifyWaveARealworld(options = {}) {
   const start = Date.now();
   const repoRoot = path.resolve(options.repoRoot || DEFAULT_REPO_ROOT);
   const packsDir = path.resolve(options.packsDir || path.join(repoRoot, 'packs'));
-  const auditCliPath = path.resolve(options.auditCli || path.join(repoRoot, 'bin', 'gatetest-audit.js'));
+  const auditCliPath = path.resolve(options.auditCli || path.join(repoRoot, 'scripts', 'lib', 'first-party-audit-cli.js'));
   const auditCliAvailable = readRegularFileSafe(auditCliPath).ok;
   const contractAudit = auditPacksRoot(repoRoot, packsDir);
   const packs = WAVE_A_PACKS.map((spec) => verifySingleWaveAPack(spec, { repoRoot, packsDir, auditCliPath, auditCliAvailable }));

@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,6 +10,10 @@ const { parseYarnLock } = require('../src/core/lockfiles/yarn-lock');
 const { analyzeLockfileContents, analyzeLicenseGraph } = require('../src/core/license-graph');
 const { validateSbomDocument } = require('../src/core/sbom-ntia-validator');
 const { runPackAudit } = require('../bin/gatetest-audit');
+const { grantFirstParty, _revokeFirstParty } = require('../src/core/licensed-modules');
+
+before(() => grantFirstParty());
+after(() => _revokeFirstParty());
 
 const PNPM_V9 = `lockfileVersion: '9.0'
 

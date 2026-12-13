@@ -6,6 +6,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { entitledEnv } = require('./helpers/entitled-env');
 
 const ROOT = path.resolve(__dirname, '..');
 const PACKAGER_SCRIPT = path.join(ROOT, 'scripts', 'package-sovereign-appliance.mjs');
@@ -102,7 +103,7 @@ describe('Sovereign appliance bundle vendors the parsers the engine needs at run
       const target = path.join(tmp, 'repo');
       fs.mkdirSync(target);
       fs.writeFileSync(path.join(target, 'index.js'), "'use strict';\nconst a = 1;\nmodule.exports = { a };\n");
-      const env = { ...process.env, HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', GATETEST_NO_TELEMETRY: '1' };
+      const env = { ...process.env, HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', GATETEST_NO_TELEMETRY: '1', ...entitledEnv('tech-dd-license') };
       const audit = () => {
         const dir = path.join(tmp, `report-${Math.random().toString(36).slice(2)}`);
         spawnSync(process.execPath, [path.join(out, 'bin', 'gatetest-audit.js'), target, '--profile=tech-dd-license', '--format=json', `--out-dir=${dir}`], { env, encoding: 'utf8', timeout: 60000 });
@@ -126,7 +127,7 @@ describe('Sovereign appliance bundle vendors the parsers the engine needs at run
       fs.mkdirSync(target);
       fs.writeFileSync(path.join(target, 'a.ts'), 'export const a: number = 1;\n');
       fs.writeFileSync(path.join(target, 'b.tsx'), 'export const B = () => <div />;\n');
-      const env = { ...process.env, GATETEST_NO_TELEMETRY: '1' };
+      const env = { ...process.env, GATETEST_NO_TELEMETRY: '1', ...entitledEnv('tech-dd-license') };
       const dir = path.join(tmp, 'report-ts');
       const r = spawnSync(process.execPath, [path.join(out, 'bin', 'gatetest-audit.js'), target, '--profile=tech-dd-license', '--format=json', `--out-dir=${dir}`], { env, encoding: 'utf8', timeout: 60000 });
       assert.ok(!/TypeError|ReferenceError|Cannot find module|at .*\.js:\d+/.test(r.stderr), `no crash: ${r.stderr}`);

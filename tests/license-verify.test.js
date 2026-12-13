@@ -13,6 +13,7 @@ const { startLocalPg } = require('./helpers/pg-local');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const store = require('../website/app/lib/no-slop-gate-store');
 const mcpStore = require('../website/app/lib/mcp-subscription-store');
+const entitlementsStore = require('../website/app/lib/account-entitlements-store');
 const { authenticateLicenseKey, bearerKey, keyFamily } = require('../website/app/lib/license-verify');
 const { dbLimiter } = require('../website/app/lib/db-rate-limit');
 
@@ -153,8 +154,109 @@ describe('authenticateLicenseKey (real PostgreSQL)', () => {
     const out = await authenticateLicenseKey(pg.sql, k);
     const ms = Number(process.hrtime.bigint() - t0) / 1e6;
     assert.equal(out.status, 200);
-    // One indexed read. The local psql spawn is far slower than a pooled driver, so this bound is generous.
+    // Indexed reads. The local psql spawn is far slower than a pooled driver, so this bound is generous.
     assert.ok(ms < 500, `took ${ms.toFixed(0)} ms`);
+  });
+
+  it('GT-C.6 control pair: active gtns_ and gtmcp_ keys return active pack:<id> entitlements, deduplicated, excluding revoked and other accounts', async (t) => {
+    if (skipNoPg(t)) return;
+    const nsKey = store.generateApiKey();
+    await store.upsertSubscription(pg.sql, {
+      stripeCustomerId: 'cus_pack_ns', ownerScope: 'github.com/packorg', email: 'packs@packorg.example',
+      stripeSubscriptionId: 'sub_pack_ns', apiKey: nsKey,
+    });
+    const mcpPackKey = mcpKey();
+    await mcpStore.upsertMcpSubscription(pg.sql, {
+      stripeSubscriptionId: 'sub_pack_mcp', apiKey: mcpPackKey, status: 'active', customerEmail: 'mcp-packs@example.com',
+    });
+    const mcpNoEmailKey = mcpKey();
+    await mcpStore.upsertMcpSubscription(pg.sql, {
+      stripeSubscriptionId: 'sub_pack_mcp_noemail', apiKey: mcpNoEmailKey, status: 'active', customerEmail: null,
+    });
+
+    // Active packs for gtns_ email (with duplicate active sessions to verify deduplication), plus a revoked pack and another account's pack.
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'packs@packorg.example', packId: 'tech-dd-license', sourceSku: 'ma-bundle', stripeSessionId: 'cs_lv_1' });
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'packs@packorg.example', packId: 'tech-dd-license', sourceSku: 'ma-bundle', stripeSessionId: 'cs_lv_2' });
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'packs@packorg.example', packId: 'mergers-dataroom', sourceSku: 'ma-bundle', stripeSessionId: 'cs_lv_2' });
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'packs@packorg.example', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_lv_rev', stripeSubscriptionId: 'sub_lv_rev' });
+    await entitlementsStore.revokeBySubscription(pg.sql, 'sub_lv_rev');
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'stranger@example.com', packId: 'polyglot-appsec', sourceSku: 'appsec-cloud', stripeSessionId: 'cs_lv_other' });
+
+    // Active and revoked packs for gtmcp_ customer email.
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'mcp-packs@example.com', packId: 'tech-dd-license', sourceSku: 'tech-dd-license', stripeSessionId: 'cs_lv_m1' });
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'mcp-packs@example.com', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_lv_m2', stripeSubscriptionId: 'sub_lv_mrev' });
+    await entitlementsStore.revokeBySubscription(pg.sql, 'sub_lv_mrev');
+
+    const nsOut = await authenticateLicenseKey(pg.sql, nsKey);
+    assert.equal(nsOut.status, 200);
+    assert.deepEqual(nsOut.body, {
+      ok: true,
+      entitlements: ['no-slop', 'pack:mergers-dataroom', 'pack:tech-dd-license'],
+      org: 'github.com/packorg',
+      expiresAt: null,
+    });
+
+    const mcpOut = await authenticateLicenseKey(pg.sql, mcpPackKey);
+    assert.equal(mcpOut.status, 200);
+    assert.deepEqual(mcpOut.body, {
+      ok: true,
+      entitlements: ['pack:tech-dd-license'],
+      org: null,
+      expiresAt: null,
+    });
+
+    const noEmailOut = await authenticateLicenseKey(pg.sql, mcpNoEmailKey);
+    assert.equal(noEmailOut.status, 200);
+    assert.deepEqual(noEmailOut.body.entitlements, []);
+  });
+
+  it('GT-C.6 hostile cross-tenant control pair: self-serve gtns_ key claiming victim ownerScope gets ZERO victim org packs; admin-issued complimentary key resolves them', async (t) => {
+    if (skipNoPg(t)) return;
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'github.com/victim-corp', packId: 'tech-dd-license', sourceSku: 'ma-bundle', stripeSessionId: 'cs_victim_1' });
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'github.com/victim-corp', packId: 'mergers-dataroom', sourceSku: 'ma-bundle', stripeSessionId: 'cs_victim_1' });
+
+    const attackerKey = store.generateApiKey();
+    await store.upsertSubscription(pg.sql, {
+      stripeCustomerId: 'cus_attacker', ownerScope: 'github.com/victim-corp', email: 'attacker@evil.example',
+      stripeSubscriptionId: 'sub_attacker', apiKey: attackerKey,
+    });
+    const attackerOut = await authenticateLicenseKey(pg.sql, attackerKey);
+    assert.equal(attackerOut.status, 200);
+    assert.deepEqual(attackerOut.body.entitlements, ['no-slop'], 'self-serve key must NEVER inherit victim org packs via unverified ownerScope');
+
+    // Attacker's own email pack still resolves, without leaking victim org packs.
+    await entitlementsStore.grantEntitlement(pg.sql, { accountScope: 'attacker@evil.example', packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_attacker_own' });
+    const attackerOwnOut = await authenticateLicenseKey(pg.sql, attackerKey);
+    assert.deepEqual(attackerOwnOut.body.entitlements, ['no-slop', 'pack:wordpress-agency']);
+
+    // Control: admin-issued complimentary key for github.com/victim-corp resolves the org's packs.
+    const comp = await store.issueComplimentary(pg.sql, { org: 'github.com/victim-corp', label: 'Victim estate key', issuedBy: 'github:craig' });
+    const compOut = await authenticateLicenseKey(pg.sql, comp.apiKey);
+    assert.equal(compOut.status, 200);
+    assert.deepEqual(compOut.body.entitlements, ['no-slop', 'pack:mergers-dataroom', 'pack:tech-dd-license']);
+  });
+
+  it('GT-C.6 fail-closed: DB error reading account_entitlements returns 503 not checked (never silently drops packs)', async (t) => {
+    if (skipNoPg(t)) return;
+    const nsKey = store.generateApiKey();
+    await store.upsertSubscription(pg.sql, { ...ACME, ownerScope: 'github.com/errpack', stripeSubscriptionId: 'sub_errpack_ns', apiKey: nsKey });
+    const mk = mcpKey();
+    await mcpStore.upsertMcpSubscription(pg.sql, { stripeSubscriptionId: 'sub_errpack_mcp', apiKey: mk, status: 'active', customerEmail: 'errpack@example.com' });
+
+    const failingEntitlementsSql = new Proxy(pg.sql, {
+      apply: (target, thisArg, args) => (String(args[0] && args[0][0]).includes('account_entitlements')
+        ? Promise.reject(new Error('entitlement store offline'))
+        : Reflect.apply(target, thisArg, args)),
+    });
+
+    for (const k of [nsKey, mk]) {
+      const out = await authenticateLicenseKey(failingEntitlementsSql, k);
+      assert.equal(out.status, 503);
+      assert.equal(out.body.ok, false);
+      assert.match(out.body.error, /not checked/);
+      assert.equal(out.body.entitlements, undefined);
+      assert.equal((await authenticateLicenseKey(pg.sql, k)).status, 200, 'control: healthy DB still verifies');
+    }
   });
 });
 

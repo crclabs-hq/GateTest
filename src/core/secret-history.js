@@ -16,13 +16,13 @@
  *   - `partial`: a budget ended the read before the commit bound ("N of M");
  *   - `ok`: every commit inside the bound was read.
  *
- * git runs through `gitSync` (execFile, an argument array, never a shell), with
- * `--no-textconv --no-ext-diff` so no repository-configured program runs.
+ * git runs through `safeGitSync` (execFile, an argument array, never a shell), with
+ * `--no-textconv --no-ext-diff` and `SAFE_GIT_FLAGS` so no repository-configured program runs.
  */
 
 const fs = require('fs');
 const path = require('path');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { DEFAULT_MAX_MODULE_FILE_BYTES, safeReadTextFile, recordFileNotChecked } = require('./module-file-guard');
 
 const MAX_SPARSE_LINE = 50000;
@@ -38,7 +38,7 @@ const COMMIT_MARK = '\u0001';
 const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/;
 
 function git(args, cwd, extra = {}) {
-  return gitSync(args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: PROBE_TIMEOUT_MS, ...extra });
+  return safeGitSync(args, cwd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: PROBE_TIMEOUT_MS, ...extra });
 }
 
 /**

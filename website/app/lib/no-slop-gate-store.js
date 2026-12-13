@@ -153,13 +153,13 @@ async function findActiveByKey(sql, apiKey) {
   requireSql(sql);
   if (!isNoSlopKey(apiKey)) return null;
   const hash = hashApiKey(apiKey);
-  const rows = await readWithSchema(sql, () => sql`SELECT stripe_subscription_id, owner_scope, status, email
+  const rows = await readWithSchema(sql, () => sql`SELECT stripe_subscription_id, owner_scope, status, email, source
     FROM no_slop_gate_subscriptions
     WHERE api_key_hash = ${hash} AND status = 'active' AND cancelled_at IS NULL
     LIMIT 1`);
   const row = rows && rows[0];
   if (!row) return null;
-  return { stripeSubscriptionId: row.stripe_subscription_id, ownerScope: row.owner_scope, status: row.status, email: row.email || null };
+  return { stripeSubscriptionId: row.stripe_subscription_id, ownerScope: row.owner_scope, status: row.status, email: row.email || null, source: row.source || 'stripe' };
 }
 
 /**

@@ -112,7 +112,7 @@ export async function getLatestScan(owner: string, repo: string, host: string) {
       tier: string;
       total_issues: number;
       total_modules: number;
-      module_summary: Array<{ name: string; status: string; issues: number }> | null;
+      module_summary: Array<{ name: string; status: string; issues: number }> | { modules?: Array<{ name: string; status: string; issues: number }>; _severity?: { critical: number; high: number } } | null;
       scannedAt: string;
     } | null;
     if (!r) return null;

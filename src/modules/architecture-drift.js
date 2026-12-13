@@ -20,7 +20,7 @@
 
 'use strict';
 
-const { gitSync } = require('../core/hosted-mode');
+const { safeGitSync } = require('../core/safe-git');
 const fs     = require('fs');
 const path   = require('path');
 const BaseModule = require('./base-module');
@@ -69,11 +69,11 @@ async function callAnthropic(apiKey, systemPrompt, userContent, opts = {}) {
   return res.text || '';
 }
 
-// argv through the hosted guard (GT-3.11): a hosted scan holds git to the
-// allow-list and a scrubbed environment; `hosted` is explicit, never global.
+// argv through safe-git + hosted guard (GT-3.11 / KI #219): disables untrusted
+// core.fsmonitor/hooksPath, and a hosted scan holds git to the allow-list and scrubbed env.
 function safeGit(args, cwd, hosted) {
   try {
-    return gitSync(args, { hosted, encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+    return safeGitSync(args, cwd, { hosted, encoding: 'utf-8', timeout: 15000, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
   } catch { return ''; } // error-ok — no repo, no parent commit or a refused call: no diff to read, reported as skipped below
 }
 

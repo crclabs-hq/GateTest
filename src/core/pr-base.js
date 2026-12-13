@@ -45,9 +45,9 @@ function resolvePrBase({ projectRoot, env = process.env, force = false } = {}) {
  */
 function projectIsRepoRoot(projectRoot) {
   const fs = require('fs');
-  const { gitSync } = require('./hosted-mode');
+  const { safeGitSync } = require('./safe-git');
   try {
-    const top = String(gitSync(['rev-parse', '--show-toplevel'], { hosted: false, cwd: projectRoot, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] })).trim();
+    const top = String(safeGitSync(['rev-parse', '--show-toplevel'], projectRoot, { hosted: false, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] })).trim();
     return top !== '' && fs.realpathSync(top) === fs.realpathSync(projectRoot);
   } catch { return false; }
 }
@@ -59,11 +59,11 @@ function projectIsRepoRoot(projectRoot) {
  * No distinct base means no diff scope: full blocking, as outside a PR run.
  */
 function baseIsHead(projectRoot, ref) {
-  const { gitSync } = require('./hosted-mode');
+  const { safeGitSync } = require('./safe-git');
   const rev = (r) => {
     if (!isSafeRevision(r)) return '';
     try {
-      return String(gitSync(['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { hosted: false, cwd: projectRoot, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] })).trim();
+      return String(safeGitSync(['rev-parse', '--verify', '--quiet', `${r}^{commit}`], projectRoot, { hosted: false, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] })).trim();
     } catch { return ''; }
   };
   const b = rev(ref);

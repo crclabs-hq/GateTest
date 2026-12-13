@@ -2,20 +2,13 @@ import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import { FREE_SCAN_LABEL } from "@/app/components/ScanCta";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "GateTest vs Snyk: where each one fits",
   description: "A fair comparison of GateTest and Snyk. We state only what we can source: Snyk's documentation could not be read when this page was prepared, so Snyk's side reads Not read.",
-  alternates: { canonical: "/compare/snyk" },
-  openGraph: {
-    title: "GateTest vs Snyk: where each one fits",
-    description: "A fair comparison of GateTest and Snyk. We state only what we can source: Snyk's documentation could not be read when this page was prepared, so Snyk's side reads Not read.",
-    url: "/compare/snyk",
-    siteName: "GateTest",
-    type: "website",
-  },
+  path: "/compare/snyk",
 });
 
 // Every statement about Snyk below carries the vendor documentation URL it was read from
