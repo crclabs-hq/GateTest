@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadTsRoute, ROOT } = require('./helpers/load-ts-route');
 const { resolveSiteGradePage, siteModelFromRow } = require('../website/app/lib/grade-page-site');
-const { gradePagesEnabled, resolveGradePage } = require('../website/app/lib/grade-page');
+const { gradePagesEnabled, resolveGradePage, modelFromRow } = require('../website/app/lib/grade-page');
 const { runWorkerTick } = require('../website/app/lib/scan-worker');
 const { scopedTrust } = require('../src/core/trust-context');
 const badgeEmbed = require('../website/app/lib/badge-embed');
@@ -194,7 +194,7 @@ describe('GT-D.8 end-to-end integration: real runWorkerTick + isPublicRepo + res
       sql, queueStore, tier: 'deterministic',
       runScan: async (url, runTier, opts) => {
         seen.push({ url, runTier, optTrust: opts && opts.trust, scoped: scopedTrust() });
-        return { status: 'complete', modules: [{ name: 'syntax', status: 'passed' }, { name: 'secrets', status: 'passed' }], findings: [], summary: { trust: { mode: scopedTrust() } }, totalModules: 2, completedModules: 2, totalIssues: 0, totalFixed: 0, duration: 12 };
+        return { status: 'complete', modules: [{ name: 'syntax', status: 'passed' }, { name: 'secrets', status: 'passed' }], findings: [], engineMeta: { trust: { mode: scopedTrust() } }, totalModules: 2, completedModules: 2, totalIssues: 0, totalFixed: 0, duration: 12 };
       },
     });
     assert.deepEqual([tick.ok, tick.ran], [true, 2]);
@@ -204,6 +204,11 @@ describe('GT-D.8 end-to-end integration: real runWorkerTick + isPublicRepo + res
 
     const page = await resolveGradePage({ owner: 'acme', repo: 'widget', env: { GATETEST_GRADE_PAGES_ENABLED: '1' }, getSql: () => sql });
     assert.deepEqual([page.kind, page.model.grade, page.model.score, page.model.untrusted], ['page', 'A', 100, true]);
+
+    // Negative controls: real engineMeta.trust trusted mode or conflicting engineMeta/summary trust fails closed
+    const trustedEngine = modelFromRow({ repository: 'acme/widget', sha: '3333333', completed_at: '2026-12-10T12:00:00Z', result_json: { modules: [{ name: 'syntax', status: 'passed' }], findings: [], engineMeta: { trust: { mode: 'trusted' } } } });
+    const conflicting = modelFromRow({ repository: 'acme/widget', sha: '3333333', completed_at: '2026-12-10T12:00:00Z', result_json: { modules: [{ name: 'syntax', status: 'passed' }], findings: [], engineMeta: { trust: { mode: 'trusted' } }, summary: { trust: { mode: 'untrusted' } } } });
+    assert.deepEqual([trustedEngine.grade, trustedEngine.untrusted, conflicting.grade, conflicting.untrusted], [null, false, null, false]);
 
     // Control: a non-grade-rescan api job DOES write NOT_CHECKED to scan_history
     const plainApiJob = { id: 3, event_id: 'api:1', repository: 'acme/widget', sha: 'HEAD', host: 'api', attempts: 1, metadata: { url: 'https://github.com/acme/widget' } };
