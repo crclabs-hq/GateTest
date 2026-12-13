@@ -120,8 +120,37 @@ function buildEvidence(results, { now = new Date(), secret = '' } = {}) {
   return { ...body, sha256, hmacSha256: hmac };
 }
 
-/** Exit code: 0 only when every SKU PASSED; FAILED is 1; NOT CHECKED is 3 (never 0). */
+/** Filter self-serve SKUs by SANDBOX_PROOF_ONLY (comma-separated SKU ids) when set. */
+function filterSkus(skus, env = process.env) {
+  const only = String((env && env.SANDBOX_PROOF_ONLY) || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return only.length ? skus.filter((s) => only.includes(s.id)) : skus;
+}
+
+/**
+ * Reconcile Playwright's written rows against every expected SKU so a partial/crashed run or
+ * non-zero Playwright exit can NEVER report all-PASSED / exit 0.
+ */
+function reconcileResults(expectedSkus, rawResults, exitStatus) {
+  const rows = Array.isArray(rawResults) ? rawResults : [];
+  const bySku = new Map(rows.filter((r) => r && r.sku).map((r) => [r.sku, r]));
+  const out = expectedSkus.map((s) => {
+    if (bySku.has(s.id)) return bySku.get(s.id);
+    const failed = exitStatus !== 0;
+    return {
+      sku: s.id,
+      state: failed ? STATES.FAILED : STATES.NOT_CHECKED,
+      reason: `missing from spec results (playwright exit ${exitStatus})`,
+    };
+  });
+  if (exitStatus !== 0 && !out.some((r) => r.state === STATES.FAILED || r.state === STATES.NOT_CHECKED)) {
+    out.push({ sku: '_playwright', state: STATES.FAILED, reason: `playwright exited ${exitStatus} after writing passing SKU rows` });
+  }
+  return out;
+}
+
+/** Exit code: 0 only when non-empty and every SKU PASSED; FAILED is 1; empty or NOT CHECKED is 3 (never 0). */
 function exitCodeOf(results) {
+  if (!Array.isArray(results) || results.length === 0) return 3;
   if (results.some((r) => r.state === STATES.FAILED)) return 1;
   if (results.some((r) => r.state !== STATES.PASSED)) return 3;
   return 0;
@@ -134,4 +163,4 @@ function summaryLines(results) {
   return lines;
 }
 
-module.exports = { KEY_FILE, loadStripeKey, REQUIRED_ENV, STATES, checkStripeKey, missingEnv, selfServeSkus, planFor, deliveryVerdict, preflight, buildEvidence, exitCodeOf, summaryLines, TEST_REPO, TEST_SITE };
+module.exports = { KEY_FILE, loadStripeKey, REQUIRED_ENV, STATES, checkStripeKey, missingEnv, selfServeSkus, filterSkus, planFor, deliveryVerdict, preflight, buildEvidence, reconcileResults, exitCodeOf, summaryLines, TEST_REPO, TEST_SITE };

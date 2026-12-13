@@ -150,3 +150,100 @@ describe('delivery verdict (no PASSED without evidence)', () => {
     assert.equal(cart.tier, 'cart'); assert.deepEqual(cart.skus, ['quick']);
   });
 });
+
+describe('three-state honesty & audit regressions (GT-C.28)', () => {
+  const helpers = require('../scripts/e2e/stripe-sandbox-helpers');
+
+  it('exitCodeOf refuses empty or non-array results (returns 3 NOT CHECKED, never 0)', () => {
+    assert.equal(plan.exitCodeOf([]), 3);
+    assert.equal(plan.exitCodeOf(null), 3);
+    assert.equal(plan.exitCodeOf([{ state: 'PASSED' }]), 0);
+  });
+
+  it('reconcileResults catches partial runs and non-zero Playwright exits (control: complete clean run -> 0)', () => {
+    const expected = [{ id: 'web_scan' }, { id: 'wp_health' }];
+    const partialCrash = plan.reconcileResults(expected, [{ sku: 'web_scan', state: 'PASSED' }], 1);
+    assert.equal(partialCrash.length, 2);
+    assert.equal(partialCrash[1].sku, 'wp_health');
+    assert.equal(partialCrash[1].state, 'FAILED');
+    assert.equal(plan.exitCodeOf(partialCrash), 1);
+
+    const partialZero = plan.reconcileResults(expected, [{ sku: 'web_scan', state: 'PASSED' }], 0);
+    assert.equal(partialZero[1].state, 'NOT CHECKED');
+    assert.equal(plan.exitCodeOf(partialZero), 3);
+
+    const crashAfterPass = plan.reconcileResults(expected, [{ sku: 'web_scan', state: 'PASSED' }, { sku: 'wp_health', state: 'PASSED' }], 1);
+    assert.equal(plan.exitCodeOf(crashAfterPass), 1);
+    assert.ok(crashAfterPass.some((r) => r.sku === '_playwright' && r.state === 'FAILED'));
+
+    const clean = plan.reconcileResults(expected, [{ sku: 'web_scan', state: 'PASSED' }, { sku: 'wp_health', state: 'PASSED' }], 0);
+    assert.equal(plan.exitCodeOf(clean), 0);
+  });
+
+  it('mailGap fallback is restricted to key-mail SKUs and unresolved mailGap never emits PASSED', () => {
+    assert.equal(helpers.canFallbackMailGap({ delivered: false, keyKind: undefined, fulfilment: 'subscription-row' }), false);
+    assert.equal(helpers.canFallbackMailGap({ delivered: false, keyKind: 'mcp', fulfilment: 'subscription-row' }), true);
+    assert.equal(helpers.canFallbackMailGap({ delivered: true, keyKind: 'mcp', fulfilment: 'subscription-row' }), false);
+
+    const unresolved = helpers.finalizeSkuState({ verdict: { state: 'PASSED' }, mailGap: true });
+    assert.equal(unresolved.state, 'NOT CHECKED');
+    assert.match(unresolved.reason, /stripe_events/);
+    const clean = helpers.finalizeSkuState({ verdict: { state: 'PASSED' }, mailGap: false });
+    assert.equal(clean.state, 'PASSED');
+  });
+
+  it('verifyNoAutomaticRefund resolves subscription invoices and never swallows Stripe errors into PASSED', async () => {
+    const calls = [];
+    const fake = (map) => async (m, route) => {
+      calls.push(`${m} ${route}`);
+      if (map[route] instanceof Error) throw map[route];
+      return map[route];
+    };
+
+    const directOk = await helpers.verifyNoAutomaticRefund({ payment_intent: 'pi_1' }, fake({ '/v1/refunds?payment_intent=pi_1&limit=5': { data: [] } }));
+    assert.equal(directOk.state, 'PASSED');
+
+    const directFound = await helpers.verifyNoAutomaticRefund({ payment_intent: 'pi_2' }, fake({ '/v1/refunds?payment_intent=pi_2&limit=5': { data: [{ id: 're_1' }] } }));
+    assert.equal(directFound.state, 'FAILED');
+
+    const subViaInv = await helpers.verifyNoAutomaticRefund(
+      { payment_intent: null, invoice: 'in_1' },
+      fake({ '/v1/invoices/in_1': { payment_intent: 'pi_sub1' }, '/v1/refunds?payment_intent=pi_sub1&limit=5': { data: [] } }),
+    );
+    assert.equal(subViaInv.state, 'PASSED');
+
+    const subViaInvoicePayments = await helpers.verifyNoAutomaticRefund(
+      { payment_intent: null, invoice: 'in_basil' },
+      fake({
+        '/v1/invoices/in_basil': { id: 'in_basil' },
+        '/v1/invoice_payments?invoice=in_basil&limit=5': { data: [{ payment: { payment_intent: 'pi_basil' } }] },
+        '/v1/refunds?payment_intent=pi_basil&limit=5': { data: [] },
+      }),
+    );
+    assert.equal(subViaInvoicePayments.state, 'PASSED');
+
+    const unresolved = await helpers.verifyNoAutomaticRefund({ payment_intent: null, invoice: null }, fake({}));
+    assert.equal(unresolved.state, 'NOT CHECKED');
+
+    const apiErr = await helpers.verifyNoAutomaticRefund(
+      { payment_intent: 'pi_err' },
+      fake({ '/v1/refunds?payment_intent=pi_err&limit=5': new Error('Stripe GET /v1/refunds: rate limited') }),
+    );
+    assert.equal(apiErr.state, 'NOT CHECKED');
+    assert.match(apiErr.reason, /rate limited/);
+    assert.ok(calls.length >= 6);
+  });
+
+  it('formatFailureReason preserves Expected/Received lines across blank lines', () => {
+    const msg = '\x1b[31mError: checkout for web_scan\x1b[0m\n\nexpect(received).toBe(expected)\n\nExpected: 200\nReceived: 400\n\n  at foo.ts:1';
+    const out = helpers.formatFailureReason(new Error(msg));
+    assert.match(out, /checkout for web_scan/);
+    assert.match(out, /Expected: 200/);
+    assert.match(out, /Received: 400/);
+  });
+
+  it('infra cleans up active processes on SIGINT/SIGTERM before exiting', () => {
+    const infraSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'e2e', 'stripe-sandbox-infra.js'), 'utf8');
+    assert.match(infraSrc, /stopAll\(\)\.finally\(\(\) => process\.exit\(130\)\)/);
+  });
+});

@@ -139,13 +139,78 @@ async function waitSubscriptionCanceled(sql, table, subscriptionId) {
 
 function selectedSkus() {
   const catalog = require('../../website/app/lib/product-catalog.ts');
-  const only = (process.env.SANDBOX_PROOF_ONLY || '').split(',').filter(Boolean);
-  return plan.selfServeSkus(catalog).filter((x) => !only.length || only.includes(x.id));
+  return plan.filterSkus(plan.selfServeSkus(catalog), process.env);
 }
 
 function titleFor(sku) {
   const p = plan.planFor(sku);
   return `${sku.id}: purchase, fulfilment, delivery, refund decision${p.subscription ? ', portal cancel' : ''}`;
+}
+
+function formatFailureReason(err) {
+  return String((err && err.message) || err)
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 4)
+    .join(' | ')
+    .slice(0, 400);
+}
+
+const idOf = (v) => (typeof v === 'string' && v ? v : (v && typeof v === 'object' && typeof v.id === 'string' ? v.id : null));
+
+/**
+ * Verify no automatic refund exists for a Checkout Session (payment or subscription).
+ * Never swallows Stripe API errors or returns an empty pass when payment_intent/charge cannot be resolved.
+ */
+async function verifyNoAutomaticRefund(session, stripe) {
+  try {
+    let pi = idOf(session && session.payment_intent);
+    let charge = idOf(session && session.charge);
+    const invoiceId = idOf(session && session.invoice);
+    if (!pi && !charge && invoiceId) {
+      const inv = await stripe('GET', `/v1/invoices/${encodeURIComponent(invoiceId)}`);
+      pi = idOf(inv && inv.payment_intent);
+      charge = idOf(inv && inv.charge);
+      if (!pi && !charge) {
+        const ip = await stripe('GET', `/v1/invoice_payments?invoice=${encodeURIComponent(invoiceId)}&limit=5`);
+        const first = ip && Array.isArray(ip.data) ? ip.data.find((x) => x && x.payment) : null;
+        pi = idOf(first && first.payment && first.payment.payment_intent);
+        charge = idOf(first && first.payment && first.payment.charge);
+      }
+    }
+    if (!pi && !charge) {
+      return { state: plan.STATES.NOT_CHECKED, reason: 'cannot verify refunds: neither payment_intent nor charge resolved from session or invoice' };
+    }
+    const query = pi ? `payment_intent=${encodeURIComponent(pi)}` : `charge=${encodeURIComponent(charge)}`;
+    const refunds = await stripe('GET', `/v1/refunds?${query}&limit=5`);
+    if (!refunds || !Array.isArray(refunds.data)) {
+      return { state: plan.STATES.NOT_CHECKED, reason: 'cannot verify refunds: Stripe returned no data array' };
+    }
+    if (refunds.data.length > 0) {
+      return { state: plan.STATES.FAILED, reason: `unexpected automatic refund object(s) found (${refunds.data.length})` };
+    }
+    return { state: plan.STATES.PASSED, step: 'no automatic refund (support-handled per policy)' };
+  } catch (err) {
+    return { state: plan.STATES.NOT_CHECKED, reason: `refund check failed: ${formatFailureReason(err)}` };
+  }
+}
+
+/** Final three-state verdict for a SKU: never emits PASSED with unresolved delivery, key, mail, or refund gaps. */
+function finalizeSkuState({ verdict, keyGap = '', mailGap = false, refundGap = '' }) {
+  if (!verdict || verdict.state !== plan.STATES.PASSED) {
+    return { state: plan.STATES.NOT_CHECKED, reason: (verdict && verdict.reason) || 'delivery verdict not passed' };
+  }
+  if (refundGap) return { state: plan.STATES.NOT_CHECKED, reason: refundGap };
+  if (keyGap) return { state: plan.STATES.NOT_CHECKED, reason: `${keyGap}; every other step passed` };
+  if (mailGap) return { state: plan.STATES.NOT_CHECKED, reason: 'webhook did not reach stripe_events status=done (mail delivery gap unresolved)' };
+  return { state: plan.STATES.PASSED, reason: null };
+}
+
+/** Decide whether a subscription row without stripe_events status='done' may enter the mailGap path (key-mail SKUs only). */
+function canFallbackMailGap({ delivered, keyKind, fulfilment }) {
+  return !delivered && Boolean(keyKind) && fulfilment === 'subscription-row';
 }
 
 async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
@@ -191,7 +256,7 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
     let delivered = await webhookDelivered(sql, before);
     let mailGap = false;
     const keyKind = KEY_KIND[sku.id];
-    if (!delivered && p.fulfilment === 'subscription-row') {
+    if (canFallbackMailGap({ delivered, keyKind, fulfilment: p.fulfilment })) {
       const early = await sql.query(`SELECT status FROM ${p.table} WHERE stripe_subscription_id = $1`, [session.subscription]);
       if (early[0] && early[0].status === 'active') { delivered = true; mailGap = true; }
     }
@@ -249,9 +314,10 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
     const verdict = plan.deliveryVerdict(p, evidence);
     row.steps.delivery = verdict.step || `NOT CHECKED: ${verdict.reason}`;
 
-    const refunds = await stripe('GET', `/v1/refunds?payment_intent=${session.payment_intent || ''}&limit=5`).catch(() => ({ data: [] }));
-    expect(refunds.data.length, 'no automatic refund object').toBe(0);
-    row.steps.refund = 'no automatic refund (support-handled per policy)';
+    const refundCheck = await verifyNoAutomaticRefund(session, stripe);
+    if (refundCheck.state === plan.STATES.FAILED) throw new Error(refundCheck.reason);
+    const refundGap = refundCheck.state === plan.STATES.PASSED ? '' : refundCheck.reason;
+    row.steps.refund = refundCheck.step || `NOT CHECKED: ${refundCheck.reason}`;
 
     if (p.subscription) {
       const portal = await stripe('POST', '/v1/billing_portal/sessions', { customer: session.customer, return_url: baseURL });
@@ -261,15 +327,15 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
       expect(status, 'entitlement revoked after customer.subscription.deleted').toBe('canceled');
       row.steps.portalCancel = 'portal opened; cancel revoked';
     }
-    if (verdict.state !== 'PASSED') { row.state = 'NOT CHECKED'; row.reason = verdict.reason; }
-    else if (keyGap) { row.state = 'NOT CHECKED'; row.reason = `${keyGap}; every other step passed`; }
-    else row.state = 'PASSED';
+    const final = finalizeSkuState({ verdict, keyGap, mailGap, refundGap });
+    row.state = final.state;
+    if (final.reason) row.reason = final.reason;
   } catch (err) {
-    if (!row.reason) row.reason = String((err && err.message) || err).replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(0, 2).join(' ').slice(0, 240);
+    if (!row.reason) row.reason = formatFailureReason(err);
     throw err;
   } finally {
     recordRow(RESULTS, row);
   }
 }
 
-module.exports = { KEY_PATTERN, KEY_PREFIX, captureGap, capturedKey, consentBodyFor, stripeApi, payHostedCheckout, doneCount, webhookDelivered, recordRow, waitSubscriptionCanceled, selectedSkus, titleFor, runSkuTest };
+module.exports = { KEY_PATTERN, KEY_PREFIX, captureGap, capturedKey, consentBodyFor, stripeApi, payHostedCheckout, doneCount, webhookDelivered, recordRow, waitSubscriptionCanceled, selectedSkus, titleFor, formatFailureReason, verifyNoAutomaticRefund, finalizeSkuState, canFallbackMailGap, runSkuTest };

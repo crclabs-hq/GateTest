@@ -19,7 +19,7 @@ const RESULTS = 'stripe-sandbox-results.json';
 
 async function main(env = process.env) {
   const catalog = require(path.join(ROOT, 'website', 'app', 'lib', 'product-catalog.ts'));
-  const skus = plan.selfServeSkus(catalog);
+  const skus = plan.filterSkus(plan.selfServeSkus(catalog), env);
   const loaded = plan.loadStripeKey(env);
   // The runner provisions the database, session secret and webhook secret itself; only the key can be missing.
   const pre = plan.preflight(skus, { ...env, STRIPE_SECRET_KEY: loaded.key || '', STRIPE_WEBHOOK_SECRET: 'provisioned', DATABASE_URL: 'provisioned', SESSION_SECRET: 'provisioned' });
@@ -36,7 +36,11 @@ async function main(env = process.env) {
         cwd: path.join(ROOT, 'website'), stdio: 'inherit', timeout: 900000,
         env: { ...process.env, ...infra.env, BASE_URL: infra.baseUrl, SANDBOX_PROOF_RESULTS: resultsFile, PLAYWRIGHT_HTML_OPEN: 'never' },
       });
-      results = fs.existsSync(resultsFile) ? JSON.parse(fs.readFileSync(resultsFile, 'utf8'))
+      let raw = null;
+      if (fs.existsSync(resultsFile)) {
+        try { raw = JSON.parse(fs.readFileSync(resultsFile, 'utf8')); } catch { raw = null; }
+      }
+      results = raw ? plan.reconcileResults(skus, raw, r.status)
         : skus.map((s) => ({ sku: s.id, state: plan.STATES.FAILED, reason: `the spec wrote no results (playwright exit ${r.status})` }));
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'unknown';

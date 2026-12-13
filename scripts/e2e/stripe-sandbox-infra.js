@@ -25,12 +25,17 @@ async function waitFor(fn, ms, what) {
 }
 const portFree = (port) => new Promise((res) => { const s = net.createServer(); s.once('error', () => res(false)); s.listen(port, '127.0.0.1', () => s.close(() => res(true))); });
 
+const activeStops = new Set();
+let shuttingDown = false;
+
 /** @returns {{ env: object, baseUrl: string, stop: () => Promise<void> }} */
 async function start({ root, outDir, stripeKey, sessionSecret }) {
   const pids = [];
   const stop = async () => {
+    activeStops.delete(stop);
     for (const c of pids.splice(0).reverse()) { try { await c(); } catch { /* error-ok: already gone */ } }
   };
+  activeStops.add(stop);
   try {
     if (!PG_BIN) throw new NotChecked('a local Postgres (initdb) is needed: brew install postgresql@17');
     const stripeCli = which('stripe');
@@ -75,6 +80,18 @@ async function start({ root, outDir, stripeKey, sessionSecret }) {
   } catch (err) { await stop(); throw err; }
 }
 
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(130));
+async function stopAll() {
+  const fns = [...activeStops];
+  activeStops.clear();
+  await Promise.allSettled(fns.map((fn) => fn()));
+}
 
-module.exports = { start, NotChecked };
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stopAll().finally(() => process.exit(130));
+  });
+}
+
+module.exports = { start, stopAll, NotChecked };
