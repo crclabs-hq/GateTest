@@ -24,6 +24,11 @@ const ROUTE_METHODS = new Set(['use', 'get', 'post', 'put', 'patch', 'delete', '
 const DENY_STATUS_CODES = new Set([401, 403]);
 const DENY_CALLEE_NAMES = new Set(['status', 'sendStatus', 'code', 'json', 'text', 'send', 'end', 'throw', 'Response', 'NextResponse']);
 const AUTH_CALL_NAMES = new Set(['auth', 'authn', 'authz']);
+const SESSION_AUTH_IDENTIFIERS = new Set([
+  'getSession', 'getServerSession', 'currentUser', 'getAuth', 'useAuth', 'verifyJwt',
+  'requireSession', 'checkPwCookie', 'verifySignature', 'verifyHmac', 'authenticateApiKey',
+  'getAdminUser', 'createServerComponentClient', 'createRouteHandlerClient',
+]);
 
 const unwrapExpr = (n) => (n && (n.type === 'ChainExpression' || n.type === 'AwaitExpression')
   ? unwrapExpr(n.expression || n.argument)
@@ -38,7 +43,7 @@ const propNameOf = (member) => {
 };
 
 function isGuardIdentifier(name) {
-  return Boolean(name && (AUTH_MIDDLEWARE_SET.has(name) || AUTH_HEURISTIC_RE.test(name)));
+  return Boolean(name && (AUTH_MIDDLEWARE_SET.has(name) || AUTH_HEURISTIC_RE.test(name) || SESSION_AUTH_IDENTIFIERS.has(name)));
 }
 
 function isPathPrefixArg(node) {
@@ -255,6 +260,9 @@ function analyzeAuthGuardsAst(program) {
     } else if (node.type === 'MemberExpression' && node.object && node.object.type === 'Identifier'
       && node.object.name === 'passport' && propNameOf(node) === 'authenticate') {
       guardNames.add('passport.authenticate');
+    } else if (node.type === 'MemberExpression' && node.object && node.object.type === 'Identifier'
+      && node.object.name === 'jwt' && propNameOf(node) === 'verify') {
+      guardNames.add('jwt.verify');
     }
 
     if (isDenyStatement(node)) denyCount += 1;
@@ -298,17 +306,25 @@ function analyzeAuthGuardsAst(program) {
 
 // ---- lexical fallback (marks ok: false so removedGuard fails closed) --------
 
-const DENY_LINE_FALLBACK_RE = /\b(?:return|throw|status|json|Response)\b[^\n]*\b40[13]\b/g;
+const DENY_CODE_FALLBACK_RE = /\b40[13]\b/g;
 
 function analyzeAuthGuardsFallback(text, reason) {
-  const masked = stripStringsAndComments(typeof text === 'string' ? text : '');
+  const raw = typeof text === 'string' ? text : '';
+  const masked = stripStringsAndComments(raw);
   const guardNames = new Set();
   for (const m of masked.matchAll(/\b[A-Za-z_$][\w$]*\b/g)) {
     if (isGuardIdentifier(m[0])) guardNames.add(m[0]);
   }
-  if (/\bpassport\s*\.\s*authenticate\b/.test(masked)) guardNames.add('passport.authenticate');
-  for (const m of masked.matchAll(/\b(auth|authn|authz)\s*\(/g)) guardNames.add(`${m[1]}(`);
-  const denyCount = (masked.match(DENY_LINE_FALLBACK_RE) || []).length;
+  if (/\bjwt\s*\.\s*verify\b/.test(masked)) guardNames.add('jwt.verify');
+  if (/\bpassport\s*\.\s*authenticate\b/.test(masked)) {
+    guardNames.add('passport.authenticate');
+  } else {
+    for (const m of raw.matchAll(/\bpassport\s*\[\s*['"]authenticate['"]\s*\]/g)) {
+      if (masked.slice(m.index, m.index + 8) === 'passport') { guardNames.add('passport.authenticate'); break; }
+    }
+  }
+  for (const m of masked.matchAll(/\b(auth|authn|authz)\s*(?:\?\.\s*)?\(/g)) guardNames.add(`${m[1]}(`);
+  const denyCount = (masked.match(DENY_CODE_FALLBACK_RE) || []).length;
   return {
     ok: false, reason: reason || 'parse_error',
     deadSet: new Set(), guardNames, denyCount, unreachableGuards: 0,

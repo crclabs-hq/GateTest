@@ -328,15 +328,27 @@ describe('Hostile Audit v1 regressions (all 6 findings, control pairs)', () => {
     };
     resetParserLoaderCache();
     try {
-      const plainBefore = 'export default function A({ n }: { n: number }) { return <div>{n}</div>; }\n';
-      const plainAfter = 'export default function A({ n }: { n: number }) { return <div>{n + 1}</div>; }\n';
+      const plainBefore = "export default function A({ n }: { n: number }) { /* passport['authenticate'] */ return <div>{n}</div>; }\n";
+      const plainAfter = "export default function A({ n }: { n: number }) { /* passport['authenticate'] */ return <div>{n + 1}</div>; }\n";
       assert.equal(AuthBypassDetector.removedGuard(plainBefore, plainAfter), false);
       assert.equal((await regression.screenSecurityRegressions(plainBefore, plainAfter, 'a.tsx')).state, 'clean');
 
-      const guardedBefore = 'export default function A({ user }: { user?: string }) { if (!requireAuth(user)) return <div>401</div>; return <div>ok</div>; }\n';
-      const guardedAfter = 'export default function A({ user }: { user?: string }) { return <div>ok</div>; }\n';
-      assert.equal(AuthBypassDetector.removedGuard(guardedBefore, guardedAfter), true);
-      assert.equal((await regression.screenSecurityRegressions(guardedBefore, guardedAfter, 'a.tsx')).state, 'refused');
+      const strippedTsx = 'export default function A({ req, res, reply }: { req: unknown; res: unknown; reply: unknown }) { return <div>ok</div>; }\n';
+      const guardedCases = [
+        'export default function A({ user }: { user?: string }) { if (!requireAuth(user)) return <div>401</div>; return <div>ok</div>; }\n',
+        "export default function A({ req }: { req: { ok?: boolean } }) { if (!req.ok) return NextResponse.json({ error: 'no' }, {\n  status:\n    403,\n}); return <div>ok</div>; }\n",
+        'export default function A({ req, res }: { req: { ok?: boolean }; res: { sendStatus: (n: number) => void } }) { if (!req.ok) return res.sendStatus(401); return <div>ok</div>; }\n',
+        'export default function A({ req, reply }: { req: { ok?: boolean }; reply: { code: (n: number) => { send: () => void } } }) { if (!req.ok) return reply.code(403).send(); return <div>ok</div>; }\n',
+        'export default function A({ token }: { token: string }) { jwt.verify(token, SECRET); return <div>ok</div>; }\n',
+        'export default function A({ id }: { id: string }) { const s = getSession(); if (!s) return null; return <div>{id}</div>; }\n',
+        "export default function A({ id }: { id: string }) { passport['authenticate']('jwt'); return <div>{id}</div>; }\n",
+        'export default function A({ req }: { req: unknown }) { auth?.(req); return <div>ok</div>; }\n',
+      ];
+      for (const guardedBefore of guardedCases) {
+        assert.equal(authGuardReplacement.analyzeAuthGuards(guardedBefore).reason, 'compiler_unavailable', guardedBefore);
+        assert.equal(AuthBypassDetector.removedGuard(guardedBefore, strippedTsx), true, guardedBefore);
+        assert.equal((await regression.screenSecurityRegressions(guardedBefore, strippedTsx, 'a.tsx')).state, 'refused', guardedBefore);
+      }
     } finally {
       Module._resolveFilename = original;
       resetParserLoaderCache();
