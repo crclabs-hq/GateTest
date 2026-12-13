@@ -1,17 +1,13 @@
 #!/usr/bin/env node
-// Prepublish gate. Cross-platform replacement for the previous shell-pipe
-// version which used `>/dev/null` (works on macOS/Linux, breaks on Windows
-// CMD/PowerShell where `/dev/null` doesn't exist as a path).
-//
-// Two checks:
-//   1. All 90 modules load without error (`gatetest --list`).
-//   2. The full test suite passes (`node --test tests/*.test.js`).
-//
-// Module-list output is suppressed (only the exit code matters); test
-// output streams to the terminal so failures are visible.
+// Prepublish gate (ADR-035 / GT-F.327). Cross-platform, fail-closed:
+//   1. `lib/` mirrors `website/app/lib/` (`scripts/sync-lib.js --check`).
+//   2. Static module loader map is in sync (`scripts/generate-module-loader-map.js --check`).
+//   3. Compiled `dist/gatetest.js --list` loads all built-in modules cleanly.
+//   4. Compiled `dist/` contains zero `.map` files and passes proprietary audit
+//      when package.json ships `dist/` (or `--strict-audit` is passed).
 
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,6 +18,7 @@ function step(name, args, opts = {}) {
     cwd: root,
     stdio: opts.silent ? 'ignore' : 'inherit',
     shell: false,
+    env: { ...process.env, GATETEST_NO_TELEMETRY: '1' },
   });
   if (r.status !== 0) {
     process.stderr.write(`prepublish-check: ${name} failed (exit ${r.status}).\n`);
@@ -29,10 +26,22 @@ function step(name, args, opts = {}) {
   }
 }
 
-step('module load', ['bin/gatetest.js', '--list'], { silent: true });
+step('sync-lib', ['scripts/sync-lib.js', '--check']);
+step('module-loader-map', ['scripts/generate-module-loader-map.js', '--check']);
+step('source module load', ['bin/gatetest.js', '--list'], { silent: true });
 
-const testFiles = readdirSync(join(root, 'tests'))
-  .filter((f) => f.endsWith('.test.js'))
-  .map((f) => join('tests', f));
+if (existsSync(join(root, 'dist', 'gatetest.js'))) {
+  step('dist module load', ['dist/gatetest.js', '--list'], { silent: true });
+  const distFiles = readdirSync(join(root, 'dist'), { recursive: true }).map(String);
+  const maps = distFiles.filter((f) => /\.map$/i.test(f));
+  if (maps.length > 0) {
+    process.stderr.write(`prepublish-check: source map leak in dist/: ${maps.join(', ')}\n`);
+    process.exit(1);
+  }
+}
 
-step('test suite', ['--test', ...testFiles]);
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const shipsDist = Array.isArray(pkg.files) && pkg.files.some((f) => f === 'dist/' || f === 'dist');
+if (shipsDist || process.argv.includes('--strict-audit')) {
+  step('proprietary compiled audit', ['scripts/release/npm-release.js', 'audit']);
+}

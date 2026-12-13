@@ -8,7 +8,7 @@
 const path = require('path');
 const { GateTestConfig, unknownNameError, DEFAULT_CONFIG } = require('./core/config');
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
-const { ModuleRegistry, moduleLoadFailureError } = require('./core/registry');
+const { ModuleRegistry, BUILT_IN_MODULES, moduleLoadFailureError } = require('./core/registry');
 const { isHosted } = require('./core/hosted-mode');
 const { hasExplicitReportDir } = require('./core/report-paths');
 const { ClaudeMdParser } = require('./core/claude-md-parser');
@@ -347,6 +347,27 @@ class GateTest {
   }
 }
 
+/**
+ * Static lazy loaders for internal core helpers consumed by official host
+ * integrations (such as the editor extension) when running against the
+ * compiled `dist/index.js` bundle where `src/core/` is absent.
+ */
+const INTERNAL_CORE_LOADERS = Object.freeze({
+  'engine-models.js': () => require('./core/engine-models.js'),
+  'budget-tracker.js': () => require('./core/budget-tracker.js'),
+  'cli-fix-orchestrator.js': () => require('./core/cli-fix-orchestrator.js'),
+  'scan-telemetry.js': () => require('./core/scan-telemetry.js'),
+  'telemetry-notice.js': () => require('./core/telemetry-notice.js'),
+  'telemetry-uploader.js': () => require('./core/telemetry-uploader.js'),
+  'ai-gateway.js': () => require('./core/ai-gateway.js'),
+});
+
+function loadInternalModule(rel) {
+  const key = typeof rel === 'string' ? rel.trim() : '';
+  const loader = INTERNAL_CORE_LOADERS[key];
+  return typeof loader === 'function' ? loader() : null;
+}
+
 module.exports = {
   GateTest,
   GateTestConfig,
@@ -354,6 +375,8 @@ module.exports = {
   TestResult,
   Severity,
   ModuleRegistry,
+  BUILT_IN_MODULES,
+  loadInternalModule,
   ClaudeMdParser,
   GateTestCache,
   ConsoleReporter,

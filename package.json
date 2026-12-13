@@ -67,6 +67,7 @@
     "gatetest:scan": "node bin/gatetest.js --mode scan",
     "gatetest:report": "node bin/gatetest.js --report",
     "sync-lib": "node scripts/sync-lib.js",
+    "build:dist": "node scripts/build-dist.mjs",
     "prepare": "node scripts/install-hooks.js --prepare || exit 0",
     "prepublishOnly": "node scripts/sync-lib.js --check",
     "precommit": "node src/hooks/pre-commit.js",
@@ -110,6 +111,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "ajv": "^8.18.0",
+    "esbuild": "0.28.2",
     "js-yaml": "^4.3.2"
   },
   "peerDependencies": {
