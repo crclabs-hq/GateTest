@@ -310,8 +310,9 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
 // ---- model text: fenced, inline and indented code ------------------------------------
 
 const FENCE_EXT = Object.fromEntries([
-  ['.ts', 'ts typescript'], ['.tsx', 'tsx'], ['.py', 'py python'], ['.sh', 'sh bash shell zsh console shell-session'],
+  ['.ts', 'ts typescript'], ['.tsx', 'tsx'], ['.mts', 'mts'], ['.cts', 'cts'], ['.py', 'py python'], ['.sh', 'sh bash shell zsh console shell-session'],
   ['.rb', 'rb ruby'], ['.php', 'php'], ['.go', 'go'], ['.rs', 'rs rust'], ['.java', 'java'],
+  ['.cs', 'cs csharp'], ['.kt', 'kt kotlin'], ['.kts', 'kts'], ['.swift', 'swift'],
 ].flatMap(([ext, tags]) => tags.split(' ').map((t) => [t, ext])));
 const SCREEN_BUDGET_MS = 20000;
 const CODE_WITHHELD = '[code sample withheld: it did not pass the security check]';
