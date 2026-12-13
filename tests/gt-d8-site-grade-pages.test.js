@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const { loadTsRoute, ROOT, WEB } = require('./helpers/load-ts-route');
-const { resolveSiteGradePage } = require('../website/app/lib/grade-page-site');
+const { resolveSiteGradePage, siteModelFromRow } = require('../website/app/lib/grade-page-site');
 const { gradePagesEnabled } = require('../website/app/lib/grade-page');
 const badgeEmbed = require('../website/app/lib/badge-embed');
 const store = require('../website/app/lib/scan-history-store');
@@ -205,28 +205,27 @@ describe('GT-D.8 GET /api/grade/og (dark flag, SVG card, NOT CHECKED, XML escapi
     });
   }
 
-  it('dark flag returns 404 + no-store; flag on renders deterministic SVG (public cache + sandbox CSP) and NOT CHECKED when unverified', async () => {
-    const siteResult = { kind: 'page', model: { domain: 'example.com', grade: 'A', gradeColor: 'seagreen', score: 96, scannedAt: '2026-12-10T00:00:00Z', modulesChecked: 4, modulesTotal: 4 }, guard: { eligible: true, canShowPassingGrade: true } };
+  it('dark flag returns 404 + no-store; flag on renders deterministic SVG (public cache + sandbox CSP), real hex colors, and NOT CHECKED', async () => {
+    const fullModel = siteModelFromRow('example.com', makePublicSiteRow());
+    const partialModel = siteModelFromRow('example.com', makePublicSiteRow({ module_summary: [{ name: 'headers', status: 'passed' }, { name: 'tls', status: 'skipped' }] }));
+    const siteResult = { kind: 'page', model: fullModel, guard: { eligible: true, canShowPassingGrade: true } };
     const repoResult = { kind: 'page', model: { repository: 'acme/widget', grade: null, gradeColor: null, score: null, scannedAt: '2026-12-10T00:00:00Z', modulesChecked: 1, modulesTotal: 3 }, guard: { eligible: true, canShowPassingGrade: false } };
     for (const off of [undefined, '0']) {
       await withFlag(off, async () => {
         const res = await loadOg({ siteResult }).GET(makeGetReq('kind=site&domain=example.com'));
-        assert.equal(res.status, 404);
-        assert.match(res.headers.get('cache-control'), /no-store/);
+        assert.deepEqual([res.status, /no-store/.test(res.headers.get('cache-control'))], [404, true]);
       });
     }
     await withFlag('1', async () => {
       const { GET } = loadOg({ siteResult, repoResult });
       const ok1 = await GET(makeGetReq('kind=site&domain=example.com'));
       const ok2 = await GET(makeGetReq('kind=site&domain=example.com'));
-      assert.equal(ok1.status, 200);
-      assert.equal(ok1.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
-      assert.equal(ok1.headers.get('cache-control'), 'public, max-age=300');
-      assert.equal(ok1.headers.get('content-security-policy'), "default-src 'none'; sandbox");
-      assert.equal(ok1.body, ok2.body);
+      assert.deepEqual([ok1.status, ok1.headers.get('content-type'), ok1.headers.get('cache-control'), ok1.headers.get('content-security-policy'), ok1.body === ok2.body], [200, 'image/svg+xml; charset=utf-8', 'public, max-age=300', "default-src 'none'; sandbox", true]);
       assert.match(ok1.body, /example\.com/);
       assert.match(ok1.body, />A</);
-      assert.match(ok1.body, /stroke="seagreen"/);
+      assert.match(ok1.body, /stroke="#22c55e"/);
+      const amber = await loadOg({ siteResult: { kind: 'page', model: partialModel, guard: { eligible: true, canShowPassingGrade: true } } }).GET(makeGetReq('kind=site&domain=example.com'));
+      assert.match(amber.body, /stroke="#f59e0b"/);
       const unverified = await GET(makeGetReq('kind=repo&owner=acme&repo=widget'));
       assert.equal(unverified.status, 200);
       assert.match(unverified.body, /NOT CHECKED/);
