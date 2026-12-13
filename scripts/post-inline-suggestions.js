@@ -37,6 +37,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { screenPatchContent, screenSuggestionBody } = require('../src/core/patch-security-screen');
 
 // The REST base is the caller's: the entry script reads it from the job's
 // GITHUB_API_URL / GITHUB_SERVER_URL (src/core/git-host-api.js), so the same
@@ -137,9 +138,16 @@ async function postOneInlineSuggestion(opts) {
     token,
     githubApi,
     fetchImpl,
+    screenPatch,
+    screenTimeoutMs,
   } = opts;
   if (!fetchImpl) throw new Error('postOneInlineSuggestion: fetchImpl required');
   if (!githubApi) throw new Error('postOneInlineSuggestion: githubApi required (gitHostApiBase in src/core/git-host-api.js)');
+
+  const bodyCheck = screenSuggestionBody(body, filePath, { screenFn: screenPatch, timeoutMs: screenTimeoutMs });
+  if (!bodyCheck.ok) {
+    return { ok: false, status: 0, withheld: true, state: bodyCheck.state, reason: bodyCheck.reason, classes: bodyCheck.classes };
+  }
 
   const payload = {
     body,
@@ -199,6 +207,8 @@ async function postInlineSuggestionsForPatches(opts) {
     token,
     githubApi,
     fetchImpl,
+    screenPatch,
+    screenTimeoutMs,
   } = opts;
 
   const result = { posted: 0, skipped: 0, errors: 0, total: 0, details: [] };
@@ -261,6 +271,22 @@ async function postInlineSuggestionsForPatches(opts) {
         }
         originalText = fs.readFileSync(absFile, 'utf-8');
       }
+      const screen = screenPatchContent(originalText, newContent, filePath, {
+        screenFn: screenPatch,
+        timeoutMs: screenTimeoutMs,
+      });
+      if (!screen.ok) {
+        result.skipped += 1;
+        result.details.push({
+          file: filePath,
+          reason: 'security-screen-withheld',
+          state: screen.state,
+          message: screen.reason,
+          classes: screen.classes,
+        });
+        continue;
+      }
+
       const hunk = computeSingleHunk(originalText, newContent);
       if (!hunk) {
         result.skipped += 1;
@@ -278,10 +304,21 @@ async function postInlineSuggestionsForPatches(opts) {
         token,
         githubApi,
         fetchImpl,
+        screenPatch,
+        screenTimeoutMs,
       });
       if (postResult.ok) {
         result.posted += 1;
         result.details.push({ file: filePath, line: hunk.endLine, status: 'posted' });
+      } else if (postResult.withheld) {
+        result.skipped += 1;
+        result.details.push({
+          file: filePath,
+          reason: 'security-screen-withheld',
+          state: postResult.state,
+          message: postResult.reason,
+          classes: postResult.classes,
+        });
       } else {
         // 422 = line not in diff (file changed since patch); 404 = PR
         // gone; etc. All non-fatal — skip and continue.

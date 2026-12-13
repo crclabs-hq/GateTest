@@ -1,24 +1,4 @@
-/**
- * Direct Repair Engine — self-sufficient scan → patch → verify → commit loop.
- *
- * Unlike the PR-based fix flow (which needs GitHub API + branch creation +
- * PR open), this engine owns the entire repair lifecycle locally:
- *
- *   1. clone(repoUrl, credential)  — git clone into a temp workspace
- *   2. scan(workspace)             — run GateTest engine on the local clone
- *   3. repair(workspace, findings) — apply patches directly to files on disk
- *      - check pattern cache first (no Claude call needed for known fixes)
- *      - fall back to Claude only for novel patterns
- *   4. verify(workspace)           — re-run the affected scan modules
- *   5. commit(workspace, report)   — git add + commit + push
- *   6. cleanup(workspace)          — rm -rf the temp dir
- *
- * Works with ANY git host: GitHub, Gluecron, GitLab, Bitbucket, self-hosted
- * Gitea, bare SSH remotes. All it needs is a git credential and clone URL.
- *
- * Pattern cache: every successful repair stores (module, patternHash) → patchFn
- * so the same class of bug is fixed instantly next time without an AI call.
- */
+/** Direct Repair Engine — local clone → scan → patch → verify → commit → cleanup loop. */
 
 'use strict';
 
@@ -28,6 +8,7 @@ const os      = require('os');
 const crypto  = require('crypto');
 const { spawnSync } = require('child_process');
 const { siteHost } = require('./site-url');
+const { screenPatchContent } = require('./patch-security-screen');
 
 // ─── pattern cache (in-process; persisted to disk if cacheDir is set) ──────
 
@@ -184,13 +165,9 @@ class DirectRepair {
     this.claudeFn     = options.claudeFn || null;  // async (prompt) => string
     this.maxFixes     = options.maxFixes || 20;
     this.branchPrefix = options.branchPrefix || 'gatetest/direct-fix';
-    // Verification is ON by default and FAIL-CLOSED: a fix that cannot be
-    // shown to (a) still parse and (b) make its finding disappear without
-    // adding a blocking one is reverted before anything is committed. The
-    // header of this file promised a verify step since day one; until
-    // 2026-09-02 `_verify` was never called, returned a boolean nothing
-    // read, and its catch returned true — so this engine pushed AI patches
-    // to real branches with no re-scan, no syntax check, and no test run.
+    this.screenPatch  = options.screenPatch || null;
+    this.screenTimeoutMs = options.screenTimeoutMs;
+    // Verification is ON by default and FAIL-CLOSED (syntax + security screen + re-scan).
     this.verify = options.verify !== false;
   }
 
@@ -289,6 +266,21 @@ class DirectRepair {
 
   // ── step 3: apply fixes ───────────────────────────────────────────────────
 
+  _screenPatch(file, before, after) {
+    return screenPatchContent(before, after, file, { screenFn: this.screenPatch, timeoutMs: this.screenTimeoutMs });
+  }
+
+  _acceptPatch(absPath, finding, original, patched, strategy, report) {
+    const screen = this._screenPatch(finding.file, original, patched);
+    if (!screen.ok) {
+      report.skipped.push({ finding, reason: `security-screen-refused:${screen.state}:${screen.reason}` });
+      return false;
+    }
+    if (!this.dryRun) fs.writeFileSync(absPath, patched, 'utf8');
+    report.fixes.push({ finding, strategy, before: original, after: patched });
+    return true;
+  }
+
   async _applyFixes(workspace, report) {
     const todo = report.findings.slice(0, this.maxFixes);
 
@@ -307,14 +299,11 @@ class DirectRepair {
       const original = fs.readFileSync(absPath, 'utf8');
 
       // 1. Check built-in patterns first (zero API calls)
-      const builtin = BUILTIN_PATTERNS.find(p =>
-        p.module === finding.module && p.match.test(original)
-      );
+      const builtin = BUILTIN_PATTERNS.find(p => p.module === finding.module && p.match.test(original));
       if (builtin) {
         const patched = builtin.apply(original);
         if (patched !== original) {
-          if (!this.dryRun) fs.writeFileSync(absPath, patched, 'utf8');
-          report.fixes.push({ finding, strategy: 'builtin', before: original, after: patched });
+          this._acceptPatch(absPath, finding, original, patched, 'builtin', report);
           continue;
         }
       }
@@ -325,9 +314,7 @@ class DirectRepair {
         try {
           const patched = this._applyPatch(original, cached);
           if (patched !== original) {
-            if (!this.dryRun) fs.writeFileSync(absPath, patched, 'utf8');
-            report.fixes.push({ finding, strategy: 'cache', before: original, after: patched });
-            report.cacheHits++;
+            if (this._acceptPatch(absPath, finding, original, patched, 'cache', report)) report.cacheHits++;
             continue;
           }
         } catch { /* error-ok — a cached pattern that no longer applies falls through to the Claude path below */ }
@@ -340,11 +327,10 @@ class DirectRepair {
           if (patch) {
             const patched = this._applyPatch(original, patch);
             if (patched !== original) {
-              if (!this.dryRun) fs.writeFileSync(absPath, patched, 'utf8');
-              // Store in cache so future identical patterns don't need Claude
-              this.patternCache.set(finding.module, finding.pHash, patch);
-              report.fixes.push({ finding, strategy: 'claude', before: original, after: patched });
-              report.claudeCalls++;
+              if (this._acceptPatch(absPath, finding, original, patched, 'claude', report)) {
+                this.patternCache.set(finding.module, finding.pHash, patch);
+                report.claudeCalls++;
+              }
               continue;
             }
           }
@@ -439,11 +425,13 @@ class DirectRepair {
       report.skipped.push({ finding: fix.finding, reason: outcome });
     };
 
-    // 1. Syntax — cheap, per fix, before any module runs.
+    // 1. Syntax + security screen — cheap, per fix, before any module runs.
     let surviving = [];
     for (const fix of report.fixes) {
       const err = this._syntaxError(fix.finding.file, fix.after);
-      if (err) revert(fix, `verify-failed:syntax:${err}`);
+      if (err) { revert(fix, `verify-failed:syntax:${err}`); continue; }
+      const screen = this._screenPatch(fix.finding.file, fix.before, fix.after);
+      if (!screen.ok) revert(fix, `verify-failed:security-screen:${screen.state}:${screen.reason}`);
       else surviving.push(fix);
     }
 

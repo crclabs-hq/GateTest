@@ -37,6 +37,7 @@ const path = require('path');
 
 const { postInlineSuggestionsForPatches } = require('./post-inline-suggestions');
 const { gitHostApiBase, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
+const { screenPatches } = require('../src/core/patch-security-screen');
 
 function log(...args) { console.log('[post-suggestions]', ...args); }
 
@@ -79,16 +80,52 @@ async function main(_argv = [], deps = {}) {
     return skip(`no patch snapshot at ${patchFile} — fix engine did not produce patches. Skipping.`);
   }
 
+  let rawPatches;
+  try {
+    rawPatches = JSON.parse(fs.readFileSync(patchFile, 'utf-8'));
+  } catch (err) {
+    return skip(`patch snapshot could not be parsed (fail-closed): ${err && err.message ? err.message : err}`);
+  }
+  const originals = {};
+  const resolvedRoot = path.resolve(workspace);
+  if (Array.isArray(rawPatches)) {
+    for (const p of rawPatches) {
+      if (!p || !p.file || typeof p.originalContent === 'string') continue;
+      const absFile = path.resolve(resolvedRoot, p.file);
+      if ((absFile === resolvedRoot || absFile.startsWith(resolvedRoot + path.sep)) && fs.existsSync(absFile)) {
+        originals[p.file] = fs.readFileSync(absFile, 'utf-8');
+      }
+    }
+  }
+  const screened = screenPatches(rawPatches, originals, {
+    screenFn: deps.screenPatch,
+    timeoutMs: deps.screenTimeoutMs,
+  });
+  for (const w of screened.withheld) {
+    log(`withheld patch for ${w.file || '<unknown>'} (${w.state}): ${w.reason}`);
+  }
+  if (screened.passed.length === 0) {
+    return {
+      code: 0,
+      posted: 0,
+      withheld: screened.withheld.length,
+      reason: screened.withheld.length > 0 ? 'all patches withheld by security screen' : 'no patches in snapshot',
+      details: screened.withheld,
+    };
+  }
+
   log(`posting inline suggestions for ${owner}/${repo}#${prNumber} (head=${String(headSha).slice(0, 7)})`);
   try {
     const r = await postInlineSuggestionsForPatches({
-      patchFile: '.gatetest/fix-patches.json',
+      patches: screened.passed,
       workspace, owner, repo, prNumber, headSha, token, githubApi,
       fetchImpl: deps.fetchImpl || globalThis.fetch,
+      screenPatch: deps.screenPatch,
+      screenTimeoutMs: deps.screenTimeoutMs,
     });
     log(`outcome: posted=${r.posted}, skipped=${r.skipped}, errors=${r.errors}, total=${r.total}`);
     for (const d of r.details || []) log('  •', d);
-    return { code: 0, posted: r.posted, reason: 'done' };
+    return { code: 0, posted: r.posted, withheld: screened.withheld.length, reason: 'done' };
   } catch (err) {
     return skip(`unexpected error (non-fatal): ${err && err.message ? err.message : err}`);
   }
