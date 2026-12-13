@@ -17,12 +17,15 @@ import { getAdminLoginFromCookiesAsync } from "@/app/lib/admin-session";
 import { ConsoleRoot } from "../(console)/ConsoleRoot";
 import { consoleEnabled } from "../(console)/_ui/flag";
 import { LaunchView } from "../(console)/launch/LaunchView";
+import { CommunityView } from "../(console)/community/CommunityView";
 import "../(console)/_ui/tokens.css";
 import "../(console)/_ui/ui.css";
 
-export default async function LaunchPage() {
-  if (consoleEnabled()) return <ConsoleRoot><LaunchView /></ConsoleRoot>;
+export default async function LaunchPage({ searchParams }: { searchParams?: Promise<{ view?: string; state?: string; source?: string; q?: string; item?: string }> } = {}) {
+  const sp = (await searchParams) ?? {};
+  const body = sp.view === "community" ? <CommunityView search={sp} /> : <LaunchView />;
+  if (consoleEnabled()) return <ConsoleRoot>{body}</ConsoleRoot>;
   const login = await getAdminLoginFromCookiesAsync(await cookies());
   if (!login) redirect("/admin");
-  return <LaunchView />;
+  return body;
 }

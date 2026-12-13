@@ -11,6 +11,7 @@ import { sessionRevoke } from "./session";
 import { scanTriage } from "./scans-triage";
 import { queuePause } from "./queue-pause";
 import { launchDraft, launchPoll, launchSeoSubmit } from "./launch";
+import { communityMark, communityReplied } from "./community";
 
 export const ACTIONS: ReadonlyArray<ActionSpec<unknown, unknown>> = [
   sessionRevoke,
@@ -19,6 +20,8 @@ export const ACTIONS: ReadonlyArray<ActionSpec<unknown, unknown>> = [
   launchPoll,
   launchDraft,
   launchSeoSubmit,
+  communityMark,
+  communityReplied,
 ];
 
 export function findAction(
