@@ -19,7 +19,7 @@ const { withTenantTransaction } = require('../../../lib/tenant-rls.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createPortalSession, MAX_PORTAL_SESSIONS_PER_REQUEST } = require('../../../lib/billing-portal.js');
 
-/** Distinct Stripe customers of this e-mail with an active subscription: [{ product, customerId }]. */
+/** Distinct Stripe customers of this verified e-mail with an active subscription: [{ product, customerId }]. */
 async function findPortalCustomers(sql, email) {
   const e = String(email || '').trim().toLowerCase();
   if (!e) throw new Error('a verified account e-mail is required');
@@ -40,6 +40,17 @@ async function findPortalCustomers(sql, email) {
       if (r.status === 'active' && r.stripeCustomerId) found.push({ product: 'no-slop-gate', customerId: r.stripeCustomerId });
     }
   } catch { /* error-ok — the store's table is absent or behind its migration: nothing to cancel there */ }
+  try {
+    const [packs] = await withTenantTransaction(sql, e, (tx) => [
+      tx`SELECT DISTINCT stripe_customer_id FROM account_entitlements
+         WHERE LOWER(customer_email) = ${e} AND status = 'active'
+           AND stripe_subscription_id IS NOT NULL AND stripe_customer_id IS NOT NULL`,
+    ]);
+    for (const r of packs || []) found.push({ product: 'packs', customerId: r.stripe_customer_id });
+  } catch (err) {
+    // Tolerate missing table/column behind migration 0028 only; real DB outages must propagate (503).
+    if (!err || (err.code !== '42P01' && err.code !== '42703')) throw err;
+  }
   const seen = new Set();
   return found.filter((c) => {
     if (!/^cus_[A-Za-z0-9]{6,120}$/.test(String(c.customerId || '')) || seen.has(c.customerId)) return false; // complimentary rows have no Stripe customer

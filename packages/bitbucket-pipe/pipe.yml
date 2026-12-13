@@ -1,0 +1,46 @@
+# GateTest Bitbucket Pipe — Proprietary Commercial Software
+# Proprietary — All rights reserved (GateTest). See https://gatetest.io/legal/terms.
+name: GateTest Security & Quality Gate
+image: registry.gatetest.io/gatetest/bitbucket-pipe:1.64.1
+description: Run GateTest three-state-honest static security and quality checks and publish a Bitbucket Code Insights report with inline annotations.
+category: Security
+repository: https://gatetest.io/integrations/bitbucket-pipe
+vendor:
+  name: GateTest
+  website: https://gatetest.io
+maintainer:
+  name: GateTest Engineering
+  website: https://gatetest.io/support
+tags:
+  - security
+  - quality-gate
+  - code-insights
+  - sast
+  - ci-cd
+variables:
+  - name: TARGET_PATH
+    default: '.'
+  - name: SUITE
+    default: 'quick'
+  - name: MODULES
+    default: ''
+  - name: FAIL_ON_BLOCK
+    default: 'true'
+  - name: FAIL_ON_NOT_CHECKED
+    default: 'true'
+  - name: REPORT_ID
+    default: 'gatetest-gate'
+  - name: MAX_ANNOTATIONS
+    default: '100'
+  - name: REPORT_URL
+    default: ''
+  - name: REPORT_OUTPUT_PATH
+    default: ''
+  - name: API_BASE_URL
+    default: 'http://host.docker.internal:29418'
+  - name: BITBUCKET_COMMIT
+    default: '$BITBUCKET_COMMIT'
+  - name: BITBUCKET_REPO_FULL_NAME
+    default: '$BITBUCKET_REPO_FULL_NAME'
+  - name: BITBUCKET_ACCESS_TOKEN
+    default: ''

@@ -166,6 +166,7 @@ export async function POST(req: NextRequest) {
   // enters withoutServerCredential for a supplied credential, even an anonymous one).
   const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER, {
     credential: { token: "", source: "anonymous" },
+    trust: "untrusted",
     ...(merjaxRef ? { ref: merjaxRef, publicMerjax: true } : {}),
   });
 

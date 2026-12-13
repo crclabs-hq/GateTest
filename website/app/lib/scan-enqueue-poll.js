@@ -96,10 +96,13 @@ function requestTierOf(metadata, workerTier) {
   return (REQUEST_SCAN_KINDS.includes(m.requestKind) || m.requestKind === GRADE_RESCAN_KIND) && m.tier === 'quick' ? 'quick' : workerTier;
 }
 
-/** `merjax`: public Merjax url read anonymously behind the public gate; `opts`: free-suite kinds read the free suite's files. */
+/** `merjax`: public Merjax url read anonymously behind the public gate; `opts`: free-suite kinds read the free suite's files and public doors enforce untrusted trust. */
 function doorReadOf(metadata, url) {
   const kind = metadata && metadata.requestKind;
-  return { merjax: REQUEST_SCAN_KINDS.includes(kind) && isMerjaxRepoUrl(url), opts: FREE_SUITE_KINDS.includes(kind) ? { freeSuite: true } : {} };
+  const merjax = REQUEST_SCAN_KINDS.includes(kind) && isMerjaxRepoUrl(url);
+  const opts = FREE_SUITE_KINDS.includes(kind) ? { freeSuite: true } : {};
+  if (opts.freeSuite || merjax || kind === GRADE_RESCAN_KIND) opts.trust = 'untrusted';
+  return { merjax, opts };
 }
 
 module.exports = { doorReadOf, FREE_SUITE_KINDS, GRADE_RESCAN_KIND, requestTierOf, REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };
