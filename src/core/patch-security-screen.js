@@ -77,28 +77,56 @@ function hasNetSignal(text) {
   return false;
 }
 
-/** Zero-regex brace balancer for mid-function diff fragments. */
-function balanceBraces(code) {
-  let depth = 0;
-  let minDepth = 0;
+/** Zero-regex delimiter-stack balancer for mid-function and mid-callback diff fragments (`{}`, `()`, `[]`). */
+function balanceDelimiters(code) {
+  const openToClose = { '{': '}', '(': ')', '[': ']' };
+  const closeToOpen = { '}': '{', ')': '(', ']': '[' };
+  const stack = [];
+  const unmatched = [];
+  let quote = '';
   for (let i = 0; i < code.length; i += 1) {
     const ch = code[i];
-    if (ch === '{') depth += 1;
-    else if (ch === '}') {
-      depth -= 1;
-      if (depth < minDepth) minDepth = depth;
+    if (quote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      while (i < code.length && code[i] !== '\n' && code[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < code.length && !(code[i] === '*' && code[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (openToClose[ch]) stack.push(ch);
+    else if (closeToOpen[ch]) {
+      if (stack.length > 0 && stack[stack.length - 1] === closeToOpen[ch]) stack.pop();
+      else unmatched.push(ch);
     }
   }
-  const openNeed = minDepth < 0 ? -minDepth : 0;
-  const closeNeed = Math.max(0, depth + openNeed);
-  if (openNeed === 0 && closeNeed === 0) return code;
-  return `${'{\n'.repeat(openNeed)}${code}${'\n}'.repeat(closeNeed)}`;
+  if (unmatched.length === 0 && stack.length === 0) return code;
+  const prefixParts = [];
+  for (let k = unmatched.length - 1; k >= 0; k -= 1) {
+    if (unmatched[k] === ')' && k > 0 && unmatched[k - 1] === '}') {
+      prefixParts.push('__gt__(async () => {\n');
+      k -= 1;
+    } else if (unmatched[k] === '}') prefixParts.push('{\n');
+    else if (unmatched[k] === ')') prefixParts.push('__gt__(\n');
+    else if (unmatched[k] === ']') prefixParts.push('[\n');
+  }
+  let suffix = '';
+  for (let k = stack.length - 1; k >= 0; k -= 1) suffix += `\n${openToClose[stack[k]]}`;
+  return `${prefixParts.join('')}${code}${suffix}`;
 }
 
 function sitesOfBalanced(code) {
   const first = sitesOf(code, { wide: true });
   if (first.ok) return first;
-  const balanced = balanceBraces(code);
+  const balanced = balanceDelimiters(code);
   if (balanced !== code) {
     const second = sitesOf(balanced, { wide: true });
     if (second.ok) return second;
@@ -110,8 +138,8 @@ function sitesOfBalanced(code) {
 /**
  * Count-based env-send comparison between `before` and `after`.
  * Never uses substring host whitelisting (`was.includes(h)`), balances
- * mid-function brace fragments before AST analysis, and fails closed when an
- * unparseable env-mentioning addition introduces a URL or network client.
+ * mid-function/callback delimiter fragments before AST analysis, and fails
+ * closed when an unparseable env-mentioning addition introduces a send call.
  */
 function envSendCountGrew(before, after, addedText = '') {
   const was = String(before);
@@ -127,7 +155,9 @@ function envSendCountGrew(before, after, addedText = '') {
     const afterHosts = astAfter.sites.map((s) => s.host);
     return hostCountGrew(countByHost(beforeHosts), countByHost(afterHosts));
   }
-  return astBefore.ok || hasNetSignal(addedText);
+  return astBefore.ok
+    || hasNetSignal(addedText)
+    || (hasNetSignal(now) && addedText.trim().length > 0 && (addedText.includes('(') || addedText.includes('`')));
 }
 
 /**

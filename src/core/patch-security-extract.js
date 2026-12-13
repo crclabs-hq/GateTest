@@ -160,8 +160,9 @@ function extractDiffParts(diffText) {
     const line = lines[i];
     if (oldLeft > 0 || newLeft > 0) {
       if (line === '\\ No newline at end of file') continue;
-      if (line.startsWith('+') && newLeft > 0) {
-        newLeft -= 1;
+      if (line.startsWith('+')) {
+        if (newLeft > 0) newLeft -= 1;
+        else oldLeft -= 1;
         const body = line.slice(1);
         added.push(body);
         after.push(body);
@@ -171,9 +172,9 @@ function extractDiffParts(diffText) {
         oldLeft -= 1;
         continue;
       }
-      if (line.startsWith(' ') && oldLeft > 0 && newLeft > 0) {
-        oldLeft -= 1;
-        newLeft -= 1;
+      if (line.startsWith(' ')) {
+        if (oldLeft > 0) oldLeft -= 1;
+        if (newLeft > 0) newLeft -= 1;
         const ctx = line.slice(1);
         context.push(ctx);
         after.push(ctx);
@@ -312,8 +313,16 @@ function stripColumns(str, maxCols) {
   return str.slice(idx);
 }
 
-/** Strip CommonMark blockquote (`>`) markers and leading spaces/tabs. */
-function stripContainerPrefix(line) {
+function matchListMarker(str, pos) {
+  const ch = str[pos];
+  if ((ch === '-' || ch === '*' || ch === '+') && (str[pos + 1] === ' ' || str[pos + 1] === '\t')) return 2;
+  let d = pos;
+  while (d < str.length && d - pos < 9 && str.charCodeAt(d) >= 48 && str.charCodeAt(d) <= 57) d += 1;
+  if (d > pos && (str[d] === '.' || str[d] === ')') && (str[d + 1] === ' ' || str[d + 1] === '\t')) return d - pos + 2;
+  return 0;
+}
+
+function stripBlockquotes(line) {
   let i = 0;
   let quoteDepth = 0;
   while (i < line.length) {
@@ -323,13 +332,37 @@ function stripContainerPrefix(line) {
       quoteDepth += 1;
       i = j + 1;
       if (line[i] === ' ' || line[i] === '\t') i += 1;
-    } else {
-      break;
-    }
+    } else break;
   }
-  const afterQuotes = line.slice(i);
-  const indent = leadingIndentInfo(afterQuotes);
-  return { rest: afterQuotes.slice(indent.idx), quoteDepth, leadCols: indent.col };
+  return { rest: line.slice(i), quoteDepth };
+}
+
+/** Strip CommonMark blockquote (`>`) markers, list markers (`- `, `* `, `+ `, `1. `), and indentation. */
+function stripContainerPrefix(line) {
+  let i = 0;
+  let quoteDepth = 0;
+  let leadCols = 0;
+  while (i < line.length) {
+    const indent = leadingIndentInfo(line.slice(i));
+    const j = i + indent.idx;
+    if (line[j] === '>') {
+      quoteDepth += 1;
+      i = j + 1;
+      if (line[i] === ' ' || line[i] === '\t') i += 1;
+      leadCols = 0;
+      continue;
+    }
+    const listLen = matchListMarker(line, j);
+    if (listLen > 0) {
+      leadCols += indent.col + listLen;
+      i = j + listLen;
+      continue;
+    }
+    leadCols += indent.col;
+    i = j;
+    break;
+  }
+  return { rest: line.slice(i), quoteDepth, leadCols };
 }
 
 function stripMatchingBodyPrefix(line, quoteDepth, leadCols) {
@@ -342,9 +375,7 @@ function stripMatchingBodyPrefix(line, quoteDepth, leadCols) {
       stripped += 1;
       i = j + 1;
       if (line[i] === ' ' || line[i] === '\t') i += 1;
-    } else {
-      break;
-    }
+    } else break;
   }
   return stripColumns(line.slice(i), leadCols);
 }
@@ -360,14 +391,12 @@ function fencedBlocks(text) {
       while (j < lines.length && !isFenceClose(lines[j], open.marker, open.count)) j += 1;
       blocks.push(lines.slice(i + 1, j).join('\n'));
       i = j + 1;
-    } else {
-      i += 1;
-    }
+    } else i += 1;
   }
   return blocks;
 }
 
-/** Independently extract EVERY fence opener (any tag, blockquote-nested, list-indented, or after unclosed fences). */
+/** Independently extract EVERY fence opener (any tag, blockquote/list-nested, indented, or after unclosed fences). */
 function independentFenceBlocks(text) {
   const lines = splitAllLines(String(text));
   const blocks = [];
@@ -397,28 +426,34 @@ function stripOneIndent(line) {
   return `${' '.repeat(info.extraSpaces)}${line.slice(info.cutIdx)}`;
 }
 
-/** Extract CommonMark 4-column indented code blocks (spaces and tab stops, zero regexes). */
-function indentedBlocks(text) {
-  const lines = splitAllLines(String(text));
+function extractIndentedFromLines(lines) {
   const blocks = [];
   for (let i = 0; i < lines.length;) {
-    if (isIndentedCodeLine(lines[i]) && lines[i].trim().length > 0 && (i === 0 || lines[i - 1].trim().length === 0)) {
+    if (isIndentedCodeLine(lines[i]) && lines[i].trim().length > 0) {
       let j = i;
       while (j + 1 < lines.length) {
         if (isIndentedCodeLine(lines[j + 1])) { j += 1; continue; }
-        if (lines[j + 1].trim().length === 0 && j + 2 < lines.length && isIndentedCodeLine(lines[j + 2]) && lines[j + 2].trim().length > 0) {
-          j += 1;
-          continue;
+        if (lines[j + 1].trim().length === 0) {
+          let k = j + 1;
+          while (k < lines.length && lines[k].trim().length === 0) k += 1;
+          if (k < lines.length && isIndentedCodeLine(lines[k]) && lines[k].trim().length > 0) { j = k; continue; }
         }
         break;
       }
       blocks.push(lines.slice(i, j + 1).map(stripOneIndent).join('\n'));
       i = j + 1;
-    } else {
-      i += 1;
-    }
+    } else i += 1;
   }
   return blocks;
+}
+
+/** Extract CommonMark 4-column indented code blocks (spaces, tab stops, multi-blank-line, post-heading, and blockquote-nested). */
+function indentedBlocks(text) {
+  const lines = splitAllLines(String(text));
+  const rawBlocks = extractIndentedFromLines(lines);
+  const quoted = lines.map((l) => stripBlockquotes(l));
+  if (!quoted.some((q) => q.quoteDepth > 0)) return rawBlocks;
+  return [...rawBlocks, ...extractIndentedFromLines(quoted.map((q) => q.rest))];
 }
 
 /** Extract inline backtick code spans (linear scan, zero regexes). */
