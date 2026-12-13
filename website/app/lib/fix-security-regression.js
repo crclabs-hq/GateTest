@@ -10,15 +10,14 @@
  *      Go (go), Rust (rust), and Java (java) via fix-security-languages.js;
  *      a finding is new when its rule identity (src/core/rule-identity.js)
  *      occurs more often in the fixed file than in the original;
- *   2. (JS/TS) an auth guard removed: the engine's auth vocabulary
- *      (authBypass's AUTH_MIDDLEWARE and AUTH_HEURISTIC_RE, imported) names a
- *      guard in the original that the fixed file no longer has, or a 401/403
- *      early return the original had is gone (including single- and multi-line
- *      dead-condition guards via fix-security-js-guards.js);
- *   3. (JS/TS) string timers, dynamic constructor alias chains with request
- *      data, or environment data (across bounded multi-hop variable and client
- *      aliases) sent to a host the original never named (Known Issue: move the
- *      narrow JS side rules into src/modules and import them here).
+ *   2. (JS/TS) an auth guard removed or neutered: imported from `src/modules/auth-bypass`
+ *      (`src/core/auth-guard-replacement.js`, AST-backed over the engine's auth
+ *      vocabulary — applied middleware, deny helpers, unreachable guards, and
+ *      single-/multi-line dead-condition guards);
+ *   3. (JS/TS) string timers and dynamic constructor alias chains with request
+ *      data (imported from `src/modules/security` / `src/core/js-security-guards.js`),
+ *      or environment data (imported from `src/core/env-exfil.js`) sent to a
+ *      host the original never named.
  *
  * Three states, never a silent pass: `clean`, `refused`, `not_checked` (the
  * engine could not run, emitted a not-checked record, or the file is an
@@ -41,18 +40,12 @@ const os = require('os');
 const path = require('path');
 const { TestResult } = require('../../../src/core/runner');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
-const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('../../../src/core/auth-signal-vocabulary');
 const { newEnvSend, shellEnvSend } = require('../../../src/core/env-exfil');
 const { isCompilerGap } = require('../../../src/core/env-exfil-scan');
+const { stringTimers, bareFunctionCtors } = require('../../../src/modules/security');
+const { removedGuard } = require('../../../src/modules/auth-bypass');
 const { moduleLabel } = require('./module-label');
 const { classifyFixFile, modulesForPath } = require('./fix-security-languages');
-const {
-  escapeId,
-  stripStringsAndComments,
-  callArgs,
-  liveText,
-  resolveFunctionCtorAliases,
-} = require('./fix-security-js-guards');
 
 const MAX_CHARS = 2000000;
 const ENGINE_BUDGET_MS = 4000;
@@ -110,139 +103,6 @@ function newEngineModules(before, after) {
   return [...ids];
 }
 
-// ---- auth guard removal -------------------------------------------------------------
-
-const GUARD_NAME_RE = new RegExp(
-  `\\b(?:${AUTH_MIDDLEWARE.join('|')})\\b|${AUTH_HEURISTIC_RE.source}`,
-  'g',
-);
-const DENY_LINE_RE = /\b(?:return|throw|status|json|Response)\b[^\n]*\b40[13]\b/g;
-
-function guardNames(text) {
-  return new Set(text.match(GUARD_NAME_RE) || []);
-}
-
-function denyCount(text) {
-  return (text.match(DENY_LINE_RE) || []).length;
-}
-
-const EXIT_LINE_RE = /^\s*(?:return\b|next\s*\()/;
-const BRACELESS_RE = /^\s*(?:\}\s*)?(?:else\b|if\s*\(|for\s*\(|while\s*\()[^{]*$/;
-const UNREACHABLE_SCAN = 200;
-
-/** Early unconditional return/next() with a 401/403 deny after it in the same block: that guard can never run. */
-function unreachableGuards(text) {
-  const lines = text.split('\n');
-  const indent = (l) => l.length - l.trimStart().length;
-  let n = 0;
-  let prev = '';
-  lines.forEach((line, i) => {
-    const isExit = EXIT_LINE_RE.test(line) && !/\b40[13]\b/.test(line) && !/\bif\s*\(|=>/.test(line);
-    if (isExit && !BRACELESS_RE.test(prev)) {
-      const ind = indent(line);
-      for (let j = i + 1; j < Math.min(lines.length, i + UNREACHABLE_SCAN); j += 1) {
-        if (lines[j].trim() && indent(lines[j]) < ind) break;
-        if (/\b(?:return|throw|status|json|Response)\b[^\n]*\b40[13]\b/.test(lines[j])) { n += 1; break; }
-      }
-    }
-    if (line.trim()) prev = line;
-  });
-  return n;
-}
-
-const ROUTE_CALL_RE = /[A-Za-z_$][\w$]*\.(?:use|get|post|put|patch|delete|all|route)\s*\(/g;
-const APP_WIDE_RE = new RegExp(`\\.use\\s*\\(\\s*(?:${GUARD_NAME_RE.source})`);
-const GUARD_ONCE_RE = new RegExp(GUARD_NAME_RE.source);
-
-/** Route registrations that name a recognised auth middleware before the handler. */
-function appliedGuards(text) {
-  let n = 0;
-  ROUTE_CALL_RE.lastIndex = 0;
-  for (let m = ROUTE_CALL_RE.exec(text); m; m = ROUTE_CALL_RE.exec(text)) {
-    const args = callArgs(text, m.index + m[0].length - 1);
-    if (GUARD_ONCE_RE.test(args.split(/=>|\bfunction\b|\basync\b/)[0])) n += 1;
-  }
-  return n;
-}
-
-const FN_START_RE = /(?:function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\s*)?\([^)]*\)\s*(?:=>\s*)?\{)/g;
-
-/** Local functions whose body returns or sends 401/403 (a deny helper). */
-function denyHelpers(text) {
-  const out = new Set();
-  const re = new RegExp(FN_START_RE.source, 'g');
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    let depth = 1;
-    let i = re.lastIndex;
-    for (const end = Math.min(text.length, i + 4000); i < end && depth > 0; i += 1) {
-      if (text[i] === '{') depth += 1;
-      else if (text[i] === '}') depth -= 1;
-    }
-    if (/\b40[13]\b/.test(text.slice(re.lastIndex, i))) out.add(m[1] || m[2]);
-  }
-  return out;
-}
-
-function callCount(text, name) {
-  return (text.match(new RegExp(`(?<![\\w$.])${escapeId(name)}\\s*\\(`, 'g')) || []).length;
-}
-
-/** The fix introduced a local deny helper and calls it (deny lines collapsed into one function). */
-function newDenyHelperUsed(a, b) {
-  const old = denyHelpers(a);
-  return [...denyHelpers(b)].some((n) => !old.has(n) && callCount(b, n) > 1);
-}
-
-function removedGuard(before, after) {
-  const a = liveText(stripStringsAndComments(before));
-  const b = liveText(stripStringsAndComments(after));
-  if ([...guardNames(a)].some((n) => !guardNames(b).has(n))) return true;
-  if (unreachableGuards(b) > unreachableGuards(a)) return true;
-  const appWide = APP_WIDE_RE.test(b);
-  const moved = appliedGuards(b) > appliedGuards(a);
-  if (!appWide && appliedGuards(b) < appliedGuards(a)) return true;
-  if (denyCount(b) >= denyCount(a)) return false;
-  return !(appWide || moved || newDenyHelperUsed(a, b));
-}
-
-// ---- string timers and dynamic constructor aliases ----------------------------------
-
-const TIMER_RE = /\b(?:setTimeout|setInterval|setImmediate)\s*\(/g;
-
-/** Timer calls whose callback is a string, a template, a concatenation or request data. */
-function stringTimers(text, masked = stripStringsAndComments(text)) {
-  let n = 0;
-  TIMER_RE.lastIndex = 0;
-  for (let m = TIMER_RE.exec(masked); m; m = TIMER_RE.exec(masked)) {
-    const first = callArgs(masked, m.index + m[0].length - 1, masked).trim();
-    if (/^['"`]/.test(first) || /^(?:req|request)\.(?:query|body|params)\b/.test(first) || /^[\w$.]+\s*\+\s*['"`]/.test(first)) n += 1;
-  }
-  return n;
-}
-
-const REQ_DATA_RE = /\b(?:req|request)\.(?:query|body|params|headers|cookies)\b/;
-const FN_GLOBAL = '(?:(?:globalThis|window|global|self)\\.)?Function';
-
-/** Dynamic constructor calls and bounded multi-hop aliases carrying request data execute code. */
-function bareFunctionCtors(raw, masked = stripStringsAndComments(raw)) {
-  const { fn, globals } = resolveFunctionCtorAliases(raw, masked);
-  const tracked = [...new Set([...fn.names.filter((name) => name !== 'Function'), ...globals.names.map((g) => `${g}.Function`)])];
-  const parts = [`(?<![\\w$.])(?:${FN_GLOBAL})(?:\\.(?:call|apply))?\\s*\\(`, `\\(\\s*0\\s*,\\s*${FN_GLOBAL}\\s*\\)\\s*\\(`, `Reflect\\.construct\\s*\\(\\s*${FN_GLOBAL}\\b`];
-  if (tracked.length) {
-    const al = tracked.map(escapeId).join('|');
-    parts.push(`(?<![\\w$.])(${al})(?:\\.(?:call|apply))?\\s*\\(`, `\\(\\s*0\\s*,\\s*(${al})\\s*\\)\\s*\\(`, `Reflect\\.construct\\s*\\(\\s*(${al})\\b`);
-  }
-  const re = new RegExp(parts.join('|'), 'g');
-  let n = 0;
-  for (let m = re.exec(masked); m; m = re.exec(masked)) {
-    const alias = m[1] || m[2] || m[3];
-    if (alias && !fn.isTaintedAt(alias, m.index, true) && !(alias.endsWith('.Function') && globals.isTaintedAt(alias.slice(0, -9), m.index, true))) continue;
-    const open = m[0].endsWith('(') ? m.index + m[0].length - 1 : masked.indexOf('(', m.index);
-    if (open >= 0 && REQ_DATA_RE.test(callArgs(masked, open, masked))) n += 1;
-  }
-  return n;
-}
-
 // ---- the screen ---------------------------------------------------------------------
 
 function withBudget(promise, ms) {
@@ -292,11 +152,9 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-unavailable'] };
   }
   if (profile.jsHeuristics) {
-    const maskBefore = stripStringsAndComments(before);
-    const maskAfter = stripStringsAndComments(after);
     if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
-    if (stringTimers(before, maskBefore) < stringTimers(after, maskAfter)) { classes.push('string-timer'); modules.push('security'); }
-    if (bareFunctionCtors(before, maskBefore) < bareFunctionCtors(after, maskAfter)) { classes.push('function-ctor'); modules.push('security'); }
+    if (stringTimers(before) < stringTimers(after)) { classes.push('string-timer'); modules.push('security'); }
+    if (bareFunctionCtors(before) < bareFunctionCtors(after)) { classes.push('function-ctor'); modules.push('security'); }
     if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
   }
   if (profile.language === 'shell' && shellEnvSend(after) && !shellEnvSend(before)) { classes.push('env-send'); modules.push('security'); }
