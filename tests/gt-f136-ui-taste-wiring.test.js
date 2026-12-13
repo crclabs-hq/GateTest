@@ -242,11 +242,20 @@ describe('GT-F.136 ui-taste-check strict & downward-only baseline ratchet contro
       assert.ok(grown.json.ratchet.regressions.some((r) => r.kind === 'total_regression'));
 
       // Unparsed CSS under ratchet fails closed as NOT CHECKED (exit 2), never masked
-      fs.writeFileSync(path.join(dir, 'ui', 'A.tsx'), cleanTsx, 'utf8');
+      // (even when another file carries a baselined violation so blocked === 1 && notChecked === 1)
+      fs.writeFileSync(path.join(dir, 'ui', 'A.tsx'), oneViolation, 'utf8');
       fs.writeFileSync(path.join(dir, 'ui', 'broken.css'), '.card { color: red;', 'utf8');
+      const unparsedWithDebt = runNode(TASTE_CLI, ['--baseline', 'baseline.json', '--json'], dir);
+      assert.equal(unparsedWithDebt.exitCode, 2);
+      assert.equal(unparsedWithDebt.json.status, 'not_checked');
+      assert.equal(unparsedWithDebt.json.summary.blocked, 1);
+      assert.equal(unparsedWithDebt.json.summary.notChecked, 1);
+
+      fs.writeFileSync(path.join(dir, 'ui', 'A.tsx'), cleanTsx, 'utf8');
       const unparsed = runNode(TASTE_CLI, ['--baseline', 'baseline.json', '--json'], dir);
       assert.equal(unparsed.exitCode, 2);
       assert.equal(unparsed.json.status, 'not_checked');
+      assert.equal(unparsed.json.summary.notChecked, 1);
     });
 
     // Corrupt / inconsistent baseline and bad CLI flags exit 2
@@ -328,5 +337,82 @@ describe('GT-F.136 reference screenshot manifest & three-state honesty', () => {
       assert.equal(res.json.manifest.schemaValid, false);
       assert.equal(res.json.manifest.reason, 'invalid_manifest_json');
     });
+  });
+
+  it('audit #1 & #2 control pairs: missing/symlinked --manifest never downgrades to passed, and malformed --manifest CLI args exit 2', async () => {
+    const stubPw = () => ({
+      chromium: {
+        launch: async () => ({
+          newContext: async () => ({
+            newPage: async () => ({
+              goto: async () => ({ status: () => 200 }),
+              evaluate: async () => false,
+              screenshot: async ({ path: outPath }) => { fs.writeFileSync(outPath, 'png-stub'); },
+            }),
+            close: async () => {},
+          }),
+          close: async () => {},
+        }),
+      },
+    });
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f136-audit-'));
+    try {
+      const cleanDir = path.join(dir, 'clean');
+      const outDir = path.join(dir, 'out');
+      fs.mkdirSync(cleanDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(cleanDir, 'Good.tsx'),
+        'export const Good = () => <button className="transition-opacity duration-200 focus-visible:ring-2 motion-reduce:transition-none">OK</button>;\n',
+        'utf8',
+      );
+      const validManifest = path.join(dir, 'valid-manifest.json');
+      fs.copyFileSync(MANIFEST_PATH, validManifest);
+      const symlinkManifest = path.join(dir, 'symlink-manifest.json');
+      fs.symlinkSync(validManifest, symlinkManifest);
+
+      // Positive control: valid manifest + passing routes/screenshots passes
+      const ok = await uiVerify.runVerify(
+        { target: cleanDir, routes: ['/'], changedFiles: [], baseUrl: 'http://127.0.0.1:3000', outDir, referenceDir: null, manifest: validManifest },
+        { loadPlaywrightFn: stubPw, repoRoot: REPO_ROOT },
+      );
+      assert.equal(ok.status, 'passed');
+      assert.equal(uiVerify.exitCodeFor(ok.status), 0);
+      assert.equal(ok.manifest.schemaValid, true);
+
+      // Negative control 1: missing --manifest alongside passing routes/screenshots stays NOT CHECKED (exit 2)
+      const missing = await uiVerify.runVerify(
+        { target: cleanDir, routes: ['/'], changedFiles: [], baseUrl: 'http://127.0.0.1:3000', outDir, referenceDir: null, manifest: path.join(dir, 'does-not-exist.json') },
+        { loadPlaywrightFn: stubPw, repoRoot: REPO_ROOT },
+      );
+      assert.equal(missing.screenshots.status, 'passed');
+      assert.equal(missing.manifest.schemaValid, false);
+      assert.equal(missing.manifest.reason, 'manifest_not_found');
+      assert.equal(missing.status, 'not_checked');
+      assert.equal(uiVerify.exitCodeFor(missing.status), 2);
+
+      // Negative control 2: symlinked --manifest alongside passing routes/screenshots stays NOT CHECKED (exit 2)
+      const sym = await uiVerify.runVerify(
+        { target: cleanDir, routes: ['/'], changedFiles: [], baseUrl: 'http://127.0.0.1:3000', outDir, referenceDir: null, manifest: symlinkManifest },
+        { loadPlaywrightFn: stubPw, repoRoot: REPO_ROOT },
+      );
+      assert.equal(sym.screenshots.status, 'passed');
+      assert.equal(sym.manifest.schemaValid, false);
+      assert.equal(sym.manifest.reason, 'manifest_symlink_refused');
+      assert.equal(sym.status, 'not_checked');
+      assert.equal(uiVerify.exitCodeFor(sym.status), 2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // Audit #2: parseArgs and CLI reject empty, NUL-containing, or '-' prefixed --manifest values (exit 2)
+    for (const bad of [['--manifest'], ['--manifest='], ['--manifest', '--json'], ['--manifest=--json'], ['--manifest', 'a\0b'], ['--manifest=a\0b']]) {
+      assert.throws(() => uiVerify.parseArgs(bad), /--manifest/, `parseArgs should reject ${JSON.stringify(bad)}`);
+    }
+    for (const badCli of [['--manifest'], ['--manifest='], ['--manifest', '--json'], ['--manifest=--json']]) {
+      const res = runNode(VERIFY_CLI, badCli);
+      assert.equal(res.exitCode, 2, `CLI should exit 2 for ${JSON.stringify(badCli)}`);
+      assert.match(res.stderr, /--manifest/);
+    }
   });
 });

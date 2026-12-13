@@ -74,6 +74,10 @@ function parseArgs(argv) {
       i += 1;
       return argv[i];
     };
+    const parseManifestVal = (val) => {
+      if (!val || val.startsWith('-') || val.includes('\0')) throw new Error('Invalid or missing value for --manifest');
+      return val;
+    };
     if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--target') opts.target = next();
@@ -84,8 +88,8 @@ function parseArgs(argv) {
     else if (a.startsWith('--out-dir=')) opts.outDir = path.resolve(a.slice(10));
     else if (a === '--reference-dir') opts.referenceDir = path.resolve(next());
     else if (a.startsWith('--reference-dir=')) opts.referenceDir = path.resolve(a.slice(16));
-    else if (a === '--manifest') opts.manifest = next();
-    else if (a.startsWith('--manifest=')) opts.manifest = a.slice(11);
+    else if (a === '--manifest') opts.manifest = parseManifestVal(next());
+    else if (a.startsWith('--manifest=')) opts.manifest = parseManifestVal(a.slice(11));
     else if (a === '--route') { const r = normalizeRoute(next()); if (r) opts.routes.push(r); }
     else if (a.startsWith('--route=')) { const r = normalizeRoute(a.slice(8)); if (r) opts.routes.push(r); }
     else if (a === '--routes') opts.routes.push(...next().split(',').map(normalizeRoute).filter(Boolean));
@@ -374,7 +378,7 @@ async function runVerify(opts, deps = {}) {
   });
   let status = 'passed';
   if (taste.status === 'blocked' || screenshots.status === 'blocked' || (manifest && manifest.status === 'blocked')) status = 'blocked';
-  else if (taste.status === 'not_checked' || screenshots.status === 'not_checked' || fromFiles.skippedDynamic.length > 0 || (manifest && manifest.status === 'not_checked' && screenshots.status !== 'passed')) status = 'not_checked';
+  else if (taste.status === 'not_checked' || screenshots.status === 'not_checked' || fromFiles.skippedDynamic.length > 0 || (manifest && (!manifest.schemaValid || (manifest.status === 'not_checked' && screenshots.status !== 'passed')))) status = 'not_checked';
   const manifestSummary = manifest ? {
     path: manifest.manifestPath,
     status: manifest.status,
