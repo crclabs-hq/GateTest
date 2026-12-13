@@ -84,11 +84,15 @@ describe('the Gemini CLI extension', () => {
 
 describe('shipping', () => {
   const pkg = require('../package.json');
-  it('package.json ships plugins/adapters/ and the one-command installer, and the installer is a node script with a shebang', () => {
+  it('package.json ships plugins/adapters/ and the compiled one-command installer, and the installer is a node script with a shebang', () => {
     assert.ok(pkg.files.includes('plugins/adapters/'));
     assert.ok(pkg.files.includes('plugins/claude-code/'), 'the adapters import it, so it ships too');
-    assert.equal(pkg.bin['gatetest-agent-hooks'], 'plugins/adapters/install.js');
-    assert.match(fs.readFileSync(path.join(a.ROOT, pkg.bin['gatetest-agent-hooks']), 'utf8'), /^#!\/usr\/bin\/env node\n/);
+    assert.ok(pkg.files.includes('dist/'), 'compiled dist/ ships the gatetest-agent-hooks bin');
+    assert.equal(pkg.bin['gatetest-agent-hooks'], 'dist/gatetest-agent-hooks.js');
+    const target = fs.existsSync(path.join(a.ROOT, pkg.bin['gatetest-agent-hooks']))
+      ? path.join(a.ROOT, pkg.bin['gatetest-agent-hooks'])
+      : path.join(a.ROOT, 'plugins', 'adapters', 'install.js');
+    assert.match(fs.readFileSync(target, 'utf8'), /^#!\/usr\/bin\/env node\n/);
   });
 });
 

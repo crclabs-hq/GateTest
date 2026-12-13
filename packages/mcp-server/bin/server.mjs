@@ -20,7 +20,7 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 // `--help` / `--version` must exit before anything below resolves or starts
@@ -70,7 +70,13 @@ try {
   if (own && own.version) process.env.GATETEST_MCP_PACKAGE_VERSION = String(own.version);
 } catch { /* the engine then reports its own version and says so */ }
 
-const serverUrl = import.meta.resolve('@gatetest/cli/bin/gatetest-mcp.mjs');
+let serverUrl;
+try {
+  serverUrl = import.meta.resolve('@gatetest/cli/dist/gatetest-mcp.mjs');
+  if (!existsSync(fileURLToPath(serverUrl))) throw new Error('compiled dist/gatetest-mcp.mjs not found');
+} catch { // error-ok: fallback for @gatetest/cli <= 1.64.1 prior to ADR-035 dist/ cutover
+  serverUrl = import.meta.resolve('@gatetest/cli/bin/gatetest-mcp.mjs');
+}
 
 // `await import(serverUrl)` on its own does NOT start the server. The cli's
 // bin only attaches its stdio transport when it is the process entrypoint

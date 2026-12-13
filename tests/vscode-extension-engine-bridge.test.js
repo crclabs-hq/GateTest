@@ -55,9 +55,10 @@ describe('engine-bridge: resolveEngineEntry', () => {
   });
 
   it('honours gatetest.enginePath given as a checkout dir OR as a file inside it', () => {
+    const expectedEntry = path.join(ROOT, fs.existsSync(path.join(ROOT, 'dist', 'index.js')) ? 'dist' : 'src', 'index.js');
     const asDir = bridge.resolveEngineEntry({ configuredPath: ROOT });
     assert.strictEqual(asDir.source, 'setting');
-    assert.strictEqual(asDir.entry, path.join(ROOT, 'src', 'index.js'));
+    assert.strictEqual(asDir.entry, expectedEntry);
 
     const asFile = bridge.resolveEngineEntry({ configuredPath: path.join(ROOT, 'src', 'index.js') });
     assert.strictEqual(asFile.source, 'setting');

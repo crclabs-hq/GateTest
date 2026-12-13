@@ -154,11 +154,14 @@ describe('declared-deps: the published package', () => {
       assert.ok(!RUNTIME.has(n) && !(pkg.optionalDependencies || {})[n]);
     }
   });
-  it('every shipped file loads only dependencies or guarded optional peers', () => {
+  it('every shipped file (and every engine source file bundled into dist/) loads only dependencies or guarded optional peers', () => {
     const files = shippedFiles();
-    assert.ok(files.length > 300, `expected the shipped tree, saw ${files.length} files`);
+    assert.ok(files.length >= 30, `expected compiled shipped tree, saw ${files.length} files`);
+    const sourceFiles = [];
+    for (const dir of ['bin', 'src', 'lib']) listJs(path.join(ROOT, dir), sourceFiles);
+    assert.ok(sourceFiles.length > 300, `expected engine source tree, saw ${sourceFiles.length} files`);
     const found = [];
-    for (const f of files) {
+    for (const f of new Set([...files, ...sourceFiles])) {
       for (const b of shippedProblems(fs.readFileSync(f, 'utf8'))) found.push(`${path.relative(ROOT, f)}: ${b}`);
     }
     assert.deepEqual(found, []);

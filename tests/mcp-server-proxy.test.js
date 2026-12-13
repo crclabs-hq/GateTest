@@ -72,7 +72,8 @@ describe('bin/gatetest-mcp.mjs — the start function the proxy relies on', () =
 });
 
 describe('packages/mcp-server/bin/server.mjs — the proxy', () => {
-  it('resolves the cli bin through module resolution, not a hardcoded node_modules path', () => {
+  it('resolves the compiled cli dist bin through module resolution (with legacy fallback), never a hardcoded node_modules path', () => {
+    assert.match(proxySrc, /import\.meta\.resolve\('@gatetest\/cli\/dist\/gatetest-mcp\.mjs'\)/);
     assert.match(proxySrc, /import\.meta\.resolve\('@gatetest\/cli\/bin\/gatetest-mcp\.mjs'\)/);
     // A string literal only — the comment above that line names the path it avoids.
     assert.doesNotMatch(proxySrc, /['"]\.\.\/node_modules\//, 'a hardcoded ../node_modules/ path breaks under npm hoisting');
@@ -126,6 +127,12 @@ describe('packages/mcp-server — the three files that name the bin agree', () =
     const range = proxyPkg.dependencies['@gatetest/cli'];
     assert.ok(caretSatisfies(range, rootPkg.version),
       `@gatetest/cli ${range} does not admit the repo's ${rootPkg.version}`);
+  });
+
+  it('package.json keywords exclude vendor and competitor names', () => {
+    const forbidden = ['claude-code', 'sonarqube', 'snyk', 'sentry', 'datadog', 'rollbar', 'cursor', 'windsurf', 'cline'];
+    const lower = (proxyPkg.keywords || []).map((k) => String(k).toLowerCase());
+    assert.deepEqual(forbidden.filter((k) => lower.includes(k)), []);
   });
 
   it('DXT manifest.json points at the same bin and the same npx command', () => {

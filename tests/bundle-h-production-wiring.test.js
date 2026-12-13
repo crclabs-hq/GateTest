@@ -79,11 +79,16 @@ function writeCompiledFixturePkg(dir, { extraFiles = {}, depLicense = 'MIT', dro
 }
 
 describe('[GT-F.327] npm-release audit wiring with real npm pack --dry-run', () => {
-  it('REAL REPO: strict audit flags uncompiled src/ honestly; hygiene mode confirms 0 leaks, 0 copyleft, all runtime bins present', () => {
+  it('REAL REPO: strict compiled audit PASSES on dist/ cutover with 0 raw src, 0 leaks, 0 copyleft, all runtime bins present', () => {
+    if (!fs.existsSync(path.join(ROOT, 'dist', 'gatetest.js'))) {
+      const built = runNode('scripts/build-dist.mjs', []);
+      assert.equal(built.status, 0, `build-dist failed: ${built.stdout}\n${built.stderr}`);
+    }
     const strict = runNode('scripts/release/npm-release.js', ['audit', '--dir', ROOT, '--json']);
-    assert.equal(strict.status, 1, `expected strict BLOCKED (exit 1), got ${strict.status}: ${strict.stderr}`);
+    assert.equal(strict.status, 0, `expected strict PASSED (exit 0), got ${strict.status}: ${strict.stdout}\n${strict.stderr}`);
     const strictReport = JSON.parse(strict.stdout);
-    assert.equal(strictReport.status, 'BLOCKED');
+    assert.equal(strictReport.status, 'PASSED');
+    assert.equal(strictReport.strictCompiledStatus, 'PASSED');
     assert.equal(strictReport.manifest.status, 'PASSED');
     assert.equal(strictReport.manifest.copyleftViolations.length, 0);
     assert.equal(strictReport.manifest.unknownLicenseDeps.length, 0);
@@ -91,55 +96,52 @@ describe('[GT-F.327] npm-release audit wiring with real npm pack --dry-run', () 
     assert.equal(strictReport.runtimeFiles.status, 'PASSED');
     assert.deepEqual(strictReport.runtimeFiles.missingFiles, []);
     assert.deepEqual(strictReport.leakViolations, []);
-    assert.ok(strictReport.rawEngineSourceCount > 0, 'real repo still packs uncompiled src/ until D-BM3 bundler lands');
+    assert.equal(strictReport.rawEngineSourceCount, 0, 'compiled dist/ cutover must ship zero raw src/ engine files');
+    assert.equal(strictReport.tarballViolationsCount, 0);
+    assert.ok(strictReport.compiledCount >= 10, `expected >= 10 compiled dist/ artifacts, got ${strictReport.compiledCount}`);
 
     const hygiene = runNode('scripts/release/npm-release.js', ['audit', '--dir', ROOT, '--allow-uncompiled', '--json']);
     assert.equal(hygiene.status, 0, `expected hygiene PASSED (exit 0), got ${hygiene.status}: ${hygiene.stdout}\n${hygiene.stderr}`);
     const hygieneReport = JSON.parse(hygiene.stdout);
     assert.equal(hygieneReport.status, 'PASSED');
-    assert.equal(hygieneReport.strictCompiledStatus, 'BLOCKED');
+    assert.equal(hygieneReport.strictCompiledStatus, 'PASSED');
     assert.deepEqual(hygieneReport.leakViolations, []);
   });
 
-  it('CONTROL PAIR: clean compiled package passes real npm pack audit; source-map leak, copyleft dep, and missing bin are BLOCKED', () => {
-    withTempDir('gt-f327-clean-', (dir) => {
-      writeCompiledFixturePkg(dir);
+  it('CONTROL PAIR: clean compiled package passes real npm pack audit; source-map leak, copyleft dep, missing bin, and raw src are BLOCKED', () => {
+    const auditFixture = (prefix, opts) => withTempDir(prefix, (dir) => {
+      writeCompiledFixturePkg(dir, opts);
       const res = runNode('scripts/release/npm-release.js', ['audit', '--dir', dir, '--json']);
-      assert.equal(res.status, 0, `clean compiled fixture should pass: ${res.stdout}\n${res.stderr}`);
-      const report = JSON.parse(res.stdout);
-      assert.equal(report.status, 'PASSED');
-      assert.equal(report.compiledCount, 1);
-      assert.equal(report.rawEngineSourceCount, 0);
-      assert.deepEqual(report.leakViolations, []);
-      assert.deepEqual(report.runtimeFiles.missingFiles, []);
+      return { status: res.status, report: JSON.parse(res.stdout), out: `${res.stdout}\n${res.stderr}` };
     });
 
-    withTempDir('gt-f327-mapleak-', (dir) => {
-      writeCompiledFixturePkg(dir, { extraFiles: { 'dist/index.cjs.map': '{"version":3}' } });
-      const res = runNode('scripts/release/npm-release.js', ['audit', '--dir', dir, '--json']);
-      assert.equal(res.status, 1);
-      const report = JSON.parse(res.stdout);
-      assert.equal(report.status, 'BLOCKED');
-      assert.ok(report.leakViolations.some((v) => v.rule === 'source-map-leak'));
-    });
+    const clean = auditFixture('gt-f327-clean-');
+    assert.equal(clean.status, 0, `clean compiled fixture should pass: ${clean.out}`);
+    assert.equal(clean.report.status, 'PASSED');
+    assert.equal(clean.report.compiledCount, 1);
+    assert.equal(clean.report.rawEngineSourceCount, 0);
+    assert.deepEqual(clean.report.leakViolations, []);
+    assert.deepEqual(clean.report.runtimeFiles.missingFiles, []);
 
-    withTempDir('gt-f327-copyleft-', (dir) => {
-      writeCompiledFixturePkg(dir, { depLicense: 'GPL-3.0-only' });
-      const res = runNode('scripts/release/npm-release.js', ['audit', '--dir', dir, '--json']);
-      assert.equal(res.status, 1);
-      const report = JSON.parse(res.stdout);
-      assert.equal(report.status, 'BLOCKED');
-      assert.equal(report.manifest.copyleftViolations.length, 1);
-    });
+    const mapLeak = auditFixture('gt-f327-mapleak-', { extraFiles: { 'dist/index.cjs.map': '{"version":3}' } });
+    assert.equal(mapLeak.status, 1);
+    assert.equal(mapLeak.report.status, 'BLOCKED');
+    assert.ok(mapLeak.report.leakViolations.some((v) => v.rule === 'source-map-leak'));
 
-    withTempDir('gt-f327-missingbin-', (dir) => {
-      writeCompiledFixturePkg(dir, { dropBin: true });
-      const res = runNode('scripts/release/npm-release.js', ['audit', '--dir', dir, '--json']);
-      assert.equal(res.status, 1);
-      const report = JSON.parse(res.stdout);
-      assert.equal(report.status, 'BLOCKED');
-      assert.ok(report.runtimeFiles.missingFiles.includes('bin/cli.js'));
-    });
+    const copyleft = auditFixture('gt-f327-copyleft-', { depLicense: 'GPL-3.0-only' });
+    assert.equal(copyleft.status, 1);
+    assert.equal(copyleft.report.status, 'BLOCKED');
+    assert.equal(copyleft.report.manifest.copyleftViolations.length, 1);
+
+    const missingBin = auditFixture('gt-f327-missingbin-', { dropBin: true });
+    assert.equal(missingBin.status, 1);
+    assert.equal(missingBin.report.status, 'BLOCKED');
+    assert.ok(missingBin.report.runtimeFiles.missingFiles.includes('bin/cli.js'));
+
+    const rawSrc = auditFixture('gt-f327-rawsrc-', { extraFiles: { 'src/core/engine-leak.js': 'module.exports = {};\n' } });
+    assert.equal(rawSrc.status, 1);
+    assert.equal(rawSrc.report.status, 'BLOCKED');
+    assert.equal(rawSrc.report.rawEngineSourceCount, 1);
   });
 
   it('HARDENING: parsePackDryRunJson tolerates bracketed notices/trailers; runAudit logs NOT CHECKED & preserves tarball NOT CHECKED', async () => {

@@ -123,17 +123,13 @@ describe('published code never requires across the website/ boundary', () => {
   const fs = require('fs');
   const path = require('path');
 
-  /** Directories that package.json `files` actually publishes. */
+  /** Engine source directories bundled into dist/ by scripts/build-dist.mjs. */
   const SHIPPED = ['bin', 'src', 'lib'];
 
-  it('package.json still ships exactly the dirs this test guards', () => {
+  it('package.json ships compiled dist/ and excludes website/ and raw src/', () => {
     const pkg = require('../package.json');
-    for (const dir of SHIPPED) {
-      assert.ok(
-        pkg.files.some((f) => f === `${dir}/` || f === dir),
-        `package.json files must include ${dir}/ — otherwise this guard is checking the wrong tree`,
-      );
-    }
+    assert.ok(pkg.files.includes('dist/'), 'package.json files must include compiled dist/');
+    assert.ok(!pkg.files.some((f) => f === 'src' || f === 'src/' || f.startsWith('src/')), 'raw src/ is excluded after ADR-035 dist/ cutover');
     assert.ok(!pkg.files.includes('website/'), 'website/ is deliberately not published');
   });
 
@@ -192,10 +188,10 @@ describe('published code never requires across the website/ boundary', () => {
   // shipped scripts are held to the same boundary, including the split form
   // path.join(__dirname, '..', 'website', …) that the line regexes below
   // would not see.
-  it('no individually shipped script reaches into website/', () => {
-    const pkg = require('../package.json');
-    const scripts = pkg.files.filter((f) => /^scripts\/[^/]+\.(?:js|mjs|cjs)$/.test(f));
-    assert.ok(scripts.length > 0, 'expected package.json files to list the Action helper scripts');
+  it('no bundled Action helper script reaches into website/', () => {
+    const { ACTION_STEPS } = require('../src/core/action-steps');
+    const scripts = [...new Set(Object.values(ACTION_STEPS).map((s) => s.script).filter((f) => /^scripts\/[^/]+\.(?:js|mjs|cjs)$/.test(f)))];
+    assert.ok(scripts.length > 0, 'expected ACTION_STEPS to list the Action helper scripts bundled into dist/gatetest.js');
     const offenders = [];
     for (const rel of scripts) {
       const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');

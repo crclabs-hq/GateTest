@@ -48,6 +48,9 @@ jobs:
       - name: Verify all modules load
         run: node bin/gatetest.js --list >/dev/null
 
+      - name: Build compiled dist/ bundle
+        run: npm run build:dist
+
       - name: Run test suite
         # scripts/run-tests.js: one plain `node --test` per file, ended after
         # its summary is read (a leaked handle cannot hang it; a file that
@@ -89,6 +92,14 @@ jobs:
           # (2026-11-04). Bump deliberately; latest is already 12.x.
           npm install -g npm@11.21.2
           echo "npm $(npm --version)"
+
+      - name: Build compiled dist/ and strict proprietary audit
+        run: |
+          npm run build:dist
+          node scripts/sync-lib.js --check
+          node scripts/generate-module-loader-map.js --check
+          node dist/gatetest.js --list >/dev/null
+          node scripts/release/npm-release.js audit
 
       - name: npm publish (dry-run)
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run == true

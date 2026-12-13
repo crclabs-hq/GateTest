@@ -2,13 +2,14 @@
 // =============================================================================
 // packaged-vsix.test.js — the .vsix is the environment that decides.
 //
-// .vscodeignore whitelists node_modules down to the engine and its three
-// runtime dependencies (acorn, pixelmatch, pngjs). A whitelist fails quietly:
-// a dependency it forgot is a module the registry skips with a console.warn,
-// and a scan that "passes" with fewer modules than the CLI. So this test opens
-// the packaged .vsix itself — not the working tree — and proves that
+// .vscodeignore whitelists node_modules down to the engine and its five
+// scan-path dependencies (acorn, acorn-jsx, pixelmatch, pngjs, undici). A
+// whitelist fails quietly: a dependency it forgot is a module the registry
+// skips with a console.warn, and a scan that "passes" with fewer modules than
+// the CLI. So this test opens the packaged .vsix itself — not the working tree
+// — and proves that
 //   (1) the manifest, LICENSE, host code and engine bridge + worker are inside,
-//       and nothing from node_modules but the engine and those three packages;
+//       and nothing from node_modules but the engine and those five packages;
 //   (2) every module src/core/registry.js declares loads from the vsix layout,
 //       exactly as many as load from the unpacked npm install beside it;
 //   (3) engine-worker.js completes a quick scan of a small fixture from that
@@ -40,7 +41,7 @@ const VSIX = process.env.GATETEST_VSIX
   : path.join(EXT_DIR, `${manifest.name}-${manifest.version}.vsix`);
 
 /** The one hand-typed decision in .vscodeignore, mirrored here so a drift in either fails. */
-const ALLOWED_PACKAGES = ['@gatetest/cli', 'acorn', 'pixelmatch', 'pngjs'];
+const ALLOWED_PACKAGES = ['@gatetest/cli', 'acorn', 'acorn-jsx', 'pixelmatch', 'pngjs', 'undici'];
 /** A ceiling, not a target: 3,580 files before the whitelist, 339 after. Only ratchets down. */
 const MAX_FILES = 450;
 
@@ -96,7 +97,9 @@ function loadRegistryIn(registryPath) {
     const warnings = [];
     console.warn = (...a) => warnings.push(a.join(' '));
     const { ModuleRegistry, BUILT_IN_MODULES } = require(workerData.registry);
-    const loaded = new ModuleRegistry().loadBuiltIn().list();
+    const reg = new ModuleRegistry().loadBuiltIn();
+    const names = reg.list();
+    const loaded = names.filter((n) => Boolean(reg.get(n)));
     parentPort.postMessage({ declared: Object.keys(BUILT_IN_MODULES).length, loaded: loaded.length, warnings });
   `;
   return new Promise((resolve, reject) => {
@@ -154,6 +157,11 @@ describe('GT-F.62 extension packaging & icon audit (source tree)', () => {
     const ignoreLines = fs.readFileSync(path.join(EXT_DIR, '.vscodeignore'), 'utf8')
       .split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
     assert.ok(!ignoreLines.some((l) => l === 'images/**' || l === 'images/icon.png'), '.vscodeignore must not exclude images/icon.png');
+    assert.ok(ignoreLines.includes('!node_modules/@gatetest/cli/dist/**'), '.vscodeignore must whitelist compiled @gatetest/cli/dist/** (ADR-035)');
+    assert.ok(ignoreLines.includes('!node_modules/undici/lib/**/*.js'), '.vscodeignore must whitelist undici runtime JS files required by guarded-fetch');
+    assert.ok(ignoreLines.includes('!node_modules/acorn-jsx/index.js'), '.vscodeignore must whitelist acorn-jsx required by env-exfil-parse');
+    assert.ok(!ignoreLines.includes('!node_modules/@gatetest/cli/src/**'), '.vscodeignore must not whitelist raw @gatetest/cli/src/**');
+    assert.ok(!ignoreLines.includes('!node_modules/@gatetest/cli/lib/**'), '.vscodeignore must not whitelist raw @gatetest/cli/lib/**');
 
     const nonMainViolations = audit.violations.filter((v) => v.code !== 'main-entrypoint-missing');
     assert.deepStrictEqual(nonMainViolations, [], 'zero manifest, icon, license, README, or Open VSX violations');
@@ -231,12 +239,23 @@ describe('the packaged .vsix', () => {
   });
 
   it('loads every module the registry declares from the vsix layout — as many as the unpacked install loads', { skip }, async () => {
-    const fromVsix = await loadRegistryIn(ext('node_modules', '@gatetest', 'cli', 'src', 'core', 'registry.js'));
+    const resolveRegistryTarget = (cliRoot) => {
+      const distEntry = path.join(cliRoot, 'dist', 'index.js');
+      if (fs.existsSync(distEntry)) return distEntry;
+      return path.join(cliRoot, 'src', 'core', 'registry.js');
+    };
+    const vsixCli = ext('node_modules', '@gatetest', 'cli');
+    const vsixEntry = resolveRegistryTarget(vsixCli);
+    if (vsixEntry.endsWith(path.join('dist', 'index.js'))) {
+      assert.ok(!names.some((n) => n.startsWith('extension/node_modules/@gatetest/cli/src/')), 'compiled vsix must contain zero raw @gatetest/cli/src/ files');
+    }
+    const fromVsix = await loadRegistryIn(vsixEntry);
     assert.deepStrictEqual(fromVsix.warnings, [], 'no "Could not load module" warnings from the packaged engine');
     assert.ok(fromVsix.declared > 0, 'the registry declares modules');
     assert.strictEqual(fromVsix.loaded, fromVsix.declared, `all ${fromVsix.declared} declared modules load from the vsix`);
 
-    const unpacked = path.join(EXT_DIR, 'node_modules', '@gatetest', 'cli', 'src', 'core', 'registry.js');
+    const unpackedCli = path.join(EXT_DIR, 'node_modules', '@gatetest', 'cli');
+    const unpacked = resolveRegistryTarget(unpackedCli);
     if (fs.existsSync(unpacked)) {
       const fromInstall = await loadRegistryIn(unpacked);
       assert.strictEqual(fromVsix.loaded, fromInstall.loaded, 'the vsix loads the same module count as the npm install it was cut from');

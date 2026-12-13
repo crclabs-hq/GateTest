@@ -60,6 +60,11 @@ function firstPartyMissing(output) {
 }
 
 before(() => {
+  if (!fs.existsSync(path.join(REPO, 'dist', 'gatetest.js'))) {
+    execFileSync(process.execPath, [path.join(REPO, 'scripts', 'build-dist.mjs')], {
+      cwd: REPO, stdio: 'pipe', timeout: 60_000,
+    });
+  }
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-pack-'));
   // Fails loudly rather than skipping: if we cannot build the tarball, we cannot
   // publish either, and that is worth a red test.
@@ -89,11 +94,15 @@ after(() => {
 });
 
 describe('published package — what we ship', () => {
-  it('does NOT contain website/, which is the whole reason this test exists', () => {
+  it('ships compiled dist/ and runtime JSON data, and excludes website/, raw src/, and raw bin/', () => {
     assert.strictEqual(fs.existsSync(path.join(pkgDir, 'website')), false,
       'website/ must stay out of the package — if it ships, this test stops being meaningful');
-    for (const dir of ['bin', 'src', 'lib']) {
-      assert.ok(fs.existsSync(path.join(pkgDir, dir)), `${dir}/ must ship`);
+    assert.strictEqual(fs.existsSync(path.join(pkgDir, 'src')), false,
+      'raw src/ must stay out of the compiled package (ADR-035)');
+    assert.strictEqual(fs.existsSync(path.join(pkgDir, 'bin')), false,
+      'raw bin/ must stay out of the compiled package (ADR-035)');
+    for (const rel of ['dist', 'lib/rule-standing.json', 'data/rule-demotions.json']) {
+      assert.ok(fs.existsSync(path.join(pkgDir, rel)), `${rel} must ship`);
     }
   });
 
@@ -111,32 +120,33 @@ describe('published package — what we ship', () => {
       + 'this test meaningfully, and a silent pass would be a false all-clear');
   });
 
-  it('every shipped binary loads without a missing first-party module', () => {
-    const bins = fs.readdirSync(path.join(pkgDir, 'bin')).filter((f) => /\.(js|mjs|cjs)$/.test(f));
-    assert.ok(bins.length >= 3, `expected several shipped binaries, found ${bins.length}`);
+  it('every shipped compiled binary loads without a missing first-party module', () => {
+    const declared = require(path.join(REPO, 'package.json')).bin;
+    const bins = [...new Set(Object.values(declared))];
+    assert.ok(bins.length >= 6, `expected compiled binaries, found ${bins.length}`);
 
     const broken = [];
-    for (const b of bins) {
-      const r = spawnSync(process.execPath, [path.join(pkgDir, 'bin', b), '--help'], {
+    for (const rel of bins) {
+      const r = spawnSync(process.execPath, [path.join(pkgDir, rel), '--help'], {
         cwd: pkgDir, encoding: 'utf8', timeout: BIN_TIMEOUT_MS,
       });
       const out = `${r.stdout || ''}${r.stderr || ''}`;
       const missing = firstPartyMissing(out);
-      if (missing) broken.push(`${b} -> cannot find ${missing}`);
-      else if (r.error) broken.push(`${b} -> ${r.error.message}`);
+      if (missing) broken.push(`${rel} -> cannot find ${missing}`);
+      else if (r.error) broken.push(`${rel} -> ${r.error.message}`);
     }
 
     assert.deepStrictEqual(broken, [],
-      'These ship but cannot load. Move the dependency into src/core/ (or lib/) and leave a '
-      + 're-export shim at the old path — see tests/lib-shims.test.js.');
+      'These compiled binaries ship but cannot load. Fix scripts/build-dist.mjs or static loaders.');
   });
 
   it('the engine is complete in the tarball — all modules load from the packed tree', () => {
     // The strongest assertion here: not "the files exist" but "the registry can
     // build every module from the packaged tree alone". A single missing module
     // file would drop the count.
+    const declared = require(path.join(REPO, 'package.json')).bin;
     const expected = Object.keys(require(path.join(REPO, 'src/core/registry')).BUILT_IN_MODULES).length;
-    const r = spawnSync(process.execPath, [path.join(pkgDir, 'bin', 'gatetest.js'), '--list'], {
+    const r = spawnSync(process.execPath, [path.join(pkgDir, declared.gatetest), '--list'], {
       cwd: pkgDir, encoding: 'utf8', timeout: BIN_TIMEOUT_MS,
     });
     const listed = (`${r.stdout || ''}`.match(/^ {2}\w+/gm) || []).length;

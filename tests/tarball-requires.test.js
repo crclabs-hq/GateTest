@@ -89,7 +89,13 @@ function resolvesInTarball(files, fromFile, spec) {
 
 describe('the npm tarball is self-contained', () => {
   let files;
-  before(() => { files = packedFiles(); });
+  before(() => {
+    if (!fs.existsSync(path.join(ROOT, 'dist', 'gatetest.js'))) {
+      const b = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-dist.mjs')], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+      assert.equal(b.status, 0, `build-dist failed:\n${b.stdout}\n${b.stderr}`);
+    }
+    files = packedFiles();
+  });
 
   it('lib/ is byte-for-byte what scripts/sync-lib.js produces (the shipped tree is the committed tree)', () => {
     const { drift, plan } = require('../scripts/sync-lib');
@@ -122,10 +128,14 @@ describe('the npm tarball is self-contained', () => {
     assert.equal(pkg.bin[unscoped], pkg.bin.gatetest, `bin "${unscoped}" must be the gatetest CLI, not a different entry point`);
   });
 
-  it('lib/pr-composer.js and lib/nuclear-diagnoser.js load from the packed lib/ alone', () => {
-    // The two lib entry points bin/gatetest-mcp.mjs requires at startup.
-    for (const rel of ['lib/pr-composer.js', 'lib/nuclear-diagnoser.js']) {
+  it('compiled dist/ bundles ship with zero raw src/, lib/*.js, or .map leaks, and pr-composer/nuclear-diagnoser + dist/index.js load cleanly', () => {
+    for (const rel of ['dist/index.js', 'dist/gatetest-mcp.mjs', 'lib/rule-standing.json']) {
       assert.ok(files.has(rel), `${rel} must be packed`);
+    }
+    const rawLeaks = [...files].filter((f) => /^src\//.test(f) || /^lib\/.+\.js$/.test(f) || /\.map$/i.test(f));
+    assert.deepEqual(rawLeaks, [], `compiled tarball must not leak raw src/, lib/*.js, or .map files: ${rawLeaks.join(', ')}`);
+    assert.doesNotThrow(() => require(path.join(ROOT, 'dist', 'index.js')), 'dist/index.js must load');
+    for (const rel of ['lib/pr-composer.js', 'lib/nuclear-diagnoser.js']) {
       assert.doesNotThrow(() => require(path.join(ROOT, rel)), `${rel} must load`);
     }
   });

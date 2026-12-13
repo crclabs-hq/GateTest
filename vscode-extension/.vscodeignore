@@ -4,20 +4,19 @@
 # matches a line here; a `!` line keeps a file even when another line drops it.
 #
 # The extension host is one compiled file (out/extension.js). The engine runs
-# in a worker thread from node_modules/@gatetest/cli and is loaded file by
-# file at runtime (src/core/registry.js requires each module by path), so it
-# ships as files, never bundled.
+# in a worker thread from node_modules/@gatetest/cli/dist/index.js (compiled
+# minified bundle, ADR-035) alongside its runtime JSON data files.
 #
-# @gatetest/cli declares four dependencies; the scan path needs three:
-#   acorn      — AST parsing (dead-code-extractor, direct-repair)
+# @gatetest/cli runtime scan-path dependencies (zero transitive deps):
+#   acorn      — AST parsing (dead-code-extractor, direct-repair, env-exfil)
+#   acorn-jsx  — JSX AST parsing (env-exfil-parse)
 #   pixelmatch — visual-diff-engine
 #   pngjs      — visual-diff-engine, and pixelmatch's own dependency
-# The fourth, @modelcontextprotocol/sdk, is imported only by
-# bin/gatetest-mcp.mjs, the MCP server, which the extension never runs from
-# here (its "Configure MCP Server" command writes an `npx` command line). That
-# one package pulls ~3,000 files (zod, hono, express, ajv, jose, ...) into the
-# vsix, so node_modules is a whitelist: the engine and its three runtime
-# dependencies, nothing else.
+#   undici     — SSRF-guarded HTTP client (guarded-fetch, webHeaders, fakeFixDetector, wp-*)
+# @modelcontextprotocol/sdk and eslint are excluded: the MCP server runs via
+# `npx` (not from inside the VSIX) and pulling them would add thousands of
+# transitive files (zod, hono, express, ajv, jose, ...), so node_modules is
+# a strict whitelist of the compiled engine and its five scan-path deps.
 #
 # test/packaged-vsix.test.js opens the built .vsix and proves that every
 # engine module still loads from this layout and that a scan completes.
@@ -31,14 +30,24 @@ tsconfig.json
 node_modules/**
 !node_modules/@gatetest/cli/package.json
 !node_modules/@gatetest/cli/LICENSE
-!node_modules/@gatetest/cli/src/**
-!node_modules/@gatetest/cli/lib/**
+!node_modules/@gatetest/cli/dist/**
+!node_modules/@gatetest/cli/lib/*.json
+!node_modules/@gatetest/cli/data/*.json
 !node_modules/acorn/package.json
 !node_modules/acorn/LICENSE
 !node_modules/acorn/dist/acorn.js
+!node_modules/acorn-jsx/package.json
+!node_modules/acorn-jsx/LICENSE
+!node_modules/acorn-jsx/index.js
+!node_modules/acorn-jsx/xhtml.js
 !node_modules/pixelmatch/package.json
 !node_modules/pixelmatch/LICENSE
 !node_modules/pixelmatch/index.js
 !node_modules/pngjs/package.json
 !node_modules/pngjs/LICENSE
 !node_modules/pngjs/lib/*.js
+!node_modules/undici/package.json
+!node_modules/undici/LICENSE
+!node_modules/undici/index.js
+!node_modules/undici/index-fetch.js
+!node_modules/undici/lib/**/*.js

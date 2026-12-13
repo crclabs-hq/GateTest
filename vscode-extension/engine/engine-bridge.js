@@ -65,8 +65,10 @@ function entryFromPath(p) {
   }
   const pkg = readPkg(candidate);
   if (!pkg || pkg.name !== '@gatetest/cli') return null;
-  const main = path.join(candidate, pkg.main || 'src/index.js');
-  return fs.existsSync(main) ? { entry: main, version: pkg.version, packageDir: candidate } : null;
+  const main = path.join(candidate, pkg.main || 'dist/index.js');
+  if (fs.existsSync(main)) return { entry: main, version: pkg.version, packageDir: candidate };
+  const fallback = path.join(candidate, 'src', 'index.js');
+  return fs.existsSync(fallback) ? { entry: fallback, version: pkg.version, packageDir: candidate } : null;
 }
 
 /**
@@ -173,6 +175,14 @@ const PROVIDER_KEY_STORAGE_ID = 'gatetest.providerKey';
 /** Load an engine-internal module from the resolved package; null when that engine version does not ship it. */
 function loadEngineModule(packageDir, rel) {
   if (!packageDir) return null;
+  const distIndex = path.join(packageDir, 'dist', 'index.js');
+  if (fs.existsSync(distIndex)) {
+    const entry = require(distIndex);
+    if (entry && typeof entry.loadInternalModule === 'function') {
+      const mod = entry.loadInternalModule(rel);
+      if (mod) return mod;
+    }
+  }
   const p = path.join(packageDir, 'src', 'core', rel);
   if (!fs.existsSync(p)) return null;
   return require(p);

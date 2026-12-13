@@ -127,6 +127,11 @@ if (isMain) {
 `;
 
 before(() => {
+  if (!fs.existsSync(path.join(REPO, 'dist', 'gatetest-mcp.mjs'))) {
+    execFileSync(process.execPath, [path.join(REPO, 'scripts', 'build-dist.mjs')], {
+      cwd: REPO, stdio: 'pipe', timeout: 60_000,
+    });
+  }
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mcp-proxy-'));
   cliDir = packAndExtract('.', tmp, 'cli');
   proxyDir = packAndExtract('./packages/mcp-server', tmp, 'mcp');
@@ -177,11 +182,13 @@ describe('published @gatetest/mcp-server over a published @gatetest/cli', () => 
     assert.ok(linked, 'could not link the packed packages together — a silent pass here would be a false all-clear');
   });
 
-  it('ships exactly the bin package.json declares, and the cli ships the bin the proxy resolves', () => {
+  it('ships exactly the bin package.json declares, and the cli ships the compiled dist/ bin the proxy resolves', () => {
     const proxyPkg = JSON.parse(fs.readFileSync(path.join(proxyDir, 'package.json'), 'utf8'));
     assert.deepEqual(proxyPkg.bin, { 'gatetest-mcp-server': 'bin/server.mjs' });
     assert.ok(fs.existsSync(path.join(proxyDir, 'bin', 'server.mjs')), 'bin/server.mjs missing from the mcp-server tarball');
-    assert.ok(fs.existsSync(path.join(cliDir, 'bin', 'gatetest-mcp.mjs')), 'bin/gatetest-mcp.mjs missing from the cli tarball');
+    assert.ok(fs.existsSync(path.join(cliDir, 'dist', 'gatetest-mcp.mjs')), 'dist/gatetest-mcp.mjs missing from the cli tarball');
+    assert.equal(fs.existsSync(path.join(cliDir, 'src')), false, 'raw src/ must not ship in compiled cli tarball');
+    assert.equal(fs.existsSync(path.join(cliDir, 'bin')), false, 'raw bin/ must not ship in compiled cli tarball');
   });
 
   it('answers initialize with serverInfo.name within 30 s, exits 0 on stdin EOF, and puts only JSON on stdout', async () => {

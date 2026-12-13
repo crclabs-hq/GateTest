@@ -25,6 +25,10 @@ function pack(cwd) {
   return new Set(JSON.parse(out)[0].files.map((f) => f.path));
 }
 
+if (!fs.existsSync(path.join(ROOT, 'dist', 'gatetest.js'))) {
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-dist.mjs')], { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
+}
+
 const cliFiles = pack(ROOT);
 const mcpFiles = pack(MCP_DIR);
 
@@ -59,11 +63,12 @@ describe('packaging: tarball contents', () => {
     }
   });
 
-  it('cli ships main and excludes tests, website and src/__tests__', () => {
+  it('cli ships compiled dist/ main and excludes tests, website, raw src/ and source maps', () => {
+    assert.equal(cli.main, 'dist/index.js');
     assert.ok(cliFiles.has(cli.main), 'main entry shipped');
     for (const f of cliFiles) {
-      assert.ok(!/^(tests|website|docs|\.gluecron|\.github)\//.test(f), `${f} must not ship`); // retired-ok: compatibility directory name
-      assert.ok(!f.startsWith('src/__tests__/'), `${f} must not ship`);
+      assert.ok(!/^(tests|website|docs|\.gluecron|\.github|src|bin)\//.test(f), `${f} must not ship`); // retired-ok: compatibility directory name
+      assert.ok(!/\.map$/i.test(f), `${f} source map must not ship`);
     }
   });
 
