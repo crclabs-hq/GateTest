@@ -25,6 +25,7 @@ const { assertSchema }    = require('./migrate/require-schema');
 /** digest_sends is owned by website/migrations/schema/0007 (ADR-003). */
 const DIGEST_SCHEMA_VERSION = 7;
 const { sendDigestEmail } = require('./digest-mailer');
+const { recordReportEmailDelivered } = require('./scan-evidence-hooks');
 
 const { SITE_URL: BASE_URL } = require('./site-url');
 // ONE definition of "this stored scan was cut or partial" (GT-F.90/GT-F.15).
@@ -179,6 +180,14 @@ async function sendRepoDigest(opts) {
       });
     } catch (e) {
       results.email = { ok: false, error: e.message };
+    }
+    const explicitScanId = typeof opts.scanId === 'string' ? opts.scanId.trim() : '';
+    if (results.email && results.email.ok === true && explicitScanId) {
+      try {
+        await recordReportEmailDelivered(sql, { scanId: explicitScanId, providerMessageId: results.email.id, email: customerEmail, target: repoUrl });
+      } catch (e) { // error-ok — email already delivered; evidence failure never alters delivery status
+        console.warn('[weekly-digest] evidence write failed:', e && e.message ? e.message : String(e));
+      }
     }
   }
 

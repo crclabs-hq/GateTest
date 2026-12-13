@@ -1,0 +1,301 @@
+'use strict';
+
+/**
+ * Pure payload builders & privacy-safe actor helpers for GT-C.2 evidence callers.
+ * Keeps `website/` wrappers thin and guarantees:
+ *  - PII fields (`email`, `ip`, `userAgent`, `target`) are passed ONLY when
+ *    `GATETEST_EVIDENCE_HMAC_SECRET` (>= 16 chars) is configured so
+ *    `sanitizeEvidenceMetadata(..., { strict: true })` never throws in dev/test
+ *    and never persists raw PII or unsalted hashes.
+ *  - `REPORT_VIEWED` / `REPORT_DOWNLOADED` strictly require a verified customer
+ *    actor (never `system`, `admin`, `anonymous`, or raw email addresses).
+ *  - `SCAN_STARTED` / `SCAN_COMPLETED` / `SCAN_FAILED` / `REPORT_EMAIL_DELIVERED`
+ *    use `actor: 'system'`.
+ */
+
+const { EVIDENCE_ACTIONS, hashEvidenceField } = require('./refund-eligibility');
+
+const MIN_HMAC_SECRET_LEN = 16;
+const NON_CUSTOMER_ACTOR_RE = /^(?:system|sys|admin|support|staff|internal|bot|anonymous|anon|unknown|guest|cron|worker|medic)(?:[:/_\s-].*)?$/i;
+const CUSTOMER_ACCESS_ACTIONS = new Set([EVIDENCE_ACTIONS.REPORT_VIEWED, EVIDENCE_ACTIONS.REPORT_DOWNLOADED]);
+const INVALID_REPO_URL_RE = /^Invalid .*repository URL/i;
+const SAFE_ID_CHARS_RE = /[^a-zA-Z0-9._:-]/g;
+
+function hasEvidenceHmacSecret(hmacSecret) {
+  const secret = typeof hmacSecret === 'string' ? hmacSecret : (process.env.GATETEST_EVIDENCE_HMAC_SECRET || '');
+  return secret.trim().length >= MIN_HMAC_SECRET_LEN;
+}
+
+function isCustomerActor(actor) {
+  if (typeof actor !== 'string') return false;
+  const trimmed = actor.trim();
+  if (!trimmed || trimmed.includes('@')) return false;
+  return !NON_CUSTOMER_ACTOR_RE.test(trimmed);
+}
+
+function cleanHandle(val, max = 96) {
+  if (typeof val !== 'string') return '';
+  return val.trim().replace(SAFE_ID_CHARS_RE, '').slice(0, max);
+}
+
+/**
+ * Resolve a privacy-safe, deterministic customer actor (NEVER `system`, NEVER raw email).
+ * Prefers opaque `accountId`, then HMAC-keyed email hash (when secret is configured),
+ * then verified `login`, then an opaque authenticated `sessionId`.
+ */
+function resolveCustomerActor({ accountId, email, login, sessionId, hmacSecret } = {}) {
+  if (isCustomerActor(accountId)) return accountId.trim();
+  if (typeof email === 'string' && email.trim() && hasEvidenceHmacSecret(hmacSecret)) {
+    return `customer:${hashEvidenceField('email', email, { hmacSecret })}`;
+  }
+  const safeLogin = cleanHandle(login);
+  if (safeLogin && isCustomerActor(`customer:${safeLogin}`)) return `customer:${safeLogin.toLowerCase()}`;
+  const safeSession = cleanHandle(sessionId);
+  if (safeSession && isCustomerActor(`session:${safeSession}`)) return `session:${safeSession}`;
+  return null;
+}
+
+/** Attach non-null base fields and (only when HMAC secret is configured) hash-on-ingest PII fields. */
+function withOptionalPii(base, pii, { hmacSecret } = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(base || {})) {
+    if (v !== undefined && v !== null && v !== '') out[k] = v;
+  }
+  if (pii && typeof pii === 'object' && hasEvidenceHmacSecret(hmacSecret)) {
+    for (const key of ['email', 'ip', 'userAgent', 'target']) {
+      if (typeof pii[key] === 'string' && pii[key].trim().length > 0) out[key] = pii[key].trim();
+    }
+  }
+  return out;
+}
+
+const NOT_RUN_STATUSES = new Set(['skipped', 'pending', 'running', 'error', 'timeout', 'not_checked', 'deferred']);
+
+function isModuleNotRun(m) {
+  if (!m || typeof m !== 'object') return true;
+  if (Boolean(m.skipped) || Boolean(m.crashed) || Boolean(m.notChecked)) return true;
+  return typeof m.status === 'string' && NOT_RUN_STATUSES.has(m.status.toLowerCase());
+}
+
+function isRanModule(m) {
+  if (isModuleNotRun(m)) return false;
+  const st = typeof m.status === 'string' ? m.status.toLowerCase() : '';
+  return st === 'passed' || st === 'failed';
+}
+
+function verdictOfScanResult(result) {
+  if (!result || typeof result !== 'object') return 'NOT_CHECKED';
+  const gate = result.engineMeta && typeof result.engineMeta.gateStatus === 'string'
+    ? result.engineMeta.gateStatus.trim().toUpperCase()
+    : '';
+  const rc = result.readCoverage && typeof result.readCoverage === 'object' ? result.readCoverage : null;
+  const rcIntended = rc ? Number(rc.intended) || 0 : 0;
+  const rcUnread = rc ? Number(rc.unread) || 0 : 0;
+  if (gate === 'NOT_CHECKED' || result.notChecked || (rcIntended > 0 && rcUnread >= rcIntended)) return 'NOT_CHECKED';
+  const mods = Array.isArray(result.modules) ? result.modules : [];
+  if (mods.length === 0) return 'NOT_CHECKED';
+  const ranMods = mods.filter(isRanModule);
+  if (ranMods.length === 0) return 'NOT_CHECKED';
+  const hasBlocking = gate === 'BLOCKED' || (Number(result.totalIssues) || 0) > 0 || ranMods.some((m) => String(m.status).toLowerCase() === 'failed');
+  if (hasBlocking) return 'BLOCKED';
+  const isPartial = gate === 'PARTIAL' || ranMods.length < mods.length || Boolean(result.coverageTruncated) || rcUnread > 0;
+  if (isPartial) return 'PARTIAL';
+  return gate || 'PASSED';
+}
+
+function isDeliveredScanResult(result) {
+  return Boolean(result && result.status === 'complete' && !result.error && verdictOfScanResult(result) !== 'NOT_CHECKED');
+}
+
+function isCheckedStoredScan(scan) {
+  if (!scan || typeof scan !== 'object' || !scan.id) return false;
+  if (scan.status !== 'completed' && scan.status !== 'complete') return false;
+  let results = scan.results;
+  if (typeof results === 'string') {
+    try { results = JSON.parse(results); } catch { results = null; } // error-ok — unparseable results fail closed as not checked
+  }
+  if (!results || typeof results !== 'object') return false;
+  const gate = !Array.isArray(results)
+    ? String((results.engineMeta && results.engineMeta.gateStatus) || results.gateStatus || '').trim().toUpperCase()
+    : '';
+  if (gate === 'NOT_CHECKED' || (!Array.isArray(results) && results.checked === 'not_checked')) return false;
+  const mods = Array.isArray(results)
+    ? results
+    : Array.isArray(results.modules)
+      ? results.modules
+      : Array.isArray(results.results)
+        ? results.results
+        : null;
+  if (mods !== null) return mods.some(isRanModule);
+  return Array.isArray(results.findings) && results.findings.length > 0;
+}
+
+function failureOriginOfScanResult(result, { notReadable = false } = {}) {
+  if (notReadable) return 'external_access';
+  const reason = result && typeof result.notCheckedReason === 'string' ? result.notCheckedReason : '';
+  if (reason === 'gitlab:not-accessible') return 'external_access';
+  if (reason.startsWith('git-host:') && reason !== 'git-host:server_credential_rejected') return 'external_access';
+  if (result && typeof result.error === 'string' && INVALID_REPO_URL_RE.test(result.error)) return 'external_access';
+  return 'gatetest_fault';
+}
+
+function normalizeScanId(scanId) {
+  if (typeof scanId !== 'string' && typeof scanId !== 'number') return null;
+  const s = String(scanId).trim();
+  return s.length > 0 ? s : null;
+}
+
+function buildScanStartedEvent({ scanId, tier, target, email, hmacSecret } = {}) {
+  const resourceId = normalizeScanId(scanId);
+  if (!resourceId) return null;
+  return {
+    actor: 'system',
+    action: EVIDENCE_ACTIONS.SCAN_STARTED,
+    resourceType: 'scan',
+    resourceId,
+    metadata: withOptionalPii({ tier: typeof tier === 'string' ? tier : undefined }, { target, email }, { hmacSecret }),
+  };
+}
+
+function buildScanCompletedEvent({ scanId, tier, result, target, email, hmacSecret } = {}) {
+  const resourceId = normalizeScanId(scanId);
+  if (!resourceId) return null;
+  const verdict = verdictOfScanResult(result);
+  if (verdict === 'NOT_CHECKED') return null;
+  const modulesCount = Array.isArray(result && result.modules)
+    ? result.modules.length
+    : (Number.isFinite(result && result.totalModules) ? result.totalModules : 0);
+  const findingsCount = Number.isFinite(result && result.totalIssues) ? result.totalIssues : 0;
+  return {
+    actor: 'system',
+    action: EVIDENCE_ACTIONS.SCAN_COMPLETED,
+    resourceType: 'scan',
+    resourceId,
+    metadata: withOptionalPii(
+      { tier: typeof tier === 'string' ? tier : undefined, verdict, modulesCount, findingsCount },
+      { target, email },
+      { hmacSecret },
+    ),
+  };
+}
+
+function buildScanFailedEvent({ scanId, tier, result, notReadable = false, target, email, hmacSecret } = {}) {
+  const resourceId = normalizeScanId(scanId);
+  if (!resourceId) return null;
+  return {
+    actor: 'system',
+    action: EVIDENCE_ACTIONS.SCAN_FAILED,
+    resourceType: 'scan',
+    resourceId,
+    metadata: withOptionalPii(
+      { tier: typeof tier === 'string' ? tier : undefined, failureOrigin: failureOriginOfScanResult(result, { notReadable }) },
+      { target, email },
+      { hmacSecret },
+    ),
+  };
+}
+
+function buildScanOutcomeEvent(opts = {}) {
+  return isDeliveredScanResult(opts.result) ? buildScanCompletedEvent(opts) : buildScanFailedEvent(opts);
+}
+
+function buildReportEmailDeliveredEvent({ scanId, providerMessageId, email, target, hmacSecret } = {}) {
+  const resourceId = normalizeScanId(scanId);
+  if (!resourceId) return null;
+  return {
+    actor: 'system',
+    action: EVIDENCE_ACTIONS.REPORT_EMAIL_DELIVERED,
+    resourceType: 'scan',
+    resourceId,
+    metadata: withOptionalPii(
+      { channel: 'email', providerMessageId: typeof providerMessageId === 'string' ? providerMessageId : undefined },
+      { email, target },
+      { hmacSecret },
+    ),
+  };
+}
+
+function buildReportAccessEvent({ action, actor, scanId, channel, format, email, ip, userAgent, target, hmacSecret } = {}) {
+  const resourceId = normalizeScanId(scanId);
+  if (!resourceId || !CUSTOMER_ACCESS_ACTIONS.has(action) || !isCustomerActor(actor)) return null;
+  return {
+    actor: actor.trim(),
+    action,
+    resourceType: 'scan',
+    resourceId,
+    metadata: withOptionalPii(
+      { channel: typeof channel === 'string' ? channel : undefined, format: typeof format === 'string' ? format : undefined },
+      { email, ip, userAgent, target },
+      { hmacSecret },
+    ),
+  };
+}
+
+function extractRequestPii(req, ip) {
+  const headers = req && req.headers && typeof req.headers.get === 'function' ? req.headers : null;
+  const resolvedIp = typeof ip === 'string' && ip.trim() && ip.trim() !== 'unknown' ? ip.trim() : undefined;
+  const userAgent = headers ? (headers.get('user-agent') || '').trim() : '';
+  return { ip: resolvedIp, userAgent: userAgent || undefined };
+}
+
+function authorizeStatusViewer({ viewer, scan, fallbackScanId, hmacSecret } = {}) {
+  if (!viewer || viewer.state !== 'verified' || typeof viewer.email !== 'string') return null;
+  const viewerEmail = viewer.email.trim().toLowerCase();
+  if (!viewerEmail.includes('@')) return null;
+  const ownerEmail = scan && typeof scan.customer_email === 'string' ? scan.customer_email.trim().toLowerCase() : '';
+  if (!ownerEmail || ownerEmail !== viewerEmail) return null;
+  const actor = resolveCustomerActor({
+    email: viewerEmail,
+    login: viewer.login,
+    sessionId: (scan && (scan.session_id || scan.id)) || fallbackScanId,
+    hmacSecret,
+  });
+  return actor ? { actor, email: viewerEmail } : null;
+}
+
+function buildStatusViewedEvent({ viewer, scan, fallbackScanId, req, ip: rawIp, hmacSecret } = {}) {
+  const auth = authorizeStatusViewer({ viewer, scan, fallbackScanId, hmacSecret });
+  if (!auth) return null;
+  const { ip, userAgent } = extractRequestPii(req, rawIp);
+  const scanId = (scan && scan.id) || fallbackScanId;
+  return buildReportAccessEvent({
+    action: EVIDENCE_ACTIONS.REPORT_VIEWED, actor: auth.actor, scanId, channel: 'web_ui',
+    email: auth.email, ip, userAgent, target: scan && scan.repo_url, hmacSecret,
+  });
+}
+
+function buildAccountExportDownloadedEvents({ account, scanIds, format, req, ip: rawIp, hmacSecret } = {}) {
+  if (!account || account.state !== 'verified' || !Array.isArray(scanIds) || scanIds.length === 0) return [];
+  const { ip, userAgent } = extractRequestPii(req, rawIp);
+  const events = [];
+  for (const scanId of scanIds.slice(0, 50)) {
+    const actor = resolveCustomerActor({ email: account.email, login: account.login, sessionId: scanId, hmacSecret });
+    const ev = actor
+      ? buildReportAccessEvent({ action: EVIDENCE_ACTIONS.REPORT_DOWNLOADED, actor, scanId, channel: 'account_export', format, email: account.email, ip, userAgent, hmacSecret })
+      : null;
+    if (ev) events.push(ev);
+  }
+  return events;
+}
+
+module.exports = {
+  EVIDENCE_ACTIONS,
+  hasEvidenceHmacSecret,
+  isCustomerActor,
+  resolveCustomerActor,
+  withOptionalPii,
+  verdictOfScanResult,
+  isDeliveredScanResult,
+  isCheckedStoredScan,
+  failureOriginOfScanResult,
+  buildScanStartedEvent,
+  buildScanCompletedEvent,
+  buildScanFailedEvent,
+  buildScanOutcomeEvent,
+  buildReportEmailDeliveredEvent,
+  buildReportAccessEvent,
+  buildStatusViewedEvent,
+  buildAccountExportDownloadedEvents,
+  extractRequestPii,
+  authorizeStatusViewer,
+};
