@@ -23,14 +23,24 @@ const React = require(path.join(WEB, 'node_modules', 'react'));
 const { renderToStaticMarkup: render } = require(path.join(WEB, 'node_modules', 'react-dom', 'server.node.js'));
 
 const readMod = loadControl('app/lib/control/read/community.ts');
+const sharedMod = loadControl('app/lib/control/launch-shared.ts');
 const migrate = loadControl('app/lib/control/migrate.ts');
 const T0 = new Date('2026-12-13T05:30:00Z');
 
-describe('GT-C.40 ADR-015 A18 doc sync', () => {
+describe('GT-C.40 ADR-015 A18 doc sync & storyIdOf hardening', () => {
   it('updates ADR-015 action table and revision note for launch.poll retirement and launch.draft -> community.draft rename', () => {
     const adr15 = fs.readFileSync(path.join(ROOT, 'docs/plans/ADR-015-admin-and-onboarding-rebuild.md'), 'utf8');
     assert.match(adr15, /Revision 9, 2026-12-13.*GT-C\.40/);
     assert.match(adr15, /\| `community\.draft` \(renamed from `launch\.draft`; `launch\.poll` retired/);
+  });
+
+  it('storyIdOf accepts numeric HN ids and https://news.ycombinator.com/item URLs, rejecting non-HN hosts and junk', () => {
+    assert.equal(sharedMod.storyIdOf('43210000'), 43210000);
+    assert.equal(sharedMod.storyIdOf('https://news.ycombinator.com/item?id=43210000'), 43210000);
+    assert.equal(sharedMod.storyIdOf('not-a-number'), null);
+    assert.equal(sharedMod.storyIdOf('not-a-number?id=99999999'), null);
+    assert.equal(sharedMod.storyIdOf('https://evil.example/?id=99999999'), null);
+    assert.equal(sharedMod.storyIdOf('12345678901234567'), null);
   });
 });
 
@@ -93,7 +103,18 @@ pgSuite('GT-C.40 real PG16 + SSR launch saved-view control pair', () => {
          ${OTHER_THREAD_TEXT}, '2026-12-13T05:22:00Z', ${['gatetest']}, ${['mention']}, 'new')
     `;
 
-    assert.equal(await readMod.readLaunchThreadId(sql), '43210000');
+    const watch = await readMod.readLaunchThreadId(sql);
+    assert.equal(watch.state, 'ok');
+    assert.equal(watch.data, '43210000');
+
+    // Direct readMentions control pair: malformed threadId fails closed (0 rows), valid threadId matches launch thread only
+    const badDirect = await readMod.readMentions(sql, { threadId: 'not-a-number', now: T0 });
+    assert.equal(badDirect.state, 'empty');
+    assert.equal(badDirect.reason, 'invalid thread id');
+    const goodDirect = await readMod.readMentions(sql, { threadId: '43210000', now: T0 });
+    assert.equal(goodDirect.state, 'ok');
+    assert.equal(goodDirect.data.items.length, 1);
+    assert.equal(goodDirect.data.items[0].itemId, '43210055');
 
     // Launch saved view: includes unnamed launch-thread reply, excludes unrelated thread 99999999
     const { CommunityView } = loadTsTree(path.join('app', 'admin', '(console)', 'community', 'CommunityView.tsx'), uiMocks());
@@ -104,10 +125,43 @@ pgSuite('GT-C.40 real PG16 + SSR launch saved-view control pair', () => {
     assert.ok(!launchHtml.includes(OTHER_THREAD_TEXT), 'unrelated thread mention MUST be excluded from Launch saved view');
     assert.match(launchHtml, /Submit sitemap to search engines/);
 
+    // Explicit valid ?thread= positive control
+    const explicitHtml = render(await CommunityView({ search: { thread: '43210000' }, savedView: 'launch', sql, now: T0 }));
+    assert.ok(explicitHtml.includes(UNNAMED_REPLY));
+    assert.ok(!explicitHtml.includes(OTHER_THREAD_TEXT));
+
+    // Malformed ?thread=not-a-number fails closed in BOTH Launch saved view and full Community view
+    for (const savedView of ['launch', undefined]) {
+      const badHtml = render(await CommunityView({ search: { thread: 'not-a-number', view: savedView ? undefined : 'community' }, savedView, sql, now: T0 }));
+      assert.match(badHtml, /role="alert"[^>]*>Invalid thread id/);
+      assert.ok(!badHtml.includes(UNNAMED_REPLY), 'malformed ?thread= MUST NOT leak launch thread mentions');
+      assert.ok(!badHtml.includes(OTHER_THREAD_TEXT), 'malformed ?thread= MUST NOT leak unrelated mentions');
+    }
+
     // Control: full Community feed (?view=community) shows BOTH items
     const allHtml = render(await CommunityView({ search: { view: 'community' }, sql, now: T0 }));
     assert.match(allHtml, /<h1[^>]*>Community<\/h1>/);
     assert.ok(allHtml.includes(UNNAMED_REPLY));
     assert.ok(allHtml.includes(OTHER_THREAD_TEXT));
+
+    // Unconfigured thread-watch fails closed on Launch saved view (0 leaked mentions, collector health + LaunchView preserved)
+    await sql`UPDATE community_queries SET enabled = FALSE WHERE kind = 'thread-watch'`;
+    const missingWatch = await readMod.readLaunchThreadId(sql);
+    assert.equal(missingWatch.state, 'empty');
+    const noWatchHtml = render(await CommunityView({ search: {}, savedView: 'launch', sql, now: T0 }));
+    assert.match(noWatchHtml, /No launch thread-watch is configured/);
+    assert.match(noWatchHtml, /Last poll OK:/);
+    assert.match(noWatchHtml, /Submit sitemap to search engines/);
+    assert.ok(!noWatchHtml.includes(UNNAMED_REPLY), 'unconfigured thread-watch MUST NOT leak mentions');
+    assert.ok(!noWatchHtml.includes(OTHER_THREAD_TEXT), 'unconfigured thread-watch MUST NOT leak unrelated mentions');
+
+    // DB failure in readLaunchThreadId surfaces NOT CHECKED honestly (never swallowed as null)
+    const failingSql = () => Promise.reject(new Error('pg_conn_refused'));
+    const failedWatch = await readMod.readLaunchThreadId(failingSql);
+    assert.equal(failedWatch.state, 'not_checked');
+    const failedHtml = render(await CommunityView({ search: {}, savedView: 'launch', sql: failingSql, now: T0 }));
+    assert.match(failedHtml, /data-state="NOT CHECKED"/);
+    assert.ok(!failedHtml.includes(UNNAMED_REPLY));
+    assert.ok(!failedHtml.includes(OTHER_THREAD_TEXT));
   });
 });

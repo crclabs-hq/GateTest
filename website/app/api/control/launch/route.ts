@@ -1,7 +1,7 @@
 /**
  * GET /api/control/launch  the stored results of the launch jobs and the launch metrics (ADR-015 A18).
- * Viewer role or above; a read, so it spends nothing and starts nothing: polling HN, drafting and the
- * SEO submit are the actions launch.poll, launch.draft and launch.seo-submit. no-store.
+ * Viewer role or above; a read, so it spends nothing and starts nothing: HN polling is handled by
+ * community_poll, drafting is community.draft, and the SEO submit is launch.seo-submit. no-store.
  */
 
 import { NextRequest, NextResponse } from "next/server";

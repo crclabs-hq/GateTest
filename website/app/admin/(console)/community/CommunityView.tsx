@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { controlSql, type Sql } from "@/app/lib/control/contracts";
 import { storyIdOf } from "@/app/lib/control/launch-shared";
-import { MENTION_STATES, readLaunchThreadId, readMentions, readThread } from "@/app/lib/control/read/community";
+import {
+  MENTION_STATES, readCollectorStatus, readLaunchThreadId, readMentions, readThread,
+} from "@/app/lib/control/read/community";
 import { LaunchView } from "../launch/LaunchView";
 import { StatusDot } from "../_ui/StatusDot";
 import { CommunityDraftPanel, CommunityTriage } from "./CommunityTriage";
@@ -65,14 +67,36 @@ export async function CommunityView({
   }
 
   const isLaunch = savedView === "launch";
-  const requestedThread = storyIdOf(search.thread);
-  const threadId = requestedThread != null ? String(requestedThread) : isLaunch ? await readLaunchThreadId(db) : null;
-  const read = await readMentions(db, {
-    state: search.state, source: search.source ?? (isLaunch ? "hn" : undefined),
-    q: search.q, threadId: threadId ?? undefined, now,
-  });
-  const items = read.data?.items ?? [];
-  const unreadText = read.state === "ok" && read.data ? read.data.unread : "not checked";
+  const rawThread = typeof search.thread === "string" ? search.thread.trim() : "";
+  const requestedThread = rawThread ? storyIdOf(rawThread) : null;
+  const invalidThread = rawThread.length > 0 && requestedThread === null;
+  const launchWatch = !rawThread && isLaunch ? await readLaunchThreadId(db) : null;
+  const threadId = requestedThread != null
+    ? String(requestedThread)
+    : (launchWatch?.state === "ok" ? launchWatch.data ?? null : null);
+  const skipFeed = invalidThread || (isLaunch && !rawThread && launchWatch?.state !== "ok");
+  const read = skipFeed
+    ? null
+    : await readMentions(db, {
+      state: search.state, source: search.source ?? (isLaunch ? "hn" : undefined),
+      q: search.q, threadId: threadId ?? undefined, now,
+    });
+  const collector = read?.data?.collector
+    ?? (launchWatch?.state === "not_checked"
+      ? { state: "not_checked" as const, reason: launchWatch.reason ?? "launch thread watch unreadable", lastOkAt: null }
+      : await readCollectorStatus(db, search.source ?? (isLaunch ? "hn" : undefined), now));
+  const items = read?.data?.items ?? [];
+  const unreadText = read?.state === "ok" && read.data ? read.data.unread : "not checked";
+  const feedNotChecked = read?.state === "not_checked"
+    ? read.reason
+    : (launchWatch?.state === "not_checked"
+      ? launchWatch.reason
+      : (collector.state === "not_checked" ? collector.reason : null));
+  const emptyMessage = invalidThread
+    ? "Invalid thread id; enter a numeric HN story id or https://news.ycombinator.com/item?id= URL."
+    : (isLaunch && !rawThread && launchWatch?.state === "empty"
+      ? "No launch thread-watch is configured in community_queries."
+      : (feedNotChecked ? "Collector is NOT CHECKED; mentions cannot be declared empty." : "No new mentions."));
 
   return (
     <>
@@ -88,20 +112,23 @@ export async function CommunityView({
             + "Replies on the watched launch thread appear here even without naming GateTest; nothing posts externally."
           : `Mentions monitor (unread: ${unreadText}). Escaped plain text only; nothing posts externally.`}
       </p>
-      {read.state === "not_checked" ? (
+      {invalidThread ? (
+        <p className="mc-note" role="alert">Invalid thread id; enter a numeric HN story id or news.ycombinator.com/item URL.</p>
+      ) : null}
+      {feedNotChecked ? (
         <section className="mc-tile" data-state="NOT CHECKED" role="alert">
           <div className="mc-tile-head"><h2 className="mc-tile-title">Collector status</h2><StatusDot state="NOT CHECKED" /></div>
-          <p className="mc-tile-reason">NOT CHECKED: {read.reason ?? "collector unavailable"}</p>
+          <p className="mc-tile-reason">NOT CHECKED: {feedNotChecked}</p>
         </section>
       ) : (
         <p className="mc-note" role="status">
-          <StatusDot state="LIVE" label="CHECKED" /> Last poll OK: {read.data?.collector.lastOkAt ?? "unknown"}
+          <StatusDot state="LIVE" label="CHECKED" /> Last poll OK: {collector.lastOkAt ?? "unknown"}
         </p>
       )}
       <form method="get" action="/admin/launch" className="mc-actions" aria-label="Filter mentions">
         {!isLaunch ? <input type="hidden" name="view" value="community" /> : null}
         {isLaunch ? (
-          <input name="thread" className="mc-input" defaultValue={threadId ?? ""}
+          <input name="thread" className="mc-input" defaultValue={rawThread || threadId || ""}
             placeholder="Launch HN story id" aria-label="Launch thread" />
         ) : null}
         <select name="state" className="mc-input" defaultValue={search.state ?? ""} aria-label="State filter">
@@ -117,9 +144,7 @@ export async function CommunityView({
       </form>
       <div className="mc-table-wrap">
         {items.length === 0 ? (
-          <p className="mc-table-empty">
-            {read.state === "ok" ? "No new mentions." : "Collector is NOT CHECKED; mentions cannot be declared empty."}
-          </p>
+          <p className="mc-table-empty" role={invalidThread ? "alert" : "status"}>{emptyMessage}</p>
         ) : (
           <div className="mc-table-scroll"><table className="mc-table">
             <thead><tr><th>State</th><th>Mention</th><th>Triage</th></tr></thead>

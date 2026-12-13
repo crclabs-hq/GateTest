@@ -132,8 +132,8 @@ export function collectorHealth(rows: Row[], now: Date = new Date()): CollectorH
 const finish = <T extends { collector: CollectorHealth }>(data: T): ReadResult<T> =>
   data.collector.state === "not_checked" ? { state: "not_checked", reason: data.collector.reason, data } : ok(data);
 
-export async function readLaunchThreadId(sql: Sql | null): Promise<string | null> {
-  if (!sql) return null;
+export async function readLaunchThreadId(sql: Sql | null): Promise<ReadResult<string | null>> {
+  if (!sql) return notChecked("database_unavailable");
   try {
     const rows = await sql`
       SELECT query FROM community_queries
@@ -141,8 +141,21 @@ export async function readLaunchThreadId(sql: Sql | null): Promise<string | null
       ORDER BY updated_at DESC, id DESC LIMIT 1
     `;
     const q = rows[0]?.query != null ? String(rows[0].query).trim() : "";
-    return /^\d{1,16}$/.test(q) ? q : null;
-  } catch { return null; }
+    return /^\d{1,16}$/.test(q) ? ok(q) : empty("no launch thread-watch configured");
+  } catch (err) { return notChecked(logFailure("community_launch_thread_unreadable", err)); }
+}
+
+export async function readCollectorStatus(sql: Sql | null, source?: string, now?: Date): Promise<CollectorHealth> {
+  if (!sql) return { state: "not_checked", reason: "database_unavailable", lastOkAt: null, lastError: null, sources: 0 };
+  const s = typeof source === "string" && source.trim() ? source.trim().slice(0, 40) : null;
+  try {
+    const rows = s
+      ? await sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${s}`
+      : await sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state`;
+    return collectorHealth(rows, now);
+  } catch (err) {
+    return { state: "not_checked", reason: logFailure("community_collector_unreadable", err), lastOkAt: null, lastError: null, sources: 0 };
+  }
 }
 
 export async function readMentions(
@@ -152,7 +165,9 @@ export async function readMentions(
   if (!sql) return notChecked("database_unavailable");
   const stateFilter = opts.state && MENTION_STATES.includes(opts.state as MentionState) ? opts.state : null;
   const srcFilter = typeof opts.source === "string" && opts.source.trim() ? opts.source.trim().slice(0, 40) : null;
-  const threadFilter = typeof opts.threadId === "string" && /^\d{1,16}$/.test(opts.threadId.trim()) ? opts.threadId.trim() : null;
+  const rawThread = typeof opts.threadId === "string" ? opts.threadId.trim() : "";
+  if (rawThread && !/^\d{1,16}$/.test(rawThread)) return empty("invalid thread id");
+  const threadFilter = rawThread || null;
   const q = typeof opts.q === "string" ? opts.q.trim().slice(0, 120) : "";
   const qLike = q ? `%${q.replace(/[\\%_]/g, "\\$&")}%` : null;
   const qExact = q || null;

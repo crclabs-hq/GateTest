@@ -14,14 +14,23 @@ export interface CommunityDraftInput { mentionId: number; hint?: string }
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 
-/** An HN item id, or an HN item URL carrying `id=`; anything else is not a story. */
+/** An HN item id (1-16 digits), or an https://news.ycombinator.com/item?id= URL; anything else is not a story. */
 export function storyIdOf(raw: unknown): number | null {
   if (posInt(raw)) return raw;
   if (typeof raw !== "string") return null;
   const s = raw.trim();
-  const m = /^\d+$/.test(s) ? [s, s] : /[?&]id=(\d+)/.exec(s);
-  const n = m ? Number(m[1]) : NaN;
-  return posInt(n) ? n : null;
+  if (/^\d{1,16}$/.test(s)) {
+    const n = Number(s);
+    return posInt(n) ? n : null;
+  }
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "https:" || u.hostname !== "news.ycombinator.com" || u.pathname !== "/item") return null;
+    const id = u.searchParams.get("id") ?? "";
+    if (!/^\d{1,16}$/.test(id)) return null;
+    const n = Number(id);
+    return posInt(n) ? n : null;
+  } catch { return null; }
 }
 
 /** Canonical community.draft input (mentionId + optional hint <= 300 chars) for step-up hashing & validation. */
