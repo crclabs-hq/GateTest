@@ -23,13 +23,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { startLocalPg } = require('./helpers/pg-local');
+const { loadTsTree } = require('./helpers/load-ts-tree');
 const {
   PAID_PACK_IDS,
   filterCanonicalPackIds,
   accountScopeForRepo,
+  accountScopesForRepo,
   resolveHostedPackEntitlements,
   checkHostedPackEntitlement,
 } = require('../website/app/lib/pack-entitlement-reader');
+const { SCAN_HOSTS } = require('../website/app/lib/scan-history-store');
+const { DEFAULT_HOST: MERJAX_JOB_HOST } = require('../website/app/lib/scan-queue-store');
 const { entitlementMeta, packEntitlementMeta } = require('../website/app/lib/licensed-entitlement');
 const { authenticateLicenseKey } = require('../website/app/lib/license-verify');
 const { loadAccountCatalog } = require('../website/app/lib/account-catalog-load');
@@ -93,11 +97,19 @@ describe('pack-entitlement-reader canonical registry and fail-closed pure contro
     ]);
   });
 
-  it('derives canonical org scope from hosted repo host + owner/repo', () => {
+  it('derives canonical org scope from hosted repo host + owner/repo and rejects malformed segments', () => {
     assert.equal(accountScopeForRepo('github.com', 'Acme/Widget'), 'github.com/acme');
     assert.equal(accountScopeForRepo('merjax.com', 'org-1/repo'), 'merjax.com/org-1');
-    assert.equal(accountScopeForRepo('github.com', 'not-a-repo'), null);
-    assert.equal(accountScopeForRepo('github.com', '../evil/repo'), null);
+    assert.equal(accountScopeForRepo(SCAN_HOSTS[1], 'org-1/repo'), 'merjax.com/org-1', 'legacy Merjax host canonicalizes to merjax.com');
+    assert.deepEqual(accountScopesForRepo('github.com', 'Acme/Widget'), ['github.com/acme']);
+    assert.deepEqual(accountScopesForRepo(SCAN_HOSTS[1], 'org-1/repo'), ['merjax.com/org-1', `${SCAN_HOSTS[1]}/org-1`]);
+    assert.deepEqual(accountScopesForRepo('merjax.com', 'org-1/repo'), ['merjax.com/org-1', `${SCAN_HOSTS[1]}/org-1`]);
+
+    // Negative controls: empty owner/repo, extra path segments, traversal, or bare names are rejected.
+    for (const badRepo of ['not-a-repo', 'acme/', '/repo', 'a/b/c', '/', '', 'acme/..', '../evil/repo', 'acme/ ']) {
+      assert.equal(accountScopeForRepo('github.com', badRepo), null, `must reject malformed repo "${badRepo}"`);
+      assert.deepEqual(accountScopesForRepo('github.com', badRepo), [], `must return empty scopes for "${badRepo}"`);
+    }
   });
 
   it('fails closed to not_checked on null/invalid sql or missing scope (never grants)', async () => {
@@ -257,39 +269,34 @@ describe('hosted paid-pack entitlement reader (real PostgreSQL 16)', () => {
     assert.deepEqual(ownedIds, ['tech-dd-license']);
   });
 
-  it('runWorkerTick resolves hosted pack entitlements from account_entitlements into runScan readOptions (control pair)', async (t) => {
-    if (skipNoPg(t)) return;
-    const makeQueue = (repository) => ({
+  async function runHostedTick(db, host, repository) {
+    const calls = [];
+    const queueStore = {
       reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
-      claimNextJob: async () => ({
-        id: 41, event_id: `evt-${repository}`, repository, sha: 'a'.repeat(40), ref: 'refs/heads/main',
-        pull_request_number: 2, attempts: 1, host: 'github', metadata: { repoVisibility: 'private' },
-      }),
+      claimNextJob: async () => ({ id: 41, event_id: `evt-${host}-${repository}`, repository, sha: 'a'.repeat(40), ref: 'refs/heads/main', pull_request_number: 2, attempts: 1, host, metadata: { repoVisibility: 'private' } }),
       markDone: async () => ({ updated: true, stale: false }),
       markFailed: async () => ({ updated: true, stale: false }),
       markNotChecked: async () => ({ updated: true, stale: false }),
-    });
-    const okResult = { status: 'complete', modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 1 };
-
-    // Positive control: github.com/ma-buyer holds M&A bundle entitlements.
-    const entitledCalls = [];
+    };
     await runWorkerTick({
-      sql, queueStore: makeQueue('ma-buyer/target-repo'),
-      runScan: async (_u, _t, opts) => { entitledCalls.push(opts); return okResult; },
+      sql: db, queueStore,
+      runScan: async (_u, _t, opts) => { calls.push(opts); return { status: 'complete', modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 1 }; },
       sendCallback: async () => ({}),
     });
-    assert.equal(entitledCalls[0].packEntitlements.status, 'ok');
-    assert.deepEqual(entitledCalls[0].packEntitlements.entitlements, ['pack:mergers-dataroom', 'pack:tech-dd-license']);
+    return calls[0];
+  }
+
+  it('runWorkerTick resolves hosted pack entitlements from account_entitlements into runScan readOptions (control pair)', async (t) => {
+    if (skipNoPg(t)) return;
+    // Positive control: github.com/ma-buyer holds M&A bundle entitlements.
+    const entitled = await runHostedTick(sql, 'github', 'ma-buyer/target-repo');
+    assert.equal(entitled.packEntitlements.status, 'ok');
+    assert.deepEqual(entitled.packEntitlements.entitlements, ['pack:mergers-dataroom', 'pack:tech-dd-license']);
 
     // Negative control: unpaid org gets empty entitlements.
-    const unpaidCalls = [];
-    await runWorkerTick({
-      sql, queueStore: makeQueue('unpaid-tenant/target-repo'),
-      runScan: async (_u, _t, opts) => { unpaidCalls.push(opts); return okResult; },
-      sendCallback: async () => ({}),
-    });
-    assert.equal(unpaidCalls[0].packEntitlements.status, 'ok');
-    assert.deepEqual(unpaidCalls[0].packEntitlements.entitlements, []);
+    const unpaid = await runHostedTick(sql, 'github', 'unpaid-tenant/target-repo');
+    assert.equal(unpaid.packEntitlements.status, 'ok');
+    assert.deepEqual(unpaid.packEntitlements.entitlements, []);
 
     // Fail-closed control: DB outage on account_entitlements records status='not_checked' with zero entitlements.
     const failingSql = new Proxy(sql, {
@@ -297,14 +304,67 @@ describe('hosted paid-pack entitlement reader (real PostgreSQL 16)', () => {
         ? Promise.reject(new Error('pg unavailable'))
         : Reflect.apply(target, thisArg, args)),
     });
-    const errorCalls = [];
-    await runWorkerTick({
-      sql: failingSql, queueStore: makeQueue('ma-buyer/target-repo'),
-      runScan: async (_u, _t, opts) => { errorCalls.push(opts); return okResult; },
-      sendCallback: async () => ({}),
+    const failed = await runHostedTick(failingSql, 'github', 'ma-buyer/target-repo');
+    assert.equal(failed.packEntitlements.status, 'not_checked');
+    assert.deepEqual(failed.packEntitlements.entitlements, []);
+  });
+
+  it('Merjax worker jobs (DEFAULT_HOST) resolve canonical merjax.com/<owner> and legacy alias without leaking github.com packs', async (t) => {
+    if (skipNoPg(t)) return;
+    await entitlementsStore.grantEntitlement(sql, { accountScope: 'merjax.com/merjax-buyer', packId: 'tech-dd-license', sourceSku: 'tech-dd-license', stripeSessionId: 'cs_s28_mj1' });
+    await entitlementsStore.grantEntitlement(sql, { accountScope: `${SCAN_HOSTS[1]}/legacy-mj`, packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: 'cs_s28_mj2' });
+    await entitlementsStore.grantEntitlement(sql, { accountScope: 'github.com/gh-only-org', packId: 'mergers-dataroom', sourceSku: 'mergers-dataroom', stripeSessionId: 'cs_s28_ghonly' });
+
+    const canonical = await runHostedTick(sql, MERJAX_JOB_HOST, 'merjax-buyer/app');
+    assert.equal(canonical.packEntitlements.status, 'ok');
+    assert.deepEqual(canonical.packEntitlements.entitlements, ['pack:tech-dd-license']);
+
+    const legacy = await runHostedTick(sql, MERJAX_JOB_HOST, 'legacy-mj/app');
+    assert.equal(legacy.packEntitlements.status, 'ok');
+    assert.deepEqual(legacy.packEntitlements.entitlements, ['pack:wordpress-agency']);
+
+    // Negative control: github.com/<owner> entitlement NEVER leaks onto a Merjax worker job for the same org name.
+    const isolated = await runHostedTick(sql, MERJAX_JOB_HOST, 'gh-only-org/app');
+    assert.equal(isolated.packEntitlements.status, 'ok');
+    assert.deepEqual(isolated.packEntitlements.entitlements, []);
+  });
+});
+
+describe('scan-executor -> runEngineForTier -> engineMeta hosted pack-entitlement wiring', () => {
+  it('forwards entitled and fail-closed not_checked packEntitlements through real scan-executor + scan-engine-dispatch into engineMeta', async () => {
+    const fakeReader = {
+      loadRepoFiles: async () => ({ paths: ['index.js'], fileContents: [{ path: 'index.js', content: 'console.log(1);\n' }], truncated: false, unreadWhy: null, source: 'tarball' }),
+      loadGitlabRepoFiles: async () => { throw new Error('unused'); },
+      resolveRepoAuth: async () => ({ token: '', source: 'none' }),
+      isRepoNotFound: () => false,
+      isGitHostReadError: () => false,
+    };
+    const fakeCliRunner = {
+      HOSTED_UNSAFE_MODULES: [],
+      runFullEngineInChild: async () => ({ modules: [{ name: 'syntax', status: 'passed', checks: 1, issues: 0, duration: 5 }], totalIssues: 0, findings: [], findingSummary: null, rootCause: null, engineMeta: { gateStatus: 'PASSED' } }),
+    };
+    const executor = loadTsTree('app/lib/scan-executor.ts', {
+      './db': { getDb: () => { throw new Error('no database in this test'); } },
+      './gluecron-client': fakeReader, // retired-ok: existing module filename
+      './cli-engine-runner': fakeCliRunner,
     });
-    assert.equal(errorCalls[0].packEntitlements.status, 'not_checked');
-    assert.deepEqual(errorCalls[0].packEntitlements.entitlements, []);
+
+    const entitled = await executor.runScan('https://github.com/ma-buyer/target-repo', 'deterministic', {
+      licensedModules: [],
+      packEntitlements: { status: 'ok', entitlements: ['pack:mergers-dataroom', 'pack:tech-dd-license'], packIds: ['mergers-dataroom', 'tech-dd-license'], reason: null },
+    });
+    assert.equal(entitled.status, 'complete');
+    assert.equal(entitled.engineMeta.packEntitlementsStatus, 'ok');
+    assert.deepEqual(entitled.engineMeta.packEntitlements, ['pack:mergers-dataroom', 'pack:tech-dd-license']);
+
+    const notChecked = await executor.runScan('https://github.com/ma-buyer/target-repo', 'deterministic', {
+      licensedModules: [],
+      packEntitlements: { status: 'not_checked', entitlements: ['pack:tech-dd-license'], packIds: [], reason: 'not checked: entitlement store unavailable' },
+    });
+    assert.equal(notChecked.status, 'complete');
+    assert.equal(notChecked.engineMeta.packEntitlementsStatus, 'not_checked');
+    assert.deepEqual(notChecked.engineMeta.packEntitlements, []);
+    assert.match(notChecked.engineMeta.packEntitlementsReason, /entitlement store unavailable/);
   });
 });
 

@@ -25,7 +25,7 @@ const { withPaidRun } = require('./server-spend-guard');
 const { diffScopeRowDecision, baseSourceName, defaultBranchName, BASE_SOURCES } = require('./diff-scope');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
-const { licensedModulesForRun } = require('./licensed-entitlement'); const { resolveHostedPackEntitlements, accountScopeForRepo } = require('./pack-entitlement-reader');
+const { licensedModulesForRun } = require('./licensed-entitlement'); const { resolveHostedPackEntitlements, accountScopesForRepo } = require('./pack-entitlement-reader');
 const { isValidRef } = require('./forensic-scan');
 const { isDataError } = require('../../../src/core/finding-text');
 const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
@@ -821,7 +821,7 @@ async function claimAndRunNextJob({
 
   // ADR-011 + GT-S.28: No-Slop Gate comes from tier/Continuous (visibility never revokes it); paid packs from account_entitlements (fail-closed).
   const licensedModules = licensedModulesForRun({ tier: scanTier, continuous: Boolean(continuousSubscription) });
-  const packEntitlements = await resolveHostedPackEntitlements(sql, accountScopeForRepo(hostDomain, repository));
+  const packEntitlements = await resolveHostedPackEntitlements(sql, accountScopesForRepo(hostDomain, repository));
 
   // Run the scan. runScan() is expected NEVER to throw; if it does we
   // treat it as a failed attempt.

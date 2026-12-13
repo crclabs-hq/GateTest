@@ -7,9 +7,13 @@
  * with `entitlements: []`; never throws and never grants paid packs on error, revocation, or lapse.
  */
 const store = require('./account-entitlements-store');
+const { SCAN_HOSTS } = require('./scan-history-store');
 const { PAID_PACKS, isPaidPack, packEntitlement, packNotCheckedLine } = require('../../../src/core/paid-packs');
 
 const PAID_PACK_IDS = Object.freeze(Object.keys(PAID_PACKS));
+const LEGACY_MERJAX_DOMAIN = SCAN_HOSTS[1];
+const MERJAX_DOMAIN = 'merjax.com';
+const REPO_SEGMENT_RE = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
 const REASON_UNAVAILABLE = 'not checked: entitlement store unavailable';
 const REASON_BAD_SCOPE = 'not checked: account scope missing or invalid';
 const REASON_UNENTITLED = 'not checked: account does not hold an active entitlement for this pack';
@@ -23,11 +27,35 @@ function filterCanonicalPackIds(packIds) {
 
 const normalizeScopes = (input) => [...new Set((Array.isArray(input) ? input : [input]).map((c) => store.normalizeAccountScope(c)).filter(Boolean))];
 
-/** Derive the canonical org scope (`host/owner`) for a hosted repository scan, or null. */
+function parseOwnerRepo(repository) {
+  if (typeof repository !== 'string') return null;
+  const parts = repository.trim().split('/');
+  if (parts.length !== 2) return null;
+  const [owner, repo] = parts;
+  if (!owner || !repo || owner.includes('..') || repo.includes('..') || !REPO_SEGMENT_RE.test(repo)) return null;
+  return { owner, repo };
+}
+
+/** Derive the canonical org scope (`host/owner`) for a hosted repository scan, or null when invalid. */
 function accountScopeForRepo(hostDomain, repository) {
-  if (typeof hostDomain !== 'string' || typeof repository !== 'string' || !repository.includes('/')) return null;
-  const owner = repository.split('/')[0];
-  return owner ? store.normalizeAccountScope(`${hostDomain}/${owner}`) : null;
+  if (typeof hostDomain !== 'string') return null;
+  const parsed = parseOwnerRepo(repository);
+  if (!parsed) return null;
+  const rawDomain = hostDomain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (!rawDomain) return null;
+  const domain = rawDomain === LEGACY_MERJAX_DOMAIN ? MERJAX_DOMAIN : rawDomain;
+  return store.normalizeAccountScope(`${domain}/${parsed.owner}`);
+}
+
+/** Derive all lookup org scopes for a hosted repo (Merjax checks canonical merjax.com + legacy host alias). */
+function accountScopesForRepo(hostDomain, repository) {
+  const canonical = accountScopeForRepo(hostDomain, repository);
+  if (!canonical) return [];
+  if (canonical.startsWith(`${MERJAX_DOMAIN}/`)) {
+    const legacy = store.normalizeAccountScope(`${LEGACY_MERJAX_DOMAIN}/${canonical.slice(MERJAX_DOMAIN.length + 1)}`);
+    return legacy ? [canonical, legacy] : [canonical];
+  }
+  return [canonical];
 }
 
 /** Resolve active canonical paid-pack entitlements for one or more account scopes (never throws). */
@@ -59,4 +87,4 @@ async function checkHostedPackEntitlement(sql, accountScopes, packId, opts) {
   return { status: 'not_checked', entitled: false, packId, entitlement, reason: REASON_UNENTITLED, message: packNotCheckedLine(packId, REASON_UNENTITLED) };
 }
 
-module.exports = { PAID_PACK_IDS, filterCanonicalPackIds, accountScopeForRepo, resolveHostedPackEntitlements, checkHostedPackEntitlement };
+module.exports = { PAID_PACK_IDS, filterCanonicalPackIds, accountScopeForRepo, accountScopesForRepo, resolveHostedPackEntitlements, checkHostedPackEntitlement };
