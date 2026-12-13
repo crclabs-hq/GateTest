@@ -276,7 +276,10 @@ const SHA_PATTERNS = [
   /<meta\s+name=["']git-sha["']\s+content=["']([a-f0-9]{40})["']/i,
   /<meta\s+name=["']version["']\s+content=["']([a-f0-9]{40})["']/i,
   /<!--\s*commit:\s*([a-f0-9]{40})\s*-->/i,
-  /"(?:commit|buildId|version)"\s*:\s*"([a-f0-9]{40})"/i,
+  // JSON keys in priority order, one pattern each: an alternation would take whichever key comes first in the body.
+  /"commit"\s*:\s*"([a-f0-9]{40})"/i,
+  /"buildId"\s*:\s*"([a-f0-9]{40})"/i,
+  /"version"\s*:\s*"([a-f0-9]{40})"/i,
 ];
 
 function extractSha(body: string): { sha: string | null; nextBuildId: string | null } {
