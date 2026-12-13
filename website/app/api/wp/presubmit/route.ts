@@ -13,9 +13,15 @@ export const maxDuration = 60;
 const fail = (message: string, status: number) =>
   NextResponse.json({ error: message, code: "invalid_request" }, { status, headers: CACHE_CONTROL_HEADERS });
 
+// auth-public — self-serve WordPress.org plugin pre-submit validator (stateless, rate-limited by IP, no tenant state mutated).
 export async function POST(req: NextRequest) {
   const rl = await _wpPresubmitLimiter.guard(req);
-  if (!rl.allowed) return NextResponse.json(rl.body, { status: rl.status ?? 429, headers: { ...CACHE_CONTROL_HEADERS, ...(rl.headers as Record<string, string>) } });
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { ...(rl.body || {}), code: rl.status === 503 ? "database_unavailable" : "rate_limited" },
+      { status: rl.status ?? 429, headers: { ...CACHE_CONTROL_HEADERS, ...(rl.headers as Record<string, string>) } },
+    );
+  }
   const ct = req.headers.get("content-type") || "";
   if (!ct.toLowerCase().includes("multipart/form-data")) return fail("Expected multipart/form-data with a .zip plugin archive in the file field.", 400);
   const formRead = await readBoundedFormData(req, { maxBytes: MAX_MULTIPART_BYTES });

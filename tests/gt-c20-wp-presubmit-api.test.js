@@ -8,7 +8,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
 const { loadTsRoute } = require('./helpers/load-ts-route');
-const { validateUploadedZipBuffer, MAX_UPLOAD_ZIP_BYTES } = require('../website/app/lib/wp-presubmit-upload');
+const { validateUploadedZipBuffer, MAX_UPLOAD_ZIP_BYTES, MAX_HOSTED_UNPACKED_BYTES, MAX_HOSTED_ZIP_ENTRIES } = require('../website/app/lib/wp-presubmit-upload');
 
 const hasUnzip = !spawnSync('unzip', ['-v']).error;
 const FIX = path.join(__dirname, 'fixtures');
@@ -174,6 +174,35 @@ describe('GT-C.20: WordPress.org pre-submit web API & upload validator', { skip:
     assert.equal(traversal.payload.notChecked[0].reason, 'zip-path-traversal');
     assert.ok(!JSON.stringify(traversal.payload).includes('gt-wp-upload-'));
 
+    const bomb = validateUploadedZipBuffer(buildZip([{ name: 'plug/big.bin', data: Buffer.alloc(200_000) }]), { maxUnpackedBytes: 64_000 });
+    assert.equal(bomb.httpStatus, 200);
+    assert.equal(bomb.payload.status, 'NOT CHECKED');
+    assert.equal(bomb.payload.notChecked[0].reason, 'zip-too-large-unpacked');
+
+    // Hosted limits clamp any larger caller-supplied cap to MAX_HOSTED_*.
+    let seenLimits = null;
+    validateUploadedZipBuffer(cleanZip, {
+      maxUnpackedBytes: MAX_HOSTED_UNPACKED_BYTES * 10,
+      maxEntries: MAX_HOSTED_ZIP_ENTRIES * 10,
+      runWpPresubmit: (_p, o) => { seenLimits = o; return { verdict: 'PASSED', blocking: [], advisory: [], notChecked: [], summary: { phpFiles: 1 } }; },
+    });
+    assert.equal(seenLimits.maxUnpackedBytes, MAX_HOSTED_UNPACKED_BYTES);
+    assert.equal(seenLimits.maxEntries, MAX_HOSTED_ZIP_ENTRIES);
+
+    const symlinkZip = validateUploadedZipBuffer(buildZip([{ name: 'plug/link', data: '/etc/passwd', mode: 0o120777 }]));
+    assert.equal(symlinkZip.httpStatus, 200);
+    assert.equal(symlinkZip.payload.status, 'NOT CHECKED');
+    assert.equal(symlinkZip.payload.notChecked[0].reason, 'zip-special-entry-rejected');
+
+    const emptyZip = await POST(makeUploadReq(Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]), { ip: '198.51.100.9' }));
+    assert.equal(emptyZip.status, 400);
+    assert.equal(emptyZip.headers.get('cache-control'), 'private, no-store');
+
+    const noPhpZip = validateUploadedZipBuffer(buildZip([{ name: 'plug/readme.txt', data: '=== P ===\nStable tag: 1.0.0\n' }]));
+    assert.equal(noPhpZip.httpStatus, 200);
+    assert.equal(noPhpZip.payload.status, 'NOT CHECKED');
+    assert.equal(noPhpZip.payload.notChecked[0].reason, 'no-php-files-found');
+
     const boom = validateUploadedZipBuffer(cleanZip, { runWpPresubmit: () => { throw new Error('ENOENT /var/lib/gatetest/secret/path'); } });
     assert.equal(boom.httpStatus, 500);
     assert.ok(!JSON.stringify(boom.payload).includes('/var/lib/gatetest'));
@@ -191,6 +220,7 @@ describe('GT-C.20: WordPress.org pre-submit web API & upload validator', { skip:
     }
     const limited = await POST(makeUploadReq(cleanZip, { xff: `10.0.0.99, ${realIp}` }));
     assert.equal(limited.status, 429);
+    assert.equal(limited.body.code, 'rate_limited');
     assert.equal(limited.headers.get('cache-control'), 'private, no-store');
     assert.ok(limited.headers.get('retry-after'));
 

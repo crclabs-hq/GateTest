@@ -9,6 +9,8 @@ const { customerDetail, isFindingFilePath } = require('./not-checked-copy');
 
 const MAX_UPLOAD_ZIP_BYTES = 10 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = MAX_UPLOAD_ZIP_BYTES + 256 * 1024;
+const MAX_HOSTED_UNPACKED_BYTES = 16 * 1024 * 1024;
+const MAX_HOSTED_ZIP_ENTRIES = 1000;
 const CACHE_CONTROL_HEADERS = Object.freeze({ 'Cache-Control': 'private, no-store' });
 const NOT_CHECKED_NOTES = Object.freeze({
   'zip-unreadable': 'The uploaded file could not be read as a valid ZIP archive.',
@@ -22,6 +24,7 @@ const NOT_CHECKED_NOTES = Object.freeze({
   'tool-missing:unzip': 'Archive inspection is temporarily unavailable.',
 });
 const hasZipMagic = (b) => b && b.byteLength >= 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
+const clampCap = (v, ceiling) => (Number.isFinite(v) && v > 0 ? Math.min(v, ceiling) : ceiling);
 const safeText = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 160) : null);
 const knownReason = (r) => (typeof r === 'string' && Object.prototype.hasOwnProperty.call(NOT_CHECKED_NOTES, r) ? r : null);
 const loadRunWpPresubmit = () => require(/* turbopackIgnore: true */ path.join(path.dirname(resolveEngineEntry()), 'core', 'wp-presubmit.js')).runWpPresubmit;
@@ -32,12 +35,17 @@ function validateUploadedZipBuffer(bytes, opts = {}) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return { ok: false, httpStatus: 400, payload: { error: 'Uploaded ZIP file is empty.', code: 'invalid_request' } };
   if (bytes.byteLength > maxBytes) return { ok: false, httpStatus: 413, payload: { error: 'Uploaded ZIP exceeds the 10 MiB limit.', code: 'invalid_request' } };
   if (!hasZipMagic(bytes)) return { ok: false, httpStatus: 400, payload: { error: 'Uploaded file is not a valid ZIP archive.', code: 'invalid_request' } };
-  const runner = typeof opts.runWpPresubmit === 'function' ? opts.runWpPresubmit : loadRunWpPresubmit();
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-wp-upload-'));
+  let tmpDir = null;
   try {
+    const runner = typeof opts.runWpPresubmit === 'function' ? opts.runWpPresubmit : loadRunWpPresubmit();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-wp-upload-'));
     const zipPath = path.join(tmpDir, 'plugin.zip');
     fs.writeFileSync(zipPath, bytes, { mode: 0o600 });
-    const raw = runner(zipPath, { maxUnpackedBytes: opts.maxUnpackedBytes, maxEntries: opts.maxEntries, ledger: opts.ledger });
+    const raw = runner(zipPath, {
+      maxUnpackedBytes: clampCap(opts.maxUnpackedBytes, MAX_HOSTED_UNPACKED_BYTES),
+      maxEntries: clampCap(opts.maxEntries, MAX_HOSTED_ZIP_ENTRIES),
+      ledger: opts.ledger,
+    });
     const blocking = (raw && raw.blocking ? raw.blocking : []).map((f) => sanitizeFinding(f, tmpDir, true));
     const advisory = (raw && raw.advisory ? raw.advisory : []).map((f) => sanitizeFinding(f, tmpDir, false));
     const notChecked = (Array.isArray(raw && raw.notChecked) ? raw.notChecked : []).map((n) => {
@@ -53,8 +61,8 @@ function validateUploadedZipBuffer(bytes, opts = {}) {
   } catch (err) {
     return { ok: false, httpStatus: 500, payload: publicError(err, 'scan_failed', 'wp presubmit') };
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* error-ok: temp upload dir cleanup */ }
+    if (tmpDir) { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* error-ok: temp upload dir cleanup */ } }
   }
 }
 
-module.exports = { MAX_UPLOAD_ZIP_BYTES, MAX_MULTIPART_BYTES, CACHE_CONTROL_HEADERS, hasZipMagic, validateUploadedZipBuffer };
+module.exports = { MAX_UPLOAD_ZIP_BYTES, MAX_MULTIPART_BYTES, MAX_HOSTED_UNPACKED_BYTES, MAX_HOSTED_ZIP_ENTRIES, CACHE_CONTROL_HEADERS, hasZipMagic, validateUploadedZipBuffer };
