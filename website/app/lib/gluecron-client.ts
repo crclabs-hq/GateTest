@@ -288,7 +288,7 @@ const RETRYABLE_KINDS: ReadonlySet<GitHostReadKind> = new Set<GitHostReadKind>([
  * (the customer text never carries the status or any credential).
  */
 export function signalServerCredentialRejected(target: string, httpStatus: number): void {
-  // eslint-disable-next-line no-console
+   
   console.error(`[operator-signal] git-host-server-credential-rejected target=${target} status=${httpStatus}: GateTest's own git-host token was refused; rotate or fix it (scans are being retried)`);
 }
 
@@ -494,7 +494,7 @@ type InstallationLookup = (owner: string, repo: string) => Promise<{ token: stri
 /** The GitHub App installation token for a repo, or "" when none can be minted (never throws). */
 async function githubInstallationToken(owner: string, repo: string, lookup?: InstallationLookup): Promise<string> {
   try {
-    const fn = lookup || (require("./github-app") as { installationTokenForRepo: InstallationLookup }).installationTokenForRepo;
+    const fn = lookup || (await import("./github-app")).installationTokenForRepo;
     const r = await fn(owner, repo);
     return r && r.token ? r.token : "";
   } catch {
@@ -874,7 +874,7 @@ async function fetchTreeWithMetadata(
       const ghRes = ghRead.response as Response;
       if (!ghRes.ok) {
         githubFailure = describeGithubTreeFailure(ghRes.status);
-        // eslint-disable-next-line no-console
+         
         console.error(
           `[fetchTree] ${owner}/${repo}@${ref}: GitHub ${ghRes.status} — ${githubFailure}`,
         );
@@ -898,7 +898,7 @@ async function fetchTreeWithMetadata(
           } else {
             warning = `Repository tree exceeded GitHub's single-response limit (~100k entries) — recovered the full tree via a per-directory fallback walk (${walked.callsUsed} directory calls). All ${walked.paths.length} file(s) enumerated.`;
           }
-          // eslint-disable-next-line no-console
+           
           console.warn(`[fetchTree] ${owner}/${repo}@${ref}: ${warning}`);
           return { paths: walked.paths, truncated: walked.truncated, warning };
         } else if (paths.length > TREE_SIZE_WARN_THRESHOLD) {
@@ -908,7 +908,7 @@ async function fetchTreeWithMetadata(
       }
     } catch (err) {
       githubFailure = `GitHub API unreachable (${err instanceof Error ? err.message : "network error"})`;
-      // eslint-disable-next-line no-console
+       
       console.error(`[fetchTree] ${owner}/${repo}@${ref}: ${githubFailure}`);
       /* fall through to gluecron */
     }
@@ -932,7 +932,7 @@ async function fetchTreeWithMetadata(
     // empty tree above and is unaffected.
     try {
       const snap = await publicSnapshot(owner, repo, ref);
-      // eslint-disable-next-line no-console
+       
       console.warn(
         `[fetchTree] ${owner}/${repo}@${ref}: served from anonymous public archive (${snap.paths.length} paths) — git-host credentials failed: ${githubFailure || "no GitHub token"}; ${gluecronFailure}`,
       );
@@ -1103,7 +1103,7 @@ export function gatePublicMerjaxRepo(owner: string, repo: string): Promise<Publi
       const sha = first && typeof first.sha === "string" && /^[0-9a-f]{40}$/i.test(first.sha) ? first.sha.toLowerCase() : "";
       return { state: "public", ref: sha || branch, defaultBranch: branch };
     } catch (err) {
-      // eslint-disable-next-line no-console
+       
       console.error(`[merjax-public-gate] ${owner}/${repo}: ${err instanceof Error ? err.message : "failed"}`);
       return { state: "private" };
     }
@@ -1464,7 +1464,7 @@ function orderForLoad(paths: string[], filter: (p: string) => boolean, prioritiz
 
 /** One structured line per failed host read: owner/repo, ref kind and each step's status. Never a credential. */
 function logHostRead(owner: string, repo: string, ref: string, f: { tree: number; metadata?: number; branch?: number; kind: string }): void {
-  // eslint-disable-next-line no-console
+   
   console.error(
     `[git-host-read] ${owner}/${repo} refKind=${refKindOf(ref)} tree=${f.tree} metadata=${f.metadata ?? "not-probed"} branch=${f.branch ?? "not-tried"} kind=${f.kind}`,
   );
@@ -1699,7 +1699,7 @@ export async function loadRepoFiles(
         throw new GitHostReadError("host_error", owner, repo, ref, status ?? 0, reason.slice(0, 120));
       }
       archiveFallback = { reason, status, elapsedMs: Date.now() - archiveStart };
-      // eslint-disable-next-line no-console
+       
       console.error(`[git-host-archive] ${owner}/${repo} fallback status=${status ?? "none"} elapsedMs=${archiveFallback.elapsedMs} reason=${JSON.stringify(reason.slice(0, 300))}`);
     }
   }
@@ -1964,7 +1964,7 @@ async function attemptGithubBaseBranchSha(
       // Server-side only — the customer's repo just resolved fine via the
       // anonymous retry, so this is purely "our box's GITHUB_TOKEN /
       // GATETEST_GITHUB_TOKEN needs rotation," never the customer's problem.
-      // eslint-disable-next-line no-console
+       
       console.warn(
         `[resolveBaseBranchSha:${logTag}] host GitHub credential rejected (401) for ${owner}/${repo} — GITHUB_TOKEN/GATETEST_GITHUB_TOKEN needs rotation; anonymous retry resolved the sha`,
       );
@@ -2227,6 +2227,33 @@ export async function upsertPrComment(
   return prCommentLib.upsertPrComment({ port, body, marker });
 }
 
+async function githubWriteJson(
+  apiPath: string,
+  method: "POST" | "PUT",
+  body: Record<string, unknown>,
+  token: string,
+): Promise<GluecronApiResponse | null> { // retired-ok: compatibility type name
+  if (!isGitHubToken(token)) return null;
+  try {
+    const ghRes = await fetchWithTimeout(`https://api.github.com${apiPath}`, {
+      method,
+      headers: {
+        ...githubAuth(token),
+        "User-Agent": "GateTest",
+        Accept: "application/vnd.github.v3+json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await ghRes.json().catch(() => ({}));
+    return { status: ghRes.status, data: data as Record<string, unknown> };
+  } catch { /* error-ok — GitHub attempt failed — the Merjax path below is next */ return null; }
+}
+
+function repoApiBase(owner: string, repo: string): string {
+  return `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+}
+
 /**
  * Create a branch off a base SHA.
  */
@@ -2237,31 +2264,10 @@ export async function createBranch(
   baseSha: string,
   token: string
 ): Promise<GluecronApiResponse> {
-  if (isGitHubToken(token)) {
-    try {
-      const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/git/refs`, {
-        method: "POST",
-        headers: {
-          ...githubAuth(token),
-          "User-Agent": "GateTest",
-          Accept: "application/vnd.github.v3+json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ ref: `refs/heads/${branchName}`, sha: baseSha }),
-      });
-      const data = await ghRes.json().catch(() => ({}));
-      return { status: ghRes.status, data: data as Record<string, unknown> };
-    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
-
-  }
-  return gluecronApi(
-    "POST",
-    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs`,
-    {
-      ref: `refs/heads/${branchName}`,
-      sha: baseSha,
-    }
-  );
+  const payload = { ref: `refs/heads/${branchName}`, sha: baseSha };
+  const gh = await githubWriteJson(`/repos/${owner}/${repo}/git/refs`, "POST", payload, token);
+  if (gh) return gh;
+  return gluecronApi("POST", `${repoApiBase(owner, repo)}/git/refs`, payload); // retired-ok: compatibility helper name
 }
 
 /**
@@ -2278,47 +2284,16 @@ export async function upsertFile(
   existingSha: string | null | undefined,
   token: string
 ): Promise<GluecronApiResponse> {
-  const contentBase64 = Buffer.from(content).toString("base64");
-
-  if (isGitHubToken(token)) {
-    try {
-      const body: Record<string, unknown> = { message, content: contentBase64, branch };
-      if (existingSha) body.sha = existingSha;
-      const ghRes = await fetchWithTimeout(
-        `https://api.github.com/repos/${owner}/${repo}/contents/${path}`,
-        {
-          method: "PUT",
-          headers: {
-            ...githubAuth(token),
-            "User-Agent": "GateTest",
-            Accept: "application/vnd.github.v3+json",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(body),
-        }
-      );
-      const data = await ghRes.json().catch(() => ({}));
-      return { status: ghRes.status, data: data as Record<string, unknown> };
-    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
-
-  }
-
   const body: Record<string, unknown> = {
     message,
-    content: contentBase64,
-
+    content: Buffer.from(content).toString("base64"),
     branch,
+    ...(existingSha ? { sha: existingSha } : {}),
   };
-  if (existingSha) body.sha = existingSha;
-
-  return gluecronApi(
-    "PUT",
-    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${path
-      .split("/")
-      .map(encodeURIComponent)
-      .join("/")}`,
-    body
-  );
+  const gh = await githubWriteJson(`/repos/${owner}/${repo}/contents/${path}`, "PUT", body, token);
+  if (gh) return gh;
+  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+  return gluecronApi("PUT", `${repoApiBase(owner, repo)}/contents/${encodedPath}`, body); // retired-ok: compatibility helper name
 }
 
 /**
@@ -2345,34 +2320,9 @@ export async function openPullRequest(
   options: { draft?: boolean } = {}
 ): Promise<GluecronApiResponse> {
   const draftField: Record<string, unknown> = options.draft === undefined ? {} : { draft: options.draft };
-  if (isGitHubToken(token)) {
-    try {
-      const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/pulls`, {
-        method: "POST",
-        headers: {
-          ...githubAuth(token),
-          "User-Agent": "GateTest",
-          Accept: "application/vnd.github.v3+json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ title, body, head: headBranch, base: baseBranch, ...draftField }),
-      });
-      const data = await ghRes.json().catch(() => ({}));
-      return { status: ghRes.status, data: data as Record<string, unknown> };
-    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
-
-  }
-  return gluecronApi(
-    "POST",
-    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`,
-    {
-      title,
-      body,
-      headBranch,
-      baseBranch,
-      ...draftField,
-    }
-  );
+  const gh = await githubWriteJson(`/repos/${owner}/${repo}/pulls`, "POST", { title, body, head: headBranch, base: baseBranch, ...draftField }, token);
+  if (gh) return gh;
+  return gluecronApi("POST", `${repoApiBase(owner, repo)}/pulls`, { title, body, headBranch, baseBranch, ...draftField }); // retired-ok: compatibility helper name
 }
 
 // ── Workflow runs, read-only (the medic, KI #119 rung a part 2) ─────────

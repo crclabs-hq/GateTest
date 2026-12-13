@@ -525,55 +525,28 @@ const { clusterAndRank } = require("@/app/lib/finding-clusterer") as {
     totalIssuesClustered: number;
   };
 };
+type CapCluster = {
+  file: string;
+  issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>;
+  count: number;
+  topSeverity: string;
+  isRootCause: boolean;
+  modules: string[];
+  liveCount?: number;
+  hasLive?: boolean;
+};
 const { applyFixCap, clustersToIssues, renderAdvisorySection, getLineCapForTier } = require("@/app/lib/fix-cap") as {
   getLineCapForTier: (tier: string) => number;
-  applyFixCap: (
-    clusters: Array<{
-      file: string;
-      issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>;
-      count: number;
-      topSeverity: string;
-      isRootCause: boolean;
-      modules: string[];
-      liveCount?: number;
-      hasLive?: boolean;
-    }>,
-    tier: string
-  ) => {
-    toFix: Array<{
-      file: string;
-      issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>;
-      count: number;
-      topSeverity: string;
-      modules: string[];
-      isRootCause: boolean;
-      liveCount?: number;
-      hasLive?: boolean;
-    }>;
-    advisory: Array<{
-      file: string;
-      issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>;
-      count: number;
-      topSeverity: string;
-      modules: string[];
-      isRootCause: boolean;
-      liveCount?: number;
-      hasLive?: boolean;
-    }>;
+  applyFixCap: (clusters: CapCluster[], tier: string) => {
+    toFix: CapCluster[];
+    advisory: CapCluster[];
     cap: number;
     tier: string;
     wouldHaveFixed: number;
     advisoryIssueCount: number;
   };
-  clustersToIssues: (
-    clusters: Array<{ issues: Array<{ file: string; issue: string; module: string; line?: number }> }>
-  ) => Array<{ file: string; issue: string; module: string; line?: number }>;
-  renderAdvisorySection: (capResult: {
-    advisory: Array<{ file: string; topSeverity: string; count: number; modules: string[] }>;
-    cap: number;
-    tier: string;
-    advisoryIssueCount: number;
-  }) => string;
+  clustersToIssues: (clusters: Array<{ issues: Array<{ file: string; issue: string; module: string; line?: number }> }>) => Array<{ file: string; issue: string; module: string; line?: number }>;
+  renderAdvisorySection: (capResult: { advisory: Array<{ file: string; topSeverity: string; count: number; modules: string[] }>; cap: number; tier: string; advisoryIssueCount: number }) => string;
 };
 
 type BudgetSummary = {
@@ -609,6 +582,43 @@ const { recordUsageIfConfigured, resolveAccountKey, modelTierFor } = require("@/
   resolveAccountKey: (ids: Record<string, unknown>) => string | null;
   modelTierFor: (modelId: string | null | undefined) => string | null;
 };
+
+async function recordFixUsageBestEffort(opts: {
+  email: string | null;
+  stripeCustomerId: string | null;
+  checkoutSessionId: string | null | undefined;
+  isAdmin: boolean;
+  repo: string;
+  tier: string;
+  snap: { callCount?: number; inputTokens?: number; outputTokens?: number; estimatedUsd?: number; byok?: boolean };
+  fixModel: string;
+  logLabel: string;
+  extra?: Record<string, unknown>;
+}): Promise<void> {
+  try {
+    await recordUsageIfConfigured({
+      accountKey: resolveAccountKey({
+        email: opts.email,
+        stripeCustomerId: opts.stripeCustomerId,
+        checkoutSessionId: opts.checkoutSessionId,
+        fallback: opts.isAdmin ? "admin" : null,
+      }),
+      surface: "hosted-fix",
+      repo: opts.repo,
+      suite: opts.tier,
+      tier: opts.tier,
+      ...(opts.extra || {}),
+      aiCalls: opts.snap.callCount,
+      tokensIn: opts.snap.inputTokens,
+      tokensOut: opts.snap.outputTokens,
+      usdEstimated: opts.snap.estimatedUsd,
+      keyOwner: opts.snap.byok ? "byok" : "gatetest",
+      modelTier: modelTierFor(opts.fixModel),
+    });
+  } catch (ledgerErr) { // error-ok — the ledger is observability; never blocks the customer's answer
+    console.warn(`[GateTest] usage ledger write failed (${opts.logLabel}, continuing):`, ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
+  }
+}
 
 // Default attempt ceiling — set higher than the old hardcoded "1+1 retry"
 // so the loop has room to learn from its own mistakes. Configurable via
@@ -878,6 +888,53 @@ function fixModelExtras(model: string): Record<string, unknown> {
   return needsRefusalFallback(model) ? { output_config: { effort: "high" } } : {};
 }
 
+async function completeWithFixModel(prompt: string, maxTokens: number): Promise<string> {
+  const fixModel = activeFixModel();
+  const body = JSON.stringify({
+    model: fixModel,
+    max_tokens: maxTokens,
+    messages: [{ role: "user", content: prompt }],
+    ...fixModelExtras(fixModel),
+  });
+  const res = await anthropicCallWithRetry(body);
+  if (res.status !== 200) {
+    throw new Error(`AI provider error ${res.status}: ${JSON.stringify(res.data).slice(0, 200)}`);
+  }
+  const content = res.data.content as Array<{ type: string; text: string }>;
+  return content?.[0]?.text || "";
+}
+
+function stripCodeFences(text: string): string {
+  return text.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
+}
+
+type AttemptLog = {
+  attemptNumber: number;
+  startedAt: number;
+  durationMs: number;
+  outcome: "success" | "validation-fail" | "quality-fail" | "claude-error";
+  validationReason: string | null;
+  qualityIssues: string[];
+  claudeError: string | null;
+};
+
+function pushSurgicalAttempt(
+  attempts: AttemptLog[],
+  startedAt: number,
+  outcome: AttemptLog["outcome"],
+  extra: { validationReason?: string | null; claudeError?: string | null } = {},
+): void {
+  attempts.push({
+    attemptNumber: attempts.length + 1,
+    startedAt,
+    durationMs: Date.now() - startedAt,
+    outcome,
+    validationReason: extra.validationReason ?? null,
+    qualityIssues: [],
+    claudeError: extra.claudeError ?? null,
+  });
+}
+
 async function askClaude(fileContent: string, filePath: string, issues: string[], conventionsHeader = ""): Promise<string> {
   // Enrich broken-link issues with context about what actually exists
   const enrichedIssues = await Promise.all(issues.map(async (issue) => {
@@ -908,26 +965,9 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
   const { prompt, restore } = fixScreen.prepareWholeFile({
     conventionsHeader, filePath, issues: enrichedIssues, code: fileContent, totalModules: TOTAL_MODULES, variant: "single",
   });
-
-  const fixModel = activeFixModel();
-  const body = JSON.stringify({
-    model: fixModel,
-    max_tokens: 8192,
-    messages: [{ role: "user", content: prompt }],
-    ...fixModelExtras(fixModel),
-  });
-
-  const res = await anthropicCallWithRetry(body);
-  if (res.status === 200) {
-    const content = res.data.content as Array<{ type: string; text: string }>;
-    let fixedCode = content?.[0]?.text || "";
-    // Strip markdown code fences if Claude added them despite instructions
-    fixedCode = fixedCode.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
-    // Placeholders for neutralised spans go back to the customer's original text, or the fix fails closed.
-    return fixScreen.restoreOrFail(restore, fixedCode);
-  }
-  const errSnippet = JSON.stringify(res.data).slice(0, 200);
-  throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
+  const fixedCode = stripCodeFences(await completeWithFixModel(prompt, 8192));
+  // Placeholders for neutralised spans go back to the customer's original text, or the fix fails closed.
+  return fixScreen.restoreOrFail(restore, fixedCode);
 }
 
 /**
@@ -987,20 +1027,7 @@ const MAX_FILE_BYTES = 400 * 1024;
  * fix path.
  */
 async function askClaudeForTest(prompt: string, opts?: { screen?: boolean }): Promise<string> {
-  const fixModel = activeFixModel();
-  const body = JSON.stringify({
-    model: fixModel,
-    max_tokens: 4096,
-    messages: [{ role: "user", content: fixScreen.withPreamble(prompt) }],
-    ...fixModelExtras(fixModel),
-  });
-  const res = await anthropicCallWithRetry(body);
-  if (res.status !== 200) {
-    const errSnippet = JSON.stringify(res.data).slice(0, 200);
-    throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
-  }
-  const content = res.data.content as Array<{ type: string; text: string }>;
-  const text = content?.[0]?.text || "";
+  const text = await completeWithFixModel(fixScreen.withPreamble(prompt), 4096);
   // Generated tests, reviews and annotations have no original to compare with:
   // any new credential shape withholds the text. Surgical fixes screen against
   // their own window (they pass screen:false) because the window may already
@@ -1013,25 +1040,7 @@ async function askClaudeForTest(prompt: string, opts?: { screen?: boolean }): Pr
 
 async function askClaudeCreate(filePath: string, context: string[]): Promise<string> {
   const prompt = fixScreen.buildCreatePrompt({ filePath, context });
-
-  const fixModel = activeFixModel();
-  const body = JSON.stringify({
-    model: fixModel,
-    max_tokens: 4096,
-    messages: [{ role: "user", content: prompt }],
-    ...fixModelExtras(fixModel),
-  });
-
-  const res = await anthropicCallWithRetry(body);
-
-  if (res.status !== 200) {
-    const errSnippet = JSON.stringify(res.data).slice(0, 200);
-    throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
-  }
-
-  const content = res.data.content as Array<{ type: string; text: string }>;
-  let newFile = content?.[0]?.text || "";
-  newFile = newFile.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
+  const newFile = stripCodeFences(await completeWithFixModel(prompt, 4096));
   const screened = screenFixOutput("", newFile, filePath);
   if (!screened.ok) throw fixScreen.screenError(screened.reason || undefined);
   return newFile;
@@ -1611,15 +1620,6 @@ export async function POST(req: NextRequest) {
   const collectedCvePatches: CvePatch[] = [];
 
   // Per-file attempt history (surfaced in PR body and API response).
-  type AttemptLog = {
-    attemptNumber: number;
-    startedAt: number;
-    durationMs: number;
-    outcome: "success" | "validation-fail" | "quality-fail" | "claude-error";
-    validationReason: string | null;
-    qualityIssues: string[];
-    claudeError: string | null;
-  };
   const attemptHistoryByFile: Record<string, { attempts: AttemptLog[]; summary: string; success: boolean }> = {};
 
   // Contextual grounding built once from in-memory files (no extra network calls).
@@ -1874,52 +1874,20 @@ export async function POST(req: NextRequest) {
               const screened = v.ok ? screenFixOutput(workingContent, newContent, filePath) : { ok: true };
               if (!screened.ok) {
                 // A screened-out fix is not retried with the same prompt.
-                surgicalAttempts.push({
-                  attemptNumber: surgicalAttempts.length + 1,
-                  startedAt: startedAtAttempt,
-                  durationMs: Date.now() - startedAtAttempt,
-                  outcome: "validation-fail",
-                  validationReason: screened.reason || "not applied",
-                  qualityIssues: [],
-                  claudeError: null,
-                });
+                pushSurgicalAttempt(surgicalAttempts, startedAtAttempt, "validation-fail", { validationReason: screened.reason || "not applied" });
                 screenedReason = screened.reason || "not applied";
                 break;
               }
               if (!v.ok) {
-                surgicalAttempts.push({
-                  attemptNumber: surgicalAttempts.length + 1,
-                  startedAt: startedAtAttempt,
-                  durationMs: Date.now() - startedAtAttempt,
-                  outcome: "validation-fail",
-                  validationReason: `mutation outside slice: ${v.reason || "unknown"}`,
-                  qualityIssues: [],
-                  claudeError: null,
-                });
+                pushSurgicalAttempt(surgicalAttempts, startedAtAttempt, "validation-fail", { validationReason: `mutation outside slice: ${v.reason || "unknown"}` });
                 continue;
               }
               workingContent = newContent;
-              surgicalAttempts.push({
-                attemptNumber: surgicalAttempts.length + 1,
-                startedAt: startedAtAttempt,
-                durationMs: Date.now() - startedAtAttempt,
-                outcome: "success",
-                validationReason: null,
-                qualityIssues: [],
-                claudeError: null,
-              });
+              pushSurgicalAttempt(surgicalAttempts, startedAtAttempt, "success");
               issueOk = true;
               break;
             } catch (err) {
-              surgicalAttempts.push({
-                attemptNumber: surgicalAttempts.length + 1,
-                startedAt: startedAtAttempt,
-                durationMs: Date.now() - startedAtAttempt,
-                outcome: "claude-error",
-                validationReason: null,
-                qualityIssues: [],
-                claudeError: stepFailure("fix attempt", err),
-              });
+              pushSurgicalAttempt(surgicalAttempts, startedAtAttempt, "claude-error", { claudeError: stepFailure("fix attempt", err) });
             }
           }
           if (!issueOk) {
@@ -2054,32 +2022,22 @@ export async function POST(req: NextRequest) {
   // flagged BYOK when their key paid. Recorded here, before the response
   // branches, so every outcome (no_fixes, fixes_committed, pr_created) is
   // metered once. Best-effort by contract — never the fix's critical path.
-  try {
-    const trackerSnap = _budgetTracker.snapshot();
-    await recordUsageIfConfigured({
-      accountKey: resolveAccountKey({
-        email: ledgerEmail,
-        stripeCustomerId: ledgerStripeCustomerId,
-        checkoutSessionId: input.sessionId || mcpSubscriptionId,
-        fallback: isAdmin ? "admin" : null,
-      }),
-      surface: "hosted-fix",
-      repo: `${owner}/${repo}`,
-      suite: tierForCap,
-      tier: tierForCap,
+  await recordFixUsageBestEffort({
+    email: ledgerEmail,
+    stripeCustomerId: ledgerStripeCustomerId,
+    checkoutSessionId: input.sessionId || mcpSubscriptionId,
+    isAdmin,
+    repo: `${owner}/${repo}`,
+    tier: tierForCap,
+    snap: _budgetTracker.snapshot(),
+    fixModel: (_budgetTracker as Record<string, unknown>).fixModel as string,
+    logLabel: "scan/fix",
+    extra: {
       modulesRun: new Set(issuesIn.map((i) => i.module).filter(Boolean)).size,
       findingsTotal: clusterResult.totalIssuesIn,
       findingsBlocking: issues.length,
-      aiCalls: trackerSnap.callCount,
-      tokensIn: trackerSnap.inputTokens,
-      tokensOut: trackerSnap.outputTokens,
-      usdEstimated: trackerSnap.estimatedUsd,
-      keyOwner: trackerSnap.byok ? "byok" : "gatetest",
-      modelTier: modelTierFor((_budgetTracker as Record<string, unknown>).fixModel as string),
-    });
-  } catch (ledgerErr) { // error-ok — the ledger is observability; the fix result is already computed
-    console.warn("[GateTest] usage ledger write failed (scan/fix, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
-  }
+    },
+  });
   // Only the automatic watch fix is booked on the server account (the guard
   // says why: a paid customer fix keeps its per-customer row and is not added
   // to the daily total). Never refuses a request for our budget.
@@ -2877,29 +2835,17 @@ export async function POST(req: NextRequest) {
       });
       // Usage ledger — the spend happened even though nothing shipped; the
       // customer's meter must say so. Best-effort, never rethrows.
-      try {
-        const s = snap as { callCount?: number; inputTokens?: number; outputTokens?: number; estimatedUsd?: number; byok?: boolean };
-        await recordUsageIfConfigured({
-          accountKey: resolveAccountKey({
-            email: ledgerEmail,
-            stripeCustomerId: ledgerStripeCustomerId,
-            checkoutSessionId: input.sessionId || mcpSubscriptionId,
-            fallback: isAdmin ? "admin" : null,
-          }),
-          surface: "hosted-fix",
-          repo: `${owner}/${repo}`,
-          suite: tierForCap,
-          tier: tierForCap,
-          aiCalls: s.callCount,
-          tokensIn: s.inputTokens,
-          tokensOut: s.outputTokens,
-          usdEstimated: s.estimatedUsd,
-          keyOwner: s.byok ? "byok" : "gatetest",
-          modelTier: modelTierFor((_budgetTracker as Record<string, unknown>).fixModel as string),
-        });
-      } catch (ledgerErr) { // error-ok — observability only; the 402 below is the customer's answer
-        console.warn("[GateTest] usage ledger write failed (scan/fix 402, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
-      }
+      await recordFixUsageBestEffort({
+        email: ledgerEmail,
+        stripeCustomerId: ledgerStripeCustomerId,
+        checkoutSessionId: input.sessionId || mcpSubscriptionId,
+        isAdmin,
+        repo: `${owner}/${repo}`,
+        tier: tierForCap,
+        snap: snap as { callCount?: number; inputTokens?: number; outputTokens?: number; estimatedUsd?: number; byok?: boolean },
+        fixModel: (_budgetTracker as Record<string, unknown>).fixModel as string,
+        logLabel: "scan/fix 402",
+      });
       await bookFixSpend({ run: _budgetTracker, automatic: automaticCaller, snap: snap as { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }, model: (_budgetTracker as Record<string, unknown>).fixModel as string });
       // Friendly nothing-shipped copy (Inclusive tone spec) — fixes[] and
       // capResult are out of scope in this outer guard, so the summary is

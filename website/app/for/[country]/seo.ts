@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import type { Country } from "../countries";
 import { moduleLabel } from "@/app/lib/module-label";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
@@ -13,26 +13,17 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
  * is no alternate to point at.
  */
 export function countryMetadata(data: Country): Metadata {
-  const canonical = `/for/${data.slug}`;
-  return withDefaultOgImage({
+  return contentMetadata({
     title: data.metaTitle,
     description: data.metaDescription,
+    path: `/for/${data.slug}`,
+    locale: data.ogLocale,
     keywords: [
       `${data.name.toLowerCase()} code scanner`,
       `${data.primaryRegulation.toLowerCase()} scanner`,
       `${data.name.toLowerCase()} security scanning`,
       `${data.name.toLowerCase()} ci/cd gate`,
     ],
-    alternates: { canonical },
-    openGraph: {
-      title: data.metaTitle,
-      description: data.metaDescription,
-      url: canonical,
-      siteName: "GateTest",
-      locale: data.ogLocale,
-      type: "website",
-    },
-    twitter: { card: "summary_large_image", title: data.metaTitle, description: data.metaDescription },
   });
 }
 
