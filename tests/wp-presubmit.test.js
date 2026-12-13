@@ -40,9 +40,16 @@ add_action( 'wp_ajax_nopriv_vuln_sample', 'vuln_sample_handler' );
 `;
 const LEDGER = { rules: ['wp-php:wpdb-sqli', 'wp-php:unauth-ajax-mutation'].map((ruleId) => ({ ruleId, module: 'wp-release-certifier', tp: 200, fp: 0, controlPairs: 1 })) };
 
+// WordPress.org requires a readme.txt whose Stable tag equals the Version header.
+function writeReadme(dir, php) {
+  const version = /Version:\s*(\S+)/.exec(php)[1];
+  fs.writeFileSync(path.join(dir, 'readme.txt'), `=== Sample ===\nStable tag: ${version}\nTested up to: 6.8\n`, 'utf8');
+}
+
 function plugin(prefix, php) {
   const dir = makeTempDir(prefix);
   fs.writeFileSync(path.join(dir, 'main.php'), php, 'utf8');
+  writeReadme(dir, php);
   return dir;
 }
 const cli = (...args) => spawnSync(process.execPath, [BIN, 'wp-presubmit', ...args], { encoding: 'utf8', timeout: 60000 });
@@ -80,6 +87,7 @@ describe('wp-presubmit: four-state verdicts', () => {
     const src = makeTempDir('gt-wpp-zsrc-');
     fs.mkdirSync(path.join(src, 'my-plugin'));
     fs.writeFileSync(path.join(src, 'my-plugin', 'main.php'), CLEAN);
+    writeReadme(path.join(src, 'my-plugin'), CLEAN);
     const out = path.join(makeTempDir('gt-wpp-zout-'), 'my-plugin.zip');
     assert.equal(spawnSync('zip', ['-qr', out, 'my-plugin'], { cwd: src }).status, 0);
     assert.equal(runWpPresubmit(out).verdict, 'PASSED');

@@ -13,7 +13,7 @@ import { moduleLabel } from "@/app/lib/module-label";
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { tierScopeLine } from "@/app/lib/scan-outcome";
 import NewScanLink from "@/app/components/NewScanLink";
-import { formatAge, formatDuration, headlineOf, isDelayed, NOT_RUN_LISTED, notRunReason, ranCount, recordedBeforeStop, repoSlugOf, type ModuleResult, type ScanParams, type ScanPhase, type ScanResult } from "./scan-state";
+import { formatAge, formatDuration, headlineOf, isDelayed, NOT_RUN_LISTED, notRunReason, ranCount, recordedBeforeStop, repoSlugOf, type ModuleResult, type ScanPhase, type ScanResult } from "./scan-state";
 
 /** The mark and word for one module row. A module whose result is not in yet is pending: never a pass, never a time-driven state. */
 function rowMark(mod: ModuleResult, pending: boolean): { glyph: GlyphState; word: string } {

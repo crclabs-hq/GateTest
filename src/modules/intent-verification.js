@@ -21,7 +21,7 @@
 
 'use strict';
 
-const { gitSync } = require('../core/hosted-mode');
+const { safeGitSync } = require('../core/safe-git');
 const BaseModule = require('./base-module');
 const { aiCallError, aiNotCheckedReason } = require('../core/ai-call-errors');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
@@ -67,11 +67,11 @@ async function callAnthropic(apiKey, messages, systemPrompt, opts = {}) {
   return res.text || '';
 }
 
-// argv through the hosted guard (GT-3.11): a hosted scan holds git to the
-// allow-list and a scrubbed environment; `hosted` is explicit, never global.
+// argv through safe-git + hosted guard (GT-3.11 / KI #219): disables untrusted
+// core.fsmonitor/hooksPath, and a hosted scan holds git to the allow-list and scrubbed env.
 function safeGit(args, cwd, hosted) {
   try {
-    return gitSync(args, { hosted, encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    return safeGitSync(args, cwd, { hosted, encoding: 'utf-8', timeout: 15000, stdio: ['pipe', 'pipe', 'pipe'] });
   } catch { return ''; } // error-ok — no repo, no parent commit or a refused call: no diff to read, reported as skipped below
 }
 

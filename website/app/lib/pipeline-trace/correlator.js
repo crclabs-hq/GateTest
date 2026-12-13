@@ -24,7 +24,6 @@ const RE_CI_FAILED_CONCLUSION = /^(failure|cancelled|canceled|timed_out|action_r
 const RE_CI_PENDING_CONCLUSION = /^(in_progress|queued|waiting|pending|requested)$/i;
 const RE_CI_SUCCESS_CONCLUSION = /^(success|neutral|skipped)$/i;
 const RE_DEPLOY_FAILED_STATE = /^(error|failure|inactive)$/i;
-const RE_DEPLOY_PENDING_STATE = /^(pending|queued|in_progress)$/i;
 const RE_AGE_HEADER_HINT = /\bage[:=]\s*(\d{2,})/i;
 
 // ---------- helpers ----------

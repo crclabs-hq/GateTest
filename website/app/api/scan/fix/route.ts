@@ -1643,15 +1643,10 @@ export async function POST(req: NextRequest) {
   const stackHeader = formatStackHeader(stack);
 
   // Prior-art recall from customer's committed .gatetest/memory/fix-patterns.json.
-  const { buildPriorArtHeader, summarisePriorArt } = require("@lib/fix-pattern-recall") as {
+  const { buildPriorArtHeader } = require("@lib/fix-pattern-recall") as {
     buildPriorArtHeader: (opts: { fileContents: Array<{ path: string; content: string }>; findings: string[]; maxPatterns?: number; maxExamplesPerPattern?: number }) => string;
-    summarisePriorArt: (opts: { fileContents: Array<{ path: string; content: string }>; findings: string[] }) => { available: boolean; reason?: string; totalPatternsInStore?: number; matchedThisScan?: number; matchedKeys?: string[] };
   };
   const priorArtHeader = buildPriorArtHeader({
-    fileContents: input.originalFileContents || [],
-    findings: (input.issues || []).map((i) => `${i.module}: ${i.issue}`),
-  });
-  const priorArtSummary = summarisePriorArt({
     fileContents: input.originalFileContents || [],
     findings: (input.issues || []).map((i) => `${i.module}: ${i.issue}`),
   });

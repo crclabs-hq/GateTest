@@ -23,7 +23,6 @@ import { decideScanLink, paramsFromSearch } from "./scan-link";
 import { requestErrorMessage, timeoutSignal, TIMEOUT_MS } from "./fetch-timeout";
 import {
   fixScopeSentence,
-  formatDuration,
   isDelayed,
   lookupFailureKind,
   notAPassLine,
@@ -176,7 +175,6 @@ export default function ScanStatus() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paramsRead, params.id, pollTick]);
 
-  const formatTime = formatDuration;
   async function runFix() {
     if (!scanResult || !params.repo) return;
     const { fixable: issues } = extractIssuesFromModules(scanResult.modules);

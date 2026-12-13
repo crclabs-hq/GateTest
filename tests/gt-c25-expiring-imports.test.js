@@ -61,8 +61,8 @@ test('.snyk: undated ignore and excludes get the default; a dated ignore keeps i
   assert.ok(verdict(d, NEXT_DAY, ...f).blocks);
   const risks = JSON.parse(fs.readFileSync(path.join(d, '.gatetest', 'accepted-risks.json'), 'utf8'));
   const id = 'cveFeed:cve-feed:advisory:GHSA-jf85-cpcp-j695:minimist';
-  assert.strictEqual(buildOverrideMatcher(risks, { now: new Date(Date.UTC(2030, 5, 29)) }).match(id).expired, false);
-  assert.strictEqual(buildOverrideMatcher(risks, { now: new Date(Date.UTC(2030, 6, 2)) }).match(id).expired, true);
+  assert.strictEqual(buildOverrideMatcher(risks, { now: new Date(Date.UTC(2027, 11, 12)) }).match(id).expired, false);
+  assert.strictEqual(buildOverrideMatcher(risks, { now: new Date(Date.UTC(2027, 11, 14)) }).match(id).expired, true);
   const w = makeTempDir('c25-wild-');
   fs.writeFileSync(path.join(w, '.snyk'), "ignore:\n  CVE-2020-1111:\n    - '*':\n        reason: ok\n        expires: 2027-01-31T00:00:00.000Z\n");
   run(w, { now: IMPORT_DAY });

@@ -375,8 +375,7 @@ under `on:` in your workflow and nothing else changes.
 { "paths": { "include": ["packages/api", "packages/shared/**"], "exclude": ["**/fixtures/**"] } }
 ```
 
-A bare directory means everything under it; `*` is one segment, `**` any depth;
-exclude wins. The filter applies at the one file walk every module shares, findings
+A bare directory means everything under it; `*` is one segment, `**` any depth (a `**/` segment also matches zero directories, as in gitignore); exclude wins. The filter applies at the one file walk every module shares, findings
 from modules with their own lookups are dropped at the runner, and every report says
 so — `Scope: .gatetest.json paths — include packages/api (3 finding(s) outside it
 not shown)` — and carries it in the signed provenance. No `paths` key, no filter.

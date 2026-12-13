@@ -92,10 +92,6 @@ const CLI_ONLY = {
   'src/core/doctor.js': 'CLI `gatetest doctor`: diagnoses the developer\'s own checkout',
   // The local git pre-commit hook (integrations/husky); runs in the developer's tree.
   'src/hooks/pre-commit.js': 'local pre-commit hook in the developer\'s own tree',
-  // `gatetest blame` and the MCP blame_regression tool. The engine reaches it
-  // only through root-cause.js, which spawns nothing when `hosted` is set
-  // (resolveSince returns "not checked") — pinned by hosted-git-guard.test.js.
-  'src/core/regression-bisector.js': 'CLI/MCP blame; root-cause.js skips it entirely under hosted (hosted-git-guard.test.js)',
   // `gatetest train` (bin/gatetest-train.js): ingests the developer\'s own
   // session history, and uses the global `-C <repo>` option the hosted
   // allow-list refuses by design.

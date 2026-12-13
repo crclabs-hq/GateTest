@@ -19,7 +19,6 @@ import { BuyLink } from "@/app/components/BuyLink";
 import { PaidPlans } from "../_parts/PaidPlans";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { tierPrice } from "@/app/lib/format-price";
-import { CLI_QUICK_COMMAND } from "@/app/lib/distribution";
 import { moduleLabel } from "@/app/lib/module-label";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { breadcrumbSchema, faqSchema, jsonLd } from "@/app/lib/seo/schema";

@@ -132,12 +132,27 @@ const CONTROL_CHARS = /[\x00-\x08\x0a-\x1f\x7f]/;
 //     step out with a `..` segment (GT-3.11): `git diff /etc/passwd /dev/null`
 //     is git's implicit `--no-index` form — two paths outside the repository
 //     are diffed as plain files, which reads anything the box can read.
-// Never allowed, by omission: -c, -C (global), --config-env, --exec-path,
+// Never allowed, by omission: arbitrary -c (only the exact frozen SAFE_GIT_FLAGS
+// prefix that disables core.fsmonitor / core.hooksPath / core.untrackedCache is
+// accepted before the subcommand), -C (global), --config-env, --exec-path,
 // --git-dir, --work-tree, --namespace, --super-prefix, --output*, --ext-diff,
 // --textconv, --upload-pack, --receive-pack, --exec, --remote, -O,
 // --open-files-in-pager, and the subcommands config, clone, fetch, pull, push,
 // ls-remote, submodule, grep, archive, difftool, mergetool, am, apply, hook…
 // ---------------------------------------------------------------------------
+const SAFE_GIT_FLAGS = Object.freeze([
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'core.untrackedCache=false',
+]);
+
+/** True only when `args` opens with the exact frozen SAFE_GIT_FLAGS prefix (never arbitrary `-c`). */
+function hasSafeGitFlagsPrefix(args) {
+  return Array.isArray(args)
+    && args.length >= SAFE_GIT_FLAGS.length
+    && SAFE_GIT_FLAGS.every((flag, idx) => args[idx] === flag);
+}
+
 const GIT_GLOBAL_OPTIONS = new Set(['--no-optional-locks', '--no-pager', '--literal-pathspecs']);
 
 /** `flags`: exact tokens. `valued`: exact names that may carry `=value`. */
@@ -172,7 +187,7 @@ function escapesRepo(word) {
 /** True when these git arguments (everything after the `git` word) are on the allow-list. */
 function gitArgsAllowed(args) {
   if (!Array.isArray(args)) return false;
-  let i = 0;
+  let i = hasSafeGitFlagsPrefix(args) ? SAFE_GIT_FLAGS.length : 0;
   while (i < args.length && typeof args[i] === 'string' && args[i].startsWith('-')) {
     if (!GIT_GLOBAL_OPTIONS.has(args[i])) return false;
     i += 1;
@@ -331,6 +346,8 @@ module.exports = {
   hostedScanEnv,
   hostedGitEnv,
   gitSync,
+  SAFE_GIT_FLAGS,
+  hasSafeGitFlagsPrefix,
   hostedNotCheckedReason,
   resolveOwnTypeScript,
   isAllowedHostedExec,

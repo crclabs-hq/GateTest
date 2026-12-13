@@ -34,6 +34,26 @@ the output says so; anything else exits 2 and imports nothing). A Snyk ignore th
 already expired, Snyk-only advisory ids, negated or directive patterns and unmapped Sonar
 rules are listed as NOT CHECKED with the reason. `NOSONAR` comments are honoured in place.
 
+## Edge rules
+
+- **`--help`** (or `-h`) prints usage and exits 0; it never reads or writes anything.
+- **Snyk dates, one rule (UTC).** `expires` is read as an instant (a bare date, or a time with
+  no zone, is UTC) and `until` is its UTC date. Because a mute lasts through the whole `until`
+  day, an instant later than midnight UTC maps to the day before, so a mute never outlasts the
+  source's date. Midnight UTC (how Snyk writes a picked date) and a bare date map to that
+  date. A Snyk date more than 365 days out is capped at import day + 365, as for every other
+  source, and the line's reason says so.
+- **An unreadable Snyk date** (`garbage`, `2026-02-30`, a time of `25:00`) is not imported. It
+  is listed as `NOT CHECKED [.snyk] <id> (path ...)` and the finding stays visible.
+- **Several Snyk paths.** Every path of every entry is imported on its own package (the last
+  `>` segment, without a `@version`, matching the cve-feed finding id). When two paths resolve
+  to the same package or the same advisory-wide line, the EARLIER expiry is kept and the
+  repeated path is listed as NOT CHECKED with that reason.
+- **`**/` matches zero directories** in `.gatetestignore` globs, as in gitignore: `**/x/**`
+  mutes `x/a.js` at the repository root and `**/*.min.js` mutes `app.min.js`. Only a whole
+  `**` segment followed by `/` does this (`a**/b` does not), and a glob with more than six
+  such segments is refused with a warning.
+
 ## Re-running
 
 An entry whose target is already in `.gatetestignore` is neither duplicated nor extended:
