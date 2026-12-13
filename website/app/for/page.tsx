@@ -16,7 +16,7 @@ import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { BuyLink } from "@/app/components/BuyLink";
 import { PaidPlans } from "./_parts/PaidPlans";
 import { tierPrice } from "@/app/lib/format-price";
-import { breadcrumbSchema, collectionPageSchema, jsonLd, withDefaultOgImage } from "@/app/lib/seo/schema";
+import { breadcrumbSchema, collectionPageSchema, contentMetadata, jsonLd } from "@/app/lib/seo/schema";
 
 // Total live module count — single source of truth, see module-count.ts.
 const MODULE_COUNT = TOTAL_MODULES;
@@ -31,20 +31,10 @@ const FRAMEWORK_PAGES = [
 const TITLE = "GateTest by country and stack: scans for your market";
 const DESCRIPTION = `Pick your country or stack. GateTest's ${MODULE_COUNT} modules, framed for US, UK, EU, Australian, New Zealand, Singapore and Canadian rules, plus Next.js, TypeScript and Node.js.`;
 
-export const metadata: Metadata = withDefaultOgImage({
-  title: TITLE,
-  description: DESCRIPTION,
-  alternates: {
-    canonical: "/for",
-  },
-  openGraph: {
-    title: TITLE,
-    description: DESCRIPTION,
-    url: "/for",
-    siteName: "GateTest",
-    type: "website",
-  },
-});
+export const metadata: Metadata = {
+  ...contentMetadata({ title: TITLE, description: DESCRIPTION, path: "/for" }),
+  alternates: { canonical: "/for" },
+};
 
 export default function ForIndex() {
   const breadcrumb = breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "By country and stack" }]);
