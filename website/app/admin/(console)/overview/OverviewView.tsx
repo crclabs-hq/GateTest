@@ -30,7 +30,7 @@ export async function OverviewView() {
   return (
     <>
       <h1 className="mc-h1">Overview</h1>
-      <p className="mc-sub">Every figure on this page is NOT CHECKED until its read model exists. Nothing here is a placeholder number.</p>
+      <p className="mc-sub">Every figure on this page is NOT CHECKED until its read model exists. No unverified figures are shown.</p>
       <div className="mc-grid">
         {TILES.map((t) => <Tile key={t.title} title={t.title} state="NOT CHECKED" reason={REASON} />)}
         <Tile title="Estate blocking findings" state={estateState} reason={`Daily intake unreadable (${ef.reason}).`} value={tileValue}>
