@@ -30,6 +30,14 @@ function world() {
   const jobs = [];
   const sql = (strings, ...values) => {
     const text = flat(strings);
+    if (/^SELECT id, source, item_id FROM community_mentions/.test(text)) {
+      const r = values[0] === 42 ? [{ id: 42, source: 'hn', item_id: '43210055' }] : [];
+      return { text, values, exec: () => r, then: (res, rej) => Promise.resolve(r).then(res, rej) };
+    }
+    if (/FROM usage_events/.test(text)) {
+      const r = [{ total_usd: 0, total: 0 }];
+      return { text, values, exec: () => r, then: (res, rej) => Promise.resolve(r).then(res, rej) };
+    }
     if (!/^INSERT INTO control_jobs/.test(text)) return fake.sql(strings, ...values);
     const run = () => { jobs.push({ kind: values[0], key: values[1], actor: values[2], input: JSON.parse(values[3]), max: text }); return []; };
     return { text, values, exec: run, then: (res, rej) => Promise.resolve().then(run).then(res, rej) };
@@ -56,27 +64,64 @@ describe('the registry rows (ADR-015 6.4 / ADR-038 stage 5): launch.poll retired
 });
 
 describe('launch & community draft actions queue a job and never work inside the request', () => {
-  it('retired launch.poll and launch.draft return 404 unknown_action', async () => {
+  const withEnv = async (patch, fn) => {
+    const prev = {};
+    for (const [k, v] of Object.entries(patch)) {
+      prev[k] = process.env[k];
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    try { return await fn(); } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  };
+  it('retired launch.poll and launch.draft return 404 unknown_action; community.draft requires step-up and fails closed', async () => {
     const w = world();
-    assert.deepEqual([(await run(w, 'launch.poll', { story: '43210000' })).status, (await run(w, 'launch.draft', { commentId: 1 })).status], [404, 404]);
+    const no = await run(w, 'community.draft', { mentionId: 42 }, { consumeStepUpGrant: async () => ({ ok: false, reason: 'no grant' }) });
+    assert.deepEqual([no.ok, no.status, no.error], [false, 403, 'step_up_required']);
     assert.equal(w.jobs.length, 0);
+    const retiredPoll = await run(w, 'launch.poll', { story: '43210000' });
+    const retiredDraft = await run(w, 'launch.draft', { commentId: 1 });
+    assert.deepEqual([retiredPoll.ok, retiredPoll.status, retiredPoll.error], [false, 404, 'unknown_action']);
+    assert.deepEqual([retiredDraft.ok, retiredDraft.status, retiredDraft.error], [false, 404, 'unknown_action']);
+    const seo = await run(w, 'launch.seo-submit', {}, { consumeStepUpGrant: async () => { throw new Error('must not be asked'); } });
+    assert.equal(seo.ok, true);
+    assert.deepEqual([w.jobs[0].kind, w.jobs[0].input], ['launch_seo_submit', {}]);
+    assert.equal(w.fake.db.audit[0].action, 'launch.seo-submit');
+    assert.match(registry.findAction('community.draft').blastRadius({ mentionId: 42 }, { id: 42, source: 'hn', itemId: '43210055' }), /never posts/i);
   });
-  it('community.draft step-up grant is bound to canonical sha256 of normalizeCommunityDraft', async () => {
+  it('the step-up grant is bound to the sha256 of the canonical input the PAGE hashes (same functions on both sides)', async () => {
     const w = world();
     const seen = [];
     const raw = { mentionId: 42, hint: '  short  ' };
     const clientSha = sha256Hex(stableStringify(shared.normalizeCommunityDraft(raw)));
-    const mismatch = await run(w, 'community.draft', raw, {
+    const other = await run(w, 'community.draft', raw, {
       consumeStepUpGrant: async (_s, a, sha) => { seen.push([a, sha]); return { ok: sha === clientSha.replace(/^./, '0') }; },
     });
     assert.deepEqual(seen, [['community.draft', clientSha]]);
-    assert.equal(mismatch.error, 'step_up_required');
+    assert.equal(other.error, 'step_up_required', 'control: a grant for a different input is refused');
+  });
+  it('community.draft refuses invalid mentionId (400) and fails closed without AI key or budget DB (503)', async () => {
+    const w = world();
+    assert.equal((await run(w, 'community.draft', { mentionId: 0 })).status, 400);
+    assert.equal((await run(w, 'community.draft', { mentionId: 42, hint: 'x'.repeat(301) })).status, 400);
+    assert.equal(w.jobs.length, 0);
+    const noKey = await withEnv({ ANTHROPIC_API_KEY: undefined }, () => run(w, 'community.draft', { mentionId: 42 }));
+    assert.deepEqual([noKey.ok, noKey.status, noKey.error], [false, 503, 'not_checked']);
+    assert.match(noKey.reason, /^Not checked: no server AI key/);
+    assert.equal(w.jobs.length, 0);
+    const noDb = await withEnv({ ANTHROPIC_API_KEY: 'sk-ant-byok-fake-testkey-0000000000', GATETEST_DAILY_API_BUDGET_USD: '25' },
+      () => run(w, 'community.draft', { mentionId: 42, hint: 'focus on AST' }));
+    assert.deepEqual([noDb.ok, noDb.status, noDb.error], [false, 503, 'not_checked']);
+    assert.equal(w.jobs.length, 0);
   });
   it('seo-submit needs no grant and queues launch_seo_submit (control: a viewer is forbidden)', async () => {
     const w = world();
     const yes = await run(w, 'launch.seo-submit', {}, { consumeStepUpGrant: async () => { throw new Error('must not be asked'); } });
     assert.equal(yes.ok, true);
     assert.equal(w.jobs[0].kind, 'launch_seo_submit');
+    assert.equal(w.fake.db.audit[0].action, 'launch.seo-submit');
     const viewer = await actions.executeAction('launch.seo-submit', {}, actor('viewer'), { sql: w.sql, env });
     assert.equal(viewer.status, 403);
   });
@@ -92,6 +137,12 @@ describe('the launch jobs (launch_poll & launch_draft retired; launch_seo_submit
     });
     return { h: mod.handlers, calls };
   }
+  it('retired launch_poll and launch_draft handlers are removed while community_draft delegates to canonical drafter', () => {
+    assert.equal(typeof jobs().h.launch_seo_submit, 'function');
+    assert.equal(jobs().h.launch_poll, undefined);
+    assert.equal(jobs().h.launch_draft, undefined);
+    assert.match(src('lib', 'control', 'jobs', 'community-draft.ts'), /draftReply/);
+  });
   it('seo: without INDEXNOW_KEY the job fails with that reason (control: with a valid key it submits our URLs)', async () => {
     const { h, calls } = jobs();
     const had = process.env.INDEXNOW_KEY;
@@ -107,9 +158,10 @@ describe('the launch jobs (launch_poll & launch_draft retired; launch_seo_submit
     }
   });
   it('nothing posts to HN: no handler or action source writes to a Hacker News host', () => {
-    for (const f of [['lib', 'control', 'jobs', 'launch.ts'], ['lib', 'control', 'actions', 'launch.ts'], ['admin', '(console)', 'launch', 'LaunchView.tsx']]) {
+    for (const f of [['lib', 'control', 'jobs', 'launch.ts'], ['lib', 'control', 'jobs', 'community-draft.ts'], ['lib', 'control', 'actions', 'launch.ts'], ['admin', '(console)', 'launch', 'LaunchView.tsx']]) {
       assert.doesNotMatch(src(...f), /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/);
     }
+    assert.match(src('lib', 'control', 'jobs', 'launch.ts'), /\[SEO_KIND\]: seoHandler/);
   });
 });
 
@@ -262,24 +314,27 @@ describe('/admin/launch is served in both switch states: folded into Community a
     assert.equal(e.kind, 'notFound');
     const html = await withSwitch('1', async () => render(await root({ children: React.createElement('p', null, 'inside') })));
     assert.match(html, /inside/);
-    assert.equal(fs.existsSync(path.join(WEB, 'app', 'admin', '(console)', 'launch', 'page.tsx')), false);
+    const layout = src('admin', '(console)', 'layout.tsx');
+    assert.match(layout, /<ConsoleRoot>/, 'the overview and system pages stay behind the gate');
+    assert.equal(fs.existsSync(path.join(WEB, 'app', 'admin', '(console)', 'launch', 'page.tsx')), false, 'one page for /admin/launch, outside the gated group');
   });
   it('the legacy sidebar names Launch when the switch is off, and the console draws its own entry when on', () => {
     const { AdminShell } = loadTsTree(A('admin', 'AdminShell.tsx'), { ...mocks('craig', '/admin/health'), './BuildStatusBar': { BuildStatusBar: () => null }, './sign-out': { requestAdminSignOut: async () => ({ ok: true }) } });
     const shell = (own) => render(React.createElement(AdminShell, { adminLogin: 'craig', consoleOwnsRoutes: own }, React.createElement('p', null, 'body')));
-    assert.equal(count(shell(false), /href="\/admin\/launch"/g), 1);
-    assert.equal(count(shell(true), /href="\/admin\/launch"/g), 1);
+    assert.equal(count(shell(false), /href="\/admin\/launch"/g), 1, 'switch off');
+    assert.equal(count(shell(true), /href="\/admin\/launch"/g), 1, 'switch on, a non-console page keeps the sidebar entry');
     const { AdminShell: OnLaunch } = loadTsTree(A('admin', 'AdminShell.tsx'), { ...mocks('craig', '/admin/launch'), './BuildStatusBar': { BuildStatusBar: () => null }, './sign-out': { requestAdminSignOut: async () => ({ ok: true }) } });
-    assert.equal(count(render(React.createElement(OnLaunch, { adminLogin: 'craig', consoleOwnsRoutes: true }, React.createElement('p', null, 'body'))), /href="\/admin\/launch"/g), 0);
+    assert.equal(count(render(React.createElement(OnLaunch, { adminLogin: 'craig', consoleOwnsRoutes: true }, React.createElement('p', null, 'body'))), /href="\/admin\/launch"/g), 0, 'switch on: the console shell owns the screen, so the sidebar draws nothing');
   });
 });
 
 describe('withConsoleSession: a legacy admin session is bridged through the one audited route, never around it', () => {
   const res = (status, body = {}) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
   const script = (answers) => { const log = []; const f = async (url, init) => { log.push(`${(init && init.method) || 'GET'} ${url}`); return answers.shift(); }; return { f, log }; };
-  it('a 401 mints the console session once through POST /api/control/session and retries once', async () => {
+  it('a 401 mints the console session once through POST /api/control/session and retries the call once', async () => {
     const { f, log } = script([res(401), res(200), res(200, { state: 'ok' })]);
-    assert.equal((await shared.withConsoleSession(f, () => f('/api/control/launch'))).status, 200);
+    const out = await shared.withConsoleSession(f, () => f('/api/control/launch'));
+    assert.equal(out.status, 200);
     assert.deepEqual(log, ['GET /api/control/launch', 'POST /api/control/session', 'GET /api/control/launch']);
   });
   it('control: a session that already works never calls the bridge', async () => {
@@ -287,13 +342,19 @@ describe('withConsoleSession: a legacy admin session is bridged through the one 
     assert.equal((await shared.withConsoleSession(f, () => f('/api/control/launch'))).status, 200);
     assert.deepEqual(log, ['GET /api/control/launch']);
   });
-  it('a refused bridge returns the server error string and never retries', async () => {
+  it('a refused bridge (no audit key, no role) comes back as the server\'s own words and the call is not retried: NOT CHECKED, not data', async () => {
     const { f, log } = script([res(401), res(503, { error: 'not_checked', reason: 'CONTROL_AUDIT_KEY is not set: console login refused' })]);
     const out = await shared.withConsoleSession(f, () => f('/api/control/launch'));
-    assert.match(String(out), /CONTROL_AUDIT_KEY is not set/);
+    assert.equal(typeof out, 'string');
+    assert.match(out, /CONTROL_AUDIT_KEY is not set/);
     assert.equal(log.length, 2);
   });
-  it('a retry that is still refused stops; a 403 never triggers the bridge', async () => {
+  it('control: no legacy session either (the bridge itself answers 401) yields a refusal string and nothing else', async () => {
+    const { f } = script([res(401), res(401, { error: 'unauthorized', reason: 'no valid admin session to bridge from' })]);
+    const out = await shared.withConsoleSession(f, () => f('/api/control/launch'));
+    assert.match(String(out), /unauthorized.*no valid admin session/);
+  });
+  it('a retry that is still refused is returned as is: one bridge, no loop; a 403 never triggers the bridge', async () => {
     const a = script([res(401), res(200), res(401)]);
     assert.equal((await shared.withConsoleSession(a.f, () => a.f('x'))).status, 401);
     assert.equal(a.log.length, 3);

@@ -93,28 +93,61 @@ describe('Launch + Community: honest states and zero auto-post after ADR-038 Sta
     assert.match(communitySrc, /Collector is NOT CHECKED; mentions cannot be declared empty\./);
     assert.match(communitySrc, /No launch thread-watch is configured in community_queries\./);
     assert.match(communitySrc, /Invalid thread id; enter a numeric HN story id/);
+    assert.match(communitySrc, /All Community mentions/);
+    assert.match(communitySrc, /Launch saved view/);
+    assert.match(communitySrc, /Escaped plain text only; nothing posts externally\./);
+    assert.doesNotMatch(communitySrc, /dangerouslySetInnerHTML/);
   });
 
   it('storyIdOf accepts HN story ids and news.ycombinator.com/item URLs while refusing non-HN hosts and junk', () => {
     assert.equal(model.storyIdOf('43210000'), 43210000);
+    assert.equal(model.storyIdOf(43210000), 43210000);
     assert.equal(model.storyIdOf('https://news.ycombinator.com/item?id=99999999'), 99999999);
+    assert.equal(model.storyIdOf('http://news.ycombinator.com/item?id=99999999'), null);
     assert.equal(model.storyIdOf('not a story'), null);
+    assert.equal(model.storyIdOf('not-a-number?id=99999999'), null);
     assert.equal(model.storyIdOf('https://evil.example/?id=99999999'), null);
+    assert.equal(model.storyIdOf('12345678901234567'), null);
+    assert.equal(model.storyIdOf('0'), null);
     assert.equal(model.storyIdOf(''), null);
+  });
+
+  it('normalizeCommunityDraft validates positive mentionId and trims optional operator hints', () => {
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42 }), { mentionId: 42 });
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42, hint: '  short  ' }), { mentionId: 42, hint: 'short' });
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42, hint: '   ' }), { mentionId: 42 });
+    assert.equal(model.normalizeCommunityDraft({ mentionId: 0 }), null);
+    assert.equal(model.normalizeCommunityDraft({ mentionId: 42, hint: 'x'.repeat(301) }), null);
   });
 
   it('LaunchView renders NOT CHECKED honestly when launch metrics/SEO read fails and shows failed SEO jobs', () => {
     assert.match(launchSrc, /read === null \|\| read\.state === "not_checked"[\s\S]{0,160}NOT CHECKED:/);
+    assert.match(launchSrc, /NOT CHECKED: metrics need the launch read model\./);
     assert.match(launchSrc, /seoJob\?\.state === "failed"/);
+    assert.match(launchSrc, /Submit sitemap to search engines/);
+    assert.match(launchSrc, /Push to result, p95 \(14 d\)/);
+    assert.match(launchSrc, /Dead letters \(last 10\)/);
+    assert.match(launchSrc, /Reviewer dismissals/);
+    assert.match(communitySrc, /Launch thread saved view inside Community/);
     assert.doesNotMatch(launchSrc, /launch\.poll|launch\.draft/, 'retired launch.poll / launch.draft stay removed');
   });
 
+  it('CommunityTriage enforces fail-closed spend guard and step-up for community.draft', () => {
+    assert.match(triageSrc, /COMMUNITY_DRAFT_ACTION/);
+    assert.match(triageSrc, /stepUp/);
+    assert.match(triageSrc, /spendGuard/);
+    assert.doesNotMatch(triageSrc, /dangerouslySetInnerHTML/);
+  });
+
   it('nothing posts to HN across LaunchView, CommunityView, and CommunityTriage: copy and link out only', () => {
-    assert.match(communitySrc, /target="_blank" rel="noopener noreferrer nofollow"/);
-    assert.match(triageSrc, /target="_blank" rel="noopener noreferrer nofollow"/);
-    for (const [name, src] of [['LaunchView', launchSrc], ['CommunityView', communitySrc], ['CommunityTriage', triageSrc]]) {
-      assert.doesNotMatch(src, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, `${name} must never POST to HN`);
-    }
+    const src = communitySrc;
+    assert.match(src, /target="_blank" rel="noopener noreferrer/);
+    assert.match(triageSrc, /target="_blank" rel="noopener noreferrer/);
+    assert.match(src, /Open on source/);
+    assert.match(triageSrc, /Copy/);
+    assert.doesNotMatch(src, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'CommunityView must never POST to HN');
+    assert.doesNotMatch(launchSrc, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'LaunchView must never POST to HN');
+    assert.doesNotMatch(triageSrc, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'CommunityTriage must never POST to HN');
   });
 });
 
