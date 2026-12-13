@@ -29,7 +29,10 @@ const { loadCiFixNotice } = require("@/app/lib/ci-fix-notice") as {
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withFindingIds } = require("@/app/lib/paid-fix-worklist") as { withFindingIds: (modules: unknown) => unknown };
-const { recordStatusViewed } = require("@/app/lib/scan-evidence-hooks") as { recordStatusViewed: (sql: unknown, o: Record<string, unknown>) => Promise<unknown> };
+const { recordStatusViewed, recordStatusDownloaded } = require("@/app/lib/scan-evidence-hooks") as {
+  recordStatusViewed: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
+  recordStatusDownloaded: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
+};
 
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -167,14 +170,19 @@ export async function GET(req: NextRequest) {
         const ciFix = await loadCiFixNotice(sql, scan.repo_url);
         const ran = verdictFields.engineMeta?.budget?.ran;
         const token = req.cookies?.get?.("gatetest_customer")?.value;
+        const isDownload = req.nextUrl.searchParams.get("download") === "1";
         if (dbStatus === "completed" && verdictFields.checked !== "not_checked" && token) {
           try {
             const { accountFromToken } = require("@/app/lib/verified-account") as { accountFromToken: (t: string, s: string) => { state: string; email?: string; login?: string | null } };
-            await recordStatusViewed(sql, { viewer: accountFromToken(token, process.env.SESSION_SECRET || ""), scan, fallbackScanId: scanId, req });
+            const evPayload = { viewer: accountFromToken(token, process.env.SESSION_SECRET || ""), scan, fallbackScanId: scanId, req };
+            await (isDownload ? recordStatusDownloaded(sql, evPayload) : recordStatusViewed(sql, evPayload));
           } catch (evErr) { // error-ok — evidence logging must never degrade status lookup to 503
             console.warn("[api/scan/status] evidence write failed:", evErr instanceof Error ? evErr.message : String(evErr));
           }
         }
+        const dlHeaders = isDownload && dbStatus === "completed" && verdictFields.checked !== "not_checked"
+          ? { headers: { "Content-Disposition": `attachment; filename="gatetest-scan-${scanId.replace(/[^a-zA-Z0-9_-]/g, "")}.json"`, "Cache-Control": "no-store" } }
+          : undefined;
 
         return NextResponse.json({
           id: scanId,
@@ -198,7 +206,7 @@ export async function GET(req: NextRequest) {
           ...verdictFields,
           ciFix,
           error: dbStatus === "failed" ? (scan.summary ? customerScanSummary(scan.summary) : "Scan failed") : null,
-        });
+        }, dlHeaders);
       }
 
       // Not finished: say which, and how long it has waited. No module rows

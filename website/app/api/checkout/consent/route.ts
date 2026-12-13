@@ -10,6 +10,9 @@ const receipts = require("@/app/lib/consent-receipt");
 const { packConsentTenant, refusalBody } = require("../../../../../src/core/account-entitlements");
 const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
 const { accountFromToken } = require("@/app/lib/verified-account");
+const { recordConsentAccepted } = require("@/app/lib/scan-evidence-hooks") as {
+  recordConsentAccepted: (sql: unknown, o: Record<string, unknown>) => Promise<unknown>;
+};
 
 export async function POST(req: NextRequest) {
   if (salesPaused()) {
@@ -24,7 +27,8 @@ export async function POST(req: NextRequest) {
   // GT-C.6: a pack or bundle purchase logs its receipt under the signed-in account, tier = the SKU id.
   const sku = typeof body.sku === "string" ? body.sku : "";
   if (sku && !csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused", code: "invalid_request" }, { status: 403 });
-  const who = sku ? accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "") : null;
+  const sessionCookie = req.cookies?.get?.(CUSTOMER_COOKIE_NAME)?.value;
+  const who = sessionCookie ? accountFromToken(sessionCookie, process.env.SESSION_SECRET || "") : null;
   const pack = sku ? packConsentTenant({ skuId: sku, account: who?.state === "signed_out" ? "" : who?.login || "", catalog: require("@/app/lib/product-catalog") }) : null;
   if (pack && !pack.ok) return NextResponse.json(refusalBody(pack), { status: pack.status });
   const tier = sku || (typeof body.tier === "string" ? body.tier : "");
@@ -39,9 +43,12 @@ export async function POST(req: NextRequest) {
     const tenantId = pack ? pack.tenantId : receipts.tenantIdForCheckout(tier, body);
     const resolved = clientIp(req);
     const ip = resolved === "unknown" ? null : resolved;
-    const { receiptId } = await receipts.recordConsentReceipt(getDb(), {
-      tenantId, tier, input: body, ip, userAgent: req.headers.get("user-agent"),
+    const sql = getDb();
+    const userAgent = req.headers.get("user-agent");
+    const { receiptId } = await receipts.recordConsentReceipt(sql, {
+      tenantId, tier, input: body, ip, userAgent,
     });
+    await recordConsentAccepted(sql, { receiptId, tier, input: body, account: who, req, ip, userAgent });
     return NextResponse.json({ consentReceiptId: receiptId }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : undefined;
