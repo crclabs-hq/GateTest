@@ -53,7 +53,7 @@ function validateUploadedZipBuffer(bytes, opts = {}) {
       return { path: isFindingFilePath(n && n.path) ? n.path : 'plugin.zip', reason: k || 'unreadable', note: k ? NOT_CHECKED_NOTES[k] : 'Part of the archive could not be inspected.' };
     });
     const findings = [...blocking, ...advisory];
-    const status = !raw || raw.verdict === 'NOT CHECKED' ? 'NOT CHECKED' : blocking.length > 0 || raw.verdict === 'BLOCKED' ? 'BLOCKED' : advisory.length > 0 ? 'ADVISORY' : notChecked.length > 0 ? 'NOT CHECKED' : 'PASSED';
+    const status = !raw || raw.verdict === 'NOT CHECKED' ? 'NOT CHECKED' : blocking.length > 0 || raw.verdict === 'BLOCKED' ? 'BLOCKED' : advisory.length > 0 ? 'ADVISORY' : raw.verdict === 'PASSED' && notChecked.length === 0 ? 'PASSED' : 'NOT CHECKED';
     const h = raw && raw.headers && typeof raw.headers === 'object' ? raw.headers : null;
     const headers = h ? { pluginName: safeText(h.pluginName), version: safeText(h.version), requiresPhp: safeText(h.requiresPhp), license: safeText(h.license) } : null;
     const summary = { phpFiles: Number(raw && raw.summary && raw.summary.phpFiles) || 0, manifestFiles: Number(raw && raw.summary && raw.summary.manifestFiles) || 0, blocking: blocking.length, advisory: advisory.length, notChecked: notChecked.length, totalFindings: findings.length };

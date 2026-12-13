@@ -35,7 +35,7 @@ export function WpPresubmitForm() {
           <input id="wp-presubmit-zip" name="file" type="file" accept=".zip,application/zip" aria-describedby={notice ? "wp-presubmit-alert" : undefined} onChange={(e) => { setFile(e.target.files?.[0] ?? null); setNotice(null); }} />
           <button type="submit" className="btn-cta" disabled={busy}>{busy ? "Checking archive..." : "Check plugin ZIP"}</button>
         </div>
-        {notice && <p id="wp-presubmit-alert" role="alert" className="mk-prose" style={{ marginTop: 12, color: "var(--bad, #b91c1c)" }}>{notice}</p>}
+        {notice && <p id="wp-presubmit-alert" role="alert" className="mk-prose" style={{ marginTop: 12, color: "var(--found-ink)" }}>{notice}</p>}
       </form>
       {result && (
         <div style={{ marginTop: 20 }}>

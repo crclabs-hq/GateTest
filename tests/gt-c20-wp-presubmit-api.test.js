@@ -203,6 +203,14 @@ describe('GT-C.20: WordPress.org pre-submit web API & upload validator', { skip:
     assert.equal(noPhpZip.payload.status, 'NOT CHECKED');
     assert.equal(noPhpZip.payload.notChecked[0].reason, 'no-php-files-found');
 
+    for (const badVerdict of [undefined, 'UNKNOWN']) {
+      const unknown = validateUploadedZipBuffer(cleanZip, {
+        runWpPresubmit: () => ({ verdict: badVerdict, blocking: [], advisory: [], notChecked: [], summary: { phpFiles: 1 } }),
+      });
+      assert.equal(unknown.httpStatus, 200);
+      assert.equal(unknown.payload.status, 'NOT CHECKED');
+    }
+
     const boom = validateUploadedZipBuffer(cleanZip, { runWpPresubmit: () => { throw new Error('ENOENT /var/lib/gatetest/secret/path'); } });
     assert.equal(boom.httpStatus, 500);
     assert.ok(!JSON.stringify(boom.payload).includes('/var/lib/gatetest'));
