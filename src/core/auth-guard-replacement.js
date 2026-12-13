@@ -306,7 +306,8 @@ function analyzeAuthGuardsAst(program) {
 
 // ---- lexical fallback (marks ok: false so removedGuard fails closed) --------
 
-const DENY_CODE_FALLBACK_RE = /\b40[13]\b/g;
+const DENY_CODE_FALLBACK_RE = /\b(?:return|throw|status|sendStatus|code|json|text|send|end|Response|NextResponse)\b[^;]{0,160}?\b40[13]\b|=>[^;]{0,80}?\b40[13]\b/g;
+const FALLBACK_BUDGET_REASONS = new Set(['compiler_unavailable', 'compiler_budget']);
 
 function analyzeAuthGuardsFallback(text, reason) {
   const raw = typeof text === 'string' ? text : '';
@@ -391,17 +392,18 @@ function hasAnyGuard(info) {
  * True iff `after` removed, neutered, made unreachable, or dropped an auth guard
  * or deny helper that `before` enforced without replacing it via app-wide middleware,
  * route middleware, or a newly introduced live deny helper. Fails closed (`true`)
- * whenever `before` fails to parse (except `compiler_unavailable` on a guard-free
- * TSX/TS file), whenever `before` had any guard and `after` cannot be AST-parsed,
- * or whenever `after` exceeds depth/timeout/budget limits.
+ * whenever `before` fails to parse (except `compiler_unavailable` / `compiler_budget`
+ * on a guard-free TSX/TS file), whenever `before` had any guard and `after` cannot
+ * be AST-parsed, or whenever `after` exceeds depth/timeout limits.
  */
 function removedGuard(before, after) {
+  if (typeof before === 'string' && typeof after === 'string' && before === after) return false;
   const a = analyzeAuthGuards(before);
   const b = analyzeAuthGuards(after);
   if (!a.ok) {
-    if (a.reason !== 'compiler_unavailable') return true;
+    if (!FALLBACK_BUDGET_REASONS.has(a.reason)) return true;
     if (hasAnyGuard(a)) return true;
-    if (!b.ok && b.reason !== 'compiler_unavailable') return true;
+    if (!b.ok && !FALLBACK_BUDGET_REASONS.has(b.reason)) return true;
     return false;
   }
   if (!b.ok) {

@@ -354,4 +354,17 @@ describe('Hostile Audit v1 regressions (all 6 findings, control pairs)', () => {
       resetParserLoaderCache();
     }
   });
+
+  it('B2 compiler_budget control pair: 1500-element TS numeric array with 401/403 passes, removing real 403 deny in same file refuses', async () => {
+    const bigArr = `export const ids: number[] = [${Array.from({ length: 1500 }, (_, i) => i).join(',')}];\n`;
+    const cleanBefore = `${bigArr}export function f(x: string): string { return x + "a"; }\n`;
+    const cleanAfter = `${cleanBefore}// touched\n`;
+    assert.equal(AuthBypassDetector.removedGuard(cleanBefore, cleanAfter), false);
+    assert.equal((await regression.screenSecurityRegressions(cleanBefore, cleanAfter, 'a.ts')).state, 'clean');
+
+    const guardedBefore = `${bigArr}export function handle(req: { ok?: boolean }) { if (!req.ok) return NextResponse.json({ error: 'no' }, { status: 403 }); return NextResponse.json({ ok: 1 }); }\n`;
+    const guardedAfter = `${bigArr}export function handle(req: { ok?: boolean }) { return NextResponse.json({ ok: 1 }); }\n`;
+    assert.equal(AuthBypassDetector.removedGuard(guardedBefore, guardedAfter), true);
+    assert.equal((await regression.screenSecurityRegressions(guardedBefore, guardedAfter, 'a.ts')).state, 'refused');
+  });
 });
