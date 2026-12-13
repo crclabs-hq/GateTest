@@ -33,6 +33,18 @@ class UnitTestsModule extends BaseModule {
     this._testTimeoutMs = 300000; // overridable for tests
   }
 
+  /**
+   * The test-command time limit: `modules.unitTests.timeoutSeconds` when it is a
+   * positive finite number, else the 300 s default (issue #25431: a 450 s suite was
+   * always NOT CHECKED under the fixed limit).
+   */
+  _timeoutMsFor(config) {
+    const cfg = config && typeof config.getModuleConfig === 'function' ? config.getModuleConfig('unitTests') : null;
+    const seconds = cfg ? cfg.timeoutSeconds : undefined;
+    if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000);
+    return this._testTimeoutMs;
+  }
+
   async run(result, config) {
     const projectRoot = config.projectRoot;
 
@@ -122,9 +134,10 @@ class UnitTestsModule extends BaseModule {
       command = plan.command;
       narrowed = plan.impact.mode === 'selected';
     }
+    const timeoutMs = this._timeoutMsFor(config);
     const { exitCode, stdout, stderr, timedOut } = this._exec(command, {
       cwd: projectRoot,
-      timeout: this._testTimeoutMs, // 5 minutes
+      timeout: timeoutMs,
       env,
     });
 
@@ -148,8 +161,8 @@ class UnitTestsModule extends BaseModule {
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
         notChecked: true,
-        message: `Not executed — the test command did not finish within ${Math.round(this._testTimeoutMs / 1000)}s here`,
-        suggestion: 'Run the scan where the suite normally runs (CI) to include test results',
+        message: `Not executed — the test command did not finish within ${Math.round(timeoutMs / 1000)}s here`,
+        suggestion: 'Run the scan where the suite normally runs (CI), or raise modules.unitTests.timeoutSeconds in the GateTest config, to include test results',
       });
     } else if (this._looksLikeMissingToolchain(out)) {
       // ModuleNotFoundError / "command not found" / "no such file" — the
