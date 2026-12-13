@@ -32,9 +32,9 @@ function splitAllLines(text) {
   return lines;
 }
 
-function makeCursor(line) {
+function makeCursor(line, withEnd = false) {
   let endNonWs = line.length;
-  while (endNonWs > 0 && (line[endNonWs - 1] === ' ' || line[endNonWs - 1] === '\t')) endNonWs -= 1;
+  if (withEnd) while (endNonWs > 0 && (line[endNonWs - 1] === ' ' || line[endNonWs - 1] === '\t')) endNonWs -= 1;
   return { line, pos: 0, col: 0, virt: 0, endNonWs };
 }
 function isCursorBlank(cur) { return cur.pos >= cur.endNonWs; }
@@ -138,7 +138,7 @@ function stripContainerPrefix(line) {
     const { pos, col, virt } = cur;
     const lead = consumeCols(cur, (line.length - cur.pos) * 4 + cur.virt);
     if (lead >= 4 && (cur.pos < line.length || cur.virt > 0)) {
-      const probe = { line, pos: cur.pos, col: cur.col, virt: cur.virt, endNonWs: cur.endNonWs };
+      const probe = { line, pos: cur.pos, col: cur.col, virt: cur.virt };
       const isBq = consumeOneBlockquote(probe);
       if (isBq || consumeListMarker(probe)) {
         steps.push(isBq ? { kind: 'cols', n: lead, min: Math.max(1, lead - 3) } : { kind: 'cols', n: lead });
@@ -176,7 +176,7 @@ function closerIndentIfMatch(line, steps, cand, minCount) {
 }
 
 function stripMatchingBodyPrefix(line, steps, fenceIndent) {
-  const cur = makeCursor(line);
+  const cur = makeCursor(line, true);
   for (const step of steps) {
     if (step.kind === 'bq') {
       if (!consumeOneBlockquote(cur)) return { ok: false, text: '', blank: false, indentCols: 0 };
@@ -338,7 +338,7 @@ function indentedBlocks(text, opts = {}) {
   const stack = []; const bqIdx = []; const unboxed = [];
   for (const line of lines) {
     if ((++ticks & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
-    const cur = makeCursor(line);
+    const cur = makeCursor(line, true);
     let matched = 0; let bqPos = 0;
     while (matched < stack.length) {
       if ((++ticks & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
