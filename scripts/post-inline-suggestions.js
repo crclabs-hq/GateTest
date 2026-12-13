@@ -121,7 +121,7 @@ function computeSingleHunk(originalText, fixedText) {
 function sanitizeSuggestionReason(reason) {
   if (!reason) return '';
   return String(reason)
-    .replace(/\r?\n/g, ' ')
+    .replace(/\r\n|\r|\n/g, ' ')
     .replace(/`{3,}/g, '``')
     .replace(/~{3,}/g, '~~')
     .trim();
