@@ -32,17 +32,16 @@ export function collectorHealth(rows: Row[], now: Date = new Date()): CollectorH
   const lastOkAt = newestMs >= 0 ? new Date(newestMs).toISOString() : null;
   return problem ? { state: "not_checked", reason: problem, lastOkAt, lastError, sources: rows.length } : { state: "ok", lastOkAt, lastError: null, sources: rows.length };
 }
-const COLS = "id, source, item_id, kind, url, thread_id, parent_id, author, title, body_text, posted_at, points, matched_queries, state, state_by, state_at, replied_url";
 const finish = <T extends { collector: CollectorHealth }>(data: T): ReadResult<T> => (data.collector.state === "not_checked" ? { state: "not_checked", reason: data.collector.reason, data } : ok(data));
 export async function readMentions(sql: Sql | null, opts: { state?: string; source?: string; q?: string; limit?: number; now?: Date } = {}): Promise<ReadResult<MentionsFeedData>> {
   if (!sql) return notChecked("database_unavailable");
-  const where = ["'mention' = ANY(purposes)"], params: unknown[] = [], src = typeof opts.source === "string" ? opts.source.trim().slice(0, 40) : "", q = typeof opts.q === "string" ? opts.q.trim().slice(0, 120) : "";
-  if (opts.state && MENTION_STATES.includes(opts.state as MentionState)) { params.push(opts.state); where.push(`state = $${params.length}`); }
-  if (src) { params.push(src); where.push(`source = $${params.length}`); }
-  if (q) { params.push(`%${q.replace(/[\\%_]/g, "\\$&")}%`, q); where.push(`(title ILIKE $${params.length - 1} ESCAPE '\\' OR body_text ILIKE $${params.length - 1} ESCAPE '\\' OR author ILIKE $${params.length - 1} ESCAPE '\\' OR $${params.length} = ANY(matched_queries))`); }
-  params.push(Math.max(1, Math.min(Math.trunc(Number(opts.limit) || 50), 100)));
+  const stateFilter = opts.state && MENTION_STATES.includes(opts.state as MentionState) ? opts.state : null;
+  const srcFilter = typeof opts.source === "string" && opts.source.trim() ? opts.source.trim().slice(0, 40) : null;
+  const q = typeof opts.q === "string" ? opts.q.trim().slice(0, 120) : "";
+  const qLike = q ? `%${q.replace(/[\\%_]/g, "\\$&")}%` : null, qExact = q || null;
+  const limit = Math.max(1, Math.min(Math.trunc(Number(opts.limit) || 50), 100));
   try {
-    const [rows, unreadRows, stateRows] = await Promise.all([sql.query(`SELECT ${COLS} FROM community_mentions WHERE ${where.join(" AND ")} ORDER BY posted_at DESC NULLS LAST, id DESC LIMIT $${params.length}`, params), sql`SELECT COUNT(*)::int AS n FROM community_mentions WHERE state = 'new' AND 'mention' = ANY(purposes)`, src ? sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${src}` : sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state`]);
+    const [rows, unreadRows, stateRows] = await Promise.all([sql`SELECT id, source, item_id, kind, url, thread_id, parent_id, author, title, body_text, posted_at, points, matched_queries, state, state_by, state_at, replied_url FROM community_mentions WHERE 'mention' = ANY(purposes) AND (${stateFilter}::text IS NULL OR state = ${stateFilter}) AND (${srcFilter}::text IS NULL OR source = ${srcFilter}) AND (${qLike}::text IS NULL OR title ILIKE ${qLike} ESCAPE '\\' OR body_text ILIKE ${qLike} ESCAPE '\\' OR author ILIKE ${qLike} ESCAPE '\\' OR ${qExact}::text = ANY(matched_queries)) ORDER BY posted_at DESC NULLS LAST, id DESC LIMIT ${limit}`, sql`SELECT COUNT(*)::int AS n FROM community_mentions WHERE state = 'new' AND 'mention' = ANY(purposes)`, srcFilter ? sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${srcFilter}` : sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state`]);
     return finish({ items: rows.map(mapRow), unread: Number(unreadRows[0]?.n ?? 0), collector: collectorHealth(stateRows, opts.now) });
   } catch (err) { return notChecked(logFailure("community_mentions_unreadable", err)); }
 }
@@ -51,11 +50,11 @@ export async function readThread(sql: Sql | null, source: string, itemId: string
   const s = typeof source === "string" ? source.trim() : "", id = typeof itemId === "string" ? itemId.trim() : "";
   if (!s || s.length > 40 || !id || id.length > 64) return empty("invalid mention reference");
   try {
-    const [found, stateRows] = await Promise.all([sql.query(`SELECT ${COLS} FROM community_mentions WHERE source = $1 AND item_id = $2 AND 'mention' = ANY(purposes) LIMIT 1`, [s, id]), sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${s}`]);
+    const [found, stateRows] = await Promise.all([sql`SELECT id, source, item_id, kind, url, thread_id, parent_id, author, title, body_text, posted_at, points, matched_queries, state, state_by, state_at, replied_url FROM community_mentions WHERE source = ${s} AND item_id = ${id} AND 'mention' = ANY(purposes) LIMIT 1`, sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${s}`]);
     const collector = collectorHealth(stateRows, opts.now);
     if (!found[0]) return collector.state === "not_checked" ? notChecked(collector.reason ?? "collector unavailable") : empty("mention not found");
     const item = mapRow(found[0]);
-    const relRows = item.threadId ? await sql.query(`SELECT ${COLS} FROM community_mentions WHERE source = $1 AND thread_id = $2 AND 'mention' = ANY(purposes) ORDER BY posted_at ASC NULLS LAST, id ASC LIMIT 200`, [s, item.threadId]) : [];
+    const relRows = item.threadId ? await sql`SELECT id, source, item_id, kind, url, thread_id, parent_id, author, title, body_text, posted_at, points, matched_queries, state, state_by, state_at, replied_url FROM community_mentions WHERE source = ${s} AND thread_id = ${item.threadId} AND 'mention' = ANY(purposes) ORDER BY posted_at ASC NULLS LAST, id ASC LIMIT 200` : [];
     const related = relRows.map(mapRow).filter((r) => r.itemId !== item.itemId);
     return finish({ item, parent: related.find((r) => item.parentId && r.itemId === item.parentId) ?? related.find((r) => r.kind === "story") ?? null, related, collector });
   } catch (err) { return notChecked(logFailure("community_thread_unreadable", err)); }
