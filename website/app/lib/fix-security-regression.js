@@ -42,6 +42,7 @@ const { TestResult } = require('../../../src/core/runner');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
 const { newEnvSend, shellEnvSend } = require('../../../src/core/env-exfil');
 const { isCompilerGap } = require('../../../src/core/env-exfil-scan');
+const { isStringTimerCompilerGap } = require('../../../src/core/string-timer-scan');
 const { stringTimers, bareFunctionCtors } = require('../../../src/modules/security');
 const { removedGuard } = require('../../../src/modules/auth-bypass');
 const { moduleLabel } = require('./module-label');
@@ -78,7 +79,7 @@ async function engineFindings(relPath, content, modules) {
       const result = new TestResult(id, { projectRoot: root });
       await new Module().run(result, { projectRoot: root });
       for (const c of result.checks) {
-        if (isCompilerGap(c)) { compilerGap = true; continue; }
+        if (isCompilerGap(c) || isStringTimerCompilerGap(c)) { compilerGap = true; continue; }
         if (c.notChecked || (!c.passed && /:not-checked(?::|$)/i.test(c.name || ''))) {
           notChecked = true;
           continue;
@@ -151,13 +152,17 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
   } catch {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-unavailable'] };
   }
-  if (profile.jsHeuristics) {
-    if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
-    if (stringTimers(before) < stringTimers(after)) { classes.push('string-timer'); modules.push('security'); }
-    if (bareFunctionCtors(before) < bareFunctionCtors(after)) { classes.push('function-ctor'); modules.push('security'); }
-    if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
+  try {
+    if (profile.jsHeuristics) {
+      if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
+      if (stringTimers(before) < stringTimers(after)) { classes.push('string-timer'); modules.push('security'); }
+      if (bareFunctionCtors(before) < bareFunctionCtors(after)) { classes.push('function-ctor'); modules.push('security'); }
+      if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
+    }
+    if (profile.language === 'shell' && shellEnvSend(after) && !shellEnvSend(before)) { classes.push('env-send'); modules.push('security'); }
+  } catch {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['screen-error'] };
   }
-  if (profile.language === 'shell' && shellEnvSend(after) && !shellEnvSend(before)) { classes.push('env-send'); modules.push('security'); }
   if (classes.length) return refusal(modules, classes);
   if (afterNotChecked) {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-not-checked'] };

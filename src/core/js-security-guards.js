@@ -11,16 +11,10 @@
  */
 
 const { walkAst, FN_TYPES } = require('./ast-walk');
-const { parseEnvSource } = require('./env-exfil-parse');
+const { parseEnvSource, BUDGET_REASONS } = require('./env-exfil-parse');
 const { stripStringsAndComments } = require('./source-strip');
-const { repoRelative } = require('./repo-path');
-const { isOwnGateTestRepo } = require('./repo-root');
-const { honoured } = require('./inline-markers');
-const { isIllustrationPath } = require('./scan-scope');
-const { isTestPath } = require('./test-paths');
-const { JS_SOURCE_EXTS } = require('./source-extensions');
+const { scanStringTimers: runStringTimerScan, isStringTimerCompilerGap } = require('./string-timer-scan');
 
-const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_ALIAS_HOPS = 8;
 const SCAN_LIMIT = 4000;
 const TIMER_NAMES = new Set(['setTimeout', 'setInterval', 'setImmediate']);
@@ -28,6 +22,7 @@ const GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'global', 'self']);
 const REQ_ROOTS = new Set(['req', 'request']);
 const TIMER_REQ_PROPS = new Set(['query', 'body', 'params']);
 const FN_REQ_PROPS = new Set(['query', 'body', 'params', 'headers', 'cookies']);
+const SCOPED_TYPES = new Set(['BlockStatement', 'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement', ...FN_TYPES]);
 
 const HAS_TIMER_MENTION = /\b(?:setTimeout|setInterval|setImmediate)\b/;
 const HAS_FUNCTION_MENTION = /\bFunction\b/;
@@ -55,18 +50,24 @@ const keyNameOf = (node) => {
   return null;
 };
 
+function safeParseEstree(text) {
+  try {
+    return parseEnvSource(text);
+  } catch (err) {
+    if (err instanceof RangeError) return { ok: false, reason: 'too_deep' };
+    return { ok: false, reason: 'parse_error' };
+  }
+}
+
 function isRequestDataNode(node, propSet) {
   const e = unwrapExpr(node);
-  if (!e) return false;
-  if (e.type === 'MemberExpression') {
-    const obj = unwrapExpr(e.object);
-    if (obj && obj.type === 'Identifier' && REQ_ROOTS.has(obj.name)) {
-      const p = propNameOf(e);
-      return Boolean(p && propSet.has(p));
-    }
-    return isRequestDataNode(e.object, propSet);
+  if (!e || e.type !== 'MemberExpression') return false;
+  const obj = unwrapExpr(e.object);
+  if (obj && obj.type === 'Identifier' && REQ_ROOTS.has(obj.name)) {
+    const p = propNameOf(e);
+    return Boolean(p && propSet.has(p));
   }
-  return false;
+  return isRequestDataNode(e.object, propSet);
 }
 
 function exprContainsRequestData(node, propSet) {
@@ -74,10 +75,7 @@ function exprContainsRequestData(node, propSet) {
   let found = false;
   walkAst(node, (cur) => {
     if (found) return false;
-    if (cur.type === 'MemberExpression' && isRequestDataNode(cur, propSet)) {
-      found = true;
-      return false;
-    }
+    if (cur.type === 'MemberExpression' && isRequestDataNode(cur, propSet)) { found = true; return false; }
     return true;
   });
   return found;
@@ -90,9 +88,7 @@ function timerCalleeName(callee) {
   if (c.type === 'MemberExpression') {
     const obj = unwrapExpr(c.object);
     const prop = propNameOf(c);
-    if (obj && obj.type === 'Identifier' && GLOBAL_OBJECTS.has(obj.name) && prop && TIMER_NAMES.has(prop)) {
-      return prop;
-    }
+    if (obj && obj.type === 'Identifier' && GLOBAL_OBJECTS.has(obj.name) && prop && TIMER_NAMES.has(prop)) return prop;
   }
   return null;
 }
@@ -111,6 +107,8 @@ function isDangerousTimerArg(node, lookupString) {
     return isDangerousTimerArg(e.consequent, lookupString) || isDangerousTimerArg(e.alternate, lookupString);
   }
   if (e.type === 'LogicalExpression') {
+    // In `a && b`, a truthy string `a` evaluates to `b`, never `a`.
+    if (e.operator === '&&') return isDangerousTimerArg(e.right, lookupString);
     return isDangerousTimerArg(e.left, lookupString) || isDangerousTimerArg(e.right, lookupString);
   }
   if (e.type === 'SequenceExpression' && e.expressions.length > 0) {
@@ -132,17 +130,12 @@ function findMatchingParen(masked, openIdx) {
 function firstArgFallback(masked, openIdx) {
   const close = findMatchingParen(masked, openIdx);
   const body = close >= 0 ? masked.slice(openIdx + 1, close) : masked.slice(openIdx + 1, Math.min(masked.length, openIdx + SCAN_LIMIT));
-  let p = 0;
-  let b = 0;
-  let c = 0;
+  let p = 0; let b = 0; let c = 0;
   for (let i = 0; i < body.length; i += 1) {
     const ch = body[i];
-    if (ch === '(') p += 1;
-    else if (ch === ')') p = Math.max(0, p - 1);
-    else if (ch === '[') b += 1;
-    else if (ch === ']') b = Math.max(0, b - 1);
-    else if (ch === '{') c += 1;
-    else if (ch === '}') c = Math.max(0, c - 1);
+    if (ch === '(') p += 1; else if (ch === ')') p = Math.max(0, p - 1);
+    else if (ch === '[') b += 1; else if (ch === ']') b = Math.max(0, b - 1);
+    else if (ch === '{') c += 1; else if (ch === '}') c = Math.max(0, c - 1);
     else if (ch === ',' && p === 0 && b === 0 && c === 0) return body.slice(0, i).trim();
   }
   return body.trim();
@@ -154,6 +147,72 @@ function lineNumberAt(text, index) {
   return line;
 }
 
+function bindPatternFalse(pattern, setBinding) {
+  if (!pattern) return;
+  if (pattern.type === 'Identifier') { setBinding(pattern.name, false); return; }
+  if (pattern.type === 'AssignmentPattern') { bindPatternFalse(pattern.left, setBinding); return; }
+  if (pattern.type === 'RestElement') { bindPatternFalse(pattern.argument, setBinding); return; }
+  if (pattern.type === 'ObjectPattern') {
+    for (const p of pattern.properties || []) {
+      if (p.type === 'RestElement') bindPatternFalse(p.argument, setBinding);
+      else if (p.type === 'Property') bindPatternFalse(p.value, setBinding);
+    }
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const el of pattern.elements || []) bindPatternFalse(el, setBinding);
+  }
+}
+
+/**
+ * Structured AST scan for string-evaluated timers: returns `{ ok: true, findings }`
+ * on parsed input or `{ ok: false, reason, findings: [] }` on parse/budget failure
+ * (three-state honesty for `SecurityModule`).
+ */
+function scanStringTimerSites(text) {
+  if (typeof text !== 'string' || !HAS_TIMER_MENTION.test(text)) return { ok: true, findings: [] };
+  const parsed = safeParseEstree(text);
+  if (!parsed.ok) return { ok: false, reason: parsed.reason, findings: [] };
+  const findings = [];
+  const scopes = [new Map()];
+  const findStr = (name) => {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) if (scopes[i].has(name)) return scopes[i].get(name);
+    return false;
+  };
+  const setBinding = (name, val) => scopes[scopes.length - 1].set(name, val);
+  const rebind = (name, val) => {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) if (scopes[i].has(name)) { scopes[i].set(name, val); return; }
+    scopes[0].set(name, val);
+  };
+  walkAst(parsed.program, (node) => {
+    if (node.type === 'FunctionDeclaration' && node.id && node.id.type === 'Identifier') {
+      setBinding(node.id.name, false);
+    }
+    if (SCOPED_TYPES.has(node.type)) {
+      scopes.push(new Map());
+      if (FN_TYPES.has(node.type)) {
+        if (node.id && node.id.type === 'Identifier') setBinding(node.id.name, false);
+        for (const p of node.params || []) bindPatternFalse(p, setBinding);
+      }
+    }
+    if (node.type === 'VariableDeclarator' && node.id) {
+      if (node.id.type === 'Identifier') {
+        setBinding(node.id.name, Boolean(node.init && isDangerousTimerArg(node.init, findStr)));
+      } else {
+        bindPatternFalse(node.id, setBinding);
+      }
+    } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'Identifier') {
+      rebind(node.left.name, isDangerousTimerArg(node.right, findStr));
+    } else if (node.type === 'CallExpression' && node.arguments.length > 0) {
+      const callee = timerCalleeName(node.callee);
+      if (callee && isDangerousTimerArg(node.arguments[0], findStr)) {
+        findings.push({ callee, line: (node.loc && node.loc.start && node.loc.start.line) || 1 });
+      }
+    }
+  }, {
+    leave: (node) => { if (SCOPED_TYPES.has(node.type)) scopes.pop(); },
+  });
+  return { ok: true, findings };
+}
+
 /**
  * Find every `setTimeout` / `setInterval` / `setImmediate` call whose callback
  * argument is a string literal, template literal, string concatenation, or
@@ -162,51 +221,8 @@ function lineNumberAt(text, index) {
  */
 function stringTimerFindings(text, opts = {}) {
   if (typeof text !== 'string' || !HAS_TIMER_MENTION.test(text)) return [];
-  const parsed = parseEnvSource(text);
-  if (parsed.ok) {
-    const findings = [];
-    const scopes = [new Map()];
-    const findStr = (name) => {
-      for (let i = scopes.length - 1; i >= 0; i -= 1) {
-        if (scopes[i].has(name)) return scopes[i].get(name);
-      }
-      return false;
-    };
-    const setBinding = (name, val) => scopes[scopes.length - 1].set(name, val);
-    const rebind = (name, val) => {
-      for (let i = scopes.length - 1; i >= 0; i -= 1) {
-        if (scopes[i].has(name)) { scopes[i].set(name, val); return; }
-      }
-      scopes[0].set(name, val);
-    };
-    const scopedTypes = new Set(['BlockStatement', 'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement', ...FN_TYPES]);
-    const bindParams = (params) => {
-      for (const p of params || []) {
-        if (p && p.type === 'Identifier') setBinding(p.name, false);
-        else if (p && p.type === 'AssignmentPattern' && p.left && p.left.type === 'Identifier') setBinding(p.left.name, false);
-        else if (p && p.type === 'RestElement' && p.argument && p.argument.type === 'Identifier') setBinding(p.argument.name, false);
-      }
-    };
-    walkAst(parsed.program, (node) => {
-      if (scopedTypes.has(node.type)) {
-        scopes.push(new Map());
-        if (FN_TYPES.has(node.type)) bindParams(node.params);
-      }
-      if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier') {
-        setBinding(node.id.name, Boolean(node.init && isDangerousTimerArg(node.init, findStr)));
-      } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'Identifier') {
-        rebind(node.left.name, isDangerousTimerArg(node.right, findStr));
-      } else if (node.type === 'CallExpression' && node.arguments.length > 0) {
-        const callee = timerCalleeName(node.callee);
-        if (callee && isDangerousTimerArg(node.arguments[0], findStr)) {
-          findings.push({ callee, line: (node.loc && node.loc.start && node.loc.start.line) || 1 });
-        }
-      }
-    }, {
-      leave: (node) => { if (scopedTypes.has(node.type)) scopes.pop(); },
-    });
-    return findings;
-  }
+  const scanned = scanStringTimerSites(text);
+  if (scanned.ok) return scanned.findings;
   if (opts.astOnly) return [];
   const masked = typeof opts.masked === 'string' ? opts.masked : stripStringsAndComments(text);
   const findings = [];
@@ -229,38 +245,38 @@ function stringTimers(text, masked) {
 
 function bindPatternIdentifiers(pattern, valueFn, declare) {
   if (!pattern) return;
+  const emptyRec = () => ({ fn: false, global: false, props: null });
   if (pattern.type === 'Identifier') { declare(pattern.name, valueFn(null)); return; }
   if (pattern.type === 'AssignmentPattern') { bindPatternIdentifiers(pattern.left, valueFn, declare); return; }
-  if (pattern.type === 'RestElement') { bindPatternIdentifiers(pattern.argument, () => ({ fn: false, global: false, props: null }), declare); return; }
+  if (pattern.type === 'RestElement') { bindPatternIdentifiers(pattern.argument, emptyRec, declare); return; }
   if (pattern.type === 'ObjectPattern') {
+    const taken = new Set();
     for (const p of pattern.properties || []) {
-      if (p.type === 'RestElement') bindPatternIdentifiers(p.argument, () => ({ fn: false, global: false, props: null }), declare);
+      if (p.type === 'Property' && !p.computed) {
+        const k = keyNameOf(p.key);
+        if (k) taken.add(k);
+      }
+    }
+    for (const p of pattern.properties || []) {
+      if (p.type === 'RestElement') bindPatternIdentifiers(p.argument, () => valueFn('__rest__', taken), declare);
       else if (p.type === 'Property') {
         const key = p.computed ? null : keyNameOf(p.key);
         bindPatternIdentifiers(p.value, () => valueFn(key), declare);
       }
     }
   } else if (pattern.type === 'ArrayPattern') {
-    for (const el of pattern.elements || []) bindPatternIdentifiers(el, () => ({ fn: false, global: false, props: null }), declare);
+    for (const el of pattern.elements || []) bindPatternIdentifiers(el, emptyRec, declare);
   }
 }
 
-/**
- * Analyze AST for dynamic `Function` constructor calls (direct, global-qualified,
- * `.call`/`.apply`/`.bind`, indirect `(0, Function)`, `Reflect.construct`, and
- * lexical-scope/reassignment/shadowing-aware multi-hop aliases) carrying request data.
- */
-function analyzeFunctionCtorsAst(program) {
-  const scopes = [new Map()];
+function analyzeFunctionCtorsOnce(program, seed) {
+  const scopes = [seed ? new Map(seed) : new Map()];
   const findings = [];
   const aliasSet = new Set();
   const globalSet = new Set();
-  const scopedTypes = new Set(['BlockStatement', 'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement', ...FN_TYPES]);
 
   const lookup = (name) => {
-    for (let i = scopes.length - 1; i >= 0; i -= 1) {
-      if (scopes[i].has(name)) return scopes[i].get(name);
-    }
+    for (let i = scopes.length - 1; i >= 0; i -= 1) if (scopes[i].has(name)) return scopes[i].get(name);
     return null;
   };
   const declare = (name, rec) => {
@@ -303,9 +319,7 @@ function analyzeFunctionCtorsAst(program) {
       return empty;
     }
     if (e.type === 'CallExpression' && e.callee && e.callee.type === 'MemberExpression' && propNameOf(e.callee) === 'bind') {
-      const target = evalNode(e.callee.object, depth + 1);
-      if (target.fn) return { fn: true, global: false, props: null };
-      return empty;
+      return evalNode(e.callee.object, depth + 1).fn ? { fn: true, global: false, props: null } : empty;
     }
     if (e.type === 'ObjectExpression') {
       const props = new Map();
@@ -321,22 +335,23 @@ function analyzeFunctionCtorsAst(program) {
     return empty;
   }
 
-  function argsCarryRequestData(args) {
-    return Array.isArray(args) && args.some((a) => exprContainsRequestData(a, FN_REQ_PROPS));
-  }
+  const argsCarryRequestData = (args) => Array.isArray(args) && args.some((a) => exprContainsRequestData(a, FN_REQ_PROPS));
 
   walkAst(program, (node) => {
-    if (scopedTypes.has(node.type)) {
+    if (SCOPED_TYPES.has(node.type)) {
       scopes.push(new Map());
       if (FN_TYPES.has(node.type)) {
-        for (const p of node.params || []) {
-          bindPatternIdentifiers(p, () => ({ fn: false, global: false, props: null }), declare);
-        }
+        for (const p of node.params || []) bindPatternIdentifiers(p, () => ({ fn: false, global: false, props: null }), declare);
       }
     }
     if (node.type === 'VariableDeclarator' && node.id) {
       const initRec = node.init ? evalNode(node.init) : { fn: false, global: false, props: null };
-      bindPatternIdentifiers(node.id, (key) => {
+      bindPatternIdentifiers(node.id, (key, taken) => {
+        if (key === '__rest__') {
+          const restProps = initRec.props ? new Map([...initRec.props].filter(([k]) => !taken.has(k))) : null;
+          const keepsGlobal = initRec.global && !taken.has('Function');
+          return { fn: false, global: keepsGlobal, props: restProps && restProps.size ? restProps : null };
+        }
         if (!key) return initRec;
         if (key === 'Function' && initRec.global) return { fn: true, global: false, props: null };
         if (initRec.props && initRec.props.has(key)) return initRec.props.get(key);
@@ -344,9 +359,8 @@ function analyzeFunctionCtorsAst(program) {
       }, declare);
     } else if (node.type === 'AssignmentExpression' && node.operator === '=') {
       const rec = evalNode(node.right);
-      if (node.left.type === 'Identifier') {
-        rebind(node.left.name, rec);
-      } else if (node.left.type === 'MemberExpression' && node.left.object.type === 'Identifier') {
+      if (node.left.type === 'Identifier') rebind(node.left.name, rec);
+      else if (node.left.type === 'MemberExpression' && node.left.object.type === 'Identifier') {
         const prop = propNameOf(node.left);
         const owner = lookup(node.left.object.name);
         if (prop && owner) {
@@ -354,10 +368,10 @@ function analyzeFunctionCtorsAst(program) {
           owner.props.set(prop, rec);
         }
       }
-    } else if (node.type === 'CallExpression') {
+    } else if (node.type === 'CallExpression' || node.type === 'NewExpression') {
       const callee = unwrapExpr(node.callee);
       const line = (node.loc && node.loc.start && node.loc.start.line) || 1;
-      if (callee && callee.type === 'MemberExpression') {
+      if (node.type === 'CallExpression' && callee && callee.type === 'MemberExpression') {
         const prop = propNameOf(callee);
         if (callee.object.type === 'Identifier' && callee.object.name === 'Reflect' && prop === 'construct') {
           if (node.arguments.length >= 2 && evalNode(node.arguments[0]).fn && argsCarryRequestData([node.arguments[1]])) {
@@ -371,26 +385,45 @@ function analyzeFunctionCtorsAst(program) {
         }
       }
       if (evalNode(callee).fn && argsCarryRequestData(node.arguments)) {
-        findings.push({ kind: 'function-ctor', line });
+        findings.push({ kind: node.type === 'NewExpression' ? 'new-function-ctor' : 'function-ctor', line });
       }
     }
   }, {
-    leave: (node) => { if (scopedTypes.has(node.type)) scopes.pop(); },
+    leave: (node) => { if (SCOPED_TYPES.has(node.type)) scopes.pop(); },
   });
 
-  return { findings, aliases: [...aliasSet], globals: [...globalSet] };
+  return { findings, aliases: [...aliasSet], globals: [...globalSet], top: scopes[0] };
 }
 
-/** Find bare/aliased `Function(...)` calls carrying request data. */
-function bareFunctionCtorFindings(raw, opts = {}) {
-  if (typeof raw !== 'string' || !HAS_FUNCTION_MENTION.test(raw)) return [];
-  const parsed = parseEnvSource(raw);
-  if (parsed.ok) return analyzeFunctionCtorsAst(parsed.program).findings;
-  if (opts.astOnly) return [];
-  const masked = typeof opts.masked === 'string' ? opts.masked : stripStringsAndComments(raw);
+/** Two-pass AST analysis (matching `env-exfil.js` hoisting semantics) for Function constructor aliases. */
+function analyzeFunctionCtorsAst(program) {
+  const first = analyzeFunctionCtorsOnce(program, null);
+  return analyzeFunctionCtorsOnce(program, first.top);
+}
+
+function fallbackFunctionCtorFindings(raw, masked) {
+  const fnNames = new Set(['Function']);
+  const globNames = new Set(GLOBAL_OBJECTS);
+  const edges = [];
+  const declRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$.]*)/g;
+  for (let m = declRe.exec(masked); m; m = declRe.exec(masked)) edges.push([m[1], m[2]]);
+  for (let hop = 0; hop < MAX_ALIAS_HOPS && edges.length > 0; hop += 1) {
+    let changed = false;
+    for (const [lhs, rhs] of edges) {
+      if (fnNames.has(rhs) || (rhs.endsWith('.Function') && globNames.has(rhs.slice(0, -9)))) {
+        if (!fnNames.has(lhs)) { fnNames.add(lhs); changed = true; }
+      } else if (globNames.has(rhs) && !globNames.has(lhs)) {
+        globNames.add(lhs);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
   const findings = [];
-  const directRe = /(?<![\w$.])(?:(?:globalThis|window|global|self)\.)?Function(?:\.(?:call|apply))?\s*\(|\(\s*0\s*,\s*(?:(?:globalThis|window|global|self)\.)?Function\s*\)\s*\(|Reflect\.construct\s*\(\s*(?:(?:globalThis|window|global|self)\.)?Function\b/g;
-  for (let m = directRe.exec(masked); m; m = directRe.exec(masked)) {
+  const callRe = /(?<![\w$.])(?:(?:globalThis|window|global|self|[A-Za-z_$][\w$]*)\.)?([A-Za-z_$][\w$]*)(?:\.(?:call|apply))?\s*\(|\(\s*0\s*,\s*(?:(?:globalThis|window|global|self|[A-Za-z_$][\w$]*)\.)?([A-Za-z_$][\w$]*)\s*\)\s*\(|Reflect\.construct\s*\(\s*(?:(?:globalThis|window|global|self|[A-Za-z_$][\w$]*)\.)?([A-Za-z_$][\w$]*)\b/g;
+  for (let m = callRe.exec(masked); m; m = callRe.exec(masked)) {
+    const target = m[1] || m[2] || m[3];
+    if (!target || !fnNames.has(target)) continue;
     const open = m[0].endsWith('(') ? m.index + m[0].length - 1 : masked.indexOf('(', m.index);
     if (open < 0) continue;
     const close = findMatchingParen(masked, open);
@@ -400,6 +433,21 @@ function bareFunctionCtorFindings(raw, opts = {}) {
   return findings;
 }
 
+/** Find bare/aliased `Function(...)` and `new <alias>(...)` calls carrying request data. */
+function bareFunctionCtorFindings(raw, opts = {}) {
+  if (typeof raw !== 'string' || !HAS_FUNCTION_MENTION.test(raw)) return [];
+  const parsed = safeParseEstree(raw);
+  if (parsed.ok) return analyzeFunctionCtorsAst(parsed.program).findings;
+  if (opts.astOnly) return [];
+  const masked = typeof opts.masked === 'string' ? opts.masked : stripStringsAndComments(raw);
+  const hits = fallbackFunctionCtorFindings(raw, masked);
+  if (hits.length > 0) return hits;
+  if ((BUDGET_REASONS.has(parsed.reason) || parsed.reason === 'too_deep') && REQ_DATA_FALLBACK_RE.test(masked)) {
+    return [{ kind: 'function-ctor-unparsed', line: 1 }];
+  }
+  return [];
+}
+
 /** Count of bare/aliased `Function` constructor calls carrying request data. */
 function bareFunctionCtors(raw, masked) {
   return bareFunctionCtorFindings(raw, masked !== undefined ? { masked } : undefined).length;
@@ -407,15 +455,10 @@ function bareFunctionCtors(raw, masked) {
 
 /** Resolve multi-hop `Function` constructor & global aliases (AST-backed). */
 function resolveFunctionCtorAliases(raw) {
-  if (typeof raw !== 'string' || !HAS_FUNCTION_MENTION.test(raw)) {
-    const empty = { names: [], isTaintedAt: () => false };
-    return { fn: empty, globals: empty };
-  }
-  const parsed = parseEnvSource(raw);
-  if (!parsed.ok) {
-    const empty = { names: [], isTaintedAt: () => false };
-    return { fn: empty, globals: empty };
-  }
+  const empty = { names: [], isTaintedAt: () => false };
+  if (typeof raw !== 'string' || !HAS_FUNCTION_MENTION.test(raw)) return { fn: empty, globals: empty };
+  const parsed = safeParseEstree(raw);
+  if (!parsed.ok) return { fn: empty, globals: empty };
   const res = analyzeFunctionCtorsAst(parsed.program);
   const fnSet = new Set(res.aliases);
   const globSet = new Set(res.globals);
@@ -425,48 +468,19 @@ function resolveFunctionCtorAliases(raw) {
   };
 }
 
-/**
- * Engine rule `security:string-timer` driver (warning: no judged third-party
- * precision standing yet). `mod` is `SecurityModule`; `// gatetest-pattern-ok`
- * suppresses a reviewed site.
- */
 function scanStringTimers(mod, projectRoot, result) {
-  const scannerPath = isOwnGateTestRepo(projectRoot)
-    ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
-    : /(?:^|\/)tests\//;
-  for (const file of mod._within(mod._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
-    const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
-    if (scannerPath.test(rel) || isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) continue;
-    const content = mod._readSafe(file, rel, result);
-    if (content === null || !HAS_TIMER_MENTION.test(content)) continue;
-    if (content.length > MAX_BYTES) {
-      mod._recordNotChecked(result, rel, { reason: 'oversize', size: content.length, maxBytes: MAX_BYTES });
-      continue;
-    }
-    try {
-      const lines = content.split(/\r?\n/);
-      for (const f of stringTimerFindings(content, { astOnly: true })) {
-        const at = f.line - 1;
-        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
-        result.addCheck(`security:string-timer:${rel}:${f.line}`, false, {
-          file: rel,
-          line: f.line,
-          severity: 'warning',
-          message: `${rel}:${f.line} ${f.callee}() called with a string or request-controlled code argument (equivalent to eval)`,
-          suggestion: 'Pass a function reference or arrow function to timers instead of a string or request value.',
-        });
-      }
-    } catch (err) { mod._recordNotChecked(result, rel, err); }
-  }
+  return runStringTimerScan(mod, projectRoot, result, scanStringTimerSites, HAS_TIMER_MENTION);
 }
 
 module.exports = {
   MAX_ALIAS_HOPS,
   HAS_TIMER_MENTION,
+  scanStringTimerSites,
   stringTimerFindings,
   stringTimers,
   bareFunctionCtorFindings,
   bareFunctionCtors,
   resolveFunctionCtorAliases,
   scanStringTimers,
+  isStringTimerCompilerGap,
 };
