@@ -82,6 +82,7 @@ export function LaunchView() {
   };
 
   const jobs = read?.data?.jobs ?? [];
+  const seoJob = jobs.find((j) => j.kind === SEO_KIND);
   const seoDone = jobs.find((j) => j.kind === SEO_KIND && j.state === "done" && j.result);
   const busy = read !== null && inFlight(read);
 
@@ -97,10 +98,11 @@ export function LaunchView() {
           role="operator" stepUp={false} onRun={() => act(SEO_ACTION, {}, "Submission queued")}
           disabledReason={busy ? "A launch job is running" : undefined} />
       </div>
-      <p className="mc-note" role="status">
+      <p className="mc-note" role={seoJob?.state === "failed" ? "alert" : "status"}>
         {busy ? "Working: sitemap submission queued or running."
-          : seoDone ? `Last sitemap submission: ${seoDone.result?.urlCount ?? 0} URLs.`
-            : "No sitemap submission recorded yet."}
+          : seoJob?.state === "failed" ? `Failed: ${seoJob.lastError ?? "sitemap submission failed"}`
+            : seoDone ? `Last sitemap submission: ${seoDone.result?.urlCount ?? 0} URLs.`
+              : "No sitemap submission recorded yet."}
       </p>
       {read?.data ? <Metrics m={read.data.metrics} /> : <p className="mc-note">NOT CHECKED: metrics need the launch read model.</p>}
     </section>
