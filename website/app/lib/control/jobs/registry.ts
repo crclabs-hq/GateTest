@@ -11,6 +11,7 @@
 
 import { EVENT_RETENTION_DAYS, purgeOlderThan } from "../events";
 import type { Row } from "../contracts";
+import { handlers as communityDraft } from "./community-draft";
 import { handlers as launch } from "./launch";
 import { handlers as scans } from "./scans";
 
@@ -18,7 +19,7 @@ export type JobSql = (strings: TemplateStringsArray, ...values: unknown[]) => Pr
 export interface ClaimedJob { id: number; kind: string; attempt: number; maxAttempts?: number; input: unknown; actor: string }
 export type JobHandler = (job: ClaimedJob, ctx: { sql: JobSql }) => Promise<unknown>;
 
-export const OWNERS: Record<string, Record<string, JobHandler>> = { scans, launch };
+export const OWNERS: Record<string, Record<string, JobHandler>> = { "community-draft": communityDraft, scans, launch };
 
 /** The built-in job: keep the outbox and finished jobs to the retention window. */
 export const EVENTS_PURGE_KIND = "events_purge";
