@@ -1,15 +1,31 @@
 'use strict';
 
 /**
- * Pure zero-regex extractors and path-containment helpers for
+ * Pure zero-regex diff and Markdown extractors for
  * `src/core/patch-security-screen.js` (KI #238 item 4b).
  */
 
-const fs = require('fs');
-const path = require('path');
-const { splitLines } = require('./text-lines');
-
 const UNSAFE_META_CHARS = new Set([';', '(', ')', '{', '}', "'", '"', '`', '$', '=', '|', '&', '<', '>']);
+
+/** Zero-regex line splitter honouring CRLF, LF, and standalone CR. */
+function splitAllLines(text) {
+  const s = String(text || '');
+  const lines = [];
+  let start = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '\r') {
+      lines.push(s.slice(start, i));
+      if (s[i + 1] === '\n') i += 1;
+      start = i + 1;
+    } else if (ch === '\n') {
+      lines.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  lines.push(s.slice(start));
+  return lines;
+}
 
 function parseNonNegInt(str) {
   if (!str) return null;
@@ -74,7 +90,7 @@ function parseHunkHeader(line) {
   const oldLeft = parseRangeCount(parts[0], '-');
   const newLeft = parseRangeCount(parts[1], '+');
   if (oldLeft === null || newLeft === null) return null;
-  return { oldLeft, newLeft };
+  return { oldLeft, newLeft, trailing: line.slice(close + 3).trim() };
 }
 
 /** True iff `line` is a strictly safe `--- <single-path>` or `+++ <single-path>` header. */
@@ -112,7 +128,11 @@ function isSafeDiffMetadataLine(line) {
       return pct.endsWith('%') && parseNonNegInt(pct.slice(0, -1)) !== null;
     }
   }
-  if (line.startsWith('Binary files ') && line.endsWith(' differ')) return true;
+  if (line.startsWith('Binary files ') && line.endsWith(' differ')) {
+    const middle = line.slice(13, -7);
+    const parts = middle.split(' and ');
+    return parts.length === 2 && isSinglePathToken(parts[0]) && isSinglePathToken(parts[1]);
+  }
   return false;
 }
 
@@ -121,12 +141,13 @@ function isSafeDiffMetadataLine(line) {
  *
  * Honours hunk line counts so `+++ ` / `--- ` inside active hunks stay hunk lines,
  * only skips strictly safe paired file headers / metadata outside hunks, preserves
- * extra `+` lines after understated hunk counts into `added`/`after`, never feeds
- * untrusted `-` lines into `context`, and never drops non-metadata outside lines.
+ * extra `+` and `' '` lines after understated hunk counts into `after`/`context`,
+ * preserves trailing hunk-header comments into `outside`, never feeds untrusted
+ * `-` lines into `context`, and never drops non-metadata outside lines.
  */
 function extractDiffParts(diffText) {
   const raw = String(diffText || '');
-  const lines = splitLines(raw);
+  const lines = splitAllLines(raw);
   const context = [];
   const added = [];
   const after = [];
@@ -169,6 +190,7 @@ function extractDiffParts(diffText) {
       hasHunk = true;
       oldLeft = h.oldLeft;
       newLeft = h.newLeft;
+      if (h.trailing) outside.push(h.trailing);
       continue;
     }
     if (isSafeSinglePathHeader(line, '--- ') && i + 1 < lines.length && isSafeSinglePathHeader(lines[i + 1], '+++ ')) {
@@ -180,6 +202,12 @@ function extractDiffParts(diffText) {
       const body = line.slice(1);
       added.push(body);
       after.push(body);
+      continue;
+    }
+    if (hasHunk && line.startsWith(' ')) {
+      const ctx = line.slice(1);
+      context.push(ctx);
+      after.push(ctx);
       continue;
     }
     outside.push(line);
@@ -197,56 +225,6 @@ function extractDiffParts(diffText) {
   };
 }
 
-/**
- * Resolve a file path strictly inside `workspace` using canonical `realpathSync`
- * and verify it is a regular file (`statSync().isFile()`). Fail-closed.
- */
-function resolveContainedFile(workspace, rawPath) {
-  if (typeof workspace !== 'string' || !workspace.trim()) {
-    return { ok: false, reason: 'invalid-workspace' };
-  }
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
-    return { ok: false, reason: 'invalid-path' };
-  }
-  let rootReal;
-  try {
-    rootReal = fs.realpathSync(workspace);
-  } catch {
-    return { ok: false, reason: 'workspace-unreadable' };
-  }
-  const absPath = path.resolve(rootReal, rawPath);
-  if (absPath === rootReal || !absPath.startsWith(rootReal + path.sep)) {
-    return { ok: false, reason: 'path-escapes-workspace' };
-  }
-  let realTarget;
-  try {
-    realTarget = fs.realpathSync(absPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return { ok: false, reason: 'file-not-on-disk' };
-    return { ok: false, reason: 'path-unreadable' };
-  }
-  if (realTarget === rootReal || !realTarget.startsWith(rootReal + path.sep)) {
-    return { ok: false, reason: 'path-escapes-workspace' };
-  }
-  let stat;
-  try {
-    stat = fs.statSync(realTarget);
-  } catch {
-    return { ok: false, reason: 'path-unreadable' };
-  }
-  if (!stat.isFile()) return { ok: false, reason: 'not-a-regular-file' };
-  return { ok: true, realPath: realTarget };
-}
-
-/** Lexical containment check for virtual/snapshot paths that may not exist on disk. */
-function isLexicallyContainedPath(workspace, rawPath) {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) return false;
-  if (path.isAbsolute(rawPath)) return false;
-  const root = path.resolve(workspace || '.');
-  const resolved = path.resolve(root, rawPath);
-  return resolved !== root && resolved.startsWith(root + path.sep);
-}
-
 function extractFenceTag(info) {
   const trimmed = info.trimStart();
   let end = trimmed.length;
@@ -257,34 +235,123 @@ function extractFenceTag(info) {
   return trimmed.slice(0, end).toLowerCase();
 }
 
+function parseFenceOpenRaw(str) {
+  const marker = str[0];
+  if (marker !== '`' && marker !== '~') return null;
+  let count = 0;
+  while (str[count] === marker) count += 1;
+  if (count < 3) return null;
+  const info = str.slice(count);
+  if (marker === '`' && info.includes('`')) return null;
+  return { marker, count, tag: extractFenceTag(info) };
+}
+
+function isFenceCloseRaw(str, marker, minCount) {
+  let count = 0;
+  while (str[count] === marker) count += 1;
+  if (count < minCount) return false;
+  for (let i = count; i < str.length; i += 1) {
+    if (str[i] !== ' ' && str[i] !== '\t') return false;
+  }
+  return true;
+}
+
 function parseFenceOpen(line) {
   let indent = 0;
   while (indent < 3 && line[indent] === ' ') indent += 1;
-  const marker = line[indent];
-  if (marker !== '`' && marker !== '~') return null;
-  let count = 0;
-  while (line[indent + count] === marker) count += 1;
-  if (count < 3) return null;
-  const info = line.slice(indent + count);
-  if (marker === '`' && info.includes('`')) return null;
-  return { marker, count, tag: extractFenceTag(info) };
+  return parseFenceOpenRaw(line.slice(indent));
 }
 
 function isFenceClose(line, marker, minCount) {
   let indent = 0;
   while (indent < 3 && line[indent] === ' ') indent += 1;
-  let count = 0;
-  while (line[indent + count] === marker) count += 1;
-  if (count < minCount) return false;
-  for (let i = indent + count; i < line.length; i += 1) {
-    if (line[i] !== ' ' && line[i] !== '\t') return false;
-  }
-  return true;
+  return isFenceCloseRaw(line.slice(indent), marker, minCount);
 }
 
-/** Extract all fenced blocks (backtick or tilde, including unterminated) from markdown text. */
+/** CommonMark 4-column tab-stop indentation measurement. */
+function leadingIndentInfo(line) {
+  let col = 0;
+  let idx = 0;
+  let cutIdx = -1;
+  let extraSpaces = 0;
+  while (idx < line.length) {
+    const ch = line[idx];
+    if (ch === ' ') {
+      col += 1;
+      idx += 1;
+    } else if (ch === '\t') {
+      col += 4 - (col % 4);
+      idx += 1;
+    } else {
+      break;
+    }
+    if (cutIdx < 0 && col >= 4) {
+      cutIdx = idx;
+      extraSpaces = col - 4;
+    }
+  }
+  return { col, idx, cutIdx, extraSpaces };
+}
+
+function stripColumns(str, maxCols) {
+  if (maxCols <= 0) return str;
+  let col = 0;
+  let idx = 0;
+  while (idx < str.length && col < maxCols) {
+    const ch = str[idx];
+    if (ch === ' ') { col += 1; idx += 1; }
+    else if (ch === '\t') {
+      const next = col + (4 - (col % 4));
+      idx += 1;
+      if (next > maxCols) return `${' '.repeat(next - maxCols)}${str.slice(idx)}`;
+      col = next;
+    } else {
+      break;
+    }
+  }
+  return str.slice(idx);
+}
+
+/** Strip CommonMark blockquote (`>`) markers and leading spaces/tabs. */
+function stripContainerPrefix(line) {
+  let i = 0;
+  let quoteDepth = 0;
+  while (i < line.length) {
+    let j = i;
+    while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+    if (line[j] === '>') {
+      quoteDepth += 1;
+      i = j + 1;
+      if (line[i] === ' ' || line[i] === '\t') i += 1;
+    } else {
+      break;
+    }
+  }
+  const afterQuotes = line.slice(i);
+  const indent = leadingIndentInfo(afterQuotes);
+  return { rest: afterQuotes.slice(indent.idx), quoteDepth, leadCols: indent.col };
+}
+
+function stripMatchingBodyPrefix(line, quoteDepth, leadCols) {
+  let i = 0;
+  let stripped = 0;
+  while (stripped < quoteDepth && i < line.length) {
+    let j = i;
+    while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+    if (line[j] === '>') {
+      stripped += 1;
+      i = j + 1;
+      if (line[i] === ' ' || line[i] === '\t') i += 1;
+    } else {
+      break;
+    }
+  }
+  return stripColumns(line.slice(i), leadCols);
+}
+
+/** Extract all top-level fenced blocks (backtick or tilde, including unterminated). */
 function fencedBlocks(text) {
-  const lines = splitLines(String(text));
+  const lines = splitAllLines(String(text));
   const blocks = [];
   for (let i = 0; i < lines.length;) {
     const open = parseFenceOpen(lines[i]);
@@ -300,33 +367,39 @@ function fencedBlocks(text) {
   return blocks;
 }
 
-/** Independently extract EVERY fence opener (any tag, including nested or after unclosed fences). */
+/** Independently extract EVERY fence opener (any tag, blockquote-nested, list-indented, or after unclosed fences). */
 function independentFenceBlocks(text) {
-  const lines = splitLines(String(text));
+  const lines = splitAllLines(String(text));
   const blocks = [];
   for (let i = 0; i < lines.length; i += 1) {
-    const open = parseFenceOpen(lines[i]);
+    const c = stripContainerPrefix(lines[i]);
+    const open = parseFenceOpenRaw(c.rest);
     if (!open) continue;
     let j = i + 1;
-    while (j < lines.length && !isFenceClose(lines[j], open.marker, open.count)) j += 1;
-    blocks.push(lines.slice(i + 1, j).join('\n'));
+    while (j < lines.length) {
+      const inner = stripContainerPrefix(lines[j]);
+      if (isFenceCloseRaw(inner.rest, open.marker, open.count)) break;
+      j += 1;
+    }
+    const body = lines.slice(i + 1, j).map((l) => stripMatchingBodyPrefix(l, c.quoteDepth, c.leadCols));
+    blocks.push(body.join('\n'));
   }
   return blocks;
 }
 
 function isIndentedCodeLine(line) {
-  return line.startsWith('    ') || line.startsWith('\t');
+  return leadingIndentInfo(line).col >= 4;
 }
 
 function stripOneIndent(line) {
-  if (line.startsWith('    ')) return line.slice(4);
-  if (line.startsWith('\t')) return line.slice(1);
-  return line;
+  const info = leadingIndentInfo(line);
+  if (info.cutIdx < 0) return line;
+  return `${' '.repeat(info.extraSpaces)}${line.slice(info.cutIdx)}`;
 }
 
-/** Extract 4-space or tab-indented Markdown code blocks (linear scan, zero regexes). */
+/** Extract CommonMark 4-column indented code blocks (spaces and tab stops, zero regexes). */
 function indentedBlocks(text) {
-  const lines = splitLines(String(text));
+  const lines = splitAllLines(String(text));
   const blocks = [];
   for (let i = 0; i < lines.length;) {
     if (isIndentedCodeLine(lines[i]) && lines[i].trim().length > 0 && (i === 0 || lines[i - 1].trim().length === 0)) {
@@ -376,11 +449,10 @@ function inlineBacktickSpans(text) {
 }
 
 module.exports = {
+  splitAllLines,
   parseHunkHeader,
   isSafeDiffMetadataLine,
   extractDiffParts,
-  resolveContainedFile,
-  isLexicallyContainedPath,
   parseFenceOpen,
   fencedBlocks,
   independentFenceBlocks,

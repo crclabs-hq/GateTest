@@ -14,11 +14,11 @@
  *   - `not_checked` (`ok: false`) — invalid input, oversized, timed out, or threw
  */
 
+const fs = require('fs');
+const path = require('path');
 const { newEnvSend, shellEnvSend, sitesOf, textEnvSends } = require('./env-exfil');
 const {
   extractDiffParts,
-  resolveContainedFile,
-  isLexicallyContainedPath,
   fencedBlocks,
   independentFenceBlocks,
   indentedBlocks,
@@ -31,6 +31,10 @@ const DEFAULT_SCREEN_BUDGET_MS = 5000;
 const NOT_APPLIED_EXFIL = 'not applied: the generated patch introduces an environment-data network send';
 const NOT_CHECKED_SCREEN = 'withheld: the security screen could not complete, so the patch was not applied';
 const CONTENT_KEYS = Object.freeze(['content', 'newContent', 'fixed']);
+const NET_SIGNALS = Object.freeze([
+  'http://', 'https://', 'fetch', 'axios', 'got', 'ky', 'superagent',
+  'undici', 'sendBeacon', 'XMLHttpRequest', 'Request', 'http.', 'https.',
+]);
 
 function resolveDeadline(opts) {
   if (opts && Number.isFinite(opts.deadline)) return opts.deadline;
@@ -65,27 +69,115 @@ function hostCountGrew(beforeCounts, afterCounts) {
   return false;
 }
 
+function hasNetSignal(text) {
+  const s = String(text || '');
+  for (const token of NET_SIGNALS) {
+    if (s.includes(token)) return true;
+  }
+  return false;
+}
+
+/** Zero-regex brace balancer for mid-function diff fragments. */
+function balanceBraces(code) {
+  let depth = 0;
+  let minDepth = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth < minDepth) minDepth = depth;
+    }
+  }
+  const openNeed = minDepth < 0 ? -minDepth : 0;
+  const closeNeed = Math.max(0, depth + openNeed);
+  if (openNeed === 0 && closeNeed === 0) return code;
+  return `${'{\n'.repeat(openNeed)}${code}${'\n}'.repeat(closeNeed)}`;
+}
+
+function sitesOfBalanced(code) {
+  const first = sitesOf(code, { wide: true });
+  if (first.ok) return first;
+  const balanced = balanceBraces(code);
+  if (balanced !== code) {
+    const second = sitesOf(balanced, { wide: true });
+    if (second.ok) return second;
+  }
+  const wrapped = sitesOf(`async function __gt__() {\n${balanced}\n}`, { wide: true });
+  return wrapped.ok ? wrapped : first;
+}
+
 /**
  * Count-based env-send comparison between `before` and `after`.
- * Never uses substring host whitelisting (`was.includes(h)`), so untrusted
- * context comments or a pre-existing send cannot hide a newly added send to
- * the same host (`0 -> 1` or `1 -> 2` both refuse; untouched `1 -> 1` stays quiet).
+ * Never uses substring host whitelisting (`was.includes(h)`), balances
+ * mid-function brace fragments before AST analysis, and fails closed when an
+ * unparseable env-mentioning addition introduces a URL or network client.
  */
-function envSendCountGrew(before, after) {
+function envSendCountGrew(before, after, addedText = '') {
   const was = String(before);
   const now = String(after);
   if (hostCountGrew(countByHost(textEnvSends(was)), countByHost(textEnvSends(now)))) {
     return true;
   }
   if (!mentionsEnvironmentText(now)) return false;
-  const astBefore = sitesOf(was, { wide: true });
-  const astAfter = sitesOf(now, { wide: true });
+  const astBefore = sitesOfBalanced(was);
+  const astAfter = sitesOfBalanced(now);
   if (astAfter.ok) {
     const beforeHosts = astBefore.ok ? astBefore.sites.map((s) => s.host) : [];
     const afterHosts = astAfter.sites.map((s) => s.host);
     return hostCountGrew(countByHost(beforeHosts), countByHost(afterHosts));
   }
-  return astBefore.ok;
+  return astBefore.ok || hasNetSignal(addedText);
+}
+
+/**
+ * Resolve a file path strictly inside `workspace` using canonical `realpathSync`
+ * and verify it is a regular file (`statSync().isFile()`). Fail-closed.
+ */
+function resolveContainedFile(workspace, rawPath) {
+  if (typeof workspace !== 'string' || !workspace.trim()) {
+    return { ok: false, reason: 'invalid-workspace' };
+  }
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
+    return { ok: false, reason: 'invalid-path' };
+  }
+  let rootReal;
+  try {
+    rootReal = fs.realpathSync(workspace);
+  } catch {
+    return { ok: false, reason: 'workspace-unreadable' };
+  }
+  const absPath = path.resolve(rootReal, rawPath);
+  if (absPath === rootReal || !absPath.startsWith(rootReal + path.sep)) {
+    return { ok: false, reason: 'path-escapes-workspace' };
+  }
+  let realTarget;
+  try {
+    realTarget = fs.realpathSync(absPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: false, reason: 'file-not-on-disk' };
+    return { ok: false, reason: 'path-unreadable' };
+  }
+  if (realTarget === rootReal || !realTarget.startsWith(rootReal + path.sep)) {
+    return { ok: false, reason: 'path-escapes-workspace' };
+  }
+  let stat;
+  try {
+    stat = fs.statSync(realTarget);
+  } catch {
+    return { ok: false, reason: 'path-unreadable' };
+  }
+  if (!stat.isFile()) return { ok: false, reason: 'not-a-regular-file' };
+  return { ok: true, realPath: realTarget };
+}
+
+/** Lexical containment check for virtual/snapshot paths that may not exist on disk. */
+function isLexicallyContainedPath(workspace, rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) return false;
+  if (path.isAbsolute(rawPath)) return false;
+  const root = path.resolve(workspace || '.');
+  const resolved = path.resolve(root, rawPath);
+  return resolved !== root && resolved.startsWith(root + path.sep);
 }
 
 /**
@@ -169,7 +261,7 @@ function screenPatchDiff(diffText, filePath = 'patch.js', opts = {}) {
   if (hunkVerdict.ok !== true) return hunkVerdict;
   if (!(opts && typeof opts.screenFn === 'function')) {
     try {
-      if (envSendCountGrew(parts.context, parts.after)) {
+      if (envSendCountGrew(parts.context, parts.after, parts.added)) {
         return { ok: false, state: 'refused', reason: NOT_APPLIED_EXFIL, classes: ['env-send'] };
       }
     } catch (err) {
@@ -183,6 +275,19 @@ function screenPatchDiff(diffText, filePath = 'patch.js', opts = {}) {
   if (parts.outside) {
     const outsideVerdict = screenPatchContent('', parts.outside, filePath, shared);
     if (outsideVerdict.ok !== true) return outsideVerdict;
+    const combined = [parts.outside, parts.after].filter(Boolean).join('\n');
+    const combinedVerdict = screenPatchContent(parts.context, combined, filePath, shared);
+    if (combinedVerdict.ok !== true) return combinedVerdict;
+    if (!(opts && typeof opts.screenFn === 'function')) {
+      try {
+        if (envSendCountGrew(parts.context, combined, [parts.outside, parts.added].filter(Boolean).join('\n'))) {
+          return { ok: false, state: 'refused', reason: NOT_APPLIED_EXFIL, classes: ['env-send'] };
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { ok: false, state: 'not_checked', reason: `${NOT_CHECKED_SCREEN} (${msg})`, classes: ['screen-error'] };
+      }
+    }
   }
   return { ok: true, state: 'clean', reason: null, classes: [] };
 }
