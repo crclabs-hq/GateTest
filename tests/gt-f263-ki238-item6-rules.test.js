@@ -318,7 +318,7 @@ describe('Hostile Audit v1 regressions (all 6 findings, control pairs)', () => {
     assert.equal(SecurityModule.stringTimers("const mode = 'fast'; setTimeout(mode || runFast, 100);"), 1);
   });
 
-  it('F3 compiler_unavailable control pair: guard-free TSX passes without TypeScript, guarded TSX still fails closed', async () => {
+  async function withoutTypeScript(fn) {
     const Module = require('module');
     const { resetParserLoaderCache } = require('../src/core/js-parser-loader');
     const original = Module._resolveFilename;
@@ -327,7 +327,14 @@ describe('Hostile Audit v1 regressions (all 6 findings, control pairs)', () => {
       return original.call(this, request, ...rest);
     };
     resetParserLoaderCache();
-    try {
+    try { return await fn(); } finally {
+      Module._resolveFilename = original;
+      resetParserLoaderCache();
+    }
+  }
+
+  it('F3 compiler_unavailable control pair: guard-free TSX passes without TypeScript, guarded TSX still fails closed', async () => {
+    await withoutTypeScript(async () => {
       const plainBefore = "export default function A({ n }: { n: number }) { /* passport['authenticate'] */ return <div>{n}</div>; }\n";
       const plainAfter = "export default function A({ n }: { n: number }) { /* passport['authenticate'] */ return <div>{n + 1}</div>; }\n";
       assert.equal(AuthBypassDetector.removedGuard(plainBefore, plainAfter), false);
@@ -349,22 +356,23 @@ describe('Hostile Audit v1 regressions (all 6 findings, control pairs)', () => {
         assert.equal(AuthBypassDetector.removedGuard(guardedBefore, strippedTsx), true, guardedBefore);
         assert.equal((await regression.screenSecurityRegressions(guardedBefore, strippedTsx, 'a.tsx')).state, 'refused', guardedBefore);
       }
-    } finally {
-      Module._resolveFilename = original;
-      resetParserLoaderCache();
-    }
+    });
   });
 
-  it('B2 compiler_budget control pair: 1500-element TS numeric array with 401/403 passes, removing real 403 deny in same file refuses', async () => {
-    const bigArr = `export const ids: number[] = [${Array.from({ length: 1500 }, (_, i) => i).join(',')}];\n`;
-    const cleanBefore = `${bigArr}export function f(x: string): string { return x + "a"; }\n`;
-    const cleanAfter = `${cleanBefore}// touched\n`;
-    assert.equal(AuthBypassDetector.removedGuard(cleanBefore, cleanAfter), false);
-    assert.equal((await regression.screenSecurityRegressions(cleanBefore, cleanAfter, 'a.ts')).state, 'clean');
+  it('B2 compiler_budget control pair: 9000-element TS numeric array with 401/403 passes, removing real 403 deny in same file refuses', async () => {
+    await withoutTypeScript(async () => {
+      const bigArr = `export const ids: number[] = [${Array.from({ length: 9000 }, (_, i) => i).join(',')}];\n`;
+      const cleanBefore = `${bigArr}export function f(x: string): string { return x + "a"; }\n`;
+      const cleanAfter = `${cleanBefore}// touched\n`;
+      assert.equal(authGuardReplacement.analyzeAuthGuards(cleanBefore).reason, 'compiler_budget');
+      assert.equal(AuthBypassDetector.removedGuard(cleanBefore, cleanAfter), false);
+      assert.equal((await regression.screenSecurityRegressions(cleanBefore, cleanAfter, 'a.ts')).state, 'clean');
 
-    const guardedBefore = `${bigArr}export function handle(req: { ok?: boolean }) { if (!req.ok) return NextResponse.json({ error: 'no' }, { status: 403 }); return NextResponse.json({ ok: 1 }); }\n`;
-    const guardedAfter = `${bigArr}export function handle(req: { ok?: boolean }) { return NextResponse.json({ ok: 1 }); }\n`;
-    assert.equal(AuthBypassDetector.removedGuard(guardedBefore, guardedAfter), true);
-    assert.equal((await regression.screenSecurityRegressions(guardedBefore, guardedAfter, 'a.ts')).state, 'refused');
+      const guardedBefore = `${bigArr}export function handle(req: { ok?: boolean }) { if (!req.ok) return NextResponse.json({ error: 'no' }, { status: 403 }); return NextResponse.json({ ok: 1 }); }\n`;
+      const guardedAfter = `${bigArr}export function handle(req: { ok?: boolean }) { return NextResponse.json({ ok: 1 }); }\n`;
+      assert.equal(authGuardReplacement.analyzeAuthGuards(guardedBefore).reason, 'compiler_budget');
+      assert.equal(AuthBypassDetector.removedGuard(guardedBefore, guardedAfter), true);
+      assert.equal((await regression.screenSecurityRegressions(guardedBefore, guardedAfter, 'a.ts')).state, 'refused');
+    });
   });
 });
