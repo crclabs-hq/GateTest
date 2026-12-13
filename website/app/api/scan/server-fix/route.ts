@@ -88,9 +88,8 @@ const { correlateFindings, renderCorrelationReport } = require("@/app/lib/cross-
   } | null) => string;
 };
 
-// Phase 3.1 — Nuclear diagnoser. Replaces the category-matched
-// shell-command templates below with real Claude-driven diagnosis
-// when the caller is on the $399 Forensic tier.
+// Phase 3.1 — Forensic diagnoser; model diagnoses pass the security-regression screen fail-closed (KI 238 item 4).
+const { screenDiagnoses } = require("@/app/lib/fix-security-regression") as { screenDiagnoses: (d: unknown[]) => Promise<void> };
 const { diagnoseFindings, renderDiagnosesReport } = require("@/app/lib/nuclear-diagnoser") as {
   diagnoseFindings: (opts: {
     findings: Array<{ detail: string; module?: string; severity?: string }>;
@@ -491,9 +490,8 @@ export async function POST(req: NextRequest) {
           askClaudeForCorrelation: askClaudeMetered, // same Claude wrapper, different prompt
         }),
       ]);
-      // Executive summary depends on diagnoses + chains, so it runs
-      // sequentially. Failures non-blocking — we still return the
-      // technical sections.
+      await screenDiagnoses(diagResult.diagnoses);
+      // Executive summary runs sequentially after diagnoses + chains; failures are non-blocking.
       let execResult: Awaited<ReturnType<typeof composeExecutiveSummary>> | null = null;
       try {
         execResult = await composeExecutiveSummary({
