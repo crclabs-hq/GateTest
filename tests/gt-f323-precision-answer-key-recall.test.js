@@ -23,6 +23,7 @@ describe('GT-F.323 answer-key recall data & real-corpus loading', () => {
     assert.equal(data.status, 'PASSED');
     assert.equal(data.methodNote, ANSWER_KEY_METHOD_NOTE);
     assert.match(data.methodNote, /ADR-034/);
+    assert.equal(data.datasets.filter((d) => d.status === 'scored').length, 4);
     assert.equal(data.datasets.length, 7);
     assert.deepEqual([data.totals.datasetsTotal, data.totals.datasetsScored, data.totals.datasetsNotChecked], [7, 4, 3]);
     assert.equal(auditAnswerKeyRecallHonesty(data).status, 'PASSED');
