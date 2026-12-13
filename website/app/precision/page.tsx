@@ -4,9 +4,10 @@ import { contentMetadata, breadcrumbSchema, jsonLd } from "../lib/seo/schema";
 import precision from "../data/precision.json";
 import headToHead from "../data/head-to-head.json";
 import ruleStanding from "../data/rule-standing.json";
+import answerKeyRecall from "../data/answer-key-recall.json";
 import siteStats from "../data/site-stats.json";
 import { buildTable, stalenessSentence } from "../lib/head-to-head";
-import { resolvePrecisionStanding } from "../lib/public-precision-page-data";
+import { resolvePrecisionStanding, resolveAnswerKeyRecall } from "../lib/public-precision-page-data";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { freshness, MAX_AGE_DAYS } = require("../lib/data-freshness") as {
   freshness: (g: string, max: number, o?: { engineVersion?: string }) => { label: string; current: boolean; ageDays: number | null };
@@ -21,6 +22,7 @@ import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import RuleTable, { type PrecisionRule } from "./RuleTable";
 import LanguageRecall from "./LanguageRecall";
+import AnswerKeyRecall, { type AnswerKeyRecallView } from "./AnswerKeyRecall";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 // Every number on this page comes from website/app/data/precision.json,
@@ -74,6 +76,7 @@ const recallRows = rows.filter((r) => typeof r.floor === "number");
 const ruleRows = ((precision as { rules?: PrecisionRule[] }).rules ?? []) as PrecisionRule[];
 const rulesNote = (precision as { rulesNote?: string }).rulesNote ?? "";
 const standingView = resolvePrecisionStanding(precision, ruleStanding);
+const answerKeyView = resolveAnswerKeyRecall(answerKeyRecall) as AnswerKeyRecallView;
 const commitUrl = (r: Row) => `${r.url.replace(/\.git$/, "")}/commit/${r.sha}`;
 const precisionFresh = freshness(precision.generatedAt, MAX_AGE_DAYS.precision, { engineVersion: precision.engineVersion });
 
@@ -227,6 +230,8 @@ export default function PrecisionPage() {
         </section>
 
         <LanguageRecall />
+
+        <AnswerKeyRecall view={answerKeyView} />
 
         <section className="mt-12">
           <h2 className={label}>By rule — what a senior developer actually checks</h2>
