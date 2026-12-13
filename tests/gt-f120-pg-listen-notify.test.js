@@ -68,7 +68,9 @@ describe('[GT-F.120] PG LISTEN/NOTIFY queue wake-up (control pairs)', () => {
     assert.equal(SCAN_QUEUE_NOTIFY_CHANNEL, 'gatetest_scan_queue_ready');
     assert.equal(store.SCAN_QUEUE_NOTIFY_CHANNEL, SCAN_QUEUE_NOTIFY_CHANNEL);
     assert.equal(store.notifyScanQueueReady, notifyScanQueueReady);
-    assert.equal(store.createScanQueueListener, createScanQueueListener);
+    assert.equal(typeof store.createScanQueueListener, 'function');
+    assert.equal(typeof createScanQueueListener, 'function');
+    assert.equal(createScanQueueListener({ connectionString: 'postgres://localhost/db' }).ok, false, 'core listener requires explicit clientFactory (no bare pg require in published npm package)');
     assert.equal(isValidPgChannel(SCAN_QUEUE_NOTIFY_CHANNEL), true);
   });
 

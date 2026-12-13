@@ -1,7 +1,5 @@
 'use strict';
 
-const path = require('node:path');
-
 const SCAN_QUEUE_NOTIFY_CHANNEL = 'gatetest_scan_queue_ready';
 const PG_CHANNEL_RE = /^[a-z_][a-z0-9_]{0,62}$/;
 const MAX_NOTIFY_PAYLOAD_BYTES = 1024;
@@ -137,15 +135,6 @@ async function notifyScanQueueReady(payload, opts = {}) {
   }
 }
 
-function loadPgClientCtor() {
-  try {
-    return require('pg').Client;
-  } catch (_rootErr) { // error-ok — fallback to website's pg dependency when invoked from repo root
-    const resolved = require.resolve('pg', { paths: [path.resolve(__dirname, '../../website')] });
-    return require(resolved).Client;
-  }
-}
-
 function buildListenStatement(verb, channel) {
   if (!isValidPgChannel(channel)) throw new Error('invalid notification channel identifier');
   if (channel === SCAN_QUEUE_NOTIFY_CHANNEL) {
@@ -176,9 +165,7 @@ function createScanQueueListener(options = {}) {
   const channel = opts.channel === undefined ? SCAN_QUEUE_NOTIFY_CHANNEL : opts.channel;
   if (!isValidPgChannel(channel)) return makeInvalidListener('invalid notification channel identifier');
 
-  const hasFactory = typeof opts.clientFactory === 'function';
-  const hasConn = typeof opts.connectionString === 'string' && opts.connectionString.trim().length > 0;
-  if (!hasFactory && !hasConn) return makeInvalidListener('connectionString or clientFactory is required');
+  if (typeof opts.clientFactory !== 'function') return makeInvalidListener('clientFactory is required');
 
   const reconnectMinMs = opts.reconnectMinMs ?? DEFAULTS.reconnectMinMs;
   const reconnectMaxMs = opts.reconnectMaxMs ?? DEFAULTS.reconnectMaxMs;
@@ -213,14 +200,7 @@ function createScanQueueListener(options = {}) {
   }
 
   function createClient() {
-    if (hasFactory) return opts.clientFactory({ connectionString: opts.connectionString, connectTimeoutMs, channel });
-    const Client = loadPgClientCtor();
-    return new Client({
-      connectionString: opts.connectionString,
-      connectionTimeoutMillis: connectTimeoutMs,
-      keepAlive: true,
-      application_name: 'gatetest-scan-worker-listen',
-    });
+    return opts.clientFactory({ connectionString: opts.connectionString, connectTimeoutMs, channel });
   }
 
   async function disposeClient(client, shouldUnlisten) {
