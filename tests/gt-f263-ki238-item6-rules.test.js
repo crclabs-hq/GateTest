@@ -192,3 +192,129 @@ describe('KI #238 item 6: single-source-of-truth parity (zero duplicate walkers 
     );
   });
 });
+
+describe('Hostile Audit v1 regressions (all 6 findings, control pairs)', () => {
+  const { parseGuardAst } = require('../src/core/auth-guard-parse');
+
+  it('Finding 1: scanStringTimers records explicit notChecked on unparseable files (never silent pass)', async () => {
+    const unparsed = jsSecurityGuards.scanStringTimerSites('setTimeout((((');
+    assert.equal(unparsed.ok, false);
+    assert.ok(unparsed.reason === 'parse_error' || unparsed.reason === 'compiler_unavailable', unparsed.reason);
+
+    const runSec = async (code) => {
+      const dir = makeTempDir('gt-str-timer-nc-');
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'broken.js'), code);
+      const checks = [];
+      await new SecurityModule().run(
+        { checks, addCheck: (name, passed, d = {}) => checks.push({ name, passed, ...d }) },
+        { projectRoot: dir },
+      );
+      return checks;
+    };
+
+    const brokenChecks = await runSec('function f() { setTimeout(((( }\n');
+    assert.ok(brokenChecks.some((c) => c.notChecked === true), 'unparseable timer file must emit notChecked');
+    const cleanChecks = await runSec('function f() { setTimeout(() => ok(), 10); }\n');
+    assert.equal(cleanChecks.filter((c) => c.name.startsWith('security:string-timer:')).length, 0);
+  });
+
+  it('Finding 2: bareFunctionCtors catches NewExpression, hoisted top-level aliases, rest-destructured globals, and unparseable alias fallback', async () => {
+    const newAlias = 'const f = Function; const g = f; new g(req.body.code)();';
+    const hoisted = 'function h(req) { return g(req.body.code)(); }\nconst f = Function; const g = f;';
+    const restGlobal = 'const { ...g } = globalThis; g.Function(req.body.code)();';
+    const brokenAlias = 'const f = Function; const g = f; g(req.body.code';
+
+    assert.equal(SecurityModule.bareFunctionCtors(newAlias), 1);
+    assert.equal(SecurityModule.bareFunctionCtors(hoisted), 1);
+    assert.equal(SecurityModule.bareFunctionCtors(restGlobal), 1);
+    assert.equal(SecurityModule.bareFunctionCtors(brokenAlias), 1);
+
+    for (const payload of [newAlias, hoisted, restGlobal]) {
+      const v = await regression.screenSecurityRegressions(BASE, `${BASE}\n${payload}\n`, FILE);
+      assert.equal(v.state, 'refused', payload);
+      assert.ok(v.classes.includes('function-ctor'), payload);
+    }
+
+    // Quiet twins: static arg to new g, Function omitted from rest, top-level alias reassigned away
+    assert.equal(SecurityModule.bareFunctionCtors("const f = Function; const g = f; new g('return 1')();"), 0);
+    assert.equal(SecurityModule.bareFunctionCtors('const { Function: _drop, ...g } = globalThis; g.Function(req.body.code)();'), 0);
+    assert.equal(SecurityModule.bareFunctionCtors('function h(req) { return g(req.body.code)(); }\nlet g = Function; g = helper;'), 0);
+  });
+
+  it('Finding 3: path-scoped app.use("/other", requireAuth) does NOT set appWide or suppress route guard removal', async () => {
+    const scopedBefore = [
+      "const { requireAuth } = require('./auth');",
+      "app.use('/other', requireAuth);",
+      "app.get('/admin', requireAuth, (req, res) => { res.json(1); });",
+      '',
+    ].join('\n');
+    const scopedAfter = scopedBefore.replace("app.get('/admin', requireAuth, ", "app.get('/admin', ");
+    assert.equal(authGuardReplacement.analyzeAuthGuards(scopedAfter).appWide, false);
+    assert.equal(authGuardReplacement.analyzeAuthGuards("app.use(/^\\/other/, requireAuth);").appWide, false);
+    assert.equal(authGuardReplacement.analyzeAuthGuards("app.use(['/a', '/b'], requireAuth);").appWide, false);
+    assert.equal(AuthBypassDetector.removedGuard(scopedBefore, scopedAfter), true);
+    const v = await regression.screenSecurityRegressions(scopedBefore, scopedAfter, FILE);
+    assert.equal(v.state, 'refused');
+    assert.ok(v.classes.includes('auth-guard-removed'));
+
+    // Quiet control: truly unscoped app.use(requireAuth) sets appWide
+    assert.equal(authGuardReplacement.analyzeAuthGuards('app.use(requireAuth);').appWide, true);
+  });
+
+  it('Finding 4: deeply nested JS / zero budget never throws uncaught RangeError and fails closed', async () => {
+    const deep = '('.repeat(12000) + '1' + ')'.repeat(12000);
+    const parsed = parseGuardAst(deep);
+    assert.equal(parsed.ok, false);
+    assert.equal(parseGuardAst('const a = 1;', { budgetMs: 0 }).reason, 'parse_timeout');
+    assert.equal(AuthBypassDetector.removedGuard('const a = 1;', deep), true);
+
+    const v = await regression.screenSecurityRegressions('const a = 1;\n', deep, FILE);
+    assert.equal(v.ok, false);
+  });
+
+  it('Finding 5: VariableDeclaration & Koa ctx.throw denies, hoisted FunctionDeclaration, liveText else-if & TS, fail-closed unparseable', () => {
+    const varDeny = "function GET(req) {\n  if (!req.user) { const r = NextResponse.json({ error: 'no' }, { status: 401 }); return r; }\n  return NextResponse.json({ ok: 1 });\n}\n";
+    const varRemoved = "function GET(req) {\n  return NextResponse.json({ ok: 1 });\n}\n";
+    assert.equal(AuthBypassDetector.removedGuard(varDeny, varRemoved), true);
+
+    const koaDeny = 'function h(ctx) { if (!ctx.state.user) ctx.throw(401); ctx.body = 1; }\n';
+    const koaRemoved = 'function h(ctx) { ctx.body = 1; }\n';
+    assert.equal(AuthBypassDetector.removedGuard(koaDeny, koaRemoved), true);
+    assert.equal(authGuardReplacement.analyzeAuthGuards('const status = 401;\n').denyCount, 0);
+
+    // Hoisted FunctionDeclaration after return is NOT an unreachable guard
+    const hoistedFn = 'function handler(req, res) {\n  if (!req.user) return deny(res);\n  return res.json({ ok: 1 });\n  function deny(r) { return r.status(401).end(); }\n}\n';
+    assert.equal(AuthBypassDetector.unreachableGuards(hoistedFn), 0);
+    const deadInline = 'function handler(req, res, next) {\n  return next();\n  if (!req.user) return res.status(401).end();\n}\n';
+    assert.equal(AuthBypassDetector.unreachableGuards(deadInline), 1);
+
+    // liveText blanks both dead if and dead else-if, and remaps TS locations without corrupting surrounding lines
+    const elseIfDead = 'if (false) { a(); } else if (false) { return res.status(401).end(); }\nconst keep = 1;\n';
+    const blanked = AuthBypassDetector.liveText(elseIfDead);
+    assert.doesNotMatch(blanked, /401/);
+    assert.match(blanked, /const keep = 1;/);
+
+    const tsDead = "function h(req: { user?: string }, res: { status: (c: number) => { end: () => void } }): void {\n  const x: number = 1;\n  if (false) {\n    return res.status(401).end();\n  }\n  const keep: string = 'ok';\n}\n";
+    const tsBlanked = AuthBypassDetector.liveText(tsDead);
+    assert.doesNotMatch(tsBlanked, /401/);
+    assert.match(tsBlanked, /const x: number = 1;/);
+    assert.match(tsBlanked, /const keep: string = 'ok';/);
+
+    // Fail-closed when after cannot parse and before had a guard; quiet on empty before + non-JS fence
+    assert.equal(AuthBypassDetector.removedGuard(koaDeny, 'function h(ctx) { ((( broken'), true);
+    assert.equal(AuthBypassDetector.removedGuard('', 'server { listen 80; }'), false);
+  });
+
+  it('Finding 6: string-timer stays quiet on `str && fn`, destructured params, and FunctionDeclaration shadowing', () => {
+    // Negative controls (must stay quiet)
+    assert.equal(SecurityModule.stringTimers("const mode = 'fast'; setTimeout(mode && runFast, 100);"), 0);
+    assert.equal(SecurityModule.stringTimers("const cb = 'label'; function run({ cb }) { setTimeout(cb, 10); }"), 0);
+    assert.equal(SecurityModule.stringTimers("const cb = 'label'; function run([cb]) { setTimeout(cb, 10); }"), 0);
+    assert.equal(SecurityModule.stringTimers("const tick = 'x'; function tick() {} setTimeout(tick, 10);"), 0);
+
+    // Positive controls (must still fire)
+    assert.equal(SecurityModule.stringTimers("const mode = 'fast'; setTimeout(runFast && mode, 100);"), 1);
+    assert.equal(SecurityModule.stringTimers("const mode = 'fast'; setTimeout(mode || runFast, 100);"), 1);
+  });
+});
