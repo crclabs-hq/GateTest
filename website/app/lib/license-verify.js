@@ -15,10 +15,9 @@
 
 const noSlop = require('./no-slop-gate-store');
 const mcp = require('./mcp-subscription-store');
-const entitlementsStore = require('./account-entitlements-store');
+const { resolveHostedPackEntitlements } = require('./pack-entitlement-reader');
 // The entitlement string is the engine's: src/core/licensed-modules.js is its one home.
 const { LICENSED_MODULES } = require('../../../src/core/licensed-modules');
-const { entitlementForPackId } = require('../../../src/core/paid-packs');
 
 const NO_SLOP_ENTITLEMENT = LICENSED_MODULES.noSlop;
 
@@ -26,6 +25,7 @@ const MCP_PREFIX = 'gtmcp_';
 const MCP_KEY_LENGTH = 70;
 
 const DENIED = Object.freeze({ status: 401, body: { ok: false, error: 'invalid or revoked key' } });
+const UNAVAILABLE = Object.freeze({ status: 503, body: { ok: false, error: 'verification unavailable: not checked' } });
 
 /** The key from an Authorization header (`Bearer <key>`), or ''. */
 function bearerKey(headerValue) {
@@ -41,18 +41,12 @@ function keyFamily(key) {
   return null;
 }
 
-/** Active `pack:<id>` entitlements across the authenticated key's account scopes, deduplicated. */
+/** Active canonical `pack:<id>` entitlements across the authenticated key's account scopes, failing closed on DB error. */
 async function packEntitlementsFor(sql, candidates) {
-  const scopes = [...new Set(candidates.map((c) => entitlementsStore.normalizeAccountScope(c)).filter(Boolean))];
-  if (!scopes.length) return [];
-  const lists = await Promise.all(scopes.map((s) => entitlementsStore.listActivePacks(sql, s)));
-  const packs = new Set();
-  for (const list of lists) {
-    for (const id of list) {
-      if (typeof id === 'string' && id) packs.add(entitlementForPackId(id));
-    }
-  }
-  return [...packs].sort();
+  const res = await resolveHostedPackEntitlements(sql, candidates);
+  if (res.scopes.length === 0) return { ok: true, entitlements: [] };
+  if (res.status !== 'ok') return { ok: false, entitlements: [] };
+  return { ok: true, entitlements: res.entitlements };
 }
 
 /**
@@ -71,17 +65,19 @@ async function authenticateLicenseKey(sql, key) {
       // only admin-issued complimentary keys may resolve packs by ownerScope.
       const scopes = row.source === 'complimentary' ? [row.ownerScope, row.email] : [row.email];
       const packs = await packEntitlementsFor(sql, scopes);
+      if (!packs.ok) return { status: UNAVAILABLE.status, body: { ...UNAVAILABLE.body } };
       // No fixed expiry: a subscription is valid while it is active, so the
       // caller verifies once per run and never caches past it.
-      return { status: 200, body: { ok: true, entitlements: [NO_SLOP_ENTITLEMENT, ...packs], org: row.ownerScope, expiresAt: null } };
+      return { status: 200, body: { ok: true, entitlements: [NO_SLOP_ENTITLEMENT, ...packs.entitlements], org: row.ownerScope, expiresAt: null } };
     }
     const row = await mcp.findByApiKey(sql, key);
     if (!row || row.status !== 'active') return { status: DENIED.status, body: { ...DENIED.body } };
     const packs = await packEntitlementsFor(sql, [row.customerEmail]);
-    return { status: 200, body: { ok: true, entitlements: packs, org: null, expiresAt: null } };
+    if (!packs.ok) return { status: UNAVAILABLE.status, body: { ...UNAVAILABLE.body } };
+    return { status: 200, body: { ok: true, entitlements: packs.entitlements, org: null, expiresAt: null } };
   } catch (err) {
     console.error('[license/verify] store unavailable:', err instanceof Error ? err.message : 'unknown');
-    return { status: 503, body: { ok: false, error: 'verification unavailable: not checked' } };
+    return { status: UNAVAILABLE.status, body: { ...UNAVAILABLE.body } };
   }
 }
 
