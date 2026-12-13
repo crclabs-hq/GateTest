@@ -267,9 +267,9 @@ function collectProgramBindings(program) {
     if (objLits.has(ref) && (declCounts.get(ref) || 0) <= 1 && !mutated.has(ref)) addPattern(id, objLits.get(ref), kind);
   }
   const dead = new Set(), truthy = new Set(), nonRejectVars = new Set(), edges = [];
-  const isSingle = (name, kind) => kind === 'const' || ((declCounts.get(name) || 0) <= 1 && !mutated.has(name));
-  for (const { name, kind, init } of declarators) {
-    if (!init || !isSingle(name, kind)) continue;
+  const isSingle = (name) => (declCounts.get(name) || 0) <= 1 && !mutated.has(name);
+  for (const { name, init } of declarators) {
+    if (!init || !isSingle(name)) continue;
     if (isDeadExprAst(init, dead, truthy)) dead.add(name);
     else if (isAlwaysTruthyLiteral(init, dead, truthy)) truthy.add(name);
     else if (init.type === 'Identifier') edges.push([name, init.name]);

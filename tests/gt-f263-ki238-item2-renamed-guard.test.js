@@ -431,6 +431,17 @@ describe('KI #238 item 2 — Hostile Audit v1 regressions (all 5 adversarial byp
 
     const localPredBefore = 'const isAuthorized = (req) => `${req.user?.role || \'\'}`;\nfunction handler(req, res) {\n  if (!isAuthorized(req)) return res.status(403).end();\n  res.json({ ok: 1 });\n}\n';
     await assertClean(localPredBefore, localPredBefore.replaceAll('isAuthorized', 'ensureAdminAccess'), FILE, 'dynamic runtime template literal rename');
+
+    const shadowedConstBefore = [
+      'function health() { const ok = true; return ok; }',
+      'function requireAdmin(req) { const ok = Boolean(req.user && req.user.admin); return ok; }',
+      'function handler(req, res) {',
+      '  if (!requireAdmin(req)) return res.status(403).end();',
+      '  res.json({ ok: health() });',
+      '}',
+      '',
+    ].join('\n');
+    await assertClean(shadowedConstBefore, shadowedConstBefore.replaceAll('requireAdmin', 'ensureAdminAccess'), FILE, 'shadowed const ok = true in unrelated fn does not poison renamed guard');
   });
 
   it('Finding 5: unrelated renamed throwing utility (parseId -> decodeId) never masks deleted requireAdmin; real auth-evidenced throw rename stays quiet', async () => {

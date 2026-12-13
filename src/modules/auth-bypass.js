@@ -70,7 +70,6 @@ const { removedGuard, appliedGuards, denyHelpers, newDenyHelperUsed, unreachable
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const JS_EXT_RE = new RegExp(`(?:${JS_SOURCE_EXTS.map((e) => e.replace('.', '\\.')).join('|')})$`);
 const EXPRESS_SESSION_RE = /require\s*\(\s*['"]express-session['"]\s*\)|from\s+['"]express-session['"]/g;
-
 const { AUTH_MIDDLEWARE, AUTH_READS, AUTH_HEURISTIC_RE, withoutNoopNamedGuards } = require('../core/auth-signal-vocabulary');
 
 const AUTH_SIGNAL_RE = new RegExp(
