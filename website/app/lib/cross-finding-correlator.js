@@ -35,7 +35,8 @@
  *   }
  */
 
-const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, scanOutputForLeaks } = require('./prompt-injection-guard');
+const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('./prompt-injection-guard');
+const { invokeGuardedAi } = require('./guarded-ai-invoke');
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
 
@@ -187,39 +188,17 @@ async function correlateFindings(opts) {
   const overflow = findings.length - sliced.length;
   const prompt = buildCorrelationPrompt({ findings: sliced, hostname });
 
-  let raw;
-  try {
-    raw = await askClaudeForCorrelation(prompt);
-  } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    return {
-      ok: false,
-      chains: [],
-      summary: `cross-finding correlation: failed (${message})`,
-      reason: `AI provider error: ${message}`,
-    };
+  const call = await invokeGuardedAi(askClaudeForCorrelation, prompt);
+  if (!call.ok) {
+    const message = call.detail;
+    if (call.kind === 'provider') {
+      return { ok: false, chains: [], summary: `cross-finding correlation: failed (${message})`, reason: `AI provider error: ${message}` };
+    }
+    return { ok: false, chains: [], summary: `cross-finding correlation: output suppressed (${message})`, reason: call.reason };
   }
-
-  const leakScan = scanOutputForLeaks(raw);
-  if (!leakScan.safe) {
-    const ids = leakScan.leaks.map((l) => l.id).join(', ');
-    return {
-      ok: false,
-      chains: [],
-      summary: `cross-finding correlation: output suppressed (${ids})`,
-      reason: `output suppressed — leak detected: ${ids}`,
-    };
-  }
-  raw = leakScan.redacted;
-
-  const parsed = parseCorrelationOutput(raw, sliced.length);
+  const parsed = parseCorrelationOutput(call.raw, sliced.length);
   if (!parsed.ok) {
-    return {
-      ok: false,
-      chains: [],
-      summary: `cross-finding correlation: failed (${parsed.reason})`,
-      reason: parsed.reason,
-    };
+    return { ok: false, chains: [], summary: `cross-finding correlation: failed (${parsed.reason})`, reason: parsed.reason };
   }
 
   // Resolve finding numbers to actual detail strings
@@ -256,29 +235,30 @@ function renderCorrelationReport(result) {
   }
   const lines = ['## GateTest Cross-Finding Correlation', ''];
   if (result.chains.length === 0) {
-    lines.push('No attack chains detected — your findings appear independent of each other.');
-    lines.push('');
-    lines.push('This is the *good* outcome. It means your security posture has no compounding weaknesses.');
+    lines.push(
+      'No attack chains detected — your findings appear independent of each other.',
+      '',
+      'This is the *good* outcome. It means your security posture has no compounding weaknesses.',
+    );
   } else {
-    lines.push(`The AI analysed ${result.chains.length === 1 ? 'this chain' : `these ${result.chains.length} chains`} across the full finding set. Each chain combines individually-survivable findings into something materially worse than the sum of its parts.`);
-    lines.push('');
+    lines.push(
+      `The AI analysed ${result.chains.length === 1 ? 'this chain' : `these ${result.chains.length} chains`} across the full finding set. Each chain combines individually-survivable findings into something materially worse than the sum of its parts.`,
+      '',
+    );
     for (const chain of result.chains) {
-      lines.push(`### ${SEVERITY_BADGE[chain.severity] || chain.severity} — ${chain.title}`);
-      lines.push('');
-      lines.push(`**Findings involved:**`);
-      for (const f of chain.findingsInvolved) {
-        lines.push(`- \`${f}\``);
-      }
-      lines.push('');
-      lines.push(`**Impact.** ${chain.impact}`);
-      lines.push('');
-      lines.push(`**Fix order.** ${chain.fixOrder}`);
-      lines.push('');
+      lines.push(
+        `### ${SEVERITY_BADGE[chain.severity] || chain.severity} — ${chain.title}`, '',
+        '**Findings involved:**',
+        ...chain.findingsInvolved.map((f) => `- \`${f}\``), '',
+        `**Impact.** ${chain.impact}`, '',
+        `**Fix order.** ${chain.fixOrder}`, '',
+      );
     }
   }
-  lines.push('---');
-  lines.push('');
-  lines.push(`<sub>Cross-finding correlation is part of the <a href="${withRef(SITE_URL, 'pr-comment')}">GateTest $399 Forensic</a> tier. No per-finding scanner can see these patterns — only an agent reading all findings together can identify the attack chains.</sub>`);
+  lines.push(
+    '---', '',
+    `<sub>Cross-finding correlation is part of the <a href="${withRef(SITE_URL, 'pr-comment')}">GateTest $399 Forensic</a> tier. No per-finding scanner can see these patterns — only an agent reading all findings together can identify the attack chains.</sub>`,
+  );
   return lines.join('\n');
 }
 

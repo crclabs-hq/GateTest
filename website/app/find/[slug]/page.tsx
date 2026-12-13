@@ -2,23 +2,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { SITE_URL } from "@/app/lib/site-url";
-import {
-  CWE_EDITION,
-  getAllCweSlugs,
-  getCweBySlug,
-  getRelatedCwes,
-  type CweEntry,
-} from "../cwe-catalog";
+import { CWE_EDITION, getAllCweSlugs, getCweBySlug, getRelatedCwes } from "../cwe-catalog";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
+import { ArticleBreadcrumb, FaqSection, ModuleLinkList } from "../../components/site/ContentArticleParts";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
-import { moduleNameToSlug as moduleToSlug } from "@/app/regulation/catalog";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-interface PageParams {
-  params: Promise<{ slug: string }>;
-}
+interface PageParams { params: Promise<{ slug: string }> }
 
 export async function generateStaticParams(): Promise<{ slug: string }[]> {
   return getAllCweSlugs().map((slug) => ({ slug }));
@@ -27,9 +19,8 @@ export async function generateStaticParams(): Promise<{ slug: string }[]> {
 export async function generateMetadata({ params }: PageParams): Promise<Metadata> {
   const { slug } = await params;
   const cwe = getCweBySlug(slug);
-  if (!cwe) {
-    return { title: "CWE not found — GateTest" };
-  }
+  if (!cwe) return { title: "CWE not found — GateTest" };
+  const name = cwe.name.toLowerCase();
   const title = `${cwe.name} (CWE-${cwe.id}) — how to detect + fix | GateTest`;
   const description = `${cwe.shortDesc} ${cwe.modules.length > 0 ? `Caught by GateTest's ${cwe.modules.join(", ")} module${cwe.modules.length === 1 ? "" : "s"}.` : "Not currently covered by GateTest."}`;
   const canonical = `/find/${cwe.slug}`;
@@ -37,27 +28,12 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
     title,
     description,
     keywords: [
-      `CWE-${cwe.id}`,
-      cwe.name.toLowerCase(),
-      `how to detect ${cwe.name.toLowerCase()}`,
-      `how to fix ${cwe.name.toLowerCase()}`,
-      `${cwe.name.toLowerCase()} scanner`,
-      `${cwe.name.toLowerCase()} static analysis`,
-      ...cwe.modules.map((m) => `gatetest ${m}`),
+      `CWE-${cwe.id}`, name, `how to detect ${name}`, `how to fix ${name}`,
+      `${name} scanner`, `${name} static analysis`, ...cwe.modules.map((m) => `gatetest ${m}`),
     ],
     alternates: { canonical },
-    openGraph: {
-      title,
-      description,
-      url: canonical,
-      siteName: "GateTest",
-      type: "article",
-    },
-    twitter: {
-      card: "summary_large_image",
-      title,
-      description,
-    },
+    openGraph: { title, description, url: canonical, siteName: "GateTest", type: "article" },
+    twitter: { card: "summary_large_image", title, description },
   });
 }
 
@@ -68,16 +44,9 @@ export default async function CwePage({ params }: PageParams) {
 
   const related = getRelatedCwes(slug, 4);
   const covered = cwe.modules.length > 0;
-
   const faqs: { q: string; a: string }[] = [
-    {
-      q: `What is CWE-${cwe.id} (${cwe.name})?`,
-      a: cwe.shortDesc,
-    },
-    {
-      q: `How do I fix ${cwe.name.toLowerCase()}?`,
-      a: cwe.remediation,
-    },
+    { q: `What is CWE-${cwe.id} (${cwe.name})?`, a: cwe.shortDesc },
+    { q: `How do I fix ${cwe.name.toLowerCase()}?`, a: cwe.remediation },
     covered
       ? {
           q: `Does GateTest detect ${cwe.name.toLowerCase()}?`,
@@ -98,13 +67,8 @@ export default async function CwePage({ params }: PageParams) {
   const faqJsonLd = {
     "@context": "https://schema.org",
     "@type": "FAQPage",
-    mainEntity: faqs.map((f) => ({
-      "@type": "Question",
-      name: f.q,
-      acceptedAnswer: { "@type": "Answer", text: f.a },
-    })),
+    mainEntity: faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })),
   };
-
   const techArticleJsonLd = {
     "@context": "https://schema.org",
     "@type": "TechArticle",
@@ -120,40 +84,19 @@ export default async function CwePage({ params }: PageParams) {
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(techArticleJsonLd) }} />
 
-      <div className="section-alt relative z-10 -mb-8">
-        <nav aria-label="Breadcrumb" className="mx-auto max-w-7xl px-6 pt-6 flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">GateTest</Link>
-          <span aria-hidden="true">/</span>
-          <Link href="/find" className="hover:text-foreground transition-colors">Find</Link>
-          <span aria-hidden="true">/</span>
-          <span className="text-foreground-secondary">CWE-{cwe.id}</span>
-        </nav>
-      </div>
-
+      <ArticleBreadcrumb sectionLabel="Find" sectionHref="/find" current={`CWE-${cwe.id}`} />
       <PageHero
         eyebrow={<>CWE Top 25 ({CWE_EDITION} edition) — #{cwe.rank}</>}
         title={cwe.name}
-        lede={
-          <>
-            <span className="block text-sm font-mono text-accent mb-3">CWE-{cwe.id}</span>
-            {cwe.shortDesc}
-          </>
-        }
+        lede={<><span className="block text-sm font-mono text-accent mb-3">CWE-{cwe.id}</span>{cwe.shortDesc}</>}
       />
 
       <Section narrow>
-        {/* Coverage status */}
         {covered ? (
           <div className="mb-12 rounded-xl border border-accent/20 bg-accent/5 p-6">
             <h2 className="text-sm uppercase tracking-wider text-accent font-semibold mb-3">GateTest coverage</h2>
             <p className="text-foreground leading-relaxed">
-              Caught by:{" "}
-              {cwe.modules.map((m, i) => (
-                <span key={m}>
-                  <Link href={`/modules/${moduleToSlug(m)}`} className="text-accent hover:text-accent-hover font-mono">{m}</Link>
-                  {i < cwe.modules.length - 1 ? ", " : ""}
-                </span>
-              ))}
+              Caught by: <ModuleLinkList modules={cwe.modules} />
             </p>
           </div>
         ) : (
@@ -168,43 +111,31 @@ export default async function CwePage({ params }: PageParams) {
           </div>
         )}
 
-        {/* Example */}
         <div className="mb-12 rounded-xl bg-panel text-panel-foreground border border-panel-border p-6">
           <h2 className="text-sm uppercase tracking-wider text-panel-muted font-semibold mb-3">Example</h2>
           <pre className="text-sm font-mono whitespace-pre-wrap leading-relaxed overflow-x-auto">{cwe.example}</pre>
         </div>
 
-        {/* Remediation */}
         <div className="mb-12">
           <h2 className="font-display text-2xl font-bold text-foreground mb-4">How to fix it</h2>
           <p className="text-foreground-secondary leading-relaxed">{cwe.remediation}</p>
         </div>
 
-        {/* CTA */}
         {covered && (
           <div className="rounded-2xl border border-accent/20 bg-accent/5 p-8 text-center">
             <h2 className="font-display text-2xl font-bold text-foreground mb-3">Scan your repo for CWE-{cwe.id}</h2>
-            <p className="text-foreground-secondary mb-6">Free preview of findings.<PaidOnly> Pay per scan — per-scan tiers need no subscription. AI auto-fix PR included on the Scan + Fix tier.</PaidOnly></p>
+            <p className="text-foreground-secondary mb-6">
+              Free preview of findings.<PaidOnly> Pay per scan — per-scan tiers need no subscription. AI auto-fix PR included on the Scan + Fix tier.</PaidOnly>
+            </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <ScanCta href="/#pricing" className="btn-cta px-6 py-3 text-sm" label="Run a scan" />
-              <Link href="/find" className="btn-secondary px-6 py-3 text-sm">
-                Browse CWE Top 25
-              </Link>
+              <Link href="/find" className="btn-secondary px-6 py-3 text-sm">Browse CWE Top 25</Link>
             </div>
           </div>
         )}
       </Section>
 
-      <Section alt narrow title="Frequently asked questions">
-        <div className="space-y-4">
-          {faqs.map((f) => (
-            <div key={f.q} className="card p-5">
-              <h3 className="text-foreground font-semibold mb-2 leading-snug">{f.q}</h3>
-              <p className="text-foreground-secondary text-sm leading-relaxed">{f.a}</p>
-            </div>
-          ))}
-        </div>
-      </Section>
+      <FaqSection faqs={faqs} />
 
       {related.length > 0 && (
         <Section narrow title="Related CWEs">
@@ -213,7 +144,9 @@ export default async function CwePage({ params }: PageParams) {
               <Link key={r.slug} href={`/find/${r.slug}`} className="card block p-4">
                 <div className="text-xs font-mono text-accent mb-1">CWE-{r.id} &middot; #{r.rank} in the {CWE_EDITION} Top 25</div>
                 <div className="text-foreground font-semibold mb-1">{r.name}</div>
-                <div className="text-foreground-secondary text-sm leading-snug">{r.shortDesc.slice(0, 120)}{r.shortDesc.length > 120 ? "…" : ""}</div>
+                <div className="text-foreground-secondary text-sm leading-snug">
+                  {r.shortDesc.slice(0, 120)}{r.shortDesc.length > 120 ? "…" : ""}
+                </div>
               </Link>
             ))}
           </div>
@@ -223,13 +156,6 @@ export default async function CwePage({ params }: PageParams) {
   );
 }
 
-/** The C/C++ memory-safety classes GateTest does not scan for — the
- *  "pair with a memory-safety analyzer" advice only makes sense for these;
- *  an uncovered authorisation or upload class needs different advice. */
 function isMemorySafetyClass(slug: string): boolean {
   return ["buffer", "memory", "overflow", "null-pointer", "integer", "out-of-bounds", "use-after-free"].some((k) => slug.includes(k));
 }
-
-// Silence unused-export warnings on the type when imported only for shape
-type _Used = CweEntry;
-void (null as unknown as _Used);
