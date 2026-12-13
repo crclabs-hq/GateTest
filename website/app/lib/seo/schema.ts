@@ -216,6 +216,7 @@ export function contentMetadata(opts: {
   keywords?: string[];
   image?: string;
   noindex?: boolean;
+  locale?: string;
 }): Metadata {
   const canonical = absUrl(opts.path);
   const image = opts.image ?? SITE.ogImage;
@@ -231,7 +232,7 @@ export function contentMetadata(opts: {
       url: canonical,
       siteName: SITE.name,
       type: opts.ogType ?? "website",
-      locale: SITE.locale,
+      locale: opts.locale ?? SITE.locale,
       images: [{ url: image }],
     },
     twitter: {

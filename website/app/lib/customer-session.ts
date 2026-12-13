@@ -15,6 +15,22 @@ const { merjaxEnv } = require("./git-host-config") as {
 export const CUSTOMER_COOKIE_NAME = "gatetest_customer";
 export const CUSTOMER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
 
+function buildCustomerCookieHeader(value: string, maxAge: number): string {
+  return [
+    `${CUSTOMER_COOKIE_NAME}=${value}`,
+    `Max-Age=${maxAge}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    ...(process.env.NODE_ENV === "production" ? ["Secure"] : []),
+  ].join("; ");
+}
+
+/** The Set-Cookie header that establishes the customer session (shared by all OAuth and password sign-in routes). */
+export function buildCustomerSessionCookieHeader(token: string): string {
+  return buildCustomerCookieHeader(token, CUSTOMER_MAX_AGE_SECONDS);
+}
+
 /**
  * The Set-Cookie that removes the customer session: the one definition both
  * sign-out routes use. Its attributes mirror how the cookie is set (Path,
@@ -22,15 +38,7 @@ export const CUSTOMER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
  * omits an attribute the browser stored the cookie with can fail to clear it.
  */
 export function buildCustomerSessionClearCookieHeader(): string {
-  const isProduction = process.env.NODE_ENV === "production";
-  return [
-    `${CUSTOMER_COOKIE_NAME}=`,
-    "Max-Age=0",
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    ...(isProduction ? ["Secure"] : []),
-  ].join("; ");
+  return buildCustomerCookieHeader("", 0);
 }
 
 interface CustomerPayload {
@@ -66,28 +74,26 @@ interface OAuthConfigStatus {
   config?: OAuthConfig;
 }
 
-export function getOAuthConfig(): OAuthConfigStatus {
-  const clientId = process.env.GITHUB_CLIENT_ID || "";
-  const clientSecret = process.env.GITHUB_CLIENT_SECRET || "";
+function readStandardOAuthConfig(envPrefix: "GITHUB" | "GITLAB" | "GOOGLE", callbackPath: string): OAuthConfigStatus {
+  const idVar = `${envPrefix}_CLIENT_ID`;
+  const secretVar = `${envPrefix}_CLIENT_SECRET`;
+  const clientId = process.env[idVar] || "";
+  const clientSecret = process.env[secretVar] || "";
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "";
-  const redirectUri = baseUrl
-    ? `${baseUrl.replace(/\/$/, "")}/api/auth/callback`
-    : "";
+  const redirectUri = baseUrl ? `${baseUrl.replace(/\/$/, "")}${callbackPath}` : "";
   const sessionSecret = process.env.SESSION_SECRET || "";
-
   const missing: string[] = [];
-  if (!clientId) missing.push("GITHUB_CLIENT_ID");
-  if (!clientSecret) missing.push("GITHUB_CLIENT_SECRET");
+  if (!clientId) missing.push(idVar);
+  if (!clientSecret) missing.push(secretVar);
   if (!redirectUri) missing.push("NEXT_PUBLIC_BASE_URL");
   if (!sessionSecret) missing.push("SESSION_SECRET");
+  return missing.length > 0
+    ? { ok: false, missing }
+    : { ok: true, missing: [], config: { clientId, clientSecret, redirectUri, sessionSecret } };
+}
 
-  if (missing.length > 0) return { ok: false, missing };
-
-  return {
-    ok: true,
-    missing: [],
-    config: { clientId, clientSecret, redirectUri, sessionSecret },
-  };
+export function getOAuthConfig(): OAuthConfigStatus {
+  return readStandardOAuthConfig("GITHUB", "/api/auth/callback");
 }
 
 export function b64urlEncode(buf: Buffer | string): string {
@@ -276,72 +282,12 @@ export function githubSessionEmail(
   return first ? { email: String(first.email), verified: first.verified === true } : { email: "", verified: false };
 }
 
-// ── GitLab OAuth ──────────────────────────────────────────────────────────────
-
-interface GitLabOAuthConfig {
-  clientId: string;
-  clientSecret: string;
-  redirectUri: string;
-  sessionSecret: string;
+export function getGitLabOAuthConfig(): OAuthConfigStatus {
+  return readStandardOAuthConfig("GITLAB", "/api/auth/gitlab/callback");
 }
 
-interface GitLabOAuthConfigStatus {
-  ok: boolean;
-  missing: string[];
-  config?: GitLabOAuthConfig;
-}
-
-export function getGitLabOAuthConfig(): GitLabOAuthConfigStatus {
-  const clientId = process.env.GITLAB_CLIENT_ID || "";
-  const clientSecret = process.env.GITLAB_CLIENT_SECRET || "";
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "";
-  const redirectUri = baseUrl
-    ? `${baseUrl.replace(/\/$/, "")}/api/auth/gitlab/callback`
-    : "";
-  const sessionSecret = process.env.SESSION_SECRET || "";
-
-  const missing: string[] = [];
-  if (!clientId) missing.push("GITLAB_CLIENT_ID");
-  if (!clientSecret) missing.push("GITLAB_CLIENT_SECRET");
-  if (!redirectUri) missing.push("NEXT_PUBLIC_BASE_URL");
-  if (!sessionSecret) missing.push("SESSION_SECRET");
-
-  if (missing.length > 0) return { ok: false, missing };
-  return { ok: true, missing: [], config: { clientId, clientSecret, redirectUri, sessionSecret } };
-}
-
-// ── Google OAuth ──────────────────────────────────────────────────────────────
-
-interface GoogleOAuthConfig {
-  clientId: string;
-  clientSecret: string;
-  redirectUri: string;
-  sessionSecret: string;
-}
-
-interface GoogleOAuthConfigStatus {
-  ok: boolean;
-  missing: string[];
-  config?: GoogleOAuthConfig;
-}
-
-export function getGoogleOAuthConfig(): GoogleOAuthConfigStatus {
-  const clientId = process.env.GOOGLE_CLIENT_ID || "";
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET || "";
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "";
-  const redirectUri = baseUrl
-    ? `${baseUrl.replace(/\/$/, "")}/api/auth/google/callback`
-    : "";
-  const sessionSecret = process.env.SESSION_SECRET || "";
-
-  const missing: string[] = [];
-  if (!clientId) missing.push("GOOGLE_CLIENT_ID");
-  if (!clientSecret) missing.push("GOOGLE_CLIENT_SECRET");
-  if (!redirectUri) missing.push("NEXT_PUBLIC_BASE_URL");
-  if (!sessionSecret) missing.push("SESSION_SECRET");
-
-  if (missing.length > 0) return { ok: false, missing };
-  return { ok: true, missing: [], config: { clientId, clientSecret, redirectUri, sessionSecret } };
+export function getGoogleOAuthConfig(): OAuthConfigStatus {
+  return readStandardOAuthConfig("GOOGLE", "/api/auth/google/callback");
 }
 
 // ── Gluecron OAuth ────────────────────────────────────────────────────────────
