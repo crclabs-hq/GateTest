@@ -360,16 +360,11 @@ function screenSuggestionBody(body, filePath = 'suggestion.js', opts = {}) {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [indFences.reason] };
   }
   const inlineSpans = inlineBacktickSpans(body, { deadline });
-  if (!inlineSpans.ok) {
-    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [inlineSpans.reason] };
-  }
+  if (!inlineSpans.ok) return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [inlineSpans.reason] };
+  const indBlocks = indentedBlocks(body, { deadline });
+  if (!indBlocks.ok) return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [indBlocks.reason] };
   const seen = new Set();
-  const candidates = [
-    ...fencedBlocks(body),
-    ...indFences.blocks,
-    ...indentedBlocks(body),
-    ...inlineSpans.spans,
-  ];
+  const candidates = [...fencedBlocks(body), ...indFences.blocks, ...indBlocks.blocks, ...inlineSpans.spans];
   for (const snippet of candidates) {
     if (seen.has(snippet)) continue;
     seen.add(snippet);

@@ -32,32 +32,25 @@ function splitAllLines(text) {
   return lines;
 }
 
-function makeCursor(line) { return { line, pos: 0, col: 0, virt: 0 }; }
-
-function materializeRest(cur) {
-  return cur.virt > 0 ? `${' '.repeat(cur.virt)}${cur.line.slice(cur.pos)}` : (cur.pos === 0 ? cur.line : cur.line.slice(cur.pos));
+function makeCursor(line) {
+  let endNonWs = line.length;
+  while (endNonWs > 0 && (line[endNonWs - 1] === ' ' || line[endNonWs - 1] === '\t')) endNonWs -= 1;
+  return { line, pos: 0, col: 0, virt: 0, endNonWs };
 }
+function isCursorBlank(cur) { return cur.pos >= cur.endNonWs; }
+function materializeRest(cur) { return cur.virt > 0 ? `${' '.repeat(cur.virt)}${cur.line.slice(cur.pos)}` : (cur.pos === 0 ? cur.line : cur.line.slice(cur.pos)); }
 
 /** Zero-allocation column consumer handling virtual tab spaces and CommonMark 4-col tab stops. */
 function consumeCols(cur, maxCols) {
   let eaten = 0;
   while (eaten < maxCols) {
-    if (cur.virt > 0) {
-      const take = Math.min(cur.virt, maxCols - eaten);
-      cur.virt -= take;
-      cur.col += take;
-      eaten += take;
-      continue;
-    }
+    if (cur.virt > 0) { const take = Math.min(cur.virt, maxCols - eaten); cur.virt -= take; cur.col += take; eaten += take; continue; }
     if (cur.pos >= cur.line.length) break;
     const ch = cur.line[cur.pos];
     if (ch === ' ') { cur.pos += 1; cur.col += 1; eaten += 1; }
     else if (ch === '\t') {
-      const w = 4 - (cur.col % 4);
-      const rem = maxCols - eaten;
-      cur.pos += 1;
-      if (w <= rem) { cur.col += w; eaten += w; }
-      else { cur.col += rem; cur.virt = w - rem; eaten += rem; }
+      const w = 4 - (cur.col % 4); const rem = maxCols - eaten; cur.pos += 1;
+      if (w <= rem) { cur.col += w; eaten += w; } else { cur.col += rem; cur.virt = w - rem; eaten += rem; }
     } else break;
   }
   return eaten;
@@ -68,9 +61,7 @@ function consumeOneBlockquote(cur) {
   const { pos, col, virt } = cur;
   consumeCols(cur, 3);
   if (cur.virt !== 0 || cur.line[cur.pos] !== '>') { cur.pos = pos; cur.col = col; cur.virt = virt; return false; }
-  cur.pos += 1;
-  cur.col += 1;
-  consumeCols(cur, 1);
+  cur.pos += 1; cur.col += 1; consumeCols(cur, 1);
   return true;
 }
 
@@ -89,13 +80,12 @@ function consumeListMarker(cur) {
     if (d > cur.pos && (s[d] === '.' || s[d] === ')')) mLen = d - cur.pos + 1;
   }
   if (mLen === 0) { cur.pos = pos; cur.col = col; cur.virt = virt; return null; }
-  cur.pos += mLen;
-  cur.col += mLen;
+  cur.pos += mLen; cur.col += mLen;
   const probe = { line: s, pos: cur.pos, col: cur.col, virt: cur.virt };
   const sp = consumeCols(probe, 5);
   if (sp === 0 && probe.pos < s.length) { cur.pos = pos; cur.col = col; cur.virt = virt; return null; }
   const afterCols = (sp >= 5 || (probe.virt === 0 && probe.pos >= s.length)) ? consumeCols(cur, 1) : consumeCols(cur, sp);
-  return { kind: 'cols', n: lead + mLen + afterCols };
+  return { kind: 'cols', n: lead + mLen + (afterCols || 1) };
 }
 
 function extractFenceTag(info) {
@@ -148,8 +138,12 @@ function stripContainerPrefix(line) {
     const { pos, col, virt } = cur;
     const lead = consumeCols(cur, (line.length - cur.pos) * 4 + cur.virt);
     if (lead >= 4 && (cur.pos < line.length || cur.virt > 0)) {
-      const probe = { line, pos: cur.pos, col: cur.col, virt: cur.virt };
-      if (consumeOneBlockquote(probe) || consumeListMarker(probe)) { steps.push({ kind: 'cols', n: lead }); continue; }
+      const probe = { line, pos: cur.pos, col: cur.col, virt: cur.virt, endNonWs: cur.endNonWs };
+      const isBq = consumeOneBlockquote(probe);
+      if (isBq || consumeListMarker(probe)) {
+        steps.push(isBq ? { kind: 'cols', n: lead, min: Math.max(1, lead - 3) } : { kind: 'cols', n: lead });
+        continue;
+      }
     }
     cur.pos = pos; cur.col = col; cur.virt = virt;
     break;
@@ -181,14 +175,6 @@ function closerIndentIfMatch(line, steps, cand, minCount) {
   return cur.virt === 0 && cur.pos === cand.markerStart ? extra : -1;
 }
 
-function isCursorBlank(cur) {
-  if (cur.virt > 0) return false;
-  for (let i = cur.pos; i < cur.line.length; i += 1) {
-    if (cur.line[i] !== ' ' && cur.line[i] !== '\t') return false;
-  }
-  return true;
-}
-
 function stripMatchingBodyPrefix(line, steps, fenceIndent) {
   const cur = makeCursor(line);
   for (const step of steps) {
@@ -196,7 +182,7 @@ function stripMatchingBodyPrefix(line, steps, fenceIndent) {
       if (!consumeOneBlockquote(cur)) return { ok: false, text: '', blank: false, indentCols: 0 };
     } else {
       if (isCursorBlank(cur)) return { ok: true, text: '', blank: true, indentCols: fenceIndent };
-      if (consumeCols(cur, step.n) < step.n) return { ok: false, text: '', blank: false, indentCols: 0 };
+      if (consumeCols(cur, step.n) < (step.min ?? step.n)) return { ok: false, text: '', blank: false, indentCols: 0 };
     }
   }
   const blank = isCursorBlank(cur);
@@ -231,18 +217,11 @@ function fencedBlocks(text) {
 }
 
 function findCloserEnds(closerList, startIdx, minCount, lines, c, deadline, state) {
-  let lo = 0;
-  let hi = closerList.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (closerList[mid].idx <= startIdx) lo = mid + 1;
-    else hi = mid;
-  }
+  let lo = 0; let hi = closerList.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (closerList[mid].idx <= startIdx) lo = mid + 1; else hi = mid; }
   const wantCont = c.fenceIndent >= 2;
-  let exactContIdx = -1;
-  let minLooseExtra = c.fenceIndent + 3;
+  let exactContIdx = -1; let minLooseExtra = c.fenceIndent + 3; let strictIdx = -1;
   const looseEnds = [];
-  let strictIdx = -1;
   for (let k = lo; k < closerList.length; k += 1) {
     const cand = closerList[k];
     const err = chargeWork(state, c.steps.length + cand.markerStart + 1, deadline);
@@ -349,20 +328,23 @@ function extractIndentedFromLines(lines) {
   return blocks;
 }
 
-/** Extract CommonMark 4-column indented code blocks (raw + ordered container stack with boundary flush). */
-function indentedBlocks(text) {
+/** Extract CommonMark 4-column indented code blocks (O(1) blank-line stack jump + deadline). */
+function indentedBlocks(text, opts = {}) {
+  const deadline = opts && Number.isFinite(opts.deadline) ? opts.deadline : null;
+  if (deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
   const lines = splitAllLines(String(text));
   const out = extractIndentedFromLines(lines);
-  let hasContainer = false;
-  const stack = [];
-  const unboxed = [];
+  let hasContainer = false; let ticks = 0;
+  const stack = []; const bqIdx = []; const unboxed = [];
   for (const line of lines) {
+    if ((++ticks & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
     const cur = makeCursor(line);
-    let matched = 0;
+    let matched = 0; let bqPos = 0;
     while (matched < stack.length) {
+      if ((++ticks & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
       const step = stack[matched];
-      if (step.kind === 'bq') { if (!consumeOneBlockquote(cur)) break; matched += 1; }
-      else if (isCursorBlank(cur)) { matched += 1; }
+      if (step.kind === 'bq') { if (!consumeOneBlockquote(cur)) break; matched += 1; bqPos += 1; }
+      else if (isCursorBlank(cur)) { matched = bqPos < bqIdx.length ? bqIdx[bqPos] : stack.length; break; }
       else {
         const { pos, col, virt } = cur;
         if (consumeCols(cur, step.n) === step.n) { matched += 1; continue; }
@@ -372,10 +354,12 @@ function indentedBlocks(text) {
     }
     const shrank = matched < stack.length;
     stack.length = matched;
+    while (bqIdx.length > 0 && bqIdx[bqIdx.length - 1] >= matched) bqIdx.pop();
     let pushed = 0;
     if (!isCursorBlank(cur)) {
       while (cur.pos < line.length || cur.virt > 0) {
-        if (consumeOneBlockquote(cur)) { stack.push({ kind: 'bq' }); pushed += 1; continue; }
+        if ((++ticks & 4095) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
+        if (consumeOneBlockquote(cur)) { bqIdx.push(stack.length); stack.push({ kind: 'bq' }); pushed += 1; continue; }
         const lm = consumeListMarker(cur);
         if (lm) { stack.push(lm); pushed += 1; continue; }
         break;
@@ -383,9 +367,9 @@ function indentedBlocks(text) {
     }
     if (stack.length > 0) hasContainer = true;
     if (shrank || pushed > 0) unboxed.push('x');
-    unboxed.push(materializeRest(cur));
+    unboxed.push(isCursorBlank(cur) ? '' : materializeRest(cur));
   }
-  return hasContainer ? [...out, ...extractIndentedFromLines(unboxed)] : out;
+  return { ok: true, blocks: hasContainer ? [...out, ...extractIndentedFromLines(unboxed)] : out };
 }
 
 /** Strict O(N) single-pass indexed inline backtick span extractor. */
@@ -439,13 +423,4 @@ function inlineBacktickSpans(text, opts = {}) {
   return { ok: true, spans };
 }
 
-module.exports = {
-  MAX_FENCE_BLOCKS,
-  MAX_INLINE_SPANS,
-  splitAllLines,
-  parseFenceOpen,
-  fencedBlocks,
-  independentFenceBlocks,
-  indentedBlocks,
-  inlineBacktickSpans,
-};
+module.exports = { MAX_FENCE_BLOCKS, MAX_INLINE_SPANS, splitAllLines, parseFenceOpen, fencedBlocks, independentFenceBlocks, indentedBlocks, inlineBacktickSpans };
