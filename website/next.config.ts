@@ -27,6 +27,7 @@ const CLI_ENGINE_ROUTES = [
   "/api/web/scan/stream/route",
   "/api/wp/scan/route",
   "/api/wp/scan/stream/route",
+  "/api/wp/presubmit/route",
   "/api/scan/run/route",
 ];
 
