@@ -231,4 +231,39 @@ suite('control jobs and queue events on a real PostgreSQL', () => {
     assert.equal((await sql`SELECT COUNT(*)::int AS n FROM control_events WHERE kind = 'old.one'`)[0].n, 0);
     assert.equal((await sql`SELECT COUNT(*)::int AS n FROM control_events WHERE kind = 'recent.one'`)[0].n, 1);
   });
+
+  it('community_poll (GT-C.37) enqueues via jobs/registry, runs idempotently, and preserves triage state on real PostgreSQL', async () => {
+    const community = loadControl('app/lib/control/jobs/community.ts');
+    const hn = require('../../website/app/lib/community/sources/hn.js');
+    await sql`TRUNCATE community_drafts, community_mentions, community_queries, community_collector_state RESTART IDENTITY CASCADE`;
+    await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn','search','gatetest','mention',TRUE),('hn','thread-watch','42900000','mention',TRUE)`;
+    const enq = await jobs.enqueueJob(sql, { kind: 'community_poll', dedupeKey: 'hn:2026-12-12T00:00', actor: 'timer', input: { source: 'hn' } });
+    assert.deepEqual([enq.state, enq.data.duplicate], ['ok', false]);
+    const hits = [
+      { objectID: '910001', author: 'alice', story_id: 42900000, parent_id: 42900000, comment_text: '<p>GateTest review</p>', story_title: 'Show HN: GateTest', created_at: '2026-12-10T14:00:00.000Z', created_at_i: 1796911200, points: 11, _tags: ['comment', 'story_42900000'] },
+      { objectID: '910002', author: 'bob', story_id: 42900000, parent_id: 910001, comment_text: '<p>Reply without product name</p>', story_title: 'Show HN', created_at: '2026-12-10T14:01:00.000Z', created_at_i: 1796911260, points: null, _tags: ['comment', 'story_42900000'] },
+    ];
+    const stubSource = {
+      name: hn.name, hosts: hn.hosts,
+      fetchSince: (spec, cursor, opts = {}) => hn.fetchSince(spec, cursor, {
+        ...opts,
+        fetch: async (rawUrl) => {
+          const u = new URL(rawUrl); const q = (u.searchParams.get('query') || '').toLowerCase();
+          const matched = u.searchParams.get('tags') === 'story_42900000' ? hits : hits.filter((h) => `${h.comment_text} ${h.story_title}`.toLowerCase().includes(q));
+          return { ok: true, status: 200, json: async () => ({ hits: matched, nbHits: matched.length, page: 0, nbPages: 1 }) };
+        },
+      }),
+    };
+    const drained = await jobs.runJobs(sql, { community_poll: (_j, ctx) => community.runCommunityPoll(ctx.sql, { sources: { hn: stubSource }, sleep: async () => {} }) }, { worker: 'w-community' });
+    assert.deepEqual([drained.state, drained.data.ran], ['ok', 1]);
+    const jobView = await jobs.getJob(sql, enq.data.id);
+    const res = typeof jobView.data.result === 'string' ? JSON.parse(jobView.data.result) : jobView.data.result;
+    assert.deepEqual([jobView.data.state, res.state, res.inserted], ['done', 'ok', 2]);
+    await sql`UPDATE community_mentions SET state = 'replied', state_by = 'craig', replied_url = 'https://news.ycombinator.com/item?id=999999' WHERE item_id = '910001'`;
+    await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn','search','gatetest','threat-intel',TRUE)`;
+    assert.equal((await community.runCommunityPoll(sql, { sources: { hn: stubSource }, sleep: async () => {} })).state, 'ok');
+    const r = (await sql`SELECT state, state_by, replied_url, purposes FROM community_mentions WHERE item_id = '910001'`)[0];
+    assert.deepEqual([r.state, r.state_by, r.replied_url], ['replied', 'craig', 'https://news.ycombinator.com/item?id=999999']);
+    assert.match(String(r.purposes), /mention.*threat-intel/);
+  });
 });
