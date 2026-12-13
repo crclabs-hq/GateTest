@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PACK_DIR = path.join(REPO_ROOT, 'packs', 'cloud-iac-supply-chain');
-const AUDIT_BIN = path.join(REPO_ROOT, 'bin', 'gatetest-audit.js');
+const AUDIT_BIN = path.join(REPO_ROOT, 'scripts', 'lib', 'first-party-audit-cli.js');
 const { validatePackDirectory, validateAllPacks, loadValidatedPack } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
@@ -195,7 +195,7 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
 });
 
 describe('packs/cloud-iac-supply-chain — CLI end-to-end with SARIF 2.1.0 + Ed25519 DSSE attestation', () => {
-  it('runs bin/gatetest-audit.js --profile=cloud-iac-supply-chain --format=md,html,json,sarif --attest and verifies SARIF + DSSE offline', () => {
+  it('runs first-party-audit-cli.js (bin/gatetest-audit.js) --profile=cloud-iac-supply-chain --format=md,html,json,sarif --attest and verifies SARIF + DSSE offline', () => {
     withTempDir((tmp) => {
       const fixtureDir = path.join(tmp, 'cli-hardened');
       const outDir = path.join(tmp, 'audit-out');

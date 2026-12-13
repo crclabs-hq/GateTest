@@ -38,7 +38,7 @@ const { ruleIdentity } = require('../src/core/rule-identity');
 
 const ROOT = path.join(__dirname, '..');
 const CLI = path.join(ROOT, 'bin', 'gatetest.js');
-const AUDIT = path.join(ROOT, 'bin', 'gatetest-audit.js');
+const AUDIT = path.join(ROOT, 'scripts', 'lib', 'first-party-audit-cli.js');
 const MIN = 60 * 1000;
 
 function parseArgs(argv) {

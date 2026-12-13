@@ -51,7 +51,7 @@ function discoverRepos(dirs) {
 
 function runPack(pack, repo) {
   const started = Date.now();
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'gatetest-audit.js'), repo.dir, `--profile=${pack.id}`, '--format=json'],
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'lib', 'first-party-audit-cli.js'), repo.dir, `--profile=${pack.id}`, '--format=json'],
     { encoding: 'utf8', timeout: 180000, maxBuffer: 64 * 1024 * 1024 });
   const seconds = Math.round((Date.now() - started) / 100) / 10;
   let j;
@@ -76,7 +76,7 @@ function runPack(pack, repo) {
 function sarifSample(pack, repo) {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-specimen-'));
   try {
-    spawnSync(process.execPath, [path.join(ROOT, 'bin', 'gatetest-audit.js'), repo.dir, `--profile=${pack.id}`, '--format=sarif', `--out-dir=${out}`],
+    spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'lib', 'first-party-audit-cli.js'), repo.dir, `--profile=${pack.id}`, '--format=sarif', `--out-dir=${out}`],
       { encoding: 'utf8', timeout: 180000, maxBuffer: 64 * 1024 * 1024 });
     const sarif = JSON.parse(fs.readFileSync(path.join(out, 'report.sarif.json'), 'utf8'));
     // Only findings on a real file of the scanned repository, and never a framework claim we do not sell.
