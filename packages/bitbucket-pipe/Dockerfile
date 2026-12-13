@@ -1,5 +1,5 @@
 # GateTest Bitbucket Pipe Container Image
-# Proprietary — All rights reserved (GateTest Limited). See https://gatetest.io/legal/terms.
+# Proprietary — All rights reserved (GateTest). See https://gatetest.io/legal/terms.
 #
 # Build from repository root:
 #   docker build -t registry.gatetest.io/gatetest/bitbucket-pipe:1.64.1 \
@@ -15,9 +15,9 @@ FROM node:22.23.2-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e
 
 LABEL org.opencontainers.image.title="GateTest Bitbucket Pipe" \
       org.opencontainers.image.description="GateTest static security and quality gate with Bitbucket Code Insights reporting" \
-      org.opencontainers.image.vendor="GateTest Limited" \
+      org.opencontainers.image.vendor="GateTest" \
       org.opencontainers.image.url="https://gatetest.io" \
-      org.opencontainers.image.licenses="Proprietary — All rights reserved (GateTest Limited)"
+      org.opencontainers.image.licenses="Proprietary — All rights reserved (GateTest)"
 
 RUN addgroup -S -g 10001 gatetest && \
     adduser -S -u 10001 -G gatetest -h /tmp -s /sbin/nologin gatetest

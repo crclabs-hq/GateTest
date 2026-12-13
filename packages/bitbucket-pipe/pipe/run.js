@@ -8,7 +8,7 @@
  * src/reporters/bitbucket-reporter.js, optionally publishes to the Bitbucket
  * Code Insights API/proxy, and exits fail-closed.
  *
- * Proprietary — All rights reserved (GateTest Limited).
+ * Proprietary — All rights reserved (GateTest).
  */
 
 const fs = require('node:fs');

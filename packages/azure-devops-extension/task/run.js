@@ -8,7 +8,7 @@
  * src/reporters/azure-devops-reporter.js, optionally writes and publishes
  * SARIF output, and sets task completion fail-closed.
  *
- * Proprietary — All rights reserved (GateTest Limited).
+ * Proprietary — All rights reserved (GateTest).
  */
 
 const fs = require('node:fs');

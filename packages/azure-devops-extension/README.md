@@ -40,4 +40,4 @@ steps:
 
 ## License
 
-Proprietary — All rights reserved (GateTest Limited). Subject to the GateTest Terms of Service at https://gatetest.io/legal/terms.
+Proprietary — All rights reserved (GateTest). Subject to the GateTest Terms of Service at https://gatetest.io/legal/terms.

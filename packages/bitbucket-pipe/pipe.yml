@@ -1,12 +1,12 @@
 # GateTest Bitbucket Pipe — Proprietary Commercial Software
-# Proprietary — All rights reserved (GateTest Limited). See https://gatetest.io/legal/terms.
+# Proprietary — All rights reserved (GateTest). See https://gatetest.io/legal/terms.
 name: GateTest Security & Quality Gate
 image: registry.gatetest.io/gatetest/bitbucket-pipe:1.64.1
 description: Run GateTest three-state-honest static security and quality checks and publish a Bitbucket Code Insights report with inline annotations.
 category: Security
 repository: https://gatetest.io/integrations/bitbucket-pipe
 vendor:
-  name: GateTest Limited
+  name: GateTest
   website: https://gatetest.io
 maintainer:
   name: GateTest Engineering
