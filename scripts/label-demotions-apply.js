@@ -42,8 +42,15 @@ function parseCliArgs(argv) {
 const readJsonChecked = (filePath, tag) => { try { return { ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) }; } catch (err) { return { ok: false, reason: `${tag}_unreadable:${err && typeof err.code === 'string' ? err.code : 'invalid_json'}` }; } };
 function canonicalPath(p) {
   let cur = path.resolve(p); const tail = [];
-  while (!fs.existsSync(cur)) { const parent = path.dirname(cur); if (parent === cur) return path.join(cur, ...tail); tail.unshift(path.basename(cur)); cur = parent; }
-  return path.join(fs.realpathSync(cur), ...tail);
+  for (;;) {
+    try { return path.join(fs.realpathSync(cur), ...tail); }
+    catch (err) {
+      if (!err || err.code !== 'ENOENT') throw err;
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.join(cur, ...tail);
+      tail.unshift(path.basename(cur)); cur = parent;
+    }
+  }
 }
 const isSymlinkPath = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch (err) { return !(err && err.code === 'ENOENT'); } };
 
@@ -57,7 +64,9 @@ function writeFileAtomic(targetPath, content) {
     fs.renameSync(tmpPath, targetPath);
     return { ok: true };
   } catch (err) {
-    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (cleanupErr) { return { ok: false, reason: 'write_failed', detail: (cleanupErr && cleanupErr.code) || 'cleanup_failed' }; }
+    try { fs.unlinkSync(tmpPath); } catch (cleanupErr) {
+      if (!cleanupErr || cleanupErr.code !== 'ENOENT') return { ok: false, reason: 'write_failed', detail: (cleanupErr && cleanupErr.code) || 'cleanup_failed' };
+    }
     return { ok: false, reason: 'write_failed', detail: err && err.code ? err.code : 'io_error' };
   }
 }
