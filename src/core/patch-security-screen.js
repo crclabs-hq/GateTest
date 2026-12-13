@@ -34,6 +34,7 @@ const CONTENT_KEYS = Object.freeze(['content', 'newContent', 'fixed']);
 const NET_SIGNALS = Object.freeze([
   'http://', 'https://', 'fetch', 'axios', 'got', 'ky', 'superagent',
   'undici', 'sendBeacon', 'XMLHttpRequest', 'Request', 'http.', 'https.',
+  "'http'", '"http"', "'https'", '"https"', 'node:http', 'node:https',
 ]);
 
 function resolveDeadline(opts) {
@@ -127,19 +128,29 @@ function sitesOfBalanced(code) {
   const first = sitesOf(code, { wide: true });
   if (first.ok) return first;
   const balanced = balanceDelimiters(code);
-  if (balanced !== code) {
-    const second = sitesOf(balanced, { wide: true });
-    if (second.ok) return second;
+  const candidates = [];
+  if (balanced !== code) candidates.push(balanced);
+  candidates.push(`async function __gt__() {\n${balanced}\n}`);
+  if (code.includes('catch') || code.includes('finally')) {
+    const tryBal = balanceDelimiters(`try {\n${code}`);
+    candidates.push(tryBal, `async function __gt__() {\n${tryBal}\n}`);
   }
-  const wrapped = sitesOf(`async function __gt__() {\n${balanced}\n}`, { wide: true });
-  return wrapped.ok ? wrapped : first;
+  if (code.includes('else')) {
+    const ifBal = balanceDelimiters(`if (1) {\n${code}`);
+    candidates.push(ifBal, `async function __gt__() {\n${ifBal}\n}`);
+  }
+  for (const cand of candidates) {
+    const res = sitesOf(cand, { wide: true });
+    if (res.ok) return res;
+  }
+  return first;
 }
 
 /**
  * Count-based env-send comparison between `before` and `after`.
  * Never uses substring host whitelisting (`was.includes(h)`), balances
- * mid-function/callback delimiter fragments before AST analysis, and fails
- * closed when an unparseable env-mentioning addition introduces a send call.
+ * mid-function/callback/try/if delimiter fragments before AST analysis, and
+ * fails closed when an unparseable env-mentioning addition carries net signals.
  */
 function envSendCountGrew(before, after, addedText = '') {
   const was = String(before);
@@ -157,7 +168,7 @@ function envSendCountGrew(before, after, addedText = '') {
   }
   return astBefore.ok
     || hasNetSignal(addedText)
-    || (hasNetSignal(now) && addedText.trim().length > 0 && (addedText.includes('(') || addedText.includes('`')));
+    || (hasNetSignal(now) && addedText.trim().length > 0);
 }
 
 /**
@@ -277,8 +288,14 @@ function screenPatchContent(before, after, filePath = 'patch.js', opts = {}) {
 function screenPatchDiff(diffText, filePath = 'patch.js', opts = {}) {
   const deadline = resolveDeadline(opts);
   const shared = { ...opts, deadline };
+  if (Date.now() > deadline) {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: ['screen-timeout'] };
+  }
   if (typeof diffText !== 'string') {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: ['invalid-input'] };
+  }
+  if (diffText.length > MAX_SCREEN_CHARS) {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: ['too-large'] };
   }
   const parts = extractDiffParts(diffText);
   if (!parts.hasHunk) return screenPatchContent('', diffText, filePath, shared);
@@ -326,15 +343,29 @@ function screenPatchDiff(diffText, filePath = 'patch.js', opts = {}) {
 function screenSuggestionBody(body, filePath = 'suggestion.js', opts = {}) {
   const deadline = resolveDeadline(opts);
   const shared = { ...opts, deadline };
+  if (Date.now() > deadline) {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: ['screen-timeout'] };
+  }
   if (typeof body !== 'string') {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: ['invalid-input'] };
+  }
+  if (body.length > MAX_SCREEN_CHARS) {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: ['too-large'] };
+  }
+  const indFences = independentFenceBlocks(body, { deadline });
+  if (!indFences.ok) {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [indFences.reason] };
+  }
+  const inlineSpans = inlineBacktickSpans(body, { deadline });
+  if (!inlineSpans.ok) {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SCREEN, classes: [inlineSpans.reason] };
   }
   const seen = new Set();
   const candidates = [
     ...fencedBlocks(body),
-    ...independentFenceBlocks(body),
+    ...indFences.blocks,
     ...indentedBlocks(body),
-    ...inlineBacktickSpans(body),
+    ...inlineSpans.spans,
   ];
   for (const snippet of candidates) {
     if (seen.has(snippet)) continue;

