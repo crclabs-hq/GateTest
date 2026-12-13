@@ -2,11 +2,11 @@
 /**
  * CycloneDX 1.6 SBOM from the project's root lockfiles, offline, zero dependencies.
  *
- * Reuses `lockfilePackages` from `src/core/supply-chain/policy.js` as the single
- * source of truth for multi-ecosystem lockfile parsing (`yarn.lock`,
- * `pnpm-lock.yaml`, `bun.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`,
- * `go.sum`, `Gemfile.lock`, `composer.lock`), plus full integrity/license/graph
- * extraction for `package-lock.json` (v1/v2/v3) and pinned `requirements.txt`.
+ * Reuses `parseLockfileTuples` and `parseManifestTuples` from
+ * `src/core/supply-chain/tuples.js` as the single source of truth for
+ * multi-ecosystem lockfile and manifest parsing (`package-lock.json`,
+ * `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `poetry.lock`, `uv.lock`,
+ * `Cargo.lock`, `go.sum`, `Gemfile.lock`, `composer.lock`, `requirements.txt`).
  *
  * Every lockfile format without a parser is NAMED honestly under `notChecked`,
  * never folded into an empty "clean" SBOM (Doctrine 1/6).
@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { lockfilePackages } = require('./supply-chain/policy');
+const { parseLockfileTuples, parseManifestTuples } = require('./supply-chain/tuples');
 
 const UNSUPPORTED = Object.freeze({
   'npm-shrinkwrap.json': 'npm',
@@ -64,27 +64,18 @@ function hashFromIntegrity(integrity) {
   return { alg: HASH_ALGS[m[1]], content: Buffer.from(m[2], 'base64').toString('hex') };
 }
 
-/** Flatten a package-lock (v1 nested `dependencies`, v2/v3 `packages`) to entries + graph edges. */
-function parsePackageLock(lock) {
-  const entries = [];
+/** Build CycloneDX dependency graph edges from an already-parsed package-lock object + canonical tuples. */
+function buildPackageLockEdges(lock, entries) {
   const edges = new Map(); // bom-ref -> Set<bom-ref>
   const nameToRef = new Map(); // package name -> bom-ref (first seen)
   const addEdge = (from, to) => {
     if (!edges.has(from)) edges.set(from, new Set());
     if (to && to !== from) edges.get(from).add(to);
   };
-
+  for (const e of entries) {
+    if (!nameToRef.has(e.name)) nameToRef.set(e.name, purlFor(e.name, e.version, 'npm'));
+  }
   if (lock.packages && typeof lock.packages === 'object') {
-    for (const [key, p] of Object.entries(lock.packages)) {
-      if (!key || !p || p.link || typeof p.version !== 'string') continue;
-      const idx = key.lastIndexOf('node_modules/');
-      if (idx < 0) continue;
-      const name = p.name || key.slice(idx + 'node_modules/'.length);
-      const ref = purlFor(name, p.version, 'npm');
-      if (!nameToRef.has(name)) nameToRef.set(name, ref);
-      entries.push({ ecosystem: 'npm', name, version: p.version, integrity: p.integrity, dev: Boolean(p.dev), license: p.license });
-    }
-    // Wire dependency graph edges from root ('') and each package's declared dependencies
     const rootPkg = lock.packages[''];
     if (rootPkg && typeof rootPkg === 'object') {
       const rootDeps = { ...(rootPkg.dependencies || {}), ...(rootPkg.devDependencies || {}), ...(rootPkg.optionalDependencies || {}) };
@@ -93,60 +84,31 @@ function parsePackageLock(lock) {
         if (ref) addEdge('root', ref);
       }
     }
-    for (const [key, p] of Object.entries(lock.packages)) {
-      if (!key || !p || p.link || typeof p.version !== 'string') continue;
-      const idx = key.lastIndexOf('node_modules/');
-      if (idx < 0) continue;
-      const fromName = p.name || key.slice(idx + 'node_modules/'.length);
-      const fromRef = purlFor(fromName, p.version, 'npm');
-      for (const depName of Object.keys(p.dependencies || {})) {
-        const nested = lock.packages[`${key}/node_modules/${depName}`];
+    for (const e of entries) {
+      const p = e.path && lock.packages[e.path];
+      if (!p || !p.dependencies) continue;
+      const fromRef = purlFor(e.name, e.version, 'npm');
+      for (const depName of Object.keys(p.dependencies)) {
+        const nested = lock.packages[`${e.path}/node_modules/${depName}`];
         const toRef = (nested && typeof nested.version === 'string')
           ? purlFor(nested.name || depName, nested.version, 'npm')
           : nameToRef.get(depName);
         if (toRef) addEdge(fromRef, toRef);
       }
     }
-    return { entries, edges };
+    return edges;
   }
-
   const walk = (deps, parentRef) => {
     for (const [name, d] of Object.entries(deps || {})) {
       if (d && typeof d.version === 'string' && !/^(file|link|git|https?):/.test(d.version)) {
         const ref = purlFor(name, d.version, 'npm');
-        if (!nameToRef.has(name)) nameToRef.set(name, ref);
-        entries.push({ ecosystem: 'npm', name, version: d.version, integrity: d.integrity, dev: Boolean(d.dev) });
         addEdge(parentRef, ref);
         if (d.dependencies) walk(d.dependencies, ref);
       }
     }
   };
   walk(lock.dependencies, 'root');
-  return { entries, edges };
-}
-
-/** Parse pinned `pkg==1.2.3` entries from `requirements.txt`. */
-function parseRequirementsTxt(text) {
-  const out = [];
-  for (const rawLine of String(text || '').split(/\r?\n/)) {
-    const line = rawLine.split('#')[0].trim();
-    if (!line || line.startsWith('-')) continue;
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*==\s*([^\s;]+)/.exec(line);
-    if (m) out.push({ ecosystem: 'pypi', name: m[1], version: m[2] });
-  }
-  return out;
-}
-
-/** Extract `(module, version)` pairs from `go.sum` (`module v1.2.3[/go.mod] h1:...`). */
-function parseGoSumWithVersions(text) {
-  const seen = new Map();
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const m = /^(\S+)\s+(v?[^\s/]+)(?:\/go\.mod)?\s+/.exec(line.trim());
-    if (!m) continue;
-    const key = `${m[1]}@${m[2]}`;
-    if (!seen.has(key)) seen.set(key, { ecosystem: 'go', name: m[1], version: m[2] });
-  }
-  return [...seen.values()];
+  return edges;
 }
 
 function componentOf(e) {
@@ -190,26 +152,32 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
     }
   };
 
-  // 1. package-lock.json (rich integrity, license, dev scope, and full transitive graph)
+  // 1. package-lock.json (canonical tuples + full transitive dependency graph)
   const pkgLockPath = path.join(projectRoot, 'package-lock.json');
   if (fs.existsSync(pkgLockPath)) {
-    try {
-      const lock = JSON.parse(fs.readFileSync(pkgLockPath, 'utf8'));
-      if (lock && lock.name) appName = String(lock.name);
-      const { entries, edges: lockEdges } = parsePackageLock(lock || {});
-      for (const e of entries) addComponent(e, false);
-      for (const [from, tos] of lockEdges) {
-        if (!edges.has(from)) edges.set(from, new Set());
-        for (const to of tos) edges.get(from).add(to);
+    let lockText = null;
+    try { lockText = fs.readFileSync(pkgLockPath, 'utf8'); } catch (err) { parseErrors.push(`package-lock.json unreadable: ${err.message}`); }
+    if (lockText !== null) {
+      const res = parseLockfileTuples('package-lock.json', lockText);
+      if (!res.ok) {
+        parseErrors.push(res.notChecked);
+      } else {
+        const lock = res.meta.lock;
+        if (lock && lock.name) appName = String(lock.name);
+        const entries = res.tuples.filter((t) => !t.link && !t.isLocal && t.version);
+        const lockEdges = buildPackageLockEdges(lock, entries);
+        for (const e of entries) addComponent(e, false);
+        for (const [from, tos] of lockEdges) {
+          if (!edges.has(from)) edges.set(from, new Set());
+          for (const to of tos) edges.get(from).add(to);
+        }
+        if (entries.length > 0) parsed.push('package-lock.json');
+        else parseErrors.push('package-lock.json lists no installable packages (or an unknown lockfileVersion)');
       }
-      if (entries.length > 0) parsed.push('package-lock.json');
-      else parseErrors.push('package-lock.json lists no installable packages (or an unknown lockfileVersion)');
-    } catch (err) {
-      parseErrors.push(`package-lock.json unreadable: ${err.message}`);
     }
   }
 
-  // 2. Multi-ecosystem lockfiles via single-source-of-truth policy reader
+  // 2. Multi-ecosystem lockfiles via canonical tuples parser
   for (const file of SUPPORTED_POLICY_LOCKFILES) {
     const full = path.join(projectRoot, file);
     if (!fs.existsSync(full)) continue;
@@ -218,32 +186,31 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
       parseErrors.push(`${file} unreadable: ${err.message}`);
       continue;
     }
-    if (file === 'go.sum') {
-      const entries = parseGoSumWithVersions(text);
-      for (const e of entries) addComponent(e, true);
-      if (entries.length > 0) parsed.push(file);
+    const res = parseLockfileTuples(file, text);
+    if (!res.ok) {
+      parseErrors.push(res.notChecked);
       continue;
     }
-    const items = lockfilePackages(file, text);
-    if (items && items.notChecked) {
-      parseErrors.push(items.notChecked);
-      continue;
-    }
-    if (Array.isArray(items) && items.length > 0) {
-      for (const item of items) addComponent(item, true);
+    if (res.tuples.length > 0) {
+      for (const item of res.tuples) addComponent(item, true);
       parsed.push(file);
     }
   }
 
-  // 3. Pinned requirements.txt
+  // 3. Pinned requirements.txt via canonical tuples parser
   const reqPath = path.join(projectRoot, 'requirements.txt');
   if (fs.existsSync(reqPath)) {
-    try {
-      const entries = parseRequirementsTxt(fs.readFileSync(reqPath, 'utf8'));
-      for (const e of entries) addComponent(e, true);
-      if (entries.length > 0) parsed.push('requirements.txt');
-    } catch (err) {
-      parseErrors.push(`requirements.txt unreadable: ${err.message}`);
+    let reqText = null;
+    try { reqText = fs.readFileSync(reqPath, 'utf8'); } catch (err) { parseErrors.push(`requirements.txt unreadable: ${err.message}`); }
+    if (reqText !== null) {
+      const res = parseManifestTuples('pip', reqText, 'requirements.txt');
+      if (!res.ok) {
+        parseErrors.push(res.notChecked);
+      } else {
+        const entries = res.tuples.filter((t) => t.pinned && t.version);
+        for (const e of entries) addComponent(e, true);
+        if (entries.length > 0) parsed.push('requirements.txt');
+      }
     }
   }
 

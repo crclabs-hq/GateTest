@@ -22,7 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const BaseModule = require('./base-module');
-const { parseBunLock } = require('../core/lockfiles/bun-lock');
+const { parseLockfileTuples, parseManifestTuples } = require('../core/supply-chain/tuples');
 const { diagnosticText, failureDetails } = require('../core/diagnostic');
 const { repoRelative } = require('../core/repo-path');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
@@ -170,51 +170,51 @@ class SbomModule extends BaseModule {
 
   _parseNpm(root, pkgJsonPath, lockPath) {
     const components = [];
-    try {
-      const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
-      const allDeps = {
-        ...pkg.dependencies,
-        ...pkg.devDependencies,
-        ...pkg.peerDependencies,
-        ...pkg.optionalDependencies,
-      };
+    let manifest;
+    try { manifest = parseManifestTuples('npm', fs.readFileSync(pkgJsonPath, 'utf8'), 'package.json'); } catch { return components; }
+    if (!manifest.ok) return components;
 
-      // Try to read exact versions from lockfile
-      let exactVersions = {};
-      if (lockPath && fs.existsSync(lockPath)) {
-        try {
-          const lockName = path.basename(lockPath);
-          if (lockName === 'bun.lock') {
-            const bun = this._bunLockRead(lockPath);
-            // Root-level entries (path === name) are the versions the manifest resolves to.
-            if (bun.ok) for (const p of bun.packages) if (p.path === p.name) exactVersions[p.name] = p.version;
-          }
-          if (lockName === 'package-lock.json') {
-            const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-            const packages = lock.packages || lock.dependencies || {};
-            for (const [key, val] of Object.entries(packages)) {
-              const name = key.replace(/^node_modules\//, '');
-              if (name && val.version) exactVersions[name] = val.version;
+    const exactVersions = {};
+    if (lockPath && fs.existsSync(lockPath)) {
+      try {
+        const lockName = path.basename(lockPath);
+        const parsed = parseLockfileTuples(lockName, fs.readFileSync(lockPath, 'utf8'));
+        if (parsed.ok) {
+          for (const t of parsed.tuples) {
+            if (!t.version) continue;
+            if (lockName === 'bun.lock') {
+              if (t.path === t.name) exactVersions[t.name] = t.version;
+            } else if (lockName === 'package-lock.json') {
+              if (!t.path || t.path === `node_modules/${t.name}` || !exactVersions[t.name]) exactVersions[t.name] = t.version;
+            } else if (!exactVersions[t.name]) {
+              exactVersions[t.name] = t.version;
             }
           }
-        } catch { /* error-ok — use range from package.json */ }
-      }
+        }
+      } catch { /* error-ok — use range from package.json */ }
+    }
 
-      for (const [name, range] of Object.entries(allDeps)) {
-        const version = exactVersions[name] || range.replace(/^[\^~>=<]/, '');
-        components.push({
-          type: 'npm',
-          name,
-          version,
-          purl: `pkg:npm/${name.replace('/', '%2F')}@${version}`,
-        });
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
+    const byName = new Map();
+    for (const t of manifest.tuples) byName.set(t.name, t.version);
+    for (const [name, range] of byName) {
+      const version = exactVersions[name] || range.replace(/^[\^~>=<]/, '');
+      components.push({
+        type: 'npm',
+        name,
+        version,
+        purl: `pkg:npm/${name.replace('/', '%2F')}@${version}`,
+      });
+    }
     return components;
   }
 
   _bunLockRead(lockPath) {
-    try { return parseBunLock(fs.readFileSync(lockPath, 'utf8')); } catch (err) { return { ok: false, reason: 'bun.lock could not be read', diagnostic: diagnosticText(err) }; }
+    try {
+      const res = parseLockfileTuples('bun.lock', fs.readFileSync(lockPath, 'utf8'));
+      return res.ok ? { ok: true, packages: res.meta.rawPackages, workspaces: res.meta.workspaces } : { ok: false, reason: res.notChecked };
+    } catch (err) {
+      return { ok: false, reason: 'bun.lock could not be read', diagnostic: diagnosticText(err) };
+    }
   }
 
   /** Every resolved registry package in a bun.lock, workspace links excluded. */
@@ -245,84 +245,43 @@ class SbomModule extends BaseModule {
   }
 
   _parsePython(filePath) {
-    const components = [];
     const name = path.basename(filePath);
-    try {
-      const content = fs.readFileSync(filePath, 'utf8');
-      if (name === 'requirements.txt') {
-        for (const line of content.split(/\r?\n/)) {
-          const clean = line.split('#')[0].trim();
-          if (!clean) continue;
-          const m = clean.match(/^([A-Za-z0-9_.-]+)\s*[=><~!]+\s*([^\s,]+)/);
-          if (m) components.push({ type: 'pypi', name: m[1].toLowerCase(), version: m[2], purl: `pkg:pypi/${m[1].toLowerCase()}@${m[2]}` });
-        }
-      } else if (name === 'poetry.lock') {
-        const blocks = content.split(/\n\[\[package\]\]\n/).slice(1);
-        for (const block of blocks) {
-          const nameM = block.match(/name = "([^"]+)"/);
-          const verM = block.match(/version = "([^"]+)"/);
-          if (nameM && verM) {
-            components.push({ type: 'pypi', name: nameM[1], version: verM[1], purl: `pkg:pypi/${nameM[1]}@${verM[1]}` });
-          }
-        }
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
-    return components;
+    let content;
+    try { content = fs.readFileSync(filePath, 'utf8'); } catch { return []; }
+    if (name === 'requirements.txt') {
+      const res = parseManifestTuples('pip', content, name);
+      if (!res.ok) return [];
+      return res.tuples.filter((t) => t.version).map((t) => ({
+        type: 'pypi', name: t.name.toLowerCase(), version: t.version, purl: `pkg:pypi/${t.name.toLowerCase()}@${t.version}`,
+      }));
+    }
+    if (name === 'poetry.lock') {
+      const res = parseLockfileTuples('poetry.lock', content);
+      if (!res.ok) return [];
+      return res.tuples.map((t) => ({ type: 'pypi', name: t.name, version: t.version, purl: `pkg:pypi/${t.name}@${t.version}` }));
+    }
+    return [];
   }
 
   _parseGoSum(goSumPath) {
-    const components = [];
-    const seen = new Set();
-    try {
-      const content = fs.readFileSync(goSumPath, 'utf8');
-      for (const line of content.split(/\r?\n/)) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length < 2) continue;
-        const [modver] = parts;
-        const lastAt = modver.lastIndexOf('@');
-        if (lastAt < 0) continue;
-        const modPath = modver.slice(0, lastAt);
-        const version = modver.slice(lastAt + 1).replace(/\/go\.mod$/, '');
-        const key = `${modPath}@${version}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        components.push({ type: 'golang', name: modPath, version, purl: `pkg:golang/${modPath}@${version}` });
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
-    return components;
+    let content;
+    try { content = fs.readFileSync(goSumPath, 'utf8'); } catch { return []; }
+    const res = parseLockfileTuples('go.sum', content);
+    return res.ok ? res.tuples.map((t) => ({ type: 'golang', name: t.name, version: t.version, purl: `pkg:golang/${t.name}@${t.version}` })) : [];
   }
 
   _parseCargoLock(cargoLockPath) {
-    const components = [];
-    try {
-      const content = fs.readFileSync(cargoLockPath, 'utf8');
-      const blocks = content.split('\n[[package]]\n').slice(1);
-      for (const block of blocks) {
-        const nameM = block.match(/name = "([^"]+)"/);
-        const verM = block.match(/version = "([^"]+)"/);
-        if (nameM && verM) {
-          components.push({ type: 'cargo', name: nameM[1], version: verM[1], purl: `pkg:cargo/${nameM[1]}@${verM[1]}` });
-        }
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
-    return components;
+    let content;
+    try { content = fs.readFileSync(cargoLockPath, 'utf8'); } catch { return []; }
+    const res = parseLockfileTuples('Cargo.lock', content);
+    return res.ok ? res.tuples.map((t) => ({ type: 'cargo', name: t.name, version: t.version, purl: `pkg:cargo/${t.name}@${t.version}` })) : [];
   }
 
   _parseGemfileLock(gemfileLockPath) {
-    const components = [];
-    let inSpecs = false;
-    try {
-      const content = fs.readFileSync(gemfileLockPath, 'utf8');
-      for (const line of content.split(/\r?\n/)) {
-        if (line.match(/^\s{4}SPECS:/)) { inSpecs = true; continue; }
-        if (inSpecs && line.match(/^[A-Z]/)) { inSpecs = false; }
-        if (inSpecs) {
-          const m = line.match(/^\s{4}([a-z0-9_-]+)\s+\(([^)]+)\)/);
-          if (m) components.push({ type: 'gem', name: m[1], version: m[2], purl: `pkg:gem/${m[1]}@${m[2]}` });
-        }
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
-    return components;
+    let content;
+    try { content = fs.readFileSync(gemfileLockPath, 'utf8'); } catch { return []; }
+    const res = parseLockfileTuples('Gemfile.lock', content);
+    return res.ok ? res.tuples.map((t) => ({ type: 'gem', name: t.name, version: t.version, purl: `pkg:gem/${t.name}@${t.version}` })) : [];
   }
 }
 
