@@ -24,6 +24,19 @@ function normalizeAccountScope(input) {
   return (v && SCOPE_PATTERN.test(v)) ? v : null;
 }
 
+/** Lowercase verified e-mail for pack-subscription billing-portal lookup, or null when absent/invalid. */
+function normalizeEmail(input) {
+  if (typeof input !== 'string') return null;
+  const v = input.trim().toLowerCase();
+  return v && v.includes('@') && v.length <= 320 ? v : null;
+}
+
+/** Customer e-mail from a Stripe Checkout session (top-level or customer_details), normalised or null. */
+function sessionCustomerEmail(session) {
+  if (!session || typeof session !== 'object') return null;
+  return normalizeEmail(session.customer_email) || normalizeEmail(session.customer_details && session.customer_details.email);
+}
+
 function requireSql(sql) {
   if (typeof sql !== 'function') throw new Error('sql is required');
 }
@@ -34,14 +47,31 @@ async function grantEntitlement(sql, g) {
   const scope = normalizeAccountScope(g.accountScope);
   if (!scope || !PACK_PATTERN.test(String(g.packId || ''))) throw new Error('invalid account scope or pack id');
   const licence = g.licence ? JSON.stringify(g.licence) : null;
-  const rows = await sql`INSERT INTO account_entitlements
-      (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, licence)
-    VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${licence}::jsonb)
-    ON CONFLICT (account_scope, pack_id, stripe_session_id)
-    DO UPDATE SET licence = CASE WHEN account_entitlements.status = 'active'
-      THEN COALESCE(account_entitlements.licence, EXCLUDED.licence)
-      ELSE account_entitlements.licence END
-    RETURNING account_scope, pack_id, status, stripe_subscription_id, (licence IS NOT NULL) AS licensed`;
+  const stripeCustomerId = typeof g.stripeCustomerId === 'string' && g.stripeCustomerId.trim() ? g.stripeCustomerId.trim() : null;
+  const customerEmail = normalizeEmail(g.customerEmail);
+  const rows = (stripeCustomerId || customerEmail)
+    ? await sql`INSERT INTO account_entitlements
+        (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, stripe_customer_id, customer_email, licence)
+      VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${stripeCustomerId}, ${customerEmail}, ${licence}::jsonb)
+      ON CONFLICT (account_scope, pack_id, stripe_session_id)
+      DO UPDATE SET licence = CASE WHEN account_entitlements.status = 'active'
+          THEN COALESCE(account_entitlements.licence, EXCLUDED.licence)
+          ELSE account_entitlements.licence END,
+        stripe_customer_id = CASE WHEN account_entitlements.status = 'active'
+          THEN COALESCE(account_entitlements.stripe_customer_id, EXCLUDED.stripe_customer_id)
+          ELSE account_entitlements.stripe_customer_id END,
+        customer_email = CASE WHEN account_entitlements.status = 'active'
+          THEN COALESCE(account_entitlements.customer_email, EXCLUDED.customer_email)
+          ELSE account_entitlements.customer_email END
+      RETURNING account_scope, pack_id, status, stripe_subscription_id, stripe_customer_id, customer_email, (licence IS NOT NULL) AS licensed`
+    : await sql`INSERT INTO account_entitlements
+        (account_scope, pack_id, source_sku, stripe_session_id, stripe_subscription_id, licence)
+      VALUES (${scope}, ${g.packId}, ${g.sourceSku}, ${g.stripeSessionId}, ${g.stripeSubscriptionId || null}, ${licence}::jsonb)
+      ON CONFLICT (account_scope, pack_id, stripe_session_id)
+      DO UPDATE SET licence = CASE WHEN account_entitlements.status = 'active'
+        THEN COALESCE(account_entitlements.licence, EXCLUDED.licence)
+        ELSE account_entitlements.licence END
+      RETURNING account_scope, pack_id, status, stripe_subscription_id, (licence IS NOT NULL) AS licensed`;
   return rows[0] || null;
 }
 
@@ -109,13 +139,15 @@ async function fulfilPackCheckout({ session, sql, catalog, env = process.env, lo
   const packs = packsForSku(String(meta.sku || ''), typeof catalog === 'function' ? catalog() : catalog);
   if (!packs || !packs.length) return { status: 200, body: { received: true, note: 'unknown_pack_sku' } };
   const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
+  const customerId = typeof session.customer === 'string' && session.customer ? session.customer : null;
+  const customerEmail = sessionCustomerEmail(session);
   const key = env[SIGNING_ENV];
   const granted = [];
   const revoked = [];
   try {
     for (const packId of packs) {
       const licence = key ? issuePackLicence({ accountScope: account, packId, subscriptionId }, key) : null;
-      const row = await grantEntitlement(sql, { accountScope: account, packId, sourceSku: meta.sku, stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, licence });
+      const row = await grantEntitlement(sql, { accountScope: account, packId, sourceSku: meta.sku, stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, stripeCustomerId: customerId, customerEmail, licence });
       if (row && row.status === 'revoked') revoked.push(packId);
       else granted.push(packId);
     }
@@ -188,7 +220,7 @@ function refusalBody(refusal) {
 }
 
 module.exports = {
-  PACK_PRODUCT, SIGNING_ENV, normalizeAccountScope, grantEntitlement, revokeBySubscription, listActivePacks, revocationEpoch, hasEntitlement,
+  PACK_PRODUCT, SIGNING_ENV, normalizeAccountScope, normalizeEmail, sessionCustomerEmail, grantEntitlement, revokeBySubscription, listActivePacks, revocationEpoch, hasEntitlement,
   packsForSku, isPackSession, fulfilPackCheckout, handlePackCheckout, revokeOnCancel,
   buildPackCheckoutParams, packConsentTenant, refusalBody,
 };
