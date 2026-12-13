@@ -65,9 +65,8 @@ const { analyzeAuthBypassAst, localGuardProtects } = require('../core/ast-auth-b
 const { collectRouterAuthRules, isRouterAuthGuarded, isMountedSubAppSelfGuarded } = require('../core/hono-auth-guard');
 const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-idor-params');
 const { braceKind } = require('../core/js-brace-kind');
-const {
-  findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes,
-} = require('../core/session-auth-rules');
+const { findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes } = require('../core/session-auth-rules');
+const { removedGuard, appliedGuards, denyHelpers, newDenyHelperUsed, unreachableGuards, liveText, deadNames, isDeadCondition } = require('../core/auth-guard-replacement');
 
 const JS_EXT_RE = /\.(?:js|ts|jsx|tsx|mjs|cjs)$/;
 const EXPRESS_SESSION_RE = /require\s*\(\s*['"]express-session['"]\s*\)|from\s+['"]express-session['"]/g;
@@ -2341,6 +2340,6 @@ class AuthBypassDetector extends BaseModule {
   }
 }
 
-module.exports = AuthBypassDetector;
-module.exports.SAFE_BUILTIN_CALLS = SAFE_BUILTIN_CALLS;
-module.exports.extractHandlerBody = extractHandlerBody;
+module.exports = Object.assign(AuthBypassDetector, {
+  SAFE_BUILTIN_CALLS, extractHandlerBody, removedGuard, appliedGuards, denyHelpers, newDenyHelperUsed, unreachableGuards, liveText, deadNames, isDeadCondition,
+});
