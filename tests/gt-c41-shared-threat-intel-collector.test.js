@@ -73,10 +73,12 @@ describe('GT-C.41 static contracts, validation, and ADR-017 GT-TI.4 sync', () =>
     assert.equal(tiRead.safePublicHttpsUrl('https://nvd.nist.gov/vuln/detail/CVE-2026-1234'), 'https://nvd.nist.gov/vuln/detail/CVE-2026-1234');
   });
 
-  it('readThreatIntelCommunity & readCommunityQueries fail closed when sql is null or throws without leaking raw error text', async () => {
+  it('readThreatIntelCommunity & readCommunityQueries fail closed when sql is null, throws, or sincePostedAt is malformed', async () => {
     assert.deepEqual(await tiRead.readThreatIntelCommunity(null), { state: 'not_checked', reason: 'database_unavailable' });
     assert.deepEqual(await tiRead.readCommunityQueries(null), { state: 'not_checked', reason: 'database_unavailable' });
     const boomSql = () => { throw new Error('SECRET_DSN_LEAK'); };
+    const badSince = await tiRead.readThreatIntelCommunity(boomSql, { sincePostedAt: 'not-a-date' });
+    assert.deepEqual(badSince, { state: 'not_checked', reason: 'invalid_since_posted_at' });
     const r1 = await tiRead.readThreatIntelCommunity(boomSql);
     assert.deepEqual([r1.state, r1.reason], ['not_checked', 'threat_intel_community_unreadable']);
     assert.ok(!JSON.stringify(r1).includes('SECRET_DSN_LEAK'));
@@ -240,7 +242,81 @@ pgSuite('GT-C.41 real PostgreSQL 16 + shared single-fetch fake-transport proofs'
     assert.equal(stale.state, 'not_checked');
     assert.match(stale.reason, /collector stale/);
 
-    // Delete one query via community.query-edit + verify audit hash chain
+    // Audit v1 control pairs for scoped collector health:
+    // 1. Disabled stale query ('gatetest' was disabled above) made 2h stale & errored does NOT poison active threat-intel reader!
+    await sql`
+      UPDATE community_collector_state SET last_ok_at = NOW() - INTERVAL '2 hours', last_error = 'old error'
+      WHERE source = 'hn' AND scope_key = 'search:gatetest'
+    `;
+    const activeStillOk = await tiRead.readThreatIntelCommunity(sql, { now: new Date() });
+    assert.equal(activeStillOk.state, 'ok', 'disabled query stale/error must not poison active threat-intel health');
+
+    // 2. Active threat-intel scope with last_error or backfill_ceiling -> not_checked
+    await sql`UPDATE community_collector_state SET last_error = 'HTTP 429' WHERE source = 'hn' AND scope_key = 'search:cve-2026'`;
+    assert.equal((await tiRead.readThreatIntelCommunity(sql, { now: new Date() })).state, 'not_checked');
+    await sql`UPDATE community_collector_state SET last_error = NULL, backfill_ceiling = 1797137000 WHERE source = 'hn' AND scope_key = 'search:cve-2026'`;
+    assert.match((await tiRead.readThreatIntelCommunity(sql, { now: new Date() })).reason, /page-cap/);
+    await sql`UPDATE community_collector_state SET backfill_ceiling = NULL WHERE source = 'hn' AND scope_key = 'search:cve-2026'`;
+    assert.equal((await tiRead.readThreatIntelCommunity(sql, { now: new Date() })).state, 'ok');
+
+    // 3. Fresh mention-only scope NEVER masks an unpolled enabled threat-intel query -> not_checked!
+    const addUnpolled = await actions.executeAction(
+      'community.query-edit',
+      { op: 'upsert', source: 'hn', kind: 'search', query: 'zero-day', purpose: 'threat-intel', enabled: true },
+      actor('operator'), { sql, now: T0, env },
+    );
+    assert.equal(addUnpolled.ok, true);
+    const unpolledTi = await tiRead.readThreatIntelCommunity(sql, { now: new Date() });
+    assert.equal(unpolledTi.state, 'not_checked');
+    assert.match(unpolledTi.reason, /no successful poll recorded/);
+
+    // 4. Positive control: valid numeric thread-watch upsert succeeds
+    const tw = await actions.executeAction(
+      'community.query-edit',
+      { op: 'upsert', source: 'hn', kind: 'thread-watch', query: '44001001', purpose: 'mention', enabled: true },
+      actor('operator'), { sql, now: T0, env },
+    );
+    assert.equal(tw.ok, true, JSON.stringify(tw));
+
+    // 5. Nonexistent id on toggle/delete -> 404 not_found
+    for (const op of [{ op: 'toggle', id: 999999, enabled: false }, { op: 'delete', id: 999999 }]) {
+      const nf = await actions.executeAction('community.query-edit', op, actor('operator'), { sql, now: T0, env });
+      assert.deepEqual([nf.ok, nf.status, nf.error], [false, 404, 'not_found']);
+    }
+
+    // 6. Concurrent race on toggle & delete -> 409 nothing_changed, 0 audit rows added
+    const countAudit = async () => Number((await sql`SELECT count(*) AS n FROM control_audit`)[0].n);
+    const targetRow = (await sql`SELECT id, enabled FROM community_queries WHERE query = 'zero-day' LIMIT 1`)[0];
+    const targetId = Number(targetRow.id);
+    const aBeforeToggleRace = await countAudit();
+    const racingToggleSql = (...args) => sql(...args);
+    Object.assign(racingToggleSql, sql);
+    racingToggleSql.transaction = async (list) => {
+      await sql`UPDATE community_queries SET enabled = ${!targetRow.enabled} WHERE id = ${targetId}`;
+      return sql.transaction(list);
+    };
+    const raceToggle = await actions.executeAction(
+      'community.query-edit', { op: 'toggle', id: targetId, enabled: false },
+      actor('operator'), { sql: racingToggleSql, now: T0, env },
+    );
+    assert.deepEqual([raceToggle.ok, raceToggle.status, raceToggle.error], [false, 409, 'nothing_changed']);
+    assert.equal(await countAudit(), aBeforeToggleRace, 'rolled-back toggle race writes 0 audit rows');
+
+    const aBeforeDelRace = await countAudit();
+    const racingDelSql = (...args) => sql(...args);
+    Object.assign(racingDelSql, sql);
+    racingDelSql.transaction = async (list) => {
+      await sql`DELETE FROM community_queries WHERE id = ${targetId}`;
+      return sql.transaction(list);
+    };
+    const raceDel = await actions.executeAction(
+      'community.query-edit', { op: 'delete', id: targetId },
+      actor('operator'), { sql: racingDelSql, now: T0, env },
+    );
+    assert.deepEqual([raceDel.ok, raceDel.status, raceDel.error], [false, 409, 'nothing_changed']);
+    assert.equal(await countAudit(), aBeforeDelRace, 'rolled-back delete race writes 0 audit rows');
+
+    // 7. Delete one existing query cleanly + verify full audit hash chain
     const delTarget = settingsBefore.data.queries[0];
     const del = await actions.executeAction('community.query-edit', { op: 'delete', id: delTarget.id }, actor('operator'), { sql, now: T0, env });
     assert.equal(del.ok, true, JSON.stringify(del));

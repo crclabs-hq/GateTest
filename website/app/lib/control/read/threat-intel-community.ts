@@ -48,7 +48,7 @@ export function safePublicHttpsUrl(raw: unknown): string | null {
 }
 
 export function collectorHealth(rows: Row[], now: Date = new Date()): CollectorHealth {
-  if (!rows.length) return { state: "not_checked", reason: "collector has not run yet", lastOkAt: null, lastError: null, sources: 0 };
+  if (!rows.length) return { state: "not_checked", reason: "no enabled collector scopes configured", lastOkAt: null, lastError: null, sources: 0 };
   let newestMs = -1;
   let lastError: string | null = null;
   let problem: string | null = null;
@@ -99,7 +99,9 @@ export async function readThreatIntelCommunity(
   const q = typeof opts.q === "string" ? opts.q.trim().slice(0, 120) : "";
   const qLike = q ? `%${q.replace(/[\\%_]/g, "\\$&")}%` : null;
   const qExact = q || null;
-  const sinceIso = iso(opts.sincePostedAt);
+  const rawSince = opts.sincePostedAt != null ? String(opts.sincePostedAt).trim() : "";
+  const sinceIso = rawSince ? iso(rawSince) : null;
+  if (rawSince && !sinceIso) return notChecked("invalid_since_posted_at");
   const limit = Math.max(1, Math.min(Math.trunc(Number(opts.limit) || 100), 200));
   try {
     const [rows, stateRows] = await Promise.all([
@@ -112,9 +114,14 @@ export async function readThreatIntelCommunity(
           AND (${qLike}::text IS NULL OR title ILIKE ${qLike} ESCAPE '\\' OR ${qExact}::text = ANY(matched_queries))
         ORDER BY posted_at DESC NULLS LAST, id DESC LIMIT ${limit}
       `,
-      srcFilter
-        ? sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${srcFilter}`
-        : sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state`,
+      sql`
+        SELECT q.source, s.last_ok_at, s.last_error, s.backfill_ceiling
+        FROM community_queries q
+        LEFT JOIN community_collector_state s
+          ON s.source = q.source AND s.scope_key = (q.kind || ':' || q.query)
+        WHERE q.enabled = TRUE AND q.purpose = 'threat-intel'
+          AND (${srcFilter}::text IS NULL OR q.source = ${srcFilter})
+      `,
     ]);
     return finish({ items: rows.map(mapThreatItem), collector: collectorHealth(stateRows, opts.now) });
   } catch (err) { return notChecked(logFailure("threat_intel_community_unreadable", err)); }
@@ -136,9 +143,15 @@ export async function readCommunityQueries(
           AND (${purposeFilter}::text IS NULL OR purpose = ${purposeFilter})
         ORDER BY purpose ASC, source ASC, kind ASC, query ASC
       `,
-      srcFilter
-        ? sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state WHERE source = ${srcFilter}`
-        : sql`SELECT source, last_ok_at, last_error, backfill_ceiling FROM community_collector_state`,
+      sql`
+        SELECT q.source, s.last_ok_at, s.last_error, s.backfill_ceiling
+        FROM community_queries q
+        LEFT JOIN community_collector_state s
+          ON s.source = q.source AND s.scope_key = (q.kind || ':' || q.query)
+        WHERE q.enabled = TRUE
+          AND (${srcFilter}::text IS NULL OR q.source = ${srcFilter})
+          AND (${purposeFilter}::text IS NULL OR q.purpose = ${purposeFilter})
+      `,
     ]);
     return finish({ queries: rows.map(mapQuery), collector: collectorHealth(stateRows, opts.now) });
   } catch (err) { return notChecked(logFailure("community_queries_settings_unreadable", err)); }

@@ -94,7 +94,7 @@ export const communityQueryEdit = defineAction<QueryEditInput, QuerySnap>({
     if (input.op === "toggle") {
       const q = expectRows(sql, { exactly: 1 })`
         UPDATE community_queries SET enabled = ${input.enabled}, updated_by = ${actor.login}, updated_at = NOW()
-        WHERE id = ${input.id}
+        WHERE id = ${input.id} AND enabled = ${Boolean(before.enabled)}
       `;
       return { queries: [q], after: { id: input.id, enabled: input.enabled, updatedBy: actor.login } };
     }
