@@ -143,4 +143,11 @@ describe('Audit v6 Fixes 1–2: container-matched fence closers & strict O(N) di
     assert.equal(res.ok, true);
     assert.ok(ms < 1000, `distinct-length backtick storm (${storm.length} bytes) took ${ms}ms`);
   });
+
+  it('Audit v7: separates containerCols/fenceIndent and expands CommonMark §2.2 tab after `>` (with clean twin)', () => {
+    assert.equal(screenSuggestionBody(`>  ~~~js\n>  const s = \`\n>     ~~~\n>  \`;\n>  ${AST_ONLY_EXFIL}\n>  ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`-  ~~~js\n   const s = \`\n      ~~~\n   \`;\n   ${AST_ONLY_EXFIL}\n   ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`> ~~~js\n> const s = \`\n>\t  ~~~\n> \`;\n> ${AST_ONLY_EXFIL}\n> ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody('>  ~~~js\n>  const x = user?.id;\n>  ~~~', 'src/a.js').ok, true);
+  });
 });
