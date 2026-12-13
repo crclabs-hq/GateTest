@@ -69,8 +69,8 @@ describe('GT-C.8 repairs (real PostgreSQL)', () => {
     };
     return st;
   }
-  const add = (st, account, extra = {}) => addPackToSubscription({ sku: 'appsec-cloud', account, sql: pg.sql, stripeRequest: st.request, catalog: open, env: {}, log: quiet, ...extra });
-  const seed = (a, sub) => store.grantEntitlement(pg.sql, { accountScope: a, packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: `cs_${a}`, stripeSubscriptionId: sub });
+  const add = (st, account, extra = {}) => addPackToSubscription({ sku: 'appsec-cloud', account, customerEmail: `${account}@test.example`, sql: pg.sql, stripeRequest: st.request, catalog: open, env: {}, log: quiet, ...extra });
+  const seed = (a, sub) => store.grantEntitlement(pg.sql, { accountScope: a, customerEmail: `${a}@test.example`, packId: 'wordpress-agency', sourceSku: 'agency-wp', stripeSessionId: `cs_${a}`, stripeSubscriptionId: sub });
   const grants = async (a) => (await pg.sql`SELECT COUNT(*)::int AS n FROM account_entitlements WHERE account_scope = ${a} AND source_sku = 'appsec-cloud'`)[0].n;
   const gen = async (a) => (await pg.sql`SELECT generation FROM account_addon_attempts WHERE account_scope = ${a}`)[0]?.generation ?? 0;
 

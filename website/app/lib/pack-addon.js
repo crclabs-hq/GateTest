@@ -33,11 +33,12 @@ const out = (status, body) => ({ status, body });
 const refuse = (status, code) => out(status, { error: API_ERROR_COPY[code], code });
 
 /**
- * @param {{ sku: unknown, account: unknown, subscriptionId?: unknown, sql: Function, stripeRequest: Function, catalog?: object, env?: object, log?: Pick<Console,'error'> }} a
+ * @param {{ sku: unknown, account: unknown, customerEmail?: unknown, subscriptionId?: unknown, sql: Function, stripeRequest: Function, catalog?: object, env?: object, log?: Pick<Console,'error'> }} a
  */
-async function addPackToSubscription({ sku, account, subscriptionId, sql, stripeRequest, catalog = loadCatalog(), env = process.env, log = console }) {
+async function addPackToSubscription({ sku, account, customerEmail, subscriptionId, sql, stripeRequest, catalog = loadCatalog(), env = process.env, log = console }) {
   const scope = store.normalizeAccountScope(typeof account === 'string' ? account : '');
-  if (!scope) return refuse(401, 'sign_in_required');
+  const email = store.normalizeEmail(customerEmail);
+  if (!scope || !email) return refuse(401, 'sign_in_required');
   const s = catalog.ALL_SKUS.find((x) => x.id === sku);
   const packs = typeof sku === 'string' ? packsForSku(sku, catalog) : null;
   if (!s || !packs || !packs.length) return refuse(400, 'cart_item_invalid');
@@ -45,7 +46,7 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
   if (!s.interval) return refuse(400, 'cart_item_invalid');
   if (!s.stripeLookupKey) return refuse(502, 'pack_unavailable');
   try {
-    const owned = await store.listActiveSubscriptions(sql, scope);
+    const owned = await store.listOwnedActiveSubscriptions(sql, scope, email);
     if (!owned.length) return refuse(404, 'addon_no_subscription');
     if (subscriptionId !== undefined && !owned.includes(subscriptionId)) return refuse(403, 'addon_foreign_subscription');
     if (await store.ownsAllPacks(sql, scope, packs)) return refuse(409, 'pack_already_owned');
@@ -83,7 +84,7 @@ async function addPackToSubscription({ sku, account, subscriptionId, sql, stripe
       else if (salt) break; else salt = `-${made.id}`;
     }
     if (!item || typeof item.id !== 'string') return refuse(502, 'addon_failed');
-    const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
+    const done = await fulfilPackCheckout({ session: { id: `addon_${item.id}`, subscription: target, customer: typeof sub.customer === 'string' ? sub.customer : null, customer_email: email, metadata: { product: PACK_PRODUCT, sku: s.id, account: scope } }, sql, env, catalog, log });
     if (done.status !== 200 || !Array.isArray(done.body.granted) || done.body.granted.length < packs.length) {
       return refuse(done.status === 200 ? 502 : done.status, 'addon_failed');
     }
