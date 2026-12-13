@@ -352,7 +352,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
     const { withoutServerCredential } = require('./host-credential'), runDoor = () => (door.merjax ? runScan(targetUrl, runTier, { ...door.opts, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }) : withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length + Object.keys(door.opts).length > 0 ? runScan(targetUrl, runTier, { ...scopedOpts, ...door.opts }) : runScan(targetUrl, runTier))));
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (door.opts.trust === 'untrusted' ? runWithTrust('untrusted', runDoor) : runDoor()) });
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (door.merjax || door.opts.trust === 'untrusted' ? runWithTrust('untrusted', runDoor) : runDoor()) });
   } catch (err) {
     scanResult = {
       status: 'failed',

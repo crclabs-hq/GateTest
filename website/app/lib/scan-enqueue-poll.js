@@ -97,7 +97,9 @@ function requestTierOf(metadata, workerTier) {
 /** `merjax`: public Merjax url read anonymously behind the public gate; `opts`: free-suite kinds read the free suite's files. */
 function doorReadOf(metadata, url) {
   const kind = metadata && metadata.requestKind;
-  return { merjax: REQUEST_SCAN_KINDS.includes(kind) && isMerjaxRepoUrl(url), opts: FREE_SUITE_KINDS.includes(kind) ? { freeSuite: true, trust: 'untrusted' } : {} };
+  const merjax = REQUEST_SCAN_KINDS.includes(kind) && isMerjaxRepoUrl(url);
+  const free = FREE_SUITE_KINDS.includes(kind);
+  return { merjax, opts: { ...(free ? { freeSuite: true } : {}), ...(free || merjax ? { trust: 'untrusted' } : {}) } };
 }
 
 module.exports = { doorReadOf, FREE_SUITE_KINDS, requestTierOf, REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };

@@ -92,6 +92,21 @@ function trustGap(trust) {
   };
 }
 
+const hasTrustSlot = (o) => Boolean(o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, 'trust') && o.trust !== undefined);
+const isValidTrustObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && typeof v.mode === 'string');
+
+function resolveStoredTrust(result) {
+  const hasSummary = hasTrustSlot(result.summary);
+  const hasMeta = hasTrustSlot(result.engineMeta);
+  if (!hasSummary && !hasMeta) return { trust: null, untrusted: false };
+  const s = hasSummary ? result.summary.trust : null;
+  const m = hasMeta ? result.engineMeta.trust : null;
+  if ((hasSummary && !isValidTrustObj(s)) || (hasMeta && !isValidTrustObj(m))) return { trust: null, untrusted: false };
+  if (hasSummary && hasMeta && s.mode !== m.mode) return { trust: { mode: TRUST.TRUSTED }, untrusted: false };
+  const trust = s || m;
+  return { trust, untrusted: trust.mode === TRUST.UNTRUSTED };
+}
+
 /**
  * @param {{repository:string, sha?:string, completed_at?:any, result_json?:any}} row
  * @returns {object|null} the model (the caller has already passed the visibility gate)
@@ -100,12 +115,7 @@ function modelFromRow(row) {
   if (!row) return null;
   const result = parseJson(row.result_json) || {};
   const modules = Array.isArray(result.modules) ? result.modules : [];
-  const summaryTrust = result.summary && result.summary.trust;
-  const metaTrust = result.engineMeta && result.engineMeta.trust;
-  const trust = summaryTrust && metaTrust && summaryTrust.mode !== metaTrust.mode
-    ? { mode: TRUST.TRUSTED }
-    : (summaryTrust || metaTrust || null);
-  const untrusted = Boolean(trust && trust.mode === TRUST.UNTRUSTED);
+  const { trust, untrusted } = resolveStoredTrust(result);
   const hasFindings = Array.isArray(result.findings);
 
   const gaps = [];
