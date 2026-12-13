@@ -206,7 +206,11 @@ async function readEstateFreshness({ sql, expectedRepos, now, maxAgeMs = ESTATE_
     now,
     maxAgeMs,
   });
-  return { ...verdict, freshHours: ESTATE_FRESH_HOURS };
+  const latest = read.ok && read.latestByRepo ? read.latestByRepo : null;
+  const platforms = Array.isArray(verdict.platforms)
+    ? verdict.platforms.map((p) => { const r = latest && latest.get(normalizeRepo(p.repo)); return { ...p, blockingCount: r ? r.blockingCount : null, findingsCount: r ? r.findingsCount : null, gateStatus: r ? r.gateStatus : null }; })
+    : [];
+  return { ...verdict, platforms, freshHours: ESTATE_FRESH_HOURS };
 }
 
 module.exports = {
