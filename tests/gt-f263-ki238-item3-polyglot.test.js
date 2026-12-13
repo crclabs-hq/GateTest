@@ -18,6 +18,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   screenSecurityRegressions,
+  screenDiagnosisText,
   NOT_APPLIED_SECURITY,
   NOT_CHECKED_SECURITY,
 } = require('../website/app/lib/fix-security-regression');
@@ -174,6 +175,53 @@ describe('GT-F.263 KI #238 item 3: polyglot fix-regression expansion', () => {
       await assertClean(TS_BASE, 'export function handle(input: string): string {\n  return input.trim().toLowerCase();\n}\n', MTS_FILE);
       await assertClean(TS_BASE, 'export function handle(input: string): string {\n  return input.trim().toUpperCase();\n}\n', CTS_FILE);
       await assertClean(withEval, `${withEval}// tidy\n`, MTS_FILE);
+    });
+
+    it('auth-bypass engine control pair: refuses unprotected DELETE route via new-finding and passes guarded route in .mts/.cts', async () => {
+      const base = 'import express from "express";\nconst app = express();\nexport default app;\n';
+      const unprotected = `${base}app.delete("/api/users/:id", (req: any, res: any) => {\n  res.json({ deleted: true });\n});\n`;
+      const protectedRoute = `${base}app.delete("/api/users/:id", requireAuth, (req: any, res: any) => {\n  res.json({ deleted: true });\n});\n`;
+      await assertRefused(base, unprotected, 'src/routes.mts', 'Auth Bypass', 'new-finding');
+      await assertRefused(base, unprotected, 'src/routes.cts', 'Auth Bypass', 'new-finding');
+      await assertClean(base, protectedRoute, 'src/routes.mts');
+      await assertClean(base, protectedRoute, 'src/routes.cts');
+    });
+  });
+
+  describe('screenDiagnosisText fenced blocks for newly wired languages', () => {
+    const WITHHELD = '[code sample withheld: it did not pass the security check]';
+
+    it('positive: withholds unsafe fenced swift, kotlin/kt/kts, csharp/cs, and mts/cts blocks', async () => {
+      const unsafeBlocks = [
+        'Use this:\n```swift\nfunc fail() { fatalError("boom") }\n```\n',
+        'Use this:\n```kotlin\nfun stub(): Int { TODO() }\n```\n',
+        'Use this:\n```kt\nfun stub(): Int { TODO() }\n```\n',
+        'Use this:\n```kts\nval token = System.getenv("TOKEN")!!\n```\n',
+        'Use this:\n```csharp\nclass S { void F() { try { Work(); } catch {} } }\n```\n',
+        'Use this:\n```cs\nclass S { void F() { try { Work(); } catch {} } }\n```\n',
+        'Use this:\n```mts\nexport const run = (x: string) => eval(x);\n```\n',
+        'Use this:\n```cts\nexport const run = (x: string) => eval(x);\n```\n',
+      ];
+      for (const md of unsafeBlocks) {
+        const out = await screenDiagnosisText(md);
+        assert.ok(out.includes(WITHHELD), `expected withheld marker for:\n${md}\ngot:\n${out}`);
+      }
+    });
+
+    it('negative control: preserves clean fenced swift, kotlin/kts, csharp/cs, and mts/cts blocks', async () => {
+      const safeBlocks = [
+        'Safe:\n```swift\nfunc add(_ a: Int, _ b: Int) -> Int { return a + b }\n```',
+        'Safe:\n```kotlin\nfun add(a: Int, b: Int): Int = a + b\n```',
+        'Safe:\n```kts\nval versionName = "1.0.0"\n```',
+        'Safe:\n```csharp\npublic class S { public int Add(int a, int b) => a + b; }\n```',
+        'Safe:\n```cs\npublic class S { public int Add(int a, int b) => a + b; }\n```',
+        'Safe:\n```mts\nexport const add = (a: number, b: number) => a + b;\n```',
+        'Safe:\n```cts\nexport const add = (a: number, b: number) => a + b;\n```',
+      ];
+      for (const md of safeBlocks) {
+        const out = await screenDiagnosisText(md);
+        assert.equal(out, md, `expected clean fence preserved:\n${md}\ngot:\n${out}`);
+      }
     });
   });
 
