@@ -252,6 +252,21 @@ describe('[GT-F.327] Stages 2-3: build:dist, isolated compiled execution, parity
       assert.equal(r.status, 0, `${bin} --help failed from isolated compiled pkg:\n${r.stderr}`);
     }
 
+    // Real execution of dist/gatetest-agent-hooks.js for every supported agent from isolatedPkg (zero src/)
+    const hookTarget = path.join(tmp, 'agent-hooks-target');
+    fs.mkdirSync(hookTarget, { recursive: true });
+    for (const agent of ['cursor', 'codex', 'gemini', 'windsurf']) {
+      const r = spawnSync(process.execPath, [
+        path.join(isolatedPkg, 'dist', 'gatetest-agent-hooks.js'),
+        agent,
+        '--dry-run',
+        '--dir',
+        hookTarget,
+      ], { cwd: isolatedPkg, encoding: 'utf8', timeout: 30_000 });
+      assert.equal(r.status, 0, `dist/gatetest-agent-hooks.js ${agent} --dry-run failed:\n${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /\[dry run, nothing written\]/, `expected dry-run output for ${agent}`);
+    }
+
     // Real MCP JSON-RPC initialize + tools/list from isolated compiled package (zero src/)
     const mcpRes = await runMcpStdio(
       path.join(isolatedPkg, 'dist', 'gatetest-mcp.mjs'),
@@ -325,5 +340,37 @@ describe('[GT-F.327] Stages 2-3: build:dist, isolated compiled execution, parity
     const rules = new Set(leakyAudit.tarball.violations.map((v) => v.rule));
     assert.ok(rules.has('raw-engine-source'));
     assert.ok(rules.has('source-map-leak'));
+  });
+
+  it('NEGATIVE CONTROL: findUnbundledRelativeRequires catches both TemplateLiteral relative requires and minified esbuild dynamic-require wrappers', async () => {
+    const { findUnbundledRelativeRequires } = await import('../scripts/build-dist.mjs');
+    const stageDir = path.join(tmp, 'ast-neg-control');
+    fs.mkdirSync(stageDir, { recursive: true });
+
+    // Case 1: TemplateLiteral relative require
+    fs.writeFileSync(
+      path.join(stageDir, 'tpl-leak.js'),
+      'const a = "cursor"; module.exports = require(`./${a}/protocol`);\n',
+    );
+    // Case 2: Minified esbuild bundle-map wrapper (exact shape esbuild emits for unbundled dynamic require)
+    fs.writeFileSync(
+      path.join(stageDir, 'minified-wrapper.js'),
+      'var g=t=>e=>{var r=t[e];if(r)return r();throw new Error("Module not found in bundle: "+e)};var H=g({});module.exports=()=>H(`./${agent}/protocol`)+H("./missing/static");\n',
+    );
+    // Case 3: Quiet clean bundle (only bare/builtin + allowed package.json relative require)
+    fs.writeFileSync(
+      path.join(stageDir, 'clean.js'),
+      'const fs = require("node:fs"); const pkg = require("../package.json"); module.exports = { fs, pkg };\n',
+    );
+
+    const hits = findUnbundledRelativeRequires(stageDir, [
+      { path: 'tpl-leak.js' },
+      { path: 'minified-wrapper.js' },
+      { path: 'clean.js' },
+    ]);
+    assert.ok(hits.some((h) => h.includes('tpl-leak.js') && h.includes('./${...}/protocol')), `missed TemplateLiteral leak: ${JSON.stringify(hits)}`);
+    assert.ok(hits.some((h) => h.includes('minified-wrapper.js') && h.includes('./${...}/protocol')), `missed minified wrapper template leak: ${JSON.stringify(hits)}`);
+    assert.ok(hits.some((h) => h.includes('minified-wrapper.js') && h.includes('./missing/static')), `missed minified wrapper literal leak: ${JSON.stringify(hits)}`);
+    assert.ok(!hits.some((h) => h.includes('clean.js')), `false positive on clean.js: ${JSON.stringify(hits)}`);
   });
 });

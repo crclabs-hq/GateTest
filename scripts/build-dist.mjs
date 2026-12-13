@@ -101,13 +101,19 @@ function preprocessEntrySource(relEntry, rawSource) {
       );
   } else if (relEntry === 'plugins/adapters/install.js') {
     const dynCfg = 'return require(`./${agent}/config`);';
-    if (!src.includes(dynCfg)) {
-      throw new Error('build-dist: plugins/adapters/install.js config require pattern changed; update preprocessEntrySource');
+    const dynProto = 'require(`./${opts.agent}/protocol`)';
+    if (!src.includes(dynCfg) || !src.includes(dynProto)) {
+      throw new Error('build-dist: plugins/adapters/install.js dynamic require pattern changed; update preprocessEntrySource');
     }
-    src = src.replace(
-      dynCfg,
-      'return ({ cursor: () => require("./cursor/config"), codex: () => require("./codex/config"), gemini: () => require("./gemini/config"), windsurf: () => require("./windsurf/config") })[agent]();',
-    );
+    src = src
+      .replace(
+        dynCfg,
+        'return ({ cursor: () => require("./cursor/config"), codex: () => require("./codex/config"), gemini: () => require("./gemini/config"), windsurf: () => require("./windsurf/config") })[agent]();',
+      )
+      .replace(
+        dynProto,
+        '({ cursor: () => require("./cursor/protocol"), codex: () => require("./codex/protocol"), gemini: () => require("./gemini/protocol"), windsurf: () => require("./windsurf/protocol") })[opts.agent]()',
+      );
   } else if (relEntry === 'bin/gatetest-mcp.mjs') {
     const shadowReq = 'const require = createRequire(import.meta.url);';
     if (!src.includes(shadowReq)) {
@@ -150,8 +156,83 @@ function parseBundleAst(src, file) {
   catch (err) { void err; return acorn.parse(src, { ...opts, sourceType: 'module' }); }
 }
 
-/** Fail-closed AST check: zero unbundled relative requires may remain in dist/. */
-function findUnbundledRelativeRequires(stageDir, stagedFiles) {
+const ESBUILD_DYN_REQ_MARKER_RE = /(?:Module not found in bundle:|Dynamic require of )/;
+
+function subtreeContainsMarker(node, re) {
+  let hit = false;
+  const walk = (n) => {
+    if (hit || !n || typeof n.type !== 'string') return;
+    if (n.type === 'Literal' && typeof n.value === 'string' && re.test(n.value)) { hit = true; return; }
+    if (n.type === 'TemplateElement' && n.value && re.test(String(n.value.cooked || n.value.raw || ''))) { hit = true; return; }
+    for (const k of Object.keys(n)) {
+      const v = n[k];
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v.type === 'string') walk(v);
+    }
+  };
+  walk(node);
+  return hit;
+}
+
+/**
+ * Identify minified esbuild dynamic-require wrappers in an AST (e.g.
+ * `var g=t=>e=>{...throw new Error("Module not found in bundle: "+e)}; var H=g({});`
+ * or `var __require=...("Dynamic require of ")...`).
+ */
+function collectRequireCalleeNames(ast) {
+  const factories = new Set();
+  const callees = new Set(['require', '__require']);
+  const walk = (node) => {
+    if (!node || typeof node.type !== 'string') return;
+    if (node.type === 'FunctionDeclaration' && node.id && node.id.name && subtreeContainsMarker(node.body, ESBUILD_DYN_REQ_MARKER_RE)) {
+      factories.add(node.id.name);
+      callees.add(node.id.name);
+    } else if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier' && node.init) {
+      if (subtreeContainsMarker(node.init, ESBUILD_DYN_REQ_MARKER_RE)) {
+        factories.add(node.id.name);
+        callees.add(node.id.name);
+      } else if (node.init.type === 'CallExpression' && node.init.callee && node.init.callee.type === 'Identifier' && factories.has(node.init.callee.name)) {
+        callees.add(node.id.name);
+      }
+    }
+    for (const k of Object.keys(node)) {
+      const v = node[k];
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v.type === 'string') walk(v);
+    }
+  };
+  walk(ast);
+  return callees;
+}
+
+function extractRelativeArg(node) {
+  if (!node) return null;
+  if (node.type === 'Literal' && typeof node.value === 'string' && /^\.{1,2}\//.test(node.value)) {
+    return { kind: 'literal', spec: node.value };
+  }
+  if (node.type === 'TemplateLiteral' && Array.isArray(node.quasis) && node.quasis.length > 0) {
+    const head = String(node.quasis[0].value.cooked ?? node.quasis[0].value.raw ?? '');
+    if (/^\.{1,2}\//.test(head)) {
+      const display = node.quasis.map((q) => String(q.value.raw ?? '')).join('${...}');
+      return { kind: node.expressions && node.expressions.length > 0 ? 'template' : 'literal', spec: display };
+    }
+  }
+  return null;
+}
+
+function isRequireCall(node, callees) {
+  if (!node || node.type !== 'CallExpression' || !node.callee) return false;
+  if (node.callee.type === 'Identifier' && callees.has(node.callee.name)) return true;
+  if (node.callee.type === 'MemberExpression' && !node.callee.computed
+    && node.callee.object && node.callee.object.type === 'Identifier' && callees.has(node.callee.object.name)
+    && node.callee.property && node.callee.property.type === 'Identifier' && node.callee.property.name === 'resolve') {
+    return true;
+  }
+  return false;
+}
+
+/** Fail-closed AST check: zero unbundled relative requires (static, template, or minified __require) may remain in dist/. */
+export function findUnbundledRelativeRequires(stageDir, stagedFiles) {
   const allowedTargets = new Set([
     'package.json',
     ...stagedFiles.map((f) => `dist/${f.path}`),
@@ -161,24 +242,25 @@ function findUnbundledRelativeRequires(stageDir, stagedFiles) {
     if (!/\.(?:[cm]?js)$/.test(f.path)) continue;
     const src = fs.readFileSync(path.join(stageDir, f.path), 'utf8');
     const ast = parseBundleAst(src, f.path);
+    const callees = collectRequireCalleeNames(ast);
     const visit = (node) => {
       if (!node || typeof node.type !== 'string') return;
-      let spec = null;
-      if (node.type === 'CallExpression' && node.callee && node.callee.type === 'Identifier'
-        && (node.callee.name === 'require' || node.callee.name === '__require')
-        && node.arguments[0] && node.arguments[0].type === 'Literal'
-        && typeof node.arguments[0].value === 'string' && /^\.{1,2}\//.test(node.arguments[0].value)) {
-        spec = node.arguments[0].value;
-      } else if ((node.type === 'ImportDeclaration' || node.type === 'ExportAllDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ImportExpression')
-        && node.source && node.source.type === 'Literal'
-        && typeof node.source.value === 'string' && /^\.{1,2}\//.test(node.source.value)) {
-        spec = node.source.value;
+      let hit = null;
+      if (isRequireCall(node, callees)) {
+        hit = extractRelativeArg(node.arguments[0]);
+      } else if (node.type === 'ImportDeclaration' || node.type === 'ExportAllDeclaration'
+        || node.type === 'ExportNamedDeclaration' || node.type === 'ImportExpression') {
+        hit = extractRelativeArg(node.source);
       }
-      if (spec) {
-        const resolved = path.posix.normalize(path.posix.join('dist', path.posix.dirname(f.path), spec));
-        const candidates = [resolved, `${resolved}.js`, `${resolved}.mjs`, `${resolved}.cjs`, `${resolved}.json`];
-        if (!candidates.some((c) => allowedTargets.has(c))) {
-          bad.push(`dist/${f.path} -> ${spec}`);
+      if (hit) {
+        if (hit.kind === 'template') {
+          bad.push(`dist/${f.path} -> ${hit.spec} (dynamic template require)`);
+        } else {
+          const resolved = path.posix.normalize(path.posix.join('dist', path.posix.dirname(f.path), hit.spec));
+          const candidates = [resolved, `${resolved}.js`, `${resolved}.mjs`, `${resolved}.cjs`, `${resolved}.json`];
+          if (!candidates.some((c) => allowedTargets.has(c))) {
+            bad.push(`dist/${f.path} -> ${hit.spec}`);
+          }
         }
       }
       for (const key of Object.keys(node)) {

@@ -2,9 +2,11 @@
 // Prepublish gate (ADR-035 / GT-F.327). Cross-platform, fail-closed:
 //   1. `lib/` mirrors `website/app/lib/` (`scripts/sync-lib.js --check`).
 //   2. Static module loader map is in sync (`scripts/generate-module-loader-map.js --check`).
-//   3. Compiled `dist/gatetest.js --list` loads all built-in modules cleanly.
+//   3. Source and compiled `dist/` CLI list all built-in modules cleanly.
 //   4. Compiled `dist/` contains zero `.map` files and passes proprietary audit
-//      when package.json ships `dist/` (or `--strict-audit` is passed).
+//      (fails closed when `package.json` ships `dist/` or `--strict-audit` is
+//      passed and `dist/gatetest.js` is absent).
+//   5. The full test suite passes (`node --test tests/*.test.js`).
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -30,7 +32,17 @@ step('sync-lib', ['scripts/sync-lib.js', '--check']);
 step('module-loader-map', ['scripts/generate-module-loader-map.js', '--check']);
 step('source module load', ['bin/gatetest.js', '--list'], { silent: true });
 
-if (existsSync(join(root, 'dist', 'gatetest.js'))) {
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const shipsDist = Array.isArray(pkg.files) && pkg.files.some((f) => f === 'dist/' || f === 'dist');
+const strictAudit = shipsDist || process.argv.includes('--strict-audit');
+const hasDistCli = existsSync(join(root, 'dist', 'gatetest.js'));
+
+if (strictAudit && !hasDistCli) {
+  process.stderr.write('prepublish-check: dist/gatetest.js is missing — run `npm run build:dist` first.\n');
+  process.exit(1);
+}
+
+if (hasDistCli) {
   step('dist module load', ['dist/gatetest.js', '--list'], { silent: true });
   const distFiles = readdirSync(join(root, 'dist'), { recursive: true }).map(String);
   const maps = distFiles.filter((f) => /\.map$/i.test(f));
@@ -40,8 +52,12 @@ if (existsSync(join(root, 'dist', 'gatetest.js'))) {
   }
 }
 
-const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const shipsDist = Array.isArray(pkg.files) && pkg.files.some((f) => f === 'dist/' || f === 'dist');
-if (shipsDist || process.argv.includes('--strict-audit')) {
+if (strictAudit) {
   step('proprietary compiled audit', ['scripts/release/npm-release.js', 'audit']);
 }
+
+const testFiles = readdirSync(join(root, 'tests'))
+  .filter((f) => f.endsWith('.test.js'))
+  .map((f) => join('tests', f));
+
+step('test suite', ['--test', ...testFiles]);
