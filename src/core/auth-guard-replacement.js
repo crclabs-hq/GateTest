@@ -306,6 +306,8 @@ function analyzeAuthGuardsFallback(text, reason) {
   for (const m of masked.matchAll(/\b[A-Za-z_$][\w$]*\b/g)) {
     if (isGuardIdentifier(m[0])) guardNames.add(m[0]);
   }
+  if (/\bpassport\s*\.\s*authenticate\b/.test(masked)) guardNames.add('passport.authenticate');
+  for (const m of masked.matchAll(/\b(auth|authn|authz)\s*\(/g)) guardNames.add(`${m[1]}(`);
   const denyCount = (masked.match(DENY_LINE_FALLBACK_RE) || []).length;
   return {
     ok: false, reason: reason || 'parse_error',
@@ -373,13 +375,19 @@ function hasAnyGuard(info) {
  * True iff `after` removed, neutered, made unreachable, or dropped an auth guard
  * or deny helper that `before` enforced without replacing it via app-wide middleware,
  * route middleware, or a newly introduced live deny helper. Fails closed (`true`)
- * whenever `before` cannot be parsed, whenever `before` had any guard and `after`
- * fails to parse, or whenever `after` exceeds depth/timeout/budget limits.
+ * whenever `before` fails to parse (except `compiler_unavailable` on a guard-free
+ * TSX/TS file), whenever `before` had any guard and `after` cannot be AST-parsed,
+ * or whenever `after` exceeds depth/timeout/budget limits.
  */
 function removedGuard(before, after) {
   const a = analyzeAuthGuards(before);
   const b = analyzeAuthGuards(after);
-  if (!a.ok) return true;
+  if (!a.ok) {
+    if (a.reason !== 'compiler_unavailable') return true;
+    if (hasAnyGuard(a)) return true;
+    if (!b.ok && b.reason !== 'compiler_unavailable') return true;
+    return false;
+  }
   if (!b.ok) {
     if (hasAnyGuard(a)) return true;
     if (b.reason === 'too_deep' || b.reason === 'parse_timeout' || b.reason === 'compiler_budget') return true;
