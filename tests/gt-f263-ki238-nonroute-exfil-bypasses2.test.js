@@ -144,10 +144,20 @@ describe('Audit v6 Fixes 1–2: container-matched fence closers & strict O(N) di
     assert.ok(ms < 1000, `distinct-length backtick storm (${storm.length} bytes) took ${ms}ms`);
   });
 
-  it('Audit v7: separates containerCols/fenceIndent and expands CommonMark §2.2 tab after `>` (with clean twin)', () => {
+  it('Audit v7–v8: zero-copy cursor (§2.2 tab closer, §5.2 list width, list>blockquote, O(N) >\\t DoS)', () => {
     assert.equal(screenSuggestionBody(`>  ~~~js\n>  const s = \`\n>     ~~~\n>  \`;\n>  ${AST_ONLY_EXFIL}\n>  ~~~`, 'src/a.js').ok, false);
-    assert.equal(screenSuggestionBody(`-  ~~~js\n   const s = \`\n      ~~~\n   \`;\n   ${AST_ONLY_EXFIL}\n   ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`- ~~~js\n  const s = \`\n      ~~~\n  \`;\n  ${AST_ONLY_EXFIL}\n  ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`-  ~~~js\n   const s = \`\n       ~~~\n   \`;\n   ${AST_ONLY_EXFIL}\n   ~~~`, 'src/a.js').ok, false);
     assert.equal(screenSuggestionBody(`> ~~~js\n> const s = \`\n>\t  ~~~\n> \`;\n> ${AST_ONLY_EXFIL}\n> ~~~`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`> ~~~js\n> ${AST_ONLY_EXFIL}\n> \t~~~\n> \`unclosed`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`-   ~~~js\n    ${AST_ONLY_EXFIL}\n      ~~~\n    \`unclosed`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`-\t~~~js\n    ${AST_ONLY_EXFIL}\n      ~~~\n    \`unclosed`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`  - > ~~~js\n    > ${AST_ONLY_EXFIL}\n    > ~~~\n    > \`unclosed`, 'src/a.js').ok, false);
+    assert.equal(screenSuggestionBody(`10. > ~~~js\n    > ${AST_ONLY_EXFIL}\n    > ~~~\n    > \`unclosed`, 'src/a.js').ok, false);
     assert.equal(screenSuggestionBody('>  ~~~js\n>  const x = user?.id;\n>  ~~~', 'src/a.js').ok, true);
+    const t0 = Date.now();
+    const bqTabStorm = '>\t'.repeat(100_000);
+    assert.equal(screenSuggestionBody(bqTabStorm, 'src/a.js').ok, true);
+    assert.ok(Date.now() - t0 < 1000, `200 KB '>\\t' DoS took ${Date.now() - t0}ms`);
   });
 });
