@@ -75,7 +75,9 @@
     "sovereign:demo": "node demos/sovereign-100k/run-demo.js",
     "proof:build": "node scripts/build-goal-proof.mjs",
     "guardrails:local": "node scripts/enforce-goal-guardrails.mjs --mode=local",
-    "guardrails:ci": "node scripts/enforce-goal-guardrails.mjs --mode=ci"
+    "guardrails:ci": "node scripts/enforce-goal-guardrails.mjs --mode=ci",
+    "ui:taste-check": "node scripts/ops/ui-taste-check.js --ratchet",
+    "ui:screenshot-verify": "node scripts/ops/ui-screenshot-verify.js"
   },
   "keywords": [
     "testing",

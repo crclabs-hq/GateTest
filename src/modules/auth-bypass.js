@@ -67,8 +67,8 @@ const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-
 const { braceKind } = require('../core/js-brace-kind');
 const { findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes } = require('../core/session-auth-rules');
 const { removedGuard, appliedGuards, denyHelpers, newDenyHelperUsed, unreachableGuards, liveText, deadNames, isDeadCondition } = require('../core/auth-guard-replacement');
-
-const JS_EXT_RE = /\.(?:js|ts|jsx|tsx|mjs|cjs)$/;
+const { JS_SOURCE_EXTS } = require('../core/source-extensions');
+const JS_EXT_RE = new RegExp(`(?:${JS_SOURCE_EXTS.map((e) => e.replace('.', '\\.')).join('|')})$`);
 const EXPRESS_SESSION_RE = /require\s*\(\s*['"]express-session['"]\s*\)|from\s+['"]express-session['"]/g;
 
 const { AUTH_MIDDLEWARE, AUTH_READS, AUTH_HEURISTIC_RE, withoutNoopNamedGuards } = require('../core/auth-signal-vocabulary');
@@ -1727,7 +1727,7 @@ class AuthBypassDetector extends BaseModule {
     // check is a dependency (`Depends(get_current_user)`), a router-level
     // `dependencies=[...]`, or an `app.include_router(..., dependencies=)`
     // in another file. src/core/python-routes.js is the one grammar.
-    const extensions  = ['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs', '.py'];
+    const extensions  = [...JS_SOURCE_EXTS, '.py'];
     const files = this._collectFiles(projectRoot, extensions);
 
     let routeFiles = 0, unprotected = 0, declaredPublic = 0, trustedByDeclaration = 0, notChecked = 0;
