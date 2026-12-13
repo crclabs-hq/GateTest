@@ -14,12 +14,16 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   if (!reg) return { title: "Regulation not found — GateTest" };
   // Keep description in the 150-160 char band.
   const baseDesc = `${reg.name} (${reg.longName}) — ${reg.jurisdiction.split("—")[0].trim()}. GateTest catches the technical findings ${reg.topThreeModules.join(", ")} for ${reg.name}.`;
-  return contentMetadata({
-    title: `${reg.name} compliance scanner — ${reg.longName} · GateTest`,
-    description: baseDesc.length > 160 ? baseDesc.slice(0, 157) + "..." : baseDesc,
-    path: `/regulation/${reg.slug}`,
-    ogType: "article",
-  });
+  const canonical = `/regulation/${reg.slug}`;
+  return {
+    ...contentMetadata({
+      title: `${reg.name} compliance scanner — ${reg.longName} · GateTest`,
+      description: baseDesc.length > 160 ? baseDesc.slice(0, 157) + "..." : baseDesc,
+      path: canonical,
+      ogType: "article",
+    }),
+    alternates: { canonical },
+  };
 }
 
 export default function RegulationLayout({ children }: LayoutParams) {

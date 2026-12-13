@@ -583,43 +583,6 @@ const { recordUsageIfConfigured, resolveAccountKey, modelTierFor } = require("@/
   modelTierFor: (modelId: string | null | undefined) => string | null;
 };
 
-async function recordFixUsageBestEffort(opts: {
-  email: string | null;
-  stripeCustomerId: string | null;
-  checkoutSessionId: string | null | undefined;
-  isAdmin: boolean;
-  repo: string;
-  tier: string;
-  snap: { callCount?: number; inputTokens?: number; outputTokens?: number; estimatedUsd?: number; byok?: boolean };
-  fixModel: string;
-  logLabel: string;
-  extra?: Record<string, unknown>;
-}): Promise<void> {
-  try {
-    await recordUsageIfConfigured({
-      accountKey: resolveAccountKey({
-        email: opts.email,
-        stripeCustomerId: opts.stripeCustomerId,
-        checkoutSessionId: opts.checkoutSessionId,
-        fallback: opts.isAdmin ? "admin" : null,
-      }),
-      surface: "hosted-fix",
-      repo: opts.repo,
-      suite: opts.tier,
-      tier: opts.tier,
-      ...(opts.extra || {}),
-      aiCalls: opts.snap.callCount,
-      tokensIn: opts.snap.inputTokens,
-      tokensOut: opts.snap.outputTokens,
-      usdEstimated: opts.snap.estimatedUsd,
-      keyOwner: opts.snap.byok ? "byok" : "gatetest",
-      modelTier: modelTierFor(opts.fixModel),
-    });
-  } catch (ledgerErr) { // error-ok — the ledger is observability; never blocks the customer's answer
-    console.warn(`[GateTest] usage ledger write failed (${opts.logLabel}, continuing):`, ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
-  }
-}
-
 // Default attempt ceiling — set higher than the old hardcoded "1+1 retry"
 // so the loop has room to learn from its own mistakes. Configurable via
 // GATETEST_FIX_MAX_ATTEMPTS env var if a deployment wants tighter cost
@@ -2022,22 +1985,23 @@ export async function POST(req: NextRequest) {
   // flagged BYOK when their key paid. Recorded here, before the response
   // branches, so every outcome (no_fixes, fixes_committed, pr_created) is
   // metered once. Best-effort by contract — never the fix's critical path.
-  await recordFixUsageBestEffort({
-    email: ledgerEmail,
-    stripeCustomerId: ledgerStripeCustomerId,
-    checkoutSessionId: input.sessionId || mcpSubscriptionId,
-    isAdmin,
-    repo: `${owner}/${repo}`,
-    tier: tierForCap,
-    snap: _budgetTracker.snapshot(),
-    fixModel: (_budgetTracker as Record<string, unknown>).fixModel as string,
-    logLabel: "scan/fix",
-    extra: {
+  try {
+    const trackerSnap = _budgetTracker.snapshot();
+    await recordUsageIfConfigured({
+      accountKey: resolveAccountKey({ email: ledgerEmail, stripeCustomerId: ledgerStripeCustomerId, checkoutSessionId: input.sessionId || mcpSubscriptionId, fallback: isAdmin ? "admin" : null }),
+      surface: "hosted-fix", repo: `${owner}/${repo}`, suite: tierForCap, tier: tierForCap,
       modulesRun: new Set(issuesIn.map((i) => i.module).filter(Boolean)).size,
-      findingsTotal: clusterResult.totalIssuesIn,
-      findingsBlocking: issues.length,
-    },
-  });
+      findingsTotal: clusterResult.totalIssuesIn, findingsBlocking: issues.length,
+      aiCalls: trackerSnap.callCount,
+      tokensIn: trackerSnap.inputTokens,
+      tokensOut: trackerSnap.outputTokens,
+      usdEstimated: trackerSnap.estimatedUsd,
+      keyOwner: trackerSnap.byok ? "byok" : "gatetest",
+      modelTier: modelTierFor((_budgetTracker as Record<string, unknown>).fixModel as string),
+    });
+  } catch (ledgerErr) { // error-ok — the ledger is observability; the fix result is already computed
+    console.warn("[GateTest] usage ledger write failed (scan/fix, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
+  }
   // Only the automatic watch fix is booked on the server account (the guard
   // says why: a paid customer fix keeps its per-customer row and is not added
   // to the daily total). Never refuses a request for our budget.
@@ -2835,17 +2799,18 @@ export async function POST(req: NextRequest) {
       });
       // Usage ledger — the spend happened even though nothing shipped; the
       // customer's meter must say so. Best-effort, never rethrows.
-      await recordFixUsageBestEffort({
-        email: ledgerEmail,
-        stripeCustomerId: ledgerStripeCustomerId,
-        checkoutSessionId: input.sessionId || mcpSubscriptionId,
-        isAdmin,
-        repo: `${owner}/${repo}`,
-        tier: tierForCap,
-        snap: snap as { callCount?: number; inputTokens?: number; outputTokens?: number; estimatedUsd?: number; byok?: boolean },
-        fixModel: (_budgetTracker as Record<string, unknown>).fixModel as string,
-        logLabel: "scan/fix 402",
-      });
+      try {
+        const s = snap as { callCount?: number; inputTokens?: number; outputTokens?: number; estimatedUsd?: number; byok?: boolean };
+        await recordUsageIfConfigured({
+          accountKey: resolveAccountKey({ email: ledgerEmail, stripeCustomerId: ledgerStripeCustomerId, checkoutSessionId: input.sessionId || mcpSubscriptionId, fallback: isAdmin ? "admin" : null }),
+          surface: "hosted-fix", repo: `${owner}/${repo}`, suite: tierForCap, tier: tierForCap,
+          aiCalls: s.callCount, tokensIn: s.inputTokens, tokensOut: s.outputTokens, usdEstimated: s.estimatedUsd,
+          keyOwner: s.byok ? "byok" : "gatetest",
+          modelTier: modelTierFor((_budgetTracker as Record<string, unknown>).fixModel as string),
+        });
+      } catch (ledgerErr) { // error-ok — observability only; the 402 below is the customer's answer
+        console.warn("[GateTest] usage ledger write failed (scan/fix 402, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
+      }
       await bookFixSpend({ run: _budgetTracker, automatic: automaticCaller, snap: snap as { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }, model: (_budgetTracker as Record<string, unknown>).fixModel as string });
       // Friendly nothing-shipped copy (Inclusive tone spec) — fixes[] and
       // capResult are out of scope in this outer guard, so the summary is

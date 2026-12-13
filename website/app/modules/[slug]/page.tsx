@@ -30,13 +30,17 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
   const { slug } = await params;
   const mod = getModuleBySlug(slug);
   if (!mod) return { title: "Module not found — GateTest" };
-  return contentMetadata({
-    title: `${prettify(mod.name)} — GateTest module that catches it before you ship`,
-    description: `${mod.description} Runs as part of the GateTest scan suite — one config, ${getTotalModuleCount()} modules, AI auto-fix PR on the fix tiers.`,
-    path: `/modules/${mod.slug}`,
-    ogType: "article",
-    keywords: buildKeywords(mod),
-  });
+  const canonical = `/modules/${mod.slug}`;
+  return {
+    ...contentMetadata({
+      title: `${prettify(mod.name)} — GateTest module that catches it before you ship`,
+      description: `${mod.description} Runs as part of the GateTest scan suite — one config, ${getTotalModuleCount()} modules, AI auto-fix PR on the fix tiers.`,
+      path: canonical,
+      ogType: "article",
+      keywords: buildKeywords(mod),
+    }),
+    alternates: { canonical },
+  };
 }
 
 const prettify = moduleLabel;

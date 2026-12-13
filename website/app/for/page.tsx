@@ -31,7 +31,10 @@ const FRAMEWORK_PAGES = [
 const TITLE = "GateTest by country and stack: scans for your market";
 const DESCRIPTION = `Pick your country or stack. GateTest's ${MODULE_COUNT} modules, framed for US, UK, EU, Australian, New Zealand, Singapore and Canadian rules, plus Next.js, TypeScript and Node.js.`;
 
-export const metadata: Metadata = contentMetadata({ title: TITLE, description: DESCRIPTION, path: "/for" });
+export const metadata: Metadata = {
+  ...contentMetadata({ title: TITLE, description: DESCRIPTION, path: "/for" }),
+  alternates: { canonical: "/for" },
+};
 
 export default function ForIndex() {
   const breadcrumb = breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "By country and stack" }]);

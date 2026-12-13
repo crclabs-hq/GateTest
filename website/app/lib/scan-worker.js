@@ -216,10 +216,10 @@ function scanUsageFields(usageStore, scanResult) {
 }
 
 /** Best-effort usage ledger write shared by api-host and repo-host completed scans. */
-async function recordUsageBestEffort({ usageStore, sql, payload, label }) {
+async function recordUsageBestEffort({ usageStore, sql, buildPayload, label }) {
   if (!usageStore || typeof usageStore.recordUsage !== 'function') return;
   try {
-    await usageStore.recordUsage(sql, payload);
+    await usageStore.recordUsage(sql, buildPayload());
   } catch (err) { // error-ok — the ledger must never fail the tick; one warning, scan already done
     console.warn(`[scan-worker] usage ledger write failed${label ? ` (${label})` : ''} (continuing):`, err && err.message ? err.message : err);
   }
@@ -279,10 +279,10 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
   const match = /^api_key:(.+)$/.exec(String(job.triggered_by || ''));
   await recordUsageBestEffort({
     usageStore, sql, label: 'api-host job',
-    payload: {
+    buildPayload: () => ({
       accountKey: usageStore.resolveAccountKey({ apiKeyId: match ? match[1] : null, fallback: job.triggered_by || undefined }),
       surface: 'api', repo, suite: null, scanId: job.event_id || null, ...scanUsageFields(usageStore, scanResult),
-    },
+    }),
   });
 }
 
@@ -940,7 +940,7 @@ async function claimAndRunNextJob({
       const org = repository && repository.includes('/') ? `${hostDomain}/${repository.split('/')[0]}` : null;
       await recordUsageBestEffort({
         usageStore, sql,
-        payload: {
+        buildPayload: () => ({
           accountKey: usageStore.resolveAccountKey({
             email: continuousSubscription && continuousSubscription.customer_email,
             stripeCustomerId: continuousSubscription && continuousSubscription.stripe_customer_id,
@@ -948,7 +948,7 @@ async function claimAndRunNextJob({
           }),
           surface: 'push', repo: repository, suite: scanTier, tier: continuousSubscription ? 'continuous' : null,
           scanId: job.event_id || null, ...scanUsageFields(usageStore, scanResult),
-        },
+        }),
       });
     }
 

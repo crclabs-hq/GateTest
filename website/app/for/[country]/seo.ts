@@ -13,18 +13,22 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
  * is no alternate to point at.
  */
 export function countryMetadata(data: Country): Metadata {
-  return contentMetadata({
-    title: data.metaTitle,
-    description: data.metaDescription,
-    path: `/for/${data.slug}`,
-    locale: data.ogLocale,
-    keywords: [
-      `${data.name.toLowerCase()} code scanner`,
-      `${data.primaryRegulation.toLowerCase()} scanner`,
-      `${data.name.toLowerCase()} security scanning`,
-      `${data.name.toLowerCase()} ci/cd gate`,
-    ],
-  });
+  const canonical = `/for/${data.slug}`;
+  return {
+    ...contentMetadata({
+      title: data.metaTitle,
+      description: data.metaDescription,
+      path: canonical,
+      locale: data.ogLocale,
+      keywords: [
+        `${data.name.toLowerCase()} code scanner`,
+        `${data.primaryRegulation.toLowerCase()} scanner`,
+        `${data.name.toLowerCase()} security scanning`,
+        `${data.name.toLowerCase()} ci/cd gate`,
+      ],
+    }),
+    alternates: { canonical },
+  };
 }
 
 /** Real questions a buyer in this country asks, answered from the page's own data. */
