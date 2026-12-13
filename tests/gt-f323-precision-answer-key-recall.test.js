@@ -23,8 +23,15 @@ describe('GT-F.323 answer-key recall data & real-corpus loading', () => {
     assert.equal(data.status, 'PASSED');
     assert.equal(data.methodNote, ANSWER_KEY_METHOD_NOTE);
     assert.match(data.methodNote, /ADR-034/);
-    assert.equal(data.datasets.length, 4);
+    assert.equal(data.datasets.length, 7);
+    assert.deepEqual([data.totals.datasetsTotal, data.totals.datasetsScored, data.totals.datasetsNotChecked], [7, 4, 3]);
     assert.equal(auditAnswerKeyRecallHonesty(data).status, 'PASSED');
+
+    for (const id of ['codeql-query-tests-mit', 'openssf-cve-benchmark', 'ghsa-osv-cleanvul']) {
+      const stage2 = data.datasets.find((d) => d.id === id);
+      assert.ok(stage2, `Stage 2 dataset "${id}" must be present`);
+      assert.deepEqual([stage2.status, stage2.trusted, stage2.caught], ['NOT CHECKED', false, null]);
+    }
 
     const java = data.datasets.find((d) => d.id === 'owasp-benchmark-java');
     assert.deepEqual(
