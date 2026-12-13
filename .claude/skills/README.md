@@ -18,5 +18,6 @@ Check state is **not checked** for every skill until its evals have a recorded r
 | 10 | `design-system` | a `.tsx` or `.css` diff under `website/app/` | GT-F.158 | not checked |
 | 11 | `page-2026` | new page, redesign, landing | GT-F.158 | not checked |
 | 12 | `public-copy` | README, listing, release notes, website copy | GT-F.158 | not checked |
+| 13 | `ui-craft` | UI changes, DESIGN.md craft rules, taste ratchet, screenshot verify | GT-F.136 | not checked |
 
 Ranking is how often the work happens times what a miss costs (ADR section 3). Stage 5 of the ADR (GT-F.160) slims the procedure text out of `CLAUDE.md` once the skills exist.

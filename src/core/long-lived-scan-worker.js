@@ -35,13 +35,21 @@ function validateConfig(raw) {
   if (!isFiniteBound(heartbeatIntervalMs, 1) || !isFiniteBound(shutdownGraceMs, 0)) {
     return { ok: false, reason: 'invalid heartbeat or shutdown grace timing' };
   }
+  if (opts.subscribeWake !== undefined && opts.subscribeWake !== null && typeof opts.subscribeWake !== 'function') {
+    return { ok: false, reason: 'invalid subscribeWake callback' };
+  }
+  if (opts.wakeSource !== undefined && opts.wakeSource !== null && typeof opts.wakeSource.subscribe !== 'function') {
+    return { ok: false, reason: 'invalid wakeSource: subscribe function required' };
+  }
   const workerId = typeof opts.workerId === 'string' && opts.workerId.trim() ? opts.workerId.trim() : DEFAULTS.workerId;
   const fn = (k) => (typeof opts[k] === 'function' ? opts[k] : null);
+  const subscribeWake = fn('subscribeWake') || (opts.wakeSource ? (cb) => opts.wakeSource.subscribe(cb) : null);
   return {
     ok: true,
     cfg: {
       workerId, claimNextJob: opts.claimNextJob, executeJob: opts.executeJob,
       renewLease: fn('renewLease'), completeJob: fn('completeJob'), failJob: fn('failJob'), releaseJob: fn('releaseJob'),
+      subscribeWake,
       sleepFn: fn('sleep') || defaultSleep, nowFn: fn('now') || (() => Date.now()),
       pollMinMs, pollMaxMs, heartbeatIntervalMs, shutdownGraceMs,
     },
@@ -133,32 +141,71 @@ async function runActiveJob(job, cfg, metrics, state) {
   await finalizeJobOutcome({ outcome, job, value: race.value, error: race.error, cfg, metrics });
 }
 
-async function sleepWithBackoff(cfg, state) {
+async function sleepWithBackoff(cfg, state, allowWake) {
+  if (allowWake && state.wakePending) {
+    state.wakePending = false;
+    state.idleDelayMs = cfg.pollMinMs;
+    return;
+  }
   const waitMs = state.idleDelayMs;
   state.idleDelayMs = Math.min(cfg.pollMaxMs, state.idleDelayMs * 2);
-  try { await cfg.sleepFn(waitMs, state.shutdownController.signal, 'poll'); } catch (_err) { return; }
+  if (!allowWake) {
+    try { await cfg.sleepFn(waitMs, state.shutdownController.signal, 'poll'); } catch (_err) { return; }
+    return;
+  }
+  if (state.shutdownController.signal.aborted) return;
+  const sleepCtrl = new AbortController();
+  const onShutdown = () => { sleepCtrl.abort(); };
+  state.shutdownController.signal.addEventListener('abort', onShutdown, { once: true });
+  state.wakeSleepCtrl = sleepCtrl;
+  try {
+    await cfg.sleepFn(waitMs, sleepCtrl.signal, 'poll');
+  } catch (_err) {
+    state.wakeSleepCtrl = null;
+  } finally {
+    state.wakeSleepCtrl = null;
+    state.shutdownController.signal.removeEventListener('abort', onShutdown);
+  }
+  if (state.wokeCurrentSleep && !state.shutdownRequested) {
+    state.wokeCurrentSleep = false;
+    state.wakePending = false;
+    state.idleDelayMs = cfg.pollMinMs;
+  }
 }
 
-async function runWorkerLoop(cfg, metrics, state) {
+async function runWorkerLoop(cfg, metrics, state, triggerWake, detachWake) {
   metrics.status = state.shutdownRequested ? 'DRAINING' : 'RUNNING';
-  while (!state.shutdownRequested) {
-    let job;
-    let claimFailed = false;
-    try { job = await cfg.claimNextJob(cfg.workerId); } catch (_err) { claimFailed = true; }
-    if (claimFailed || (job !== null && job !== undefined && !isValidJob(job))) {
-      metrics.consecutiveErrors += 1;
-      if (!state.shutdownRequested) await sleepWithBackoff(cfg, state);
-      continue;
+  if (cfg.subscribeWake && !state.shutdownRequested) {
+    try {
+      const unsub = cfg.subscribeWake(() => { triggerWake(); });
+      if (typeof unsub === 'function') state.unsubscribeWake = unsub;
+    } catch (_err) {
+      state.unsubscribeWake = null;
     }
-    if (job === null || job === undefined) {
+  }
+  try {
+    while (!state.shutdownRequested) {
+      state.wakePending = false;
+      let job;
+      let claimFailed = false;
+      try { job = await cfg.claimNextJob(cfg.workerId); } catch (_err) { claimFailed = true; }
+      if (claimFailed || (job !== null && job !== undefined && !isValidJob(job))) {
+        metrics.consecutiveErrors += 1;
+        if (!state.shutdownRequested) await sleepWithBackoff(cfg, state, false);
+        continue;
+      }
+      if (job === null || job === undefined) {
+        metrics.consecutiveErrors = 0;
+        if (!state.shutdownRequested) await sleepWithBackoff(cfg, state, true);
+        continue;
+      }
       metrics.consecutiveErrors = 0;
-      if (!state.shutdownRequested) await sleepWithBackoff(cfg, state);
-      continue;
+      state.idleDelayMs = cfg.pollMinMs;
+      metrics.claimed += 1;
+      await runActiveJob(job, cfg, metrics, state);
     }
-    metrics.consecutiveErrors = 0;
-    state.idleDelayMs = cfg.pollMinMs;
-    metrics.claimed += 1;
-    await runActiveJob(job, cfg, metrics, state);
+  } finally {
+    detachWake();
   }
   metrics.status = metrics.consecutiveErrors > 0 ? 'BLOCKED' : 'PASSED';
 }
@@ -174,13 +221,41 @@ function createLongLivedScanWorker(options) {
   const state = {
     shutdownRequested: false, shutdownController: new AbortController(), activeJob: null,
     idleDelayMs: validated.ok ? validated.cfg.pollMinMs : DEFAULTS.pollMinMs, runPromise: null,
+    wakePending: false, wakeSleepCtrl: null, wokeCurrentSleep: false, unsubscribeWake: null, wakes: 0,
   };
   const getMetrics = () => ({ ...metrics });
+  const getWakeStats = () => ({ wakes: state.wakes, subscribed: Boolean(state.unsubscribeWake) });
   const snapshot = () => ({ status: metrics.status, reason, workerId, metrics: getMetrics() });
+
+  function detachWake() {
+    const unsub = state.unsubscribeWake;
+    if (!unsub) return false;
+    state.unsubscribeWake = null;
+    try {
+      unsub();
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function triggerWake() {
+    if (!validated.ok || state.shutdownRequested) return false;
+    state.wakes += 1;
+    if (state.wakeSleepCtrl) {
+      state.wokeCurrentSleep = true;
+      state.wakeSleepCtrl.abort();
+    } else {
+      state.wakePending = true;
+    }
+    return true;
+  }
 
   function requestShutdown() {
     if (!validated.ok || state.shutdownRequested) return state.runPromise || Promise.resolve(snapshot());
     state.shutdownRequested = true;
+    detachWake();
+    if (state.wakeSleepCtrl) state.wakeSleepCtrl.abort();
     state.shutdownController.abort();
     if (state.activeJob) { metrics.status = 'DRAINING'; state.activeJob.armGraceTimer(); }
     return state.runPromise || Promise.resolve(snapshot());
@@ -189,11 +264,15 @@ function createLongLivedScanWorker(options) {
   function start() {
     if (!validated.ok) return Promise.resolve(snapshot());
     if (state.runPromise) return state.runPromise;
-    state.runPromise = runWorkerLoop(validated.cfg, metrics, state).then(() => snapshot());
+    state.runPromise = runWorkerLoop(validated.cfg, metrics, state, triggerWake, detachWake).then(() => snapshot());
     return state.runPromise;
   }
 
-  return { workerId, start, requestShutdown, getMetrics, isRunning: () => metrics.status === 'RUNNING' || metrics.status === 'DRAINING' };
+  return {
+    workerId, start, requestShutdown, stop: requestShutdown, triggerWake,
+    getMetrics, getWakeStats,
+    isRunning: () => metrics.status === 'RUNNING' || metrics.status === 'DRAINING',
+  };
 }
 
 function attachShutdownSignals(worker, targetProcess = process) {
