@@ -31,9 +31,9 @@ const { readList, validateHoldoutManifest, LIST_PATH } = require('./lib/holdout-
 const {
   DEFAULT_MAX_PER_RULE,
   DEFAULT_MAX_TOTAL,
-  validateWeeklyHoldoutManifest,
   sampleHoldoutFindings,
 } = require('../src/core/weekly-holdout-job');
+const { isBlockingCheck } = require('../src/core/confidence');
 const { ruleIdentity } = require('../src/core/rule-identity');
 
 const ROOT = path.join(__dirname, '..');
@@ -96,7 +96,10 @@ function runScan(dir, outDir) {
   if (!r.reportText) return { status: 'not checked', reason: r.noReport || 'the scan wrote no report', seconds };
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, 'scan-report.json'), r.reportText);
-  return { status: 'scanned', gateStatus: r.report && r.report.gateStatus, exit: r.res.status, seconds, report: 'scan-report.json' };
+  const checksSummary = r.report && r.report.summary && r.report.summary.checks;
+  const blockingErrors = checksSummary && Number.isInteger(checksSummary.blockingErrors) ? checksSummary.blockingErrors : null;
+  const gateStatus = (r.report && r.report.gateStatus) || (blockingErrors !== null ? (blockingErrors > 0 ? 'BLOCKED' : 'PASSED') : null);
+  return { status: 'scanned', gateStatus, blockingErrors, exit: r.res.status, seconds, report: 'scan-report.json' };
 }
 
 /** Every pack under packs/ except the SDK, by directory name. */
@@ -146,7 +149,9 @@ function extractBlockingFindings(report, repoRow) {
     if (Number.isInteger(mod.unparsedFiles) && mod.unparsedFiles > 0) unparsedFiles += mod.unparsedFiles;
     for (const c of mod.checks || []) {
       if (c.passed || !c.file) continue;
-      if (c.blocking === false || (c.severity && c.severity !== 'error' && c.severity !== 'critical' && c.severity !== 'high')) continue;
+      if (c.blocking === false || c.wouldBlock === false) continue;
+      if (c.severity && c.severity !== 'error' && c.severity !== 'critical' && c.severity !== 'high') continue;
+      if (c.blocking !== true && c.wouldBlock !== true && !isBlockingCheck(c)) continue;
       findings.push({
         ruleId: c.ruleId || ruleIdentity({ name: c.name, file: c.file }),
         repo, commit,
@@ -192,12 +197,14 @@ function main(argv) {
   const o = parseArgs(argv);
   const list = readList(o.list, { strict: o.strictManifest });
   const manifestValidation = o.strictManifest
-    ? validateWeeklyHoldoutManifest(list)
+    ? validateHoldoutManifest(list)
     : validateHoldoutManifest(list, { minRepos: 1 });
   const todo = select(list.repos, o);
   if (o.dryRun) { for (const r of todo) console.log(`${r.id}\t${r.language}\t${r.sha}`); return 0; }
   fs.mkdirSync(o.outDir, { recursive: true });
+  const startedAt = Date.now();
   const rows = todo.map((r) => { const row = scanRepo(r, o); console.log(`${row.status.padEnd(11)} ${r.id} (${row.scan ? row.scan.seconds : 0}s)`); return row; });
+  const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
   const sampleDoc = buildHoldoutSample({ list, rows, outDir: o.outDir, seed: o.seed, maxPerRule: o.maxPerRule, maxTotal: o.maxTotal });
   const sampleName = o.shard ? `sample-${o.shard[0]}of${o.shard[1]}.json` : 'sample.json';
   const samplePath = o.sampleOut || path.join(o.outDir, sampleName);
@@ -205,7 +212,7 @@ function main(argv) {
   fs.writeFileSync(samplePath, `${JSON.stringify(sampleDoc, null, 2)}\n`);
   const name = o.shard ? `manifest-${o.shard[0]}of${o.shard[1]}.json` : 'manifest.json';
   const doc = {
-    schema: 1, week: list.week, generatedAt: new Date().toISOString(),
+    schema: 1, week: list.week, generatedAt: new Date().toISOString(), elapsedSeconds,
     engine: require('../package.json').version, suite: 'full', packs: o.packs ? packIds() : [],
     manifestValidation: { status: manifestValidation.status, repoCount: manifestValidation.repoCount, violations: manifestValidation.violations },
     sampleFile: path.relative(o.outDir, samplePath), sampleStatus: sampleDoc.status,
