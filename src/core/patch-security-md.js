@@ -166,23 +166,19 @@ function closerCandidateInfo(line) {
   if (ch !== '`' && ch !== '~') return null;
   let count = 0;
   while (end - count >= 0 && line[end - count] === ch) count += 1;
-  return count >= 3 ? { marker: ch, count } : null;
+  return count >= 3 ? { marker: ch, count, markerStart: end - count + 1 } : null;
 }
 
-function closerIndentIfMatch(line, steps, marker, minCount) {
+function closerIndentIfMatch(line, steps, cand, minCount) {
+  if (cand.count < minCount) return -1;
   const cur = makeCursor(line);
   for (const step of steps) {
     if (step.kind === 'bq') { if (!consumeOneBlockquote(cur)) return -1; }
     else consumeCols(cur, step.n);
+    if (cur.pos > cand.markerStart) return -1;
   }
-  const extra = consumeCols(cur, (line.length - cur.pos) * 4 + cur.virt);
-  if (cur.virt !== 0) return -1;
-  const s = cur.line;
-  let count = 0;
-  while (s[cur.pos + count] === marker) count += 1;
-  if (count < minCount) return -1;
-  for (let i = cur.pos + count; i < s.length; i += 1) if (s[i] !== ' ' && s[i] !== '\t') return -1;
-  return extra;
+  const extra = consumeCols(cur, (cand.markerStart - cur.pos) * 4 + cur.virt);
+  return cur.virt === 0 && cur.pos === cand.markerStart ? extra : -1;
 }
 
 function stripMatchingBodyPrefix(line, steps, fenceIndent) {
@@ -221,7 +217,7 @@ function fencedBlocks(text) {
   return blocks;
 }
 
-function findCloserEnds(closerList, startIdx, minCount, lines, c, marker, deadline, state) {
+function findCloserEnds(closerList, startIdx, minCount, lines, c, deadline, state) {
   let lo = 0;
   let hi = closerList.length;
   while (lo < hi) {
@@ -229,26 +225,27 @@ function findCloserEnds(closerList, startIdx, minCount, lines, c, marker, deadli
     if (closerList[mid].idx <= startIdx) lo = mid + 1;
     else hi = mid;
   }
-  const wantCont = c.fenceIndent >= 2 && (c.steps.length === 0 || c.fenceIndent >= 4);
+  const wantCont = c.fenceIndent >= 2;
   let exactContIdx = -1;
-  let looseContIdx = -1;
+  let minLooseExtra = c.fenceIndent + 3;
+  const looseEnds = [];
   let strictIdx = -1;
   for (let k = lo; k < closerList.length; k += 1) {
-    const err = chargeWork(state, c.steps.length + 1, deadline);
+    const cand = closerList[k];
+    const err = chargeWork(state, c.steps.length + cand.markerStart + 1, deadline);
     if (err) return { err, ends: [] };
-    if (closerList[k].count < minCount) continue;
-    const idx = closerList[k].idx;
-    const extra = closerIndentIfMatch(lines[idx], c.steps, marker, minCount);
+    if (cand.count < minCount) continue;
+    const extra = closerIndentIfMatch(lines[cand.idx], c.steps, cand, minCount);
     if (extra < 0) continue;
-    if (extra <= 3) { strictIdx = idx; break; }
+    if (extra <= 3) { strictIdx = cand.idx; break; }
     if (wantCont) {
-      if (exactContIdx < 0 && extra <= c.fenceIndent) exactContIdx = idx;
-      if (looseContIdx < 0 && extra <= c.fenceIndent + 3) looseContIdx = idx;
+      if (exactContIdx < 0 && extra <= c.fenceIndent) exactContIdx = cand.idx;
+      else if (extra > c.fenceIndent && extra <= minLooseExtra) { looseEnds.push(cand.idx); minLooseExtra = extra - 1; }
     }
   }
   const strictEnd = strictIdx >= 0 ? strictIdx : lines.length;
   const ends = [];
-  for (const idx of [exactContIdx, looseContIdx]) {
+  for (const idx of [exactContIdx, ...looseEnds]) {
     if (idx >= 0 && idx < strictEnd && !ends.includes(idx)) ends.push(idx);
   }
   ends.push(strictEnd);
@@ -274,7 +271,7 @@ function independentFenceBlocks(text, opts = {}) {
     stripped[i] = stripContainerPrefix(lines[i]);
     prefixLen[i + 1] = prefixLen[i] + lines[i].length + 1;
     const cand = closerCandidateInfo(lines[i]);
-    if (cand) closers[cand.marker].push({ idx: i, count: cand.count });
+    if (cand) closers[cand.marker].push({ idx: i, count: cand.count, markerStart: cand.markerStart });
   }
 
   const blocks = [];
@@ -284,7 +281,7 @@ function independentFenceBlocks(text, opts = {}) {
     if ((++ticks & 255) === 0 && deadline !== null && Date.now() > deadline) return { ok: false, reason: 'screen-timeout', blocks: [] };
     const c = stripped[i];
     if (!c.open) continue;
-    const found = findCloserEnds(closers[c.open.marker], i, c.open.count, lines, c, c.open.marker, deadline, state);
+    const found = findCloserEnds(closers[c.open.marker], i, c.open.count, lines, c, deadline, state);
     if (found.err) return { ok: false, reason: found.err, blocks: [] };
     for (const endIdx of found.ends) {
       if (blocks.length >= maxBlocks) return { ok: false, reason: 'too-large', blocks: [] };
@@ -330,27 +327,33 @@ function extractIndentedFromLines(lines) {
   return blocks;
 }
 
-/** Extract CommonMark 4-column indented code blocks (raw, blockquote, and list-initial Rule 2). */
+/** Extract CommonMark 4-column indented code blocks (raw, blockquote, and nested list stack). */
 function indentedBlocks(text) {
   const lines = splitAllLines(String(text));
   const out = extractIndentedFromLines(lines);
   let hasContainer = false;
-  let activeListCols = 0;
+  const listStack = [];
   const unboxed = lines.map((line) => {
     const cur = makeCursor(line);
     let q = 0;
     while (consumeOneBlockquote(cur)) q += 1;
-    const lm = consumeListMarker(cur);
-    if (lm) { hasContainer = true; activeListCols = lm.n; return materializeRest(cur); }
     if (q > 0) hasContainer = true;
-    if (activeListCols > 0) {
-      if (cur.pos < line.length && line.slice(cur.pos).trim().length > 0) {
-        const eaten = consumeCols(cur, activeListCols);
-        if (eaten < activeListCols) activeListCols = 0;
-      }
-      return materializeRest(cur);
+    if (cur.virt === 0 && (cur.pos >= line.length || line.slice(cur.pos).trim().length === 0)) return materializeRest(cur);
+    let matched = 0;
+    while (matched < listStack.length) {
+      const { pos, col, virt } = cur;
+      if (consumeCols(cur, listStack[matched]) === listStack[matched]) { matched += 1; continue; }
+      cur.pos = pos; cur.col = col; cur.virt = virt;
+      break;
     }
-    return q > 0 ? materializeRest(cur) : line;
+    listStack.length = matched;
+    while (cur.pos < line.length || cur.virt > 0) {
+      if (consumeOneBlockquote(cur)) { hasContainer = true; continue; }
+      const lm = consumeListMarker(cur);
+      if (lm) { hasContainer = true; listStack.push(lm.n); continue; }
+      break;
+    }
+    return hasContainer ? materializeRest(cur) : line;
   });
   return hasContainer ? [...out, ...extractIndentedFromLines(unboxed)] : out;
 }
