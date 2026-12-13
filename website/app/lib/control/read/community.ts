@@ -132,13 +132,27 @@ export function collectorHealth(rows: Row[], now: Date = new Date()): CollectorH
 const finish = <T extends { collector: CollectorHealth }>(data: T): ReadResult<T> =>
   data.collector.state === "not_checked" ? { state: "not_checked", reason: data.collector.reason, data } : ok(data);
 
+export async function readLaunchThreadId(sql: Sql | null): Promise<string | null> {
+  if (!sql) return null;
+  try {
+    const rows = await sql`
+      SELECT query FROM community_queries
+      WHERE source = 'hn' AND kind = 'thread-watch' AND purpose = 'mention' AND enabled = TRUE
+      ORDER BY updated_at DESC, id DESC LIMIT 1
+    `;
+    const q = rows[0]?.query != null ? String(rows[0].query).trim() : "";
+    return /^\d{1,16}$/.test(q) ? q : null;
+  } catch { return null; }
+}
+
 export async function readMentions(
   sql: Sql | null,
-  opts: { state?: string; source?: string; q?: string; limit?: number; now?: Date } = {},
+  opts: { state?: string; source?: string; q?: string; threadId?: string; limit?: number; now?: Date } = {},
 ): Promise<ReadResult<MentionsFeedData>> {
   if (!sql) return notChecked("database_unavailable");
   const stateFilter = opts.state && MENTION_STATES.includes(opts.state as MentionState) ? opts.state : null;
   const srcFilter = typeof opts.source === "string" && opts.source.trim() ? opts.source.trim().slice(0, 40) : null;
+  const threadFilter = typeof opts.threadId === "string" && /^\d{1,16}$/.test(opts.threadId.trim()) ? opts.threadId.trim() : null;
   const q = typeof opts.q === "string" ? opts.q.trim().slice(0, 120) : "";
   const qLike = q ? `%${q.replace(/[\\%_]/g, "\\$&")}%` : null;
   const qExact = q || null;
@@ -152,6 +166,7 @@ export async function readMentions(
         WHERE 'mention' = ANY(purposes)
           AND (${stateFilter}::text IS NULL OR state = ${stateFilter})
           AND (${srcFilter}::text IS NULL OR source = ${srcFilter})
+          AND (${threadFilter}::text IS NULL OR thread_id = ${threadFilter})
           AND (${qLike}::text IS NULL OR title ILIKE ${qLike} ESCAPE '\\' OR body_text ILIKE ${qLike} ESCAPE '\\'
                OR author ILIKE ${qLike} ESCAPE '\\' OR ${qExact}::text = ANY(matched_queries))
         ORDER BY posted_at DESC NULLS LAST, id DESC LIMIT ${limit}

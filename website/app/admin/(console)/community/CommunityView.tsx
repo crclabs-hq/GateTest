@@ -1,12 +1,16 @@
 import Link from "next/link";
 import { controlSql, type Sql } from "@/app/lib/control/contracts";
-import { MENTION_STATES, readMentions, readThread } from "@/app/lib/control/read/community";
+import { storyIdOf } from "@/app/lib/control/launch-shared";
+import { MENTION_STATES, readLaunchThreadId, readMentions, readThread } from "@/app/lib/control/read/community";
+import { LaunchView } from "../launch/LaunchView";
 import { StatusDot } from "../_ui/StatusDot";
 import { CommunityDraftPanel, CommunityTriage } from "./CommunityTriage";
 
-export type CommunitySearch = { state?: string; source?: string; q?: string; item?: string };
+export type CommunitySearch = { state?: string; source?: string; q?: string; item?: string; thread?: string; view?: string };
 
-export async function CommunityView({ search = {}, sql, now }: { search?: CommunitySearch; sql?: Sql | null; now?: Date }) {
+export async function CommunityView({
+  search = {}, savedView, sql, now,
+}: { search?: CommunitySearch; savedView?: "launch"; sql?: Sql | null; now?: Date }) {
   const db = sql === undefined ? controlSql() : sql;
 
   if (search.source && search.item) {
@@ -60,14 +64,30 @@ export async function CommunityView({ search = {}, sql, now }: { search?: Commun
     );
   }
 
-  const read = await readMentions(db, { state: search.state, source: search.source, q: search.q, now });
+  const isLaunch = savedView === "launch";
+  const requestedThread = storyIdOf(search.thread);
+  const threadId = requestedThread != null ? String(requestedThread) : isLaunch ? await readLaunchThreadId(db) : null;
+  const read = await readMentions(db, {
+    state: search.state, source: search.source ?? (isLaunch ? "hn" : undefined),
+    q: search.q, threadId: threadId ?? undefined, now,
+  });
   const items = read.data?.items ?? [];
   const unreadText = read.state === "ok" && read.data ? read.data.unread : "not checked";
 
   return (
     <>
-      <h1 className="mc-h1">Community</h1>
-      <p className="mc-sub">Mentions monitor (unread: {unreadText}). Escaped plain text only; nothing posts externally.</p>
+      <div className="mc-topbar">
+        {isLaunch
+          ? <Link className="mc-link-btn" href="/admin/launch?view=community">All Community mentions</Link>
+          : <Link className="mc-link-btn" href="/admin/launch">Launch saved view</Link>}
+      </div>
+      <h1 className="mc-h1">{isLaunch ? "Launch" : "Community"}</h1>
+      <p className="mc-sub">
+        {isLaunch
+          ? `Launch thread saved view inside Community${threadId ? ` (thread ${threadId})` : ""}. `
+            + "Replies on the watched launch thread appear here even without naming GateTest; nothing posts externally."
+          : `Mentions monitor (unread: ${unreadText}). Escaped plain text only; nothing posts externally.`}
+      </p>
       {read.state === "not_checked" ? (
         <section className="mc-tile" data-state="NOT CHECKED" role="alert">
           <div className="mc-tile-head"><h2 className="mc-tile-title">Collector status</h2><StatusDot state="NOT CHECKED" /></div>
@@ -79,12 +99,19 @@ export async function CommunityView({ search = {}, sql, now }: { search?: Commun
         </p>
       )}
       <form method="get" action="/admin/launch" className="mc-actions" aria-label="Filter mentions">
-        <input type="hidden" name="view" value="community" />
+        {!isLaunch ? <input type="hidden" name="view" value="community" /> : null}
+        {isLaunch ? (
+          <input name="thread" className="mc-input" defaultValue={threadId ?? ""}
+            placeholder="Launch HN story id" aria-label="Launch thread" />
+        ) : null}
         <select name="state" className="mc-input" defaultValue={search.state ?? ""} aria-label="State filter">
           <option value="">All states</option>
           {MENTION_STATES.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
-        <input name="source" className="mc-input" defaultValue={search.source ?? ""} placeholder="Source (hn)" aria-label="Source filter" />
+        {!isLaunch ? (
+          <input name="source" className="mc-input" defaultValue={search.source ?? ""}
+            placeholder="Source (hn)" aria-label="Source filter" />
+        ) : null}
         <input name="q" className="mc-input" defaultValue={search.q ?? ""} placeholder="Search text or query" aria-label="Query filter" />
         <button type="submit" className="mc-btn">Filter</button>
       </form>
@@ -121,6 +148,7 @@ export async function CommunityView({ search = {}, sql, now }: { search?: Commun
           </table></div>
         )}
       </div>
+      {isLaunch ? <LaunchView /> : null}
     </>
   );
 }

@@ -10,15 +10,13 @@ import { EFFECTS, stepUpFollows, type ActionSpec, type Effect } from "../contrac
 import { sessionRevoke } from "./session";
 import { scanTriage } from "./scans-triage";
 import { queuePause } from "./queue-pause";
-import { launchDraft, launchPoll, launchSeoSubmit } from "./launch";
+import { launchSeoSubmit } from "./launch";
 import { communityDraft, communityMark, communityReplied } from "./community";
 
 export const ACTIONS: ReadonlyArray<ActionSpec<unknown, unknown>> = [
   sessionRevoke,
   scanTriage,
   queuePause,
-  launchPoll,
-  launchDraft,
   launchSeoSubmit,
   communityMark,
   communityReplied,
