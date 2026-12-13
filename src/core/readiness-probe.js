@@ -40,6 +40,9 @@
 const { isSafeRevision } = require('./diff-base');
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+// The free preview is enqueue-and-poll (GT-F.116): poll its pollUrl this often, for at most this long.
+const SCAN_POLL_INTERVAL_MS = 5_000;
+const SCAN_POLL_DEADLINE_MS = 120_000;
 
 /** Severity of a failed step. `critical` fails the probe. */
 const CRITICAL = 'critical';
@@ -541,9 +544,9 @@ async function checkSchedulerEndpoints(fetchFn, base, paths) {
  * endpoint a stranger uses. No third party's resources, no payment, no
  * customer data, no credentials.
  */
-async function checkProductWorks(fetchFn, base, repoUrl) {
+async function checkProductWorks(fetchFn, base, repoUrl, poll = {}) {
   const name = 'product/scan';
-  const r = await request(fetchFn, `${base}/api/scan/preview`, {
+  const posted = await request(fetchFn, `${base}/api/scan/preview`, {
     method: 'POST',
     json: { repoUrl },
     // A real scan does real work — the 10s default would report our own
@@ -551,7 +554,40 @@ async function checkProductWorks(fetchFn, base, repoUrl) {
     timeoutMs: 45_000,
   });
 
-  if (!r.ok) return fail(name, `free scan unreachable: ${r.error}`, CRITICAL, 'The free preview is the top of the funnel. If it does not answer, no visitor can ever become a customer.');
+  if (!posted.ok) return fail(name, `free scan unreachable: ${posted.error}`, CRITICAL, 'The free preview is the top of the funnel. If it does not answer, no visitor can ever become a customer.');
+
+  // GT-F.116 (ADR-010 stage 3): the preview enqueues and answers 202 { id, pollUrl };
+  // GET pollUrl carries the result. Reading the 202 itself as the answer held the
+  // Estate Probe red with the scan working (issue #32786).
+  let r = posted;
+  if (posted.status === 202) {
+    const queued = parseJson(posted.body);
+    const pollUrl = queued && typeof queued.pollUrl === 'string' ? queued.pollUrl : '';
+    if (!pollUrl) {
+      return fail(name, 'free scan answered 202 with no pollUrl: the result cannot be read', CRITICAL,
+        'POST /api/scan/preview must answer 202 { id, pollUrl } (website/app/lib/scan-request-handlers.js).',
+        { status: posted.status, body: String(posted.body || '').slice(0, 300) });
+    }
+    const intervalMs = poll.intervalMs ?? SCAN_POLL_INTERVAL_MS;
+    const deadlineMs = poll.deadlineMs ?? SCAN_POLL_DEADLINE_MS;
+    const sleepFn = poll.sleepFn || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    const target = /^https?:\/\//.test(pollUrl) ? pollUrl : `${base}${pollUrl}`;
+    let waited = 0;
+    let state = 'queued';
+    while (state === 'queued' || state === 'running') {
+      if (waited >= deadlineMs) {
+        return fail(name, `free scan still ${state} after ${Math.round(deadlineMs / 1000)}s: no result to read`, CRITICAL,
+          'A visitor waiting this long sees nothing. Check the scan worker lanes draining scan_queue and /api/scan/worker/tick.',
+          { pollUrl });
+      }
+      await sleepFn(intervalMs);
+      waited += intervalMs;
+      r = await request(fetchFn, target);
+      if (!r.ok) return fail(name, `free scan result unreachable: ${r.error}`, CRITICAL, `The scan was queued but GET ${pollUrl} did not answer.`);
+      const polled = parseJson(r.body);
+      state = r.status === 200 && polled && typeof polled.state === 'string' ? polled.state : 'answered';
+    }
+  }
 
   const data = parseJson(r.body);
   const excerpt = String(r.body || '').slice(0, 300);
@@ -647,6 +683,9 @@ const DEFAULT_CRON_PATHS = ['/api/watches/tick', '/api/scan/worker/tick'];
  * @param {number} [opts.now] — injectable clock for tests
  * @param {Array}  [opts.surfaces]
  * @param {Array}  [opts.cronPaths]
+ * @param {Function} [opts.sleepFn] — `(ms) => Promise` between scan polls; injectable for tests
+ * @param {number} [opts.scanPollIntervalMs]
+ * @param {number} [opts.scanPollDeadlineMs]
  * @returns {Promise<{ready: boolean, steps: Array, failures: Array, summary: object}>}
  */
 async function runReadinessProbe(opts = {}) {
@@ -661,7 +700,11 @@ async function runReadinessProbe(opts = {}) {
   steps.push(...await checkCustomerSurfaces(fetchFn, base, opts.surfaces || DEFAULT_SURFACES));
   steps.push(...await checkSchedulerEndpoints(fetchFn, base, opts.cronPaths || DEFAULT_CRON_PATHS));
   if (opts.skipProductCheck !== true) {
-    steps.push(await checkProductWorks(fetchFn, base, opts.canaryRepo || DEFAULT_CANARY_REPO));
+    steps.push(await checkProductWorks(fetchFn, base, opts.canaryRepo || DEFAULT_CANARY_REPO, {
+      sleepFn: opts.sleepFn,
+      intervalMs: opts.scanPollIntervalMs,
+      deadlineMs: opts.scanPollDeadlineMs,
+    }));
   }
 
   // A not-checked step is neither a pass nor a failure (Doctrine #1) — it is
