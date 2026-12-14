@@ -9,6 +9,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { hasStaticCoreLoader, loadStaticCore } = require('./sovereign-engine-loaders');
 
 const MAX_INPUT_BYTES = 16 * 1024 * 1024;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -181,7 +182,7 @@ function loadEngineSafe(moduleName, opts) {
   }
   const modPath = path.join(__dirname, `${moduleName}.js`);
   try {
-    return { ok: true, mod: require(modPath) };
+    return { ok: true, mod: hasStaticCoreLoader(moduleName) ? loadStaticCore(moduleName) : require(modPath) };
   } catch (err) {
     const msg = err && err.code === 'MODULE_NOT_FOUND'
       ? `Sovereign engine "${moduleName}" is not installed in this build`

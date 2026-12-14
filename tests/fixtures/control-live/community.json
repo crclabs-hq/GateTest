@@ -1,0 +1,9 @@
+{
+  "owner": "community (ADR-038 GT-C.37)",
+  "jobs": [
+    {
+      "kind": "community_poll",
+      "test": "tests/gt-c37-community-poll-job.test.js"
+    }
+  ]
+}

@@ -48,10 +48,10 @@ function licensedModulesForTier(tier, opts = {}) {
  * (github-callback.js planPublicPrComment), and the free path is the
  * deterministic tier with no subscription, which the tier already leaves
  * unentitled.
- * @param {{ tier: string, continuous?: boolean }} run
+ * @param {{ tier: string, continuous?: boolean, entitlements?: string[] }} run
  */
-function licensedModulesForRun({ tier, continuous = false }) {
-  return licensedModulesForTier(continuous ? 'continuous' : tier);
+function licensedModulesForRun({ tier, continuous = false, entitlements }) {
+  return licensedModulesForTier(continuous ? 'continuous' : tier, entitlements ? { entitlements } : undefined);
 }
 
 /** @param {unknown} f a ranked finding */
@@ -66,18 +66,37 @@ function notCheckedReason(tier) {
 }
 
 /**
+ * Paid-pack entitlement metadata attached to hosted scan engineMeta (GT-S.28).
+ * Fail-closed: any non-'ok' reader status records empty packEntitlements and
+ * `packEntitlementsStatus: 'not_checked'` with the reason.
+ */
+function packEntitlementMeta(packResult) {
+  if (!packResult || typeof packResult !== 'object') return {};
+  if (packResult.status === 'ok' && Array.isArray(packResult.entitlements)) {
+    return { packEntitlements: [...packResult.entitlements], packEntitlementsStatus: 'ok' };
+  }
+  return {
+    packEntitlements: [],
+    packEntitlementsStatus: 'not_checked',
+    packEntitlementsReason: typeof packResult.reason === 'string' && packResult.reason ? packResult.reason : 'not checked: entitlement store unavailable',
+  };
+}
+
+/**
  * The record a job stores next to modulesRequested / modulesRan /
  * modulesNotChecked: what the run was entitled to, and what it therefore did
  * not check, with the reason.
  * @param {string} tier
  * @param {string[]} licensed  the entitlement the run carried
+ * @param {{ packEntitlements?: { status?: string, entitlements?: string[], reason?: string|null } }} [opts]
  */
-function entitlementMeta(tier, licensed) {
+function entitlementMeta(tier, licensed, opts) {
   const held = Array.isArray(licensed) ? licensed : [];
   const missing = LICENSED_MODULE_IDS.filter((m) => !held.includes(m));
   return {
     licensedModules: held,
     licensedNotChecked: missing.map((m) => ({ module: m, label: LICENSED_LABELS[m] || m, reason: notCheckedReason(tier) })),
+    ...(opts && opts.packEntitlements ? packEntitlementMeta(opts.packEntitlements) : {}),
   };
 }
 
@@ -94,6 +113,7 @@ module.exports = {
   licensedModulesForTier,
   licensedModulesForRun,
   isLicensedFinding,
+  packEntitlementMeta,
   entitlementMeta,
   licensedNotCheckedLines,
 };

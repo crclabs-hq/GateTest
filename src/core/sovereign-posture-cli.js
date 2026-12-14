@@ -10,6 +10,7 @@
 const fs = require('node:fs'), path = require('node:path');
 const { readRegularFileNoFollow } = require('./safe-fs');
 const { writeFileAtomic } = require('./atomic-write');
+const { hasStaticCoreLoader, loadStaticCore } = require('./sovereign-engine-loaders');
 
 const MAX_INPUT_BYTES = 16 * 1024 * 1024;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -146,7 +147,7 @@ function loadEngineSafe(moduleName, io) {
     try { const m = io.loader(moduleName); return isPlainObject(m) ? { ok: true, mod: m } : { ok: false, error: `Engine "${moduleName}" is not available` }; }
     catch (err) { return { ok: false, error: `Failed to load engine "${moduleName}": ${err.message}` }; }
   }
-  try { return { ok: true, mod: require(path.join(__dirname, `${moduleName}.js`)) }; }
+  try { return { ok: true, mod: hasStaticCoreLoader(moduleName) ? loadStaticCore(moduleName) : require(path.join(__dirname, `${moduleName}.js`)) }; }
   catch (err) { return { ok: false, error: `Failed to initialize compliance engine "${moduleName}": ${err.message}` }; }
 }
 

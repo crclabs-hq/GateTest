@@ -8,6 +8,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { hasStaticCoreLoader, loadStaticCore } = require('./sovereign-engine-loaders');
 const {
   POSTURE_CLI_COMMANDS,
   POSTURE_SUBCOMMAND_DEFS,
@@ -235,7 +236,7 @@ function loadEngineSafe(moduleName, opts) {
       return isPlainObject(injected) ? { ok: true, mod: injected } : { ok: false, error: `Engine "${moduleName}" is not available` };
     } catch (err) { return { ok: false, error: `Failed to load engine "${moduleName}": ${err.message}` }; }
   }
-  try { return { ok: true, mod: require(path.join(__dirname, `${moduleName}.js`)) }; }
+  try { return { ok: true, mod: hasStaticCoreLoader(moduleName) ? loadStaticCore(moduleName) : require(path.join(__dirname, `${moduleName}.js`)) }; }
   catch (err) { return { ok: false, error: `Failed to initialize compliance engine "${moduleName}": ${err.message}` }; }
 }
 

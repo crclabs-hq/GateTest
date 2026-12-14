@@ -162,4 +162,16 @@ function environmentFailureLine(out, projectRoot) {
   return null;
 }
 
-module.exports = { dependenciesMissing, offlineEnv, environmentFailureLine, workspaceDirs, workspacePatterns };
+/**
+ * The test-command time limit: `modules.unitTests.timeoutSeconds` when it is a
+ * positive finite number, else `fallbackMs` (issue #25431: a 450 s suite was
+ * always NOT CHECKED under the fixed 300 s limit).
+ */
+function unitTestTimeoutMs(config, fallbackMs) {
+  const cfg = config && typeof config.getModuleConfig === 'function' ? config.getModuleConfig('unitTests') : null;
+  const seconds = cfg ? cfg.timeoutSeconds : undefined;
+  if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000);
+  return fallbackMs;
+}
+
+module.exports = { dependenciesMissing, offlineEnv, environmentFailureLine, workspaceDirs, workspacePatterns, unitTestTimeoutMs };
