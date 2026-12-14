@@ -389,7 +389,13 @@ async function loadDismissalsStore(opts = {}) {
     try {
       const make = typeof opts._makeReader === 'function' ? opts._makeReader : opts.makeDefaultReader;
       if (typeof make !== 'function') throw new Error('no finding_dismissals reader configured');
-      statsByRule = make({ databaseUrl: env.DATABASE_URL, fetchImpl: opts.fetchImpl });
+      statsByRule = make({
+        databaseUrl: env.DATABASE_URL,
+        fetchImpl: opts.fetchImpl,
+        pgClientFactory: opts.pgClientFactory,
+        pgRequire: opts.pgRequire,
+        env,
+      });
       if (typeof statsByRule !== 'function') throw new Error('the reader exports no statsByRule');
     } catch (err) {
       const msg = sanitizeErrorMessage(err);
