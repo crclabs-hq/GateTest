@@ -323,6 +323,8 @@ function literalKindAt(rawLines, maskedLines, i, col) {
  * finding, `echo "|| true"` was a finding, and a jq program containing a
  * literal `|` broke the pipeline splitter below.
  */
+const SHELL_ESCAPABLE = new Set(["'", '"', '`', '\\', '#', ';', '|', '&', '$', '(', ')']);
+
 function stripShellLiterals(raw) {
   const stack = [];
   let out = '';
@@ -333,6 +335,11 @@ function stripShellLiterals(raw) {
       out += c === "'" ? (stack.pop(), c) : ' ';
       continue;
     }
+    if (ctx === 'aq') {                       // ANSI-C $'...' quotes: backslash escapes apply
+      if (c === '\\' && i + 1 < raw.length) { out += '  '; i++; continue; }
+      out += c === "'" ? (stack.pop(), c) : ' ';
+      continue;
+    }
     if (ctx === 'dq') {                       // double quotes: only $( ) is code
       if (c === '\\' && i + 1 < raw.length) { out += '  '; i++; continue; }
       if (c === '"') { stack.pop(); out += c; continue; }
@@ -340,6 +347,8 @@ function stripShellLiterals(raw) {
       out += ' ';
       continue;
     }
+    if (c === '\\' && i + 1 < raw.length && SHELL_ESCAPABLE.has(raw[i + 1])) { out += '  '; i++; continue; }
+    if (c === '$' && raw[i + 1] === "'") { stack.push('aq'); out += "$'"; i++; continue; }
     if (c === "'") { stack.push('sq'); out += c; continue; }
     if (c === '"') { stack.push('dq'); out += c; continue; }
     if (c === '$' && raw[i + 1] === '(') { stack.push('cmd'); out += '$('; i++; continue; }

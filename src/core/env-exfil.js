@@ -18,6 +18,7 @@
 const { walkAst, FN_TYPES } = require('./ast-walk');
 const { parseEnvSource, BUDGET_REASONS } = require('./env-exfil-parse');
 const { textEnvSends, TextBudgetError } = require('./env-exfil-text');
+const { stripShellLiterals, literalKindAt } = require('./source-strip');
 
 const NON_SECRET = new Set(['NODE_ENV', 'PORT', 'HOST', 'HOSTNAME']);
 const NET_MODS = new Set(['undici', 'node-fetch', 'cross-fetch', 'axios', 'got', 'ky', 'superagent', 'http', 'https']);
@@ -366,35 +367,34 @@ const INLINE_RUN = /(?:^|[\s;&|(])(?:node|nodejs|deno|bun|python3?|ruby|perl|php
 const INLINE_ENV = /process\.env|Deno\.env|os\.environ|os\.getenv|\bENV\b|\$ENV\b|\$_ENV|getenv\s*\(|\$_SERVER/;
 const INLINE_NET = /\b(?:fetch|axios|got|requests|urllib|urlopen|httpx|http\.client|https?\.(?:request|get)|sendBeacon|Net::HTTP|LWP|curl_init|open-uri|URI\.open|socket)\b|file_get_contents\s*\(\s*['"]https?/;
 
-const SHELL_BREAK = new Set([32, 9, 59, 38, 124, 40]);
-
-/** Split a logical shell line on unquoted `;`, `&&`, `||`, `&` (never single `|`, `>&`/`<&`/`&>`, quotes, or `$(...)`) and strip POSIX `#` comments. O(N). */
+/** Split a logical shell line on unquoted `;`, `&&`, `||`, `&` (never single `|`, `|&`, `>&`/`<&`/`&>`, quotes, or command substitutions) and strip POSIX `#` comments via canonical `source-strip.js`. O(N). */
 function splitShellStatements(line) {
+  const masked = stripShellLiterals(line);
+  let codeEnd = masked.trimEnd().length;
+  const lastParen = masked.lastIndexOf(')');
+  const lastBt = masked.lastIndexOf('`');
   const parts = [];
-  const lastQ = { 39: line.lastIndexOf("'"), 34: line.lastIndexOf('"'), 96: line.lastIndexOf('`') };
-  const lastParen = line.lastIndexOf(')');
-  let start = 0, quote = 0, subst = 0, parens = 0;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line.charCodeAt(i);
-    if (quote === 39) { if (ch === 39) quote = 0; continue; }
-    if (ch === 92 && i + 1 < line.length) { i += 1; continue; }
-    if (quote !== 0) { if (ch === quote) quote = 0; continue; }
-    if ((ch === 39 || ch === 34 || ch === 96) && i < lastQ[ch]) { quote = ch; continue; }
-    if (ch === 36 && line.charCodeAt(i + 1) === 40 && i + 1 < lastParen) { subst += 1; i += 1; continue; }
-    if (subst > 0) {
-      if (ch === 40) parens += 1;
-      else if (ch === 41) { if (parens > 0) parens -= 1; else subst -= 1; }
-      continue;
-    }
-    if (ch === 35 && (i === start || SHELL_BREAK.has(line.charCodeAt(i - 1)))) { parts.push(line.slice(start, i)); return parts; }
+  let start = 0, cmdDepth = 0, btDepth = 0;
+  for (let i = 0; i < codeEnd; i += 1) {
+    const ch = masked.charCodeAt(i);
+    if (ch === 96 && (btDepth > 0 || i < lastBt)) { btDepth = btDepth ? 0 : 1; continue; }
+    if (ch === 36 && masked.charCodeAt(i + 1) === 40 && i + 1 < lastParen) { cmdDepth += 1; i += 1; continue; }
+    if (cmdDepth > 0 || btDepth > 0) { if (cmdDepth > 0 && ch === 41) cmdDepth -= 1; continue; }
     if (ch === 59) { parts.push(line.slice(start, i)); start = i + 1; }
     else if (ch === 38) {
-      const next = line.charCodeAt(i + 1), prev = i > 0 ? line.charCodeAt(i - 1) : 0;
+      const next = masked.charCodeAt(i + 1), prev = i > 0 ? masked.charCodeAt(i - 1) : 0;
       if (next === 38) { parts.push(line.slice(start, i)); i += 1; start = i + 1; }
-      else if (prev !== 62 && prev !== 60 && next !== 62) { parts.push(line.slice(start, i)); start = i + 1; }
-    } else if (ch === 124 && line.charCodeAt(i + 1) === 124) { parts.push(line.slice(start, i)); i += 1; start = i + 1; }
+      else if (prev !== 62 && prev !== 60 && prev !== 124 && next !== 62) { parts.push(line.slice(start, i)); start = i + 1; }
+    } else if (ch === 124 && masked.charCodeAt(i + 1) === 124) { parts.push(line.slice(start, i)); i += 1; start = i + 1; }
   }
-  parts.push(line.slice(start));
+  if (codeEnd < line.length) {
+    let j = codeEnd;
+    while (j < line.length && (line.charCodeAt(j) === 32 || line.charCodeAt(j) === 9)) j += 1;
+    const isComment = cmdDepth === 0 && btDepth === 0 && j < line.length && line.charCodeAt(j) === 35
+      && (() => { const k = literalKindAt([line], [masked], 0, j); return k !== 'code' && k !== 'string'; })();
+    if (!isComment) codeEnd = line.length;
+  }
+  if (start < codeEnd) parts.push(line.slice(start, codeEnd));
   return parts;
 }
 
