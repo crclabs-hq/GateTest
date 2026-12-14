@@ -32,8 +32,13 @@ const CONFIG_ROOTS = new Set(['config', 'appConfig', 'settings']);
 const isTrustedHostLiteral = (n) => n?.type === 'Literal' && typeof n.value === 'string' && n.value.trim().length > 0 && n.value.trim().toLowerCase() !== 'null';
 const EQ_OPS = new Set(['===', '==']);
 const NEQ_OPS = new Set(['!==', '!=']);
-const CFG_WEB_PREFILTER_RE = /\b(?:bypassSecurityTrust(?:Html|Script|ResourceUrl|Url|Style)|(?:route|activatedRoute)\.(?:snapshot|queryParams|params)|location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer)|(?:req|request)\.(?:url|originalUrl|path|cookies)|ctx\.(?:query|params)|(?:isRedirectAllowed|isSafeRedirect|isAllowedRedirect|allowRedirect|isValidRedirect|checkRedirect|validateRedirect|redirectAllowlist))\b|\{[^}\n;]{0,120}\b(?:query|params|body|headers|cookies)\b/;
-const hasCfgWebSinkCandidate = (text) => typeof text === 'string' && CFG_WEB_PREFILTER_RE.test(text);
+const CFG_WEB_DIRECT_RE = /\b(?:bypassSecurityTrust(?:Html|Script|ResourceUrl|Url|Style)|(?:route|activatedRoute)\.(?:snapshot|queryParams|params)|location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer)|(?:req|request)\.(?:url|originalUrl|path|cookies)|ctx\.(?:query|params)|(?:isRedirectAllowed|isSafeRedirect|isAllowedRedirect|allowRedirect|isValidRedirect|checkRedirect|validateRedirect|redirectAllowlist))\b/;
+const CFG_WEB_RES_PARAM_RE = /,\s*(?:res|response|reply)\b/;
+const CFG_WEB_DESTRUCT_RE = /\{[^}\n;]{0,120}\b(?:query|params|body|headers|cookies)\b/;
+const hasCfgWebSinkCandidate = (text) => typeof text === 'string' && (
+  CFG_WEB_DIRECT_RE.test(text)
+  || (CFG_WEB_RES_PARAM_RE.test(text) && CFG_WEB_DESTRUCT_RE.test(text))
+);
 
 const logicalParts = (n, op, out = []) => (!n ? out
   : (n.type === 'LogicalExpression' && n.operator === op ? (logicalParts(n.left, op, out), logicalParts(n.right, op, out), out) : (out.push(n), out)));
