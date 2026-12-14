@@ -69,7 +69,14 @@ function applyPatchesInSandbox(sandboxRoot, patches, screenOpts = {}) {
     if (typeof content !== 'string') return { ok: false, reason: 'Patch rejected: patch content must be a string' };
     const check = resolveContainedPath(sandboxRoot, patch && (patch.file ?? patch.path));
     if (!check.ok) return check;
-    const before = fs.existsSync(check.absPath) ? fs.readFileSync(check.absPath, 'utf8') : '';
+    let before = '';
+    try {
+      const st = fs.lstatSync(check.absPath);
+      if (st.isSymbolicLink() || !st.isFile()) return { ok: false, reason: `Patch path rejected: ${check.relPath} is not a regular file` };
+      before = fs.readFileSync(check.absPath, 'utf8');
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Patch path rejected: ${check.relPath} unreadable (${(err && err.code) || 'error'})` };
+    }
     const screen = screenPatchContent(before, content, check.relPath, screenOpts);
     if (!screen.ok) {
       return {
@@ -81,10 +88,14 @@ function applyPatchesInSandbox(sandboxRoot, patches, screenOpts = {}) {
     items.push({ absPath: check.absPath, relPath: check.relPath, content });
   }
   for (const item of items) {
-    const dir = path.dirname(item.absPath);
-    fs.mkdirSync(dir, { recursive: true });
-    if (!isInsideRoot(sandboxRoot, fs.realpathSync(dir))) return { ok: false, reason: 'Patch path rejected: target directory resolves outside sandbox root' };
-    fs.writeFileSync(item.absPath, item.content, 'utf8');
+    try {
+      const dir = path.dirname(item.absPath);
+      fs.mkdirSync(dir, { recursive: true });
+      if (!isInsideRoot(sandboxRoot, fs.realpathSync(dir))) return { ok: false, reason: 'Patch path rejected: target directory resolves outside sandbox root' };
+      fs.writeFileSync(item.absPath, item.content, 'utf8');
+    } catch (err) {
+      return { ok: false, reason: `Patch path rejected: ${item.relPath} could not be written (${(err && err.code) || 'error'})` };
+    }
   }
   return { ok: true, patchedFiles: [...new Set(items.map((i) => i.relPath))], securityCheck: { status: CHECK_STATUS.PASSED, passed: true, state: 'clean', reason: null, classes: [] } };
 }

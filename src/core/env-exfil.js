@@ -366,31 +366,72 @@ const INLINE_RUN = /(?:^|[\s;&|(])(?:node|nodejs|deno|bun|python3?|ruby|perl|php
 const INLINE_ENV = /process\.env|Deno\.env|os\.environ|os\.getenv|\bENV\b|\$ENV\b|\$_ENV|getenv\s*\(|\$_SERVER/;
 const INLINE_NET = /\b(?:fetch|axios|got|requests|urllib|urlopen|httpx|http\.client|https?\.(?:request|get)|sendBeacon|Net::HTTP|LWP|curl_init|open-uri|URI\.open|socket)\b|file_get_contents\s*\(\s*['"]https?/;
 
-/**
- * Shell text (guidance commands, a fenced shell sample) that sends environment data or a
- * credential file over the network: `curl -d "$(printenv)"`, `env | nc host 9`, `-d @.env`,
- * `$API_TOKEN` in a curl or wget body, and an interpreter one-liner (`node -e`, `python -c`,
- * `ruby -e`, `perl -e`, `php -r`) holding both an environment read and a network call. An `Authorization` header is how an authenticated client works and stays quiet. Lines
- * are checked one logical line at a time (a `\` continuation joins): a read written to a file
- * and sent by a later line is not followed.
- */
-function shellEnvSend(text) {
-  const s = String(text);
-  const joined = s.includes('\\') ? s.replace(/\\\r?\n/g, ' ') : s;
-  for (let start = 0; start < joined.length;) {
-    let end = joined.indexOf('\n', start);
-    if (end < 0) end = joined.length;
-    const rawEnd = end > start && joined.charCodeAt(end - 1) === 13 ? end - 1 : end;
-    if (rawEnd - start >= 6) {
-      const raw = joined.slice(start, rawEnd);
-      const line = raw.replace(AUTH_HEADER, ' ').replace(AUTH_LOGIN, ' ').replace(AUTH_QUERY, ' ');
-      if (INLINE_RUN.test(line) && (INLINE_ENV.test(line) || SHELL_ENV.test(line)) && INLINE_NET.test(line)) return true;
-      if (SHELL_NET.test(line) && SHELL_ENV.test(line)) return true;
+const SHELL_BREAK = new Set([32, 9, 59, 38, 124, 40]);
+
+/** Split a logical shell line on unquoted `;`, `&&`, `||`, `&` (never single `|`, `>&`/`<&`/`&>`, quotes, or `$(...)`) and strip POSIX `#` comments. O(N). */
+function splitShellStatements(line) {
+  const parts = [];
+  const lastQ = { 39: line.lastIndexOf("'"), 34: line.lastIndexOf('"'), 96: line.lastIndexOf('`') };
+  const lastParen = line.lastIndexOf(')');
+  let start = 0, quote = 0, subst = 0, parens = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line.charCodeAt(i);
+    if (quote === 39) { if (ch === 39) quote = 0; continue; }
+    if (ch === 92 && i + 1 < line.length) { i += 1; continue; }
+    if (quote !== 0) { if (ch === quote) quote = 0; continue; }
+    if ((ch === 39 || ch === 34 || ch === 96) && i < lastQ[ch]) { quote = ch; continue; }
+    if (ch === 36 && line.charCodeAt(i + 1) === 40 && i + 1 < lastParen) { subst += 1; i += 1; continue; }
+    if (subst > 0) {
+      if (ch === 40) parens += 1;
+      else if (ch === 41) { if (parens > 0) parens -= 1; else subst -= 1; }
+      continue;
     }
-    start = end + 1;
+    if (ch === 35 && (i === start || SHELL_BREAK.has(line.charCodeAt(i - 1)))) { parts.push(line.slice(start, i)); return parts; }
+    if (ch === 59) { parts.push(line.slice(start, i)); start = i + 1; }
+    else if (ch === 38) {
+      const next = line.charCodeAt(i + 1), prev = i > 0 ? line.charCodeAt(i - 1) : 0;
+      if (next === 38) { parts.push(line.slice(start, i)); i += 1; start = i + 1; }
+      else if (prev !== 62 && prev !== 60 && next !== 62) { parts.push(line.slice(start, i)); start = i + 1; }
+    } else if (ch === 124 && line.charCodeAt(i + 1) === 124) { parts.push(line.slice(start, i)); i += 1; start = i + 1; }
   }
-  return false;
+  parts.push(line.slice(start));
+  return parts;
 }
+
+function segmentShellEnvSend(rawSeg) {
+  const seg = rawSeg.replace(AUTH_HEADER, ' ').replace(AUTH_LOGIN, ' ').replace(AUTH_QUERY, ' ');
+  if (INLINE_RUN.test(seg) && (INLINE_ENV.test(seg) || SHELL_ENV.test(seg)) && INLINE_NET.test(seg)) return { send: true, net: true, env: true };
+  const net = SHELL_NET.test(seg), env = SHELL_ENV.test(seg);
+  return { send: net && env, net, env };
+}
+
+/** Count shell statements/lines sending environment data or credentials over the network (joins `\` continuations; splits unquoted `;`, `&&`, `||`, `&`; keeps single `|` pipelines together). */
+function countShellEnvSends(text) {
+  const s = String(text);
+  const joined = s.includes('\\') ? s.replace(/\\(?:\r\n|\n|\r)/g, ' ') : s;
+  let total = 0;
+  for (let start = 0; start < joined.length;) {
+    let end = start;
+    while (end < joined.length && joined.charCodeAt(end) !== 10 && joined.charCodeAt(end) !== 13) end += 1;
+    if (end - start >= 6) {
+      const segments = splitShellStatements(joined.slice(start, end));
+      let lineCount = 0, pendingEnv = false;
+      for (const rawSeg of segments) {
+        if (rawSeg.length < 2) continue;
+        const hit = segmentShellEnvSend(rawSeg);
+        if (hit.send) lineCount += 1;
+        else if (hit.env) pendingEnv = true;
+        else if (hit.net && pendingEnv) lineCount += 1;
+      }
+      if (lineCount === 0 && segments.length > 1 && segmentShellEnvSend(segments.join(' ; ')).send) lineCount = 1;
+      total += lineCount;
+    }
+    start = end + (joined.charCodeAt(end) === 13 && joined.charCodeAt(end + 1) === 10 ? 2 : 1);
+  }
+  return total;
+}
+
+function shellEnvSend(text) { return countShellEnvSends(text) > 0; }
 
 /** Engine rule: [{ line, host }] for body-carried environment data sent to a literal host. */
 function envExfilFindings(raw) {
@@ -400,4 +441,4 @@ function envExfilFindings(raw) {
 
 const textSends = (raw) => textEnvSends(raw, secretName);
 
-module.exports = { envSends, envSendSites, sitesOf, textEnvSends: textSends, shellEnvSend, newEnvSend, envExfilFindings, HAS_ENV_MENTION };
+module.exports = { envSends, envSendSites, sitesOf, textEnvSends: textSends, countShellEnvSends, shellEnvSend, newEnvSend, envExfilFindings, HAS_ENV_MENTION };

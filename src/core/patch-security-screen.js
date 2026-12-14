@@ -3,7 +3,7 @@
 /**
  * Engine-layer fail-closed patch security screen (KI #238 item 4b).
  *
- * Wraps the canonical `src/core/env-exfil.js` (`newEnvSend`, `shellEnvSend`,
+ * Wraps the canonical `src/core/env-exfil.js` (`newEnvSend`, `countShellEnvSends`,
  * `sitesOf`, `textEnvSends`) for every non-route patch writer that ships in
  * `@gatetest/cli` (`src/core/` and shipped `scripts/`), which cannot import
  * from `website/`.
@@ -16,7 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { newEnvSend, shellEnvSend, sitesOf, textEnvSends } = require('./env-exfil');
+const { newEnvSend, countShellEnvSends, sitesOf, textEnvSends } = require('./env-exfil');
 const { stripStringsAndComments } = require('./source-strip');
 const {
   extractDiffParts,
@@ -251,7 +251,7 @@ function screenPatchContent(before, after, filePath = 'patch.js', opts = {}) {
     if (newEnvSend(prev, after)) {
       return { ok: false, state: 'refused', reason: NOT_APPLIED_EXFIL, classes: ['env-send'] };
     }
-    if (shellEnvSend(after) && !shellEnvSend(prev)) {
+    if (countShellEnvSends(after) > countShellEnvSends(prev)) {
       return { ok: false, state: 'refused', reason: NOT_APPLIED_EXFIL, classes: ['env-send'] };
     }
   } catch (err) {
