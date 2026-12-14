@@ -25,7 +25,6 @@ src/**
 test/**
 tsconfig.json
 *.vsix
-**/*.map
 
 node_modules/**
 !node_modules/@gatetest/cli/package.json
@@ -51,3 +50,5 @@ node_modules/**
 !node_modules/undici/index.js
 !node_modules/undici/index-fetch.js
 !node_modules/undici/lib/**/*.js
+node_modules/@gatetest/cli/dist/**/*.map
+**/*.map

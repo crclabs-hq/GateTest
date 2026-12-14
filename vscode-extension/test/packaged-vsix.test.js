@@ -162,6 +162,16 @@ describe('GT-F.62 extension packaging & icon audit (source tree)', () => {
     assert.ok(ignoreLines.includes('!node_modules/acorn-jsx/index.js'), '.vscodeignore must whitelist acorn-jsx required by env-exfil-parse');
     assert.ok(!ignoreLines.includes('!node_modules/@gatetest/cli/src/**'), '.vscodeignore must not whitelist raw @gatetest/cli/src/**');
     assert.ok(!ignoreLines.includes('!node_modules/@gatetest/cli/lib/**'), '.vscodeignore must not whitelist raw @gatetest/cli/lib/**');
+    assert.ok(ignoreLines.includes('**/*.map'), '.vscodeignore must exclude **/*.map');
+    assert.ok(ignoreLines.includes('node_modules/@gatetest/cli/dist/**/*.map'), '.vscodeignore must exclude node_modules/@gatetest/cli/dist/**/*.map');
+    assert.ok(
+      ignoreLines.lastIndexOf('**/*.map') > ignoreLines.lastIndexOf('!node_modules/@gatetest/cli/dist/**'),
+      '**/*.map must follow !node_modules/@gatetest/cli/dist/** under last-match-wins semantics'
+    );
+    assert.ok(
+      ignoreLines.lastIndexOf('node_modules/@gatetest/cli/dist/**/*.map') > ignoreLines.lastIndexOf('!node_modules/@gatetest/cli/dist/**'),
+      'node_modules/@gatetest/cli/dist/**/*.map must follow !node_modules/@gatetest/cli/dist/** under last-match-wins semantics'
+    );
 
     const nonMainViolations = audit.violations.filter((v) => v.code !== 'main-entrypoint-missing');
     assert.deepStrictEqual(nonMainViolations, [], 'zero manifest, icon, license, README, or Open VSX violations');
@@ -239,23 +249,19 @@ describe('the packaged .vsix', () => {
   });
 
   it('loads every module the registry declares from the vsix layout — as many as the unpacked install loads', { skip }, async () => {
-    const resolveRegistryTarget = (cliRoot) => {
-      const distEntry = path.join(cliRoot, 'dist', 'index.js');
-      if (fs.existsSync(distEntry)) return distEntry;
-      return path.join(cliRoot, 'src', 'core', 'registry.js');
-    };
     const vsixCli = ext('node_modules', '@gatetest', 'cli');
-    const vsixEntry = resolveRegistryTarget(vsixCli);
-    if (vsixEntry.endsWith(path.join('dist', 'index.js'))) {
-      assert.ok(!names.some((n) => n.startsWith('extension/node_modules/@gatetest/cli/src/')), 'compiled vsix must contain zero raw @gatetest/cli/src/ files');
-    }
+    const vsixEntry = path.join(vsixCli, 'dist', 'index.js');
+    assert.ok(fs.existsSync(vsixEntry), 'packaged .vsix must ship compiled @gatetest/cli/dist/index.js (ADR-035)');
+    const rawEngineEntries = names.filter((n) => /^extension\/node_modules\/@gatetest\/cli\/(?:src\/|bin\/|lib\/.+\.[cm]?js)$/.test(n));
+    assert.deepStrictEqual(rawEngineEntries, [], 'packaged .vsix must contain zero raw @gatetest/cli src/, bin/, or lib/*.js files');
     const fromVsix = await loadRegistryIn(vsixEntry);
     assert.deepStrictEqual(fromVsix.warnings, [], 'no "Could not load module" warnings from the packaged engine');
     assert.ok(fromVsix.declared > 0, 'the registry declares modules');
     assert.strictEqual(fromVsix.loaded, fromVsix.declared, `all ${fromVsix.declared} declared modules load from the vsix`);
 
     const unpackedCli = path.join(EXT_DIR, 'node_modules', '@gatetest', 'cli');
-    const unpacked = resolveRegistryTarget(unpackedCli);
+    const unpackedDist = path.join(unpackedCli, 'dist', 'index.js');
+    const unpacked = fs.existsSync(unpackedDist) ? unpackedDist : path.join(unpackedCli, 'src', 'core', 'registry.js');
     if (fs.existsSync(unpacked)) {
       const fromInstall = await loadRegistryIn(unpacked);
       assert.strictEqual(fromVsix.loaded, fromInstall.loaded, 'the vsix loads the same module count as the npm install it was cut from');
