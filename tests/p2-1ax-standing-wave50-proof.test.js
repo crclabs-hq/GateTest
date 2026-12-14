@@ -50,11 +50,29 @@ describe('Wave 50 (P2.1ax / GT-F.320) — promote php:eval & web-headers:cors-wi
     assert.ok(rustUnimpl && rustUnimpl.standing !== 'proven', 'rust:unimplemented must stay honestly held at warning');
   });
 
-  it('enforces zero holdout/real-world/prior-wave overlap, 1 repo/owner, <= 2 TP per (rule, repo), pinned 40-hex SHAs, dual-judge kappa, and clean negative controls', () => {
+  it('enforces zero holdout/real-world/prior-wave overlap, 1 repo/owner, <= 2 TP per (rule, repo), unique pinned 40-hex SHAs, dual-judge kappa, and clean negative controls', () => {
     const vDoc = readJson('reliability-corpus/verdicts/p2-1ax-real-world-oss-2026-12-14.json');
     const pDoc = readJson('docs/proofs/p2-1ax-real-world-oss-2026-12-14.json');
     const holdoutSet = new Set((readJson('reliability-corpus/holdout/list.json').repos || []).map((r) => normSlug(r.url || r.repo || r)));
     const rwSet = new Set((readJson('reliability-corpus/real-world.json').repos || []).map((r) => normSlug(r.url || r.repo || r.name)));
+
+    const priorWaveRepos = new Set();
+    const verdictsDir = path.join(ROOT, 'reliability-corpus/verdicts');
+    for (const f of fs.readdirSync(verdictsDir)) {
+      if (!f.endsWith('.json') || f === 'p2-1ax-real-world-oss-2026-12-14.json') continue;
+      const other = JSON.parse(fs.readFileSync(path.join(verdictsDir, f), 'utf8'));
+      for (const ov of (Array.isArray(other) ? other : (other.verdicts || []))) {
+        if (ov && ov.repo) priorWaveRepos.add(normSlug(ov.repo));
+      }
+    }
+    const proofsDir = path.join(ROOT, 'docs/proofs');
+    for (const f of fs.readdirSync(proofsDir)) {
+      if (!f.endsWith('.json') || f === 'p2-1ax-real-world-oss-2026-12-14.json') continue;
+      const other = JSON.parse(fs.readFileSync(path.join(proofsDir, f), 'utf8'));
+      for (const r of [...(other.repositories || []), ...(other.negativeControlRepos || [])]) {
+        if (r && (r.url || r.slug)) priorWaveRepos.add(normSlug(r.url || r.slug));
+      }
+    }
 
     assert.equal(vDoc.schemaVersion, 2);
     assert.equal(vDoc.id, 'p2-1ax-real-world-oss-2026-12-14');
@@ -63,11 +81,17 @@ describe('Wave 50 (P2.1ax / GT-F.320) — promote php:eval & web-headers:cors-wi
     assert.equal(vDoc.source?.cohensKappa, 1);
     assert.deepEqual(vDoc.apply, PROMOTED);
 
+    const proofRepoSlugs = new Set((pDoc.repositories || []).map((r) => normSlug(r.url || r.slug)));
+    assert.equal(vDoc.source?.distinctRepositories, pDoc.repositories.length);
+
     const tpPerRuleRepo = new Map();
+    const verdictRepos = new Set();
     let fpCount = 0;
     for (const v of vDoc.verdicts) {
       const slug = normSlug(v.repo);
-      assert.ok(!holdoutSet.has(slug) && !rwSet.has(slug), `corpus overlap: ${v.repo}`);
+      assert.ok(proofRepoSlugs.has(slug), `verdict repo missing from proof manifest: ${v.repo}`);
+      assert.ok(!holdoutSet.has(slug) && !rwSet.has(slug) && !priorWaveRepos.has(slug), `corpus/prior-wave overlap: ${v.repo}`);
+      verdictRepos.add(slug);
       if (v.verdict === 'real' || v.verdict === 'acceptable') {
         const next = (tpPerRuleRepo.get(`${v.rule}\0${slug}`) || 0) + 1;
         assert.ok(next <= 2, `ADR-034 per-repo TP cap exceeded: ${v.rule} @ ${v.repo}`);
@@ -76,6 +100,7 @@ describe('Wave 50 (P2.1ax / GT-F.320) — promote php:eval & web-headers:cors-wi
         fpCount += 1;
       }
     }
+    assert.equal(verdictRepos.size, pDoc.repositories.length);
     assert.ok(fpCount >= 1, 'honest Wave 50 false positive (outbound https.request CORS header) must be preserved');
 
     assert.equal(pDoc.dualJudge?.cohensKappa, 1);
@@ -84,14 +109,19 @@ describe('Wave 50 (P2.1ax / GT-F.320) — promote php:eval & web-headers:cors-wi
     assert.equal(pDoc.negativeControlRepos.length, pDoc.negativeControls.cleanRepos);
     assert.ok(Array.isArray(pDoc.repositories) && pDoc.repositories.length >= 100);
 
+    const allRepos = [...pDoc.repositories, ...pDoc.negativeControlRepos];
     const owners = new Set();
-    for (const r of [...pDoc.repositories, ...pDoc.negativeControlRepos]) {
+    const shas = new Set();
+    for (const r of allRepos) {
       const slug = normSlug(r.url || r.slug);
       assert.ok(/^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(r.url) && /^[0-9a-f]{40}$/.test(r.sha), `bad pinned repo: ${r.slug}`);
-      assert.ok(!holdoutSet.has(slug) && !rwSet.has(slug), `corpus overlap: ${r.slug}`);
+      assert.ok(!holdoutSet.has(slug) && !rwSet.has(slug) && !priorWaveRepos.has(slug), `corpus/prior-wave overlap: ${r.slug}`);
+      assert.ok(!shas.has(r.sha), `duplicate commit SHA in Wave 50: ${r.sha} (${r.slug})`);
+      shas.add(r.sha);
       const owner = slug.split('/')[0];
       assert.ok(!owners.has(owner), `duplicate owner in Wave 50: ${owner}`);
       owners.add(owner);
     }
+    assert.equal(shas.size, allRepos.length);
   });
 });
