@@ -8,8 +8,10 @@ type Phase = "idle" | "working" | "done" | "error";
 interface Status { phase: Phase; text: string }
 const IDLE: Status = { phase: "idle", text: "" };
 
+export interface AccountCancelItem { product: string; productLabel: string; statusLabel: string; cancelAtPeriodEnd?: boolean; periodEndDate?: string | null }
+
 /** Cancel action for /account: idle, working, done or error, said in words. */
-export function AccountCancelAction() {
+export function AccountCancelAction({ subscriptions = [], statusState }: { subscriptions?: AccountCancelItem[]; statusState?: "ok" | "error" | "unverified" } = {}) {
   const [cancel, setCancel] = useState<Status>(IDLE);
   const [confirming, setConfirming] = useState(false);
   const [portals, setPortals] = useState<string[]>([]);
@@ -36,6 +38,12 @@ export function AccountCancelAction() {
     <section className="glass-card rp-card cp-card" aria-labelledby="acct-cancel">
       <h2 id="acct-cancel">Cancel subscription</h2>
       <p className="d">Opens the secure billing portal, where you cancel. Cancellations take effect at the end of the current billing period and you keep access until then.</p>
+      {statusState === "error" && <PanelMessage role="alert">Your current subscription dates could not be loaded. You can still open the billing portal below.</PanelMessage>}
+      {subscriptions.length > 0 && (
+        <ul className="cp-links" aria-label="Active subscriptions">
+          {subscriptions.map((sub, i) => <li key={`${sub.product}-${i}`}><b>{sub.productLabel}</b><span className="d">{sub.statusLabel}</span></li>)}
+        </ul>
+      )}
       <div className="cp-acts">
         {confirming ? (
           <>
