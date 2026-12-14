@@ -1,0 +1,133 @@
+{
+  "generatedAt": "2026-11-23T11:55:28.060Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 7,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 2,
+      "SonarQube": 0,
+      "Semgrep": 2,
+      "CodeQL": 0,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 3
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50605437",
+        "author": "skykooler",
+        "type": "comment",
+        "title": null,
+        "text": "Yeah, this is more about the implementation than the idea.",
+        "url": "https://news.ycombinator.com/item?id=50605437",
+        "points": null,
+        "numComments": null,
+        "storyId": 50559441,
+        "createdAt": "2026-11-22T23:52:26Z",
+        "createdAtUnix": 1795391546,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50599860",
+        "author": "sunir",
+        "type": "comment",
+        "title": null,
+        "text": "Consciousness lacks a definition so it invites any woo woo.If you think a human is conscious, is a dog, a mouse, a snake, a nemotode, an amoeba, a virus?Still just observations and vibes. No definition.If you give a definition based on the obvious mathematical structure then people deny that consciousness is that simple because they want it to be mystic, divine.The net is we can use words like sapient, sentient, etc that don’t invoke mysticism in the reader and make progress.And in the end we will find consciousness is worth a tin penny. That’s the actual driving concern.",
+        "url": "https://news.ycombinator.com/item?id=50599860",
+        "points": null,
+        "numComments": null,
+        "storyId": 50595537,
+        "createdAt": "2026-11-22T14:08:59Z",
+        "createdAtUnix": 1795356539,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [
+      {
+        "objectId": "50604151",
+        "author": "grey-area",
+        "type": "comment",
+        "title": null,
+        "text": "I don't believe the current system&#x2F;treatment (particularly in the US) is effective or humane, I think we agree on that.What I was complaining about was the elision by the OP of the crimes that some people incarcerated have committed, and ignoring their likelihood of recidivism if set free, prisons without the forced labour do serve a purpose, not very well, and not effectively, but they exist for a reason, and we cannot simply abolish them without something to replace them for more serious offenders.I was just objecting to the language used in the OP: most crimes are not a pretext invented by a corporation, they are the reason for incarceration, because society chooses to segregate criminals.",
+        "url": "https://news.ycombinator.com/item?id=50604151",
+        "points": null,
+        "numComments": null,
+        "storyId": 50599313,
+        "createdAt": "2026-11-22T21:35:29Z",
+        "createdAtUnix": 1795383329,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50601309",
+        "author": "persolb",
+        "type": "comment",
+        "title": null,
+        "text": "Unfortunately, as an American, o can confirm this. I’ve spoken with engineers working on prisons systems trying to passively stop cellular and actively provide room specific WiFi (for guards and as a good behavior benefit).When I’ve mentioned the WiFi to family, they are aghast that prisoners have WiFi and devices.I understanding segregating violent prisoners, but the level of punishment in minimum security like shown in ‘You Can See Anything’ seems more humane while still being a punishment.",
+        "url": "https://news.ycombinator.com/item?id=50601309",
+        "points": null,
+        "numComments": null,
+        "storyId": 50599313,
+        "createdAt": "2026-11-22T16:47:02Z",
+        "createdAtUnix": 1795366022,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "50608897",
+        "author": "necovek",
+        "type": "comment",
+        "title": null,
+        "text": "This seems to be a solution for either tool misuse (Slack&#x2F;Teams being used for long-form content and shared with a wide audience) or tool UX failings (why would Slack&#x2F;Teams show the full initial comment on a thread if it's too long? should they do AI summaries themselves if they don't want to just cut off after a few lines?).Yes, there is sloppy writing all around — even before LLMs entered our lives — and one should set the stage and expectations properly. But then again, sometimes engaging writing leads you to a conclusion without giving you the TL;DR right off the bat.So really, with a blog post, please do whatever you fancy! If it helps you gather your thoughts, that's first objective achieved. If it helps somebody else, that's second. If it's engaging writing, that's another one. If it's efficient reading, here's another checkmark for you. Et cetera.",
+        "url": "https://news.ycombinator.com/item?id=50608897",
+        "points": null,
+        "numComments": null,
+        "storyId": 50603143,
+        "createdAt": "2026-11-23T08:22:26Z",
+        "createdAtUnix": 1795422146,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50602680",
+        "author": "rhdunn",
+        "type": "comment",
+        "title": null,
+        "text": "An interesting experiment would be to create a transformer model that is just designed to play Chess or Go. Specifically, the only thing that should change is the number of tokens, consisting of:- the row of the move;- the column of the move;- the piece moved;- any special&#x2F;additional states from that move -- check, checkmate, castle, etc.;- maybe an indication of whose turn it is (i.e. a black piece and a white piece token).You could then train the base model on published game transcripts and use the interactive RL approach like AlphaZero and LeelaChess use, as well as what you mention for LLMs.Why this is interesting is that it should give insights into how LLMs&#x2F;transformers learn Chess&#x2F;Go without having other data affecting the results. Specifically whether the token semantics identify valid moves, etc. and whether the context window encodes gameplay strategies across the different layers.",
+        "url": "https://news.ycombinator.com/item?id=50602680",
+        "points": null,
+        "numComments": null,
+        "storyId": 50601525,
+        "createdAt": "2026-11-22T18:52:14Z",
+        "createdAtUnix": 1795373534,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50600702",
+        "author": "WorldMaker",
+        "type": "comment",
+        "title": null,
+        "text": "No, one of the complaints is that it did for years. Sometimes still does. Especially on Windows. You had to look for a tiny hidden checkmark option under \"Advanced Install Settings\" in the Adobe Reader installer to keep it from installing Chrome and trying to make it the default.Adobe Reader was just the most egregious example that \"everyone needed\" that Google paid Adobe to auto-install Chrome if the user wasn't paying attention.Anecdotally, My father is not that technically literate and has been a Firefox user for a long time and has seen Chrome as adware&#x2F;spyware trash for a long time in big part because he still never knows how it gets installed and why it keeps trying to steal focus from his Firefox. To him it's always been like Bonzi Buddy, showing up where it is not wanted.",
+        "url": "https://news.ycombinator.com/item?id=50600702",
+        "points": null,
+        "numComments": null,
+        "storyId": 50575644,
+        "createdAt": "2026-11-22T15:45:19Z",
+        "createdAtUnix": 1795362319,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}

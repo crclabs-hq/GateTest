@@ -1,0 +1,34 @@
+# Flywheel Pattern Miner — Nightly Report
+
+_Generated 2026-12-08T13:59:09.722Z_
+
+Inputs: 0 session-fix(es), 0 fix-attempt(s), 0 MCP event(s).
+
+## Recommendations
+
+_No actionable patterns yet. Continue capturing._
+
+## Top modules by fix-count
+
+_None._
+
+## Top rule keys by attempt count
+
+_None._
+
+## Recurring subjects (recipe candidates)
+
+_No recurring patterns yet._
+
+## Under-tested modules (regression-test gaps)
+
+_All modules are at ≥1 test added per fix on average._
+
+## Flywheel maturity (Claude vs deterministic share)
+
+_No fix attempts yet. The flywheel hasn't had a chance to mature._
+
+## MCP tool usage (discoverability signal)
+
+_No MCP tool calls recorded yet._
+

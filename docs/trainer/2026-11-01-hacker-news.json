@@ -1,0 +1,205 @@
+{
+  "generatedAt": "2026-11-01T10:09:43.818Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 11,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 8,
+      "SonarQube": 1,
+      "Semgrep": 1,
+      "CodeQL": 1,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 1
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50321777",
+        "author": "snek_case",
+        "type": "comment",
+        "title": null,
+        "text": "IIUC it doesn't have any listening sockets open on WAN by default at least?",
+        "url": "https://news.ycombinator.com/item?id=50321777",
+        "points": null,
+        "numComments": null,
+        "storyId": 50319143,
+        "createdAt": "2026-11-01T00:57:42Z",
+        "createdAtUnix": 1793494662,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50319740",
+        "author": "mathgeek",
+        "type": "comment",
+        "title": null,
+        "text": "While it may have been a secondary reason, it's named after the snake for the sensory \"heat seeking\" attribute: https:&#x2F;&#x2F;en.wikipedia.org&#x2F;wiki&#x2F;Crotalus_cerastes",
+        "url": "https://news.ycombinator.com/item?id=50319740",
+        "points": null,
+        "numComments": null,
+        "storyId": 50261253,
+        "createdAt": "2026-10-31T20:20:52Z",
+        "createdAtUnix": 1793478052,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50319230",
+        "author": "autoexec",
+        "type": "comment",
+        "title": null,
+        "text": "> Over the past few decades harm was done to the advancement of things that err toward environmental sustainability by self professed \"environmentalists\" who were just dishonest swindlers selling the current snake oil.Are you talking about carbon credits? Electric cars have probably helped, even though there are trade offs. Solar has been a net positive.",
+        "url": "https://news.ycombinator.com/item?id=50319230",
+        "points": null,
+        "numComments": null,
+        "storyId": 50309266,
+        "createdAt": "2026-10-31T19:25:34Z",
+        "createdAtUnix": 1793474734,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50317593",
+        "author": "laughing_snyder",
+        "type": "comment",
+        "title": null,
+        "text": "Looks great.",
+        "url": "https://news.ycombinator.com/item?id=50317593",
+        "points": null,
+        "numComments": null,
+        "storyId": 50315226,
+        "createdAt": "2026-10-31T16:29:57Z",
+        "createdAtUnix": 1793464197,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50316873",
+        "author": "laughing_snyder",
+        "type": "comment",
+        "title": null,
+        "text": "https:&#x2F;&#x2F;github.com&#x2F;skeeto&#x2F;prospero&#x2F;releases&#x2F;tag&#x2F;v0.9.0",
+        "url": "https://news.ycombinator.com/item?id=50316873",
+        "points": null,
+        "numComments": null,
+        "storyId": 50315226,
+        "createdAt": "2026-10-31T15:10:20Z",
+        "createdAtUnix": 1793459420,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50316871",
+        "author": "laughing_snyder",
+        "type": "comment",
+        "title": null,
+        "text": "The binary is right here https:&#x2F;&#x2F;github.com&#x2F;skeeto&#x2F;prospero&#x2F;releases&#x2F;tag&#x2F;v0.9.0",
+        "url": "https://news.ycombinator.com/item?id=50316871",
+        "points": null,
+        "numComments": null,
+        "storyId": 50315226,
+        "createdAt": "2026-10-31T15:10:02Z",
+        "createdAtUnix": 1793459402,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50315591",
+        "author": "cucumber3732842",
+        "type": "comment",
+        "title": null,
+        "text": "Over the past few decades harm was done to the advancement of things that err toward environmental sustainability by self professed \"environmentalists\" who were just dishonest swindlers selling the current snake oil. Trading away huge amounts of economic or political&#x2F;social sustainability for middling amounts of environmental sustainability isn't progress except in the narrowest most irrelevant to actual reality way. You'd think that a bunch of technologists who can spot a \"I've saved a bunch of memory at the expense of processing time\" or \"our startup is profitable if you use questionably honest spreadsheet math that ignores some elephants in the room\" a mile away would have called out those people and what they peddled.Being out of the news and not having hordes of people trying to ride it's coat tails in a \"look at me, I'm a do-gooder too\" fashion and trying to push it in various directions for their own gain is the best thing that could happen to it. Let the tech be advanced in the background in an economically and politically sustainable manner even if slightly slower.",
+        "url": "https://news.ycombinator.com/item?id=50315591",
+        "points": null,
+        "numComments": null,
+        "storyId": 50309266,
+        "createdAt": "2026-10-31T12:35:24Z",
+        "createdAtUnix": 1793450124,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50314650",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "> where you can basically just scope VPNs to a subprocess rather than having to use some system wide network filter with split tunneling or whatever. Wireguard has huge usability issues due to that.You can run wireguard in userspace with something like wireproxy which connects to a wireguard peer and acts as a proxy for your subprocess.[1] https:&#x2F;&#x2F;github.com&#x2F;windtf&#x2F;wireproxy",
+        "url": "https://news.ycombinator.com/item?id=50314650",
+        "points": null,
+        "numComments": null,
+        "storyId": 50264857,
+        "createdAt": "2026-10-31T10:21:00Z",
+        "createdAtUnix": 1793442060,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [
+      {
+        "objectId": "50315914",
+        "author": "jfaganel99",
+        "type": "story",
+        "title": "Semgrep and SonarQube found zero of 232 access-control bugs",
+        "text": "Semgrep and SonarQube found zero of 232 access-control bugs",
+        "url": "https://medium.com/meetcyber/semgrep-and-sonarqube-found-zero-of-232-access-control-bugs-1c17c6b76395",
+        "points": 2,
+        "numComments": 0,
+        "storyId": 50315914,
+        "createdAt": "2026-10-31T13:15:00Z",
+        "createdAtUnix": 1793452500,
+        "intent": "neutral"
+      }
+    ],
+    "Semgrep": [
+      {
+        "objectId": "50315914",
+        "author": "jfaganel99",
+        "type": "story",
+        "title": "Semgrep and SonarQube found zero of 232 access-control bugs",
+        "text": "Semgrep and SonarQube found zero of 232 access-control bugs",
+        "url": "https://medium.com/meetcyber/semgrep-and-sonarqube-found-zero-of-232-access-control-bugs-1c17c6b76395",
+        "points": 2,
+        "numComments": 0,
+        "storyId": 50315914,
+        "createdAt": "2026-10-31T13:15:00Z",
+        "createdAtUnix": 1793452500,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "50315254",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "This is just a rebranding of novelty bias to make it seem like a new idea",
+        "url": "https://news.ycombinator.com/item?id=50315254",
+        "points": null,
+        "numComments": null,
+        "storyId": 50314872,
+        "createdAt": "2026-10-31T11:57:41Z",
+        "createdAtUnix": 1793447861,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "50314846",
+        "author": "michaelt",
+        "type": "comment",
+        "title": null,
+        "text": "> Why would we expect calorie burn to be related to steps and heart rate? How could a wearable measure energy expenditure?A lot of exercise equipment manufacturers will display very approximate numbers, based on assumptions the user can adjust if they want (but they seldom do).If you jump on a treadmill at the gym and set it to a brisk walk, it'll show you a 'calories burned' count that goes up by 7 calories per minute based on your speed and an average adult's weight.It doesn't have to be all that accurate to motivate the user to just do 5 more minutes, and to put a checkmark on a product feature list.",
+        "url": "https://news.ycombinator.com/item?id=50314846",
+        "points": null,
+        "numComments": null,
+        "storyId": 50274885,
+        "createdAt": "2026-10-31T10:57:30Z",
+        "createdAtUnix": 1793444250,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}

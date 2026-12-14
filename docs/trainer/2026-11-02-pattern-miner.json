@@ -1,0 +1,93 @@
+{
+  "generatedAt": "2026-11-02T10:38:56.900Z",
+  "inputs": {
+    "sessionFixCount": 58,
+    "fixAttemptCount": 0,
+    "mcpEventCount": 0
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "security",
+      "count": 4
+    },
+    {
+      "module": "onboarding",
+      "count": 3
+    },
+    {
+      "module": "health",
+      "count": 3
+    },
+    {
+      "module": "deploy",
+      "count": 3
+    },
+    {
+      "module": "a11y",
+      "count": 3
+    },
+    {
+      "module": "tests",
+      "count": 2
+    },
+    {
+      "module": "bots",
+      "count": 2
+    },
+    {
+      "module": "admin",
+      "count": 2
+    },
+    {
+      "module": "web",
+      "count": 2
+    },
+    {
+      "module": "crawl",
+      "count": 2
+    }
+  ],
+  "topRuleKeysByAttempts": [],
+  "recurringSubjects": [],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "null": {
+        "attempts": 0,
+        "successes": 0
+      }
+    },
+    "total": 0,
+    "claudeShare": 0,
+    "deterministicShare": 0
+  },
+  "mcpUsage": {
+    "totalCalls": 0,
+    "tools": [],
+    "neverCalled": [
+      "scan_local",
+      "scan_url",
+      "check_health",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": []
+}

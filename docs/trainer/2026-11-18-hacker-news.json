@@ -1,0 +1,204 @@
+{
+  "generatedAt": "2026-11-18T11:14:42.557Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 12,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 9,
+      "SonarQube": 0,
+      "Semgrep": 1,
+      "CodeQL": 1,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 1
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50541856",
+        "author": "Madmallard",
+        "type": "comment",
+        "title": null,
+        "text": "I'm saying it's an economic issue and snakes ruining late-stage capitalism problem more than anything elseHumans can be ultra competent if people are actually paying them to be artisans or otherwise motivating them to truly be that way. That's how we have some of the architecture we have today and historically.",
+        "url": "https://news.ycombinator.com/item?id=50541856",
+        "points": null,
+        "numComments": null,
+        "storyId": 50538303,
+        "createdAt": "2026-11-18T04:24:13Z",
+        "createdAtUnix": 1794975853,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50539260",
+        "author": "spykr",
+        "type": "story",
+        "title": "Show HN: Infoboxing – Guess the Wikipedia article from its infobox",
+        "text": "I made a daily game where you try to identify five Wikipedia articles by looking at their infoboxes with the name and picture hidden. You get one guess per article, and afterwards you get a summary and a link to Wikipedia so at least you might learn something even if you get it wrong!Infoboxing was inspired by the Wikipedia guessing game Catfishing, which my friends and I love. We play as a group, which is probably cheating, but still sometimes only get like 3&#x2F;10 correct. Part of the fun is discovering each person's niche and comparing our answers to the rest of the Catfishing audience on the stats page.I've always wanted to make a daily game and I felt there was still room to explore in the Wikipedia guessing space. In my first prototype I picked out four or five rows from each infobox and revealed them one at a time, but making someone guess repeatedly at something they may never have heard of felt slow, especially across five articles. I ended up following Catfishing's approach: show all the clues with one guess or a skip.My fiancée and I choose the articles. We started out listing everything we could think of, then explored Wikipedia lists like the \"Unusual articles\" page and also used AI to suggest candidates in areas we'd missed. In my opinion the best articles have an \"a-ha!\" moment where it suddenly clicks.The hardest parts to get right are article curation, balancing the difficulty and deciding what counts as a correct answer. Should \"Big Jesus\" be an accepted answer for Christ the Redeemer? My fiancée thinks so! I've also put in some rules to try and keep a given day from being too difficult but ultimately it's based on vibes because my idea of what \"everyone knows\" is biased by my age, gender, region, etc.The infoboxes are captured ahead of time so I set up a daily check to warn me if an article changes, mainly to catch things like ages changing or people dying. My favourite facepalm moment was when it warned me that Spock had died. His date of death on Wikidata? 2263.Anyway, give it a go and see what you think. If you have an answer you think should count, tell me through the contact page so that we can keep spoilers out of the comments.",
+        "url": "https://www.infoboxing.net/",
+        "points": 2,
+        "numComments": 0,
+        "storyId": 50539260,
+        "createdAt": "2026-11-17T22:35:48Z",
+        "createdAtUnix": 1794954948,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50536180",
+        "author": "jmyeet",
+        "type": "comment",
+        "title": null,
+        "text": "In the early days of the Russian invasion of Ukraine, Russia faced a big problem: it had hardly any of the tanks it paid for. Why? Corruption. Basically it worked like this: a general would get money from the Kremlin to design and build new tanks. They'd build a few but for whatever reason they'd be found wanting. So a new contract was written up. But what happened to the money? It got pocketed by the generals, the contractor and a bunch of other people in between.That's basically what's happening to the US right now. It is corruption from the Oval Office all the way down. Pardons are being openly sold. The news was manipulated (\"a ceasefire is imminent\") to profit off the oil markets. Stock trades on insider information abound. All of this is an inevitable consequence from a Supreme Court who manufactured out of thin air substantial criminal immunity for the president. This built on other decisions where this Court in particular just could not see corruption (eg Snyder v. United States [1]).In the private sector literally nobody is ever punished for cost-cutting on systems to the point that they break. In fact, they're rewarded for it. It's entshittification from the CEOs all the way down.We'll probably find as more of these incidents happen that AI code was written and reviewed by another AI, never tested and deployed to production. Foreign actors will be blamed, Congress will be blamed, etc. As an aside, the DoT is asking for $50 billion after the FAA outage (the worst in 25 years). Then Representative Mullin voted against $25 billion for the FAA in the Infrastructure Investment and Jobs Act in 2021 [2].Now the administration wants to sell this narrative that they've been hacked. No, they're just corrupt and everything sucks as an inevitable result. Everything is shit. Nobody is hacking us.I honestly don't know how we get out of this but we need a hard reset of some sort. One such hard reset was the French Revolution. There are an awful lot of people who need to spend the rest of their lives in jail, penniless.[1]: https:&#x2F;&#x2F;us.transparency.org&#x2F;news&#x2F;supreme-court-undercuts-fed...[2]: https:&#x2F;&#x2F;heritageaction.com&#x2F;scorecard&#x2F;members&#x2F;M001190&#x2F;117",
+        "url": "https://news.ycombinator.com/item?id=50536180",
+        "points": null,
+        "numComments": null,
+        "storyId": 50532849,
+        "createdAt": "2026-11-17T18:44:05Z",
+        "createdAtUnix": 1794941045,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50534143",
+        "author": "evanb",
+        "type": "comment",
+        "title": null,
+        "text": "In my own life it was after 9&#x2F;11. Despite cell service being extremely unreliable in New York that day, they wanted to be able to get a hold of me in an emergency.I didn't get an attention-sucking smartphone until ~5 years later. Back in MY day we played snake and tetris on our TI-89s!",
+        "url": "https://news.ycombinator.com/item?id=50534143",
+        "points": null,
+        "numComments": null,
+        "storyId": 50530163,
+        "createdAt": "2026-11-17T16:45:21Z",
+        "createdAtUnix": 1794933921,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50532222",
+        "author": "summerisending",
+        "type": "comment",
+        "title": null,
+        "text": "When I was in middle school, there would always be kids with a GameBoy or Walkman with a small group gathered around them. Even someone with a Nokia phone and snake was enough to break the boredom we all felt.",
+        "url": "https://news.ycombinator.com/item?id=50532222",
+        "points": null,
+        "numComments": null,
+        "storyId": 50530163,
+        "createdAt": "2026-11-17T14:55:25Z",
+        "createdAtUnix": 1794927325,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50531765",
+        "author": "bluGill",
+        "type": "comment",
+        "title": null,
+        "text": "You didn't use a flip phone in class as all your could do with them was talk which was obvious. Though kids playing snake did get them taken away. For the most part a flip phone was used to call for a ride after school. (much better than waiting in line for 20 minutes for the student phone)",
+        "url": "https://news.ycombinator.com/item?id=50531765",
+        "points": null,
+        "numComments": null,
+        "storyId": 50530163,
+        "createdAt": "2026-11-17T14:20:45Z",
+        "createdAtUnix": 1794925245,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50531449",
+        "author": "majormajor",
+        "type": "comment",
+        "title": null,
+        "text": "In the US in the early mainstream-cell-phone era (95-05ish), playing with any sort of device in class would get called out if spotted by teachers.Some of the larger-handed athletes amusingly thought their tiny Nokias were small enough to make it not obvious they were texting&#x2F;playing Snake on them, but it was pretty easy to spot.Having it in your backpack if it's not making noise? Sure. Using it? Nah.",
+        "url": "https://news.ycombinator.com/item?id=50531449",
+        "points": null,
+        "numComments": null,
+        "storyId": 50530163,
+        "createdAt": "2026-11-17T13:58:14Z",
+        "createdAtUnix": 1794923894,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50530766",
+        "author": "123ajhgF",
+        "type": "comment",
+        "title": null,
+        "text": "Is the perfect verification the reason that Claude is down so often?More snake oil and theatrical agent setups described in insufferable Claudish. I think the target group of Claude is people with an IQ below 100.",
+        "url": "https://news.ycombinator.com/item?id=50530766",
+        "points": null,
+        "numComments": null,
+        "storyId": 50529612,
+        "createdAt": "2026-11-17T12:58:35Z",
+        "createdAtUnix": 1794920315,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50530666",
+        "author": "calgoo",
+        "type": "comment",
+        "title": null,
+        "text": "Hey i spent a lot of hours playing snake on my Nokia and drug wars on my TI83 in school in the 90s. There are always ways to ignore boring teachers, i guess modern phones just make it easier.",
+        "url": "https://news.ycombinator.com/item?id=50530666",
+        "points": null,
+        "numComments": null,
+        "storyId": 50530163,
+        "createdAt": "2026-11-17T12:46:06Z",
+        "createdAtUnix": 1794919566,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [
+      {
+        "objectId": "50538391",
+        "author": "ievans",
+        "type": "comment",
+        "title": null,
+        "text": "Super impressive work by Calif as usual.The exploit conditions are very specific but there are still going to be a lot of hosts impacted. We at Semgrep published some free detection scripts here: https:&#x2F;&#x2F;github.com&#x2F;semgrep&#x2F;detection-scripts&#x2F;tree&#x2F;main&#x2F;CVE-2...They look for these five conditions: * HotSpot VM: any OpenJDK build, Oracle JDK, or GraalVM JDK. Only HotSpot generates the stub. OpenJ9 and GCJ are OK. Azul Prime (Zing), which replaces C2 with its own JIT, and any VM name not recognized as HotSpot are [?], never [!]. * x86-64 JVM on an x86-64 host. * Version 17.0.6 or later, not at or above a version listed in FIXED_IN, and no newer than the newest releases checked (see below). Newer versions are [?]: they may carry the fix. * The JVM reports avx512_vbmi and avx512bw, and UseAVX >= 3. * Base64 intrinsics are on and C2&#x2F;JVMCI can compile. These turn it off: -XX:-UseBASE64Intrinsics, -XX:DisableIntrinsic=_base64_decodeBlock, -Xint, -XX:TieredStopAtLevel below 4.",
+        "url": "https://news.ycombinator.com/item?id=50538391",
+        "points": null,
+        "numComments": null,
+        "storyId": 50538240,
+        "createdAt": "2026-11-17T21:23:39Z",
+        "createdAtUnix": 1794950619,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "50539907",
+        "author": "I-A-S",
+        "type": "story",
+        "title": "Agent Ready Godot Templates on Itch.io",
+        "text": "Agent Ready Godot Templates on Itch.io",
+        "url": "https://codeplate.itch.io",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 50539907,
+        "createdAt": "2026-11-17T23:47:56Z",
+        "createdAtUnix": 1794959276,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "50532002",
+        "author": "bluGill",
+        "type": "comment",
+        "title": null,
+        "text": "Universities have always been for those looking for a checklist - the rich noble kids needed that checkmark in Shakespeare's day. They let commoners (which itself was rarely merit based) interested in academics go as well to provide the next generation of professors.",
+        "url": "https://news.ycombinator.com/item?id=50532002",
+        "points": null,
+        "numComments": null,
+        "storyId": 50531484,
+        "createdAt": "2026-11-17T14:39:11Z",
+        "createdAtUnix": 1794926351,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}

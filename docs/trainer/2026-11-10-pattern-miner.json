@@ -1,0 +1,73 @@
+{
+  "generatedAt": "2026-11-10T10:50:14.269Z",
+  "inputs": {
+    "sessionFixCount": 7,
+    "fixAttemptCount": 0,
+    "mcpEventCount": 0
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "onboarding",
+      "count": 2
+    },
+    {
+      "module": "bots",
+      "count": 2
+    },
+    {
+      "module": "handoff",
+      "count": 1
+    },
+    {
+      "module": "tests",
+      "count": 1
+    },
+    {
+      "module": "tallrig",
+      "count": 1
+    }
+  ],
+  "topRuleKeysByAttempts": [],
+  "recurringSubjects": [],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "null": {
+        "attempts": 0,
+        "successes": 0
+      }
+    },
+    "total": 0,
+    "claudeShare": 0,
+    "deterministicShare": 0
+  },
+  "mcpUsage": {
+    "totalCalls": 0,
+    "tools": [],
+    "neverCalled": [
+      "scan_local",
+      "scan_url",
+      "check_health",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": []
+}

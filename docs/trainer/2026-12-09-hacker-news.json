@@ -1,0 +1,335 @@
+{
+  "generatedAt": "2026-12-09T16:00:51.953Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 18,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 11,
+      "SonarQube": 0,
+      "Semgrep": 4,
+      "CodeQL": 2,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 2
+    },
+    "painPointsFound": 2
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50822591",
+        "author": "snikolaev",
+        "type": "story",
+        "title": "Loading documents into Manticore Search fast",
+        "text": "Loading documents into Manticore Search fast",
+        "url": "https://manticoresearch.com/blog/bulk-import-real-time-table/",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 50822591,
+        "createdAt": "2026-12-09T13:54:16Z",
+        "createdAtUnix": 1796824456,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50819755",
+        "author": "janandonly",
+        "type": "comment",
+        "title": null,
+        "text": "The Bible tells us that all land and air animals came out of Noah's ark.So there has to be some kind of micro evolutution goining on to explain earths 7700 frog species and 4000 snake species.",
+        "url": "https://news.ycombinator.com/item?id=50819755",
+        "points": null,
+        "numComments": null,
+        "storyId": 50773150,
+        "createdAt": "2026-12-09T07:45:34Z",
+        "createdAtUnix": 1796802334,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50818386",
+        "author": "criticalsamus",
+        "type": "comment",
+        "title": null,
+        "text": ">Those were the snake oil days and we're pretty well past those.Judging by all the chiropractors, homeopaths, naturopaths, etc. out there, I'm not so sure about this.",
+        "url": "https://news.ycombinator.com/item?id=50818386",
+        "points": null,
+        "numComments": null,
+        "storyId": 50773150,
+        "createdAt": "2026-12-09T04:25:00Z",
+        "createdAtUnix": 1796790300,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50817774",
+        "author": "poes_caves",
+        "type": "comment",
+        "title": null,
+        "text": "> pure capitalismIt's a highly regulated industry with massive up front costs. I'm not sure it ever was close to \"pure capitalism.\" Those were the snake oil days and we're pretty well past those.> another componentRobust competition would probably help.",
+        "url": "https://news.ycombinator.com/item?id=50817774",
+        "points": null,
+        "numComments": null,
+        "storyId": 50773150,
+        "createdAt": "2026-12-09T02:46:01Z",
+        "createdAtUnix": 1796784361,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50815361",
+        "author": "vunderba",
+        "type": "comment",
+        "title": null,
+        "text": "Yeah, definitely. RLHF (Reinforcement learning from human feedback) has likely had a pretty negative impact on the variety that these models are capable of producing.I've seen a number of papers focusing on RLHF's impact on large language models, but it wouldn't surprise me if it applied equally to these generative image models.And there's probably some element of a snake eating its own tail, where if researchers aren't careful later models can end up being trained on synthetic data which further poisons the well.https:&#x2F;&#x2F;arxiv.org&#x2F;abs&#x2F;2406.05587",
+        "url": "https://news.ycombinator.com/item?id=50815361",
+        "points": null,
+        "numComments": null,
+        "storyId": 50810966,
+        "createdAt": "2026-12-08T22:08:27Z",
+        "createdAtUnix": 1796767707,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50814325",
+        "author": "Clamchop",
+        "type": "comment",
+        "title": null,
+        "text": "The snake in concentric rings is almost an illusion. I didn't see the issue at first.",
+        "url": "https://news.ycombinator.com/item?id=50814325",
+        "points": null,
+        "numComments": null,
+        "storyId": 50810966,
+        "createdAt": "2026-12-08T20:45:05Z",
+        "createdAtUnix": 1796762705,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50814036",
+        "author": "Varelion",
+        "type": "comment",
+        "title": null,
+        "text": "I fundamentally do not care about what snakeoil salesmen have to say about snakes and their oils. Reality is bound by finite time, energy, resources and the realism of logistics. I might begin to care when the technology cures cancer, or alzheimers, or aging. Until then, as far as I'm concerned, it's only good at poking holes in communications technology and giving PhD Mathematicians a hard time.",
+        "url": "https://news.ycombinator.com/item?id=50814036",
+        "points": null,
+        "numComments": null,
+        "storyId": 50810265,
+        "createdAt": "2026-12-08T20:24:04Z",
+        "createdAtUnix": 1796761444,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50812822",
+        "author": "vunderba",
+        "type": "comment",
+        "title": null,
+        "text": "Agreed. Snakes also give many generative models a headache. You'll find that a snake will just randomly end or be in different pieces, like it's a bloody planarian flatworm.My particular favorite was from Z-Image Turbo a while back.https:&#x2F;&#x2F;genai-showdown.specr.net&#x2F;bloopers#red-next-to-yellow",
+        "url": "https://news.ycombinator.com/item?id=50812822",
+        "points": null,
+        "numComments": null,
+        "storyId": 50810966,
+        "createdAt": "2026-12-08T19:01:41Z",
+        "createdAtUnix": 1796756501,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50812287",
+        "author": "AtlasBarfed",
+        "type": "comment",
+        "title": null,
+        "text": "So why don't they do that with fission plants?The only transmutation of gold I've heard in science produces radioactive isotopes.If you said something about waste heat for industrial processes I might believe you but this is just seems unbelievably snake oilish",
+        "url": "https://news.ycombinator.com/item?id=50812287",
+        "points": null,
+        "numComments": null,
+        "storyId": 50810109,
+        "createdAt": "2026-12-08T18:27:31Z",
+        "createdAtUnix": 1796754451,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50812068",
+        "author": "bflesch",
+        "type": "comment",
+        "title": null,
+        "text": "Ensure to document these concerns in writing, not only to your direct manager but also to the leadership team. Try to get visibility by just setting up meetings on this topic with the head of staff for relevant board members.Leadership is being drowned by cyber &#x2F; AI snake oil salesmen, maybe they are very happy to have an internal contact who can give a kind-of neutral assessment without ass kissing and help them prioritize things.If the managers between you and leadership are not adequately escalating such existential risks then it won't be long before such risks realize. Leadership knows who of their competitors go belly up due to such hacks.",
+        "url": "https://news.ycombinator.com/item?id=50812068",
+        "points": null,
+        "numComments": null,
+        "storyId": 50809429,
+        "createdAt": "2026-12-08T18:13:33Z",
+        "createdAtUnix": 1796753613,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50811542",
+        "author": "vunderba",
+        "type": "comment",
+        "title": null,
+        "text": "Will be posting the results for my Gen AI showdown comparison site shortly. NB Pro, released back in November 2025, managed to score 10 out of 15.I honestly expect to see diminishing gains (if any). Nano Banana 2 was kind of a step backwards from the original NB Pro, albeit faster and cheaper. This seems to be more in line with the lower-cost versions, so I expect it’s going to fail on the exact same tests that the previous iterations did, including Count Tyrone, the unusually banded coral snake, and the overcrowded flat earth.Google model only Comparisons (Imagen, NB, etc)https:&#x2F;&#x2F;genai-showdown.specr.net?models=i3,i4,gf2,nb,nbp,nbp...",
+        "url": "https://news.ycombinator.com/item?id=50811542",
+        "points": null,
+        "numComments": null,
+        "storyId": 50810966,
+        "createdAt": "2026-12-08T17:41:33Z",
+        "createdAtUnix": 1796751693,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [
+      {
+        "objectId": "50823351",
+        "author": "decancode",
+        "type": "story",
+        "title": "Show HN: Decypher Hunt – An Autonomous Software Vulnerability Detector",
+        "text": "Hi HN,I built Decypher Hunt because existing SAST tools (like CodeQL and Semgrep) either drown Java teams in false positives or completely miss cross-module architectural bugs—like servlet filter bypasses and framework-wiring flaws—while throwing raw LLMs at large codebases gets expensive and noisy fast.Instead of regex rules or unconstrained LLM grep loops, Decypher Hunt compiles JVM projects into a bytecode-level Code Property Graph (CPG) to deterministically map entrypoints, framework wiring, and cross-module dataflow paths first. It then runs a multi-stage neuro-symbolic pipeline over pruned subgraphs—filtering out unreachable paths and verifying high-confidence candidates with isolated PoC tests before surfacing a report. Everything runs locally&#x2F;BYOK so source code never leaves your environment.To test it on real-world production Java codebases rather than toy benchmarks, I ran it across ~10 established open-source repositories. Our first vendor-confirmed CVE out of embargo is now live on NVD (CVSS 7.5 High, pre-auth WEB-INF disclosure in Apache OFBiz): https:&#x2F;&#x2F;nvd.nist.gov&#x2F;vuln&#x2F;detail&#x2F;CVE-2026-134928 — with several additional High&#x2F;Critical advisories currently in coordinated disclosure.Interactive demo of the report&#x2F;graph experience: https:&#x2F;&#x2F;neuvem.io&#x2F;demo&#x2F;I'd love brutally honest feedback on the architecture, the report signal, or where SAST breaks down in your own Java&#x2F;Spring stacks. If anyone wants to test it locally on a private repo, happy to connect.",
+        "url": "https://neuvem.io/demo/",
+        "points": 1,
+        "numComments": 1,
+        "storyId": 50823351,
+        "createdAt": "2026-12-09T14:58:17Z",
+        "createdAtUnix": 1796828297,
+        "intent": "bug"
+      },
+      {
+        "objectId": "50822959",
+        "author": "taubek",
+        "type": "story",
+        "title": "Memgraph Lore",
+        "text": "Memgraph Lore",
+        "url": "https://memgraph.com/blog/introducing-memgraph-lore",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 50822959,
+        "createdAt": "2026-12-09T14:24:43Z",
+        "createdAtUnix": 1796826283,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50819714",
+        "author": "mcintyre1994",
+        "type": "comment",
+        "title": null,
+        "text": "It’d be very inconvenient to segregate a Google account such that Google’s automated systems couldn’t link it to your other accounts if they wanted to. Without that you’d have to trust Google never to automatically ban accounts associated with an account they’re banning, which is a pretty normal thing to do.",
+        "url": "https://news.ycombinator.com/item?id=50819714",
+        "points": null,
+        "numComments": null,
+        "storyId": 50811208,
+        "createdAt": "2026-12-09T07:41:33Z",
+        "createdAtUnix": 1796802093,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50818467",
+        "author": "dnautics",
+        "type": "comment",
+        "title": null,
+        "text": "I am an advocate for doing formal verification with Zig. One of the Zig's IRs ZIR, is almost the \"perfect digestible unit\" for translating into all sorts of things (including proofs) and the stdlib is designed in a way that makes verification of things like memory safety easy. For example, unlike C, where you have to intercept malloc&#x2F;free, and then rebind that system to jemalloc, tcmalloc, erl_nif_alloc etc (or heaven forbid someone wrote an allocator system with an api that's \"not quite exactly the same\"), all allocators in idiomatic zig take the allocator interface, which is identifiable trackable, and segregatable at the IR level. Same goes with the new io system -- should be able to easily track io dependencies (even when it's not an \"effects system\", e.g. if you make a global, shared io object), and get a consistent view of async operations into the future even when zig gets stackless coroutines eventually.But my sentiments exactly. If you're going to do formal verification anyways, maybe memory safety checking belongs in the formal verification layer, and not in the language&#x2F;compiler layer.",
+        "url": "https://news.ycombinator.com/item?id=50818467",
+        "points": null,
+        "numComments": null,
+        "storyId": 50818064,
+        "createdAt": "2026-12-09T04:39:34Z",
+        "createdAtUnix": 1796791174,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "50823351",
+        "author": "decancode",
+        "type": "story",
+        "title": "Show HN: Decypher Hunt – An Autonomous Software Vulnerability Detector",
+        "text": "Hi HN,I built Decypher Hunt because existing SAST tools (like CodeQL and Semgrep) either drown Java teams in false positives or completely miss cross-module architectural bugs—like servlet filter bypasses and framework-wiring flaws—while throwing raw LLMs at large codebases gets expensive and noisy fast.Instead of regex rules or unconstrained LLM grep loops, Decypher Hunt compiles JVM projects into a bytecode-level Code Property Graph (CPG) to deterministically map entrypoints, framework wiring, and cross-module dataflow paths first. It then runs a multi-stage neuro-symbolic pipeline over pruned subgraphs—filtering out unreachable paths and verifying high-confidence candidates with isolated PoC tests before surfacing a report. Everything runs locally&#x2F;BYOK so source code never leaves your environment.To test it on real-world production Java codebases rather than toy benchmarks, I ran it across ~10 established open-source repositories. Our first vendor-confirmed CVE out of embargo is now live on NVD (CVSS 7.5 High, pre-auth WEB-INF disclosure in Apache OFBiz): https:&#x2F;&#x2F;nvd.nist.gov&#x2F;vuln&#x2F;detail&#x2F;CVE-2026-134928 — with several additional High&#x2F;Critical advisories currently in coordinated disclosure.Interactive demo of the report&#x2F;graph experience: https:&#x2F;&#x2F;neuvem.io&#x2F;demo&#x2F;I'd love brutally honest feedback on the architecture, the report signal, or where SAST breaks down in your own Java&#x2F;Spring stacks. If anyone wants to test it locally on a private repo, happy to connect.",
+        "url": "https://neuvem.io/demo/",
+        "points": 1,
+        "numComments": 1,
+        "storyId": 50823351,
+        "createdAt": "2026-12-09T14:58:17Z",
+        "createdAtUnix": 1796828297,
+        "intent": "bug"
+      },
+      {
+        "objectId": "50814631",
+        "author": "awesome_dude",
+        "type": "comment",
+        "title": null,
+        "text": "I asked Claude if I could use this, and it said:> Yes. It's a Claude Code subagent definition. Saved as a file in the right place, it becomes an agent type I can dispatch to review a plan or design for scope it doesn't need. It needs one fix first, and one thing to think about before you use it on this work.> The fix. Claude Code identifies an agent by a `name:` field in its frontmatter, and this file uses `agent:` instead. Change it to:```name: complexity-policedescription: Challenges early requirements, plans, designs, and implementations ...tools: Read, Grep, Glob```> I'd also add the tools: line shown. The prompt says \"do not edit files\", but only a tool list actually enforces that.I do NOT know enough (yet) to know if this is helpful for you or notedit: I added some newlines inside the codeblock to improve human readability",
+        "url": "https://news.ycombinator.com/item?id=50814631",
+        "points": null,
+        "numComments": null,
+        "storyId": 50797973,
+        "createdAt": "2026-12-08T21:09:26Z",
+        "createdAtUnix": 1796764166,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "50819287",
+        "author": "comfysocks",
+        "type": "comment",
+        "title": null,
+        "text": "The old capitalist bargain was that those who fronted the money got a slice of the economic pie, and those that provided the means of production got a slice too.But if AI super intelligence and embodied AI work out as planned, the ownership class will own the whole pie, including the now-automated means of production. Checkmate, proles! Billionaires win!The problem for the billionaires is that with democracy, the masses might think about changing the rules of the game. After all, they have more votes than the billionaires do.This is why AI-pilled tech billionaires find democracy so troubling.",
+        "url": "https://news.ycombinator.com/item?id=50819287",
+        "points": null,
+        "numComments": null,
+        "storyId": 50804115,
+        "createdAt": "2026-12-09T06:50:26Z",
+        "createdAtUnix": 1796799026,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50812557",
+        "author": "throwway262515",
+        "type": "comment",
+        "title": null,
+        "text": "> When he proved GRH, why did he just dump the gigantic mess of lean vibeslop as is, and not clean it up first, or write it up properly?Did you miss it? It was a race. The previous drama with Navier Stokes was about who got there first—and whether someone stole the results.Checkmate first. Explain later.",
+        "url": "https://news.ycombinator.com/item?id=50812557",
+        "points": null,
+        "numComments": null,
+        "storyId": 50802204,
+        "createdAt": "2026-12-08T18:45:11Z",
+        "createdAtUnix": 1796755511,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [
+    {
+      "phrase": "false positive",
+      "count": 2,
+      "examples": [
+        {
+          "objectId": "50823351",
+          "url": "https://neuvem.io/demo/",
+          "snippet": "Hi HN,I built Decypher Hunt because existing SAST tools (like CodeQL and Semgrep) either drown Java teams in false positives or completely miss cross-module architectural bugs—like servlet filter bypa"
+        },
+        {
+          "objectId": "50823351",
+          "url": "https://neuvem.io/demo/",
+          "snippet": "Hi HN,I built Decypher Hunt because existing SAST tools (like CodeQL and Semgrep) either drown Java teams in false positives or completely miss cross-module architectural bugs—like servlet filter bypa"
+        }
+      ]
+    },
+    {
+      "phrase": "false positives",
+      "count": 2,
+      "examples": [
+        {
+          "objectId": "50823351",
+          "url": "https://neuvem.io/demo/",
+          "snippet": "Hi HN,I built Decypher Hunt because existing SAST tools (like CodeQL and Semgrep) either drown Java teams in false positives or completely miss cross-module architectural bugs—like servlet filter bypa"
+        },
+        {
+          "objectId": "50823351",
+          "url": "https://neuvem.io/demo/",
+          "snippet": "Hi HN,I built Decypher Hunt because existing SAST tools (like CodeQL and Semgrep) either drown Java teams in false positives or completely miss cross-module architectural bugs—like servlet filter bypa"
+        }
+      ]
+    }
+  ],
+  "actionItems": []
+}
