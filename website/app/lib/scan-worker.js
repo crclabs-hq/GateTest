@@ -25,7 +25,7 @@ const { withPaidRun } = require('./server-spend-guard');
 const { diffScopeRowDecision, baseSourceName, defaultBranchName, BASE_SOURCES } = require('./diff-scope');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
-const { licensedModulesForRun } = require('./licensed-entitlement');
+const { licensedModulesForRun } = require('./licensed-entitlement'); const { resolveHostedPackEntitlements, accountScopesForRepo } = require('./pack-entitlement-reader');
 const { isValidRef } = require('./forensic-scan');
 const { isDataError } = require('../../../src/core/finding-text');
 const { TRUST, runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
@@ -818,11 +818,9 @@ async function claimAndRunNextJob({
     if (diffOut && diffOut.downgradeToDeterministic) { scanTier = tier; paidRun = false; } else if (diffOut && diffOut.notCheckedNote) diffBreakerNote = diffOut.notCheckedNote; else if (diffOut) return diffOut;
   }
 
-  // ADR-011: the No-Slop Gate entitlement comes from what this run is: a
-  // Continuous subscriber's push is entitled (even when its AI allowance is
-  // spent and the scan falls back to the deterministic tier); visibility never
-  // revokes it (only the free public COMMENT hides findings); the tier decides.
+  // ADR-011 + GT-S.28: No-Slop Gate comes from tier/Continuous (visibility never revokes it); paid packs from account_entitlements (fail-closed).
   const licensedModules = licensedModulesForRun({ tier: scanTier, continuous: Boolean(continuousSubscription) });
+  const packEntitlements = await resolveHostedPackEntitlements(sql, accountScopesForRepo(hostDomain, repository));
 
   // Run the scan. runScan() is expected NEVER to throw; if it does we
   // treat it as a failed attempt.
@@ -852,7 +850,7 @@ async function claimAndRunNextJob({
     const { credential, note: credentialNote } = await resolveJobCredential({ job, repository, githubApp });
     jobCredentialNote = credentialNote || null;
     const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope, ...(rebase ? { rebase } : {}) };
-    if (credential) readOptions.credential = credential; // both runs read through the installation
+    if (credential) readOptions.credential = credential; readOptions.packEntitlements = packEntitlements; // carry credential & fail-closed pack entitlements
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(
