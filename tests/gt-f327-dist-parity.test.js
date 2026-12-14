@@ -242,6 +242,10 @@ describe('[GT-F.327] Stages 2-3: build:dist, isolated compiled execution, parity
     const reg = new loaded.ModuleRegistry().loadBuiltIn();
     assert.equal(reg.list().length, EXPECTED_MODULE_COUNT);
     assert.ok(loaded.loadInternalModule('engine-models.js')?.FIX_DEPTHS, 'loadInternalModule("engine-models.js") works in dist/index.js');
+    const fakeFixMod = loaded.loadInternalModule('src/modules/fake-fix-detector.js');
+    const diffBaseMod = loaded.loadInternalModule('src/core/diff-base.js');
+    assert.equal(typeof fakeFixMod?.judgeDiffPatterns, 'function', 'loadInternalModule("src/modules/fake-fix-detector.js").judgeDiffPatterns works in zero-src dist/index.js');
+    assert.equal(typeof diffBaseMod?.resolveDiffBase, 'function', 'loadInternalModule("src/core/diff-base.js").resolveDiffBase works in zero-src dist/index.js');
 
     for (const bin of ['gatetest-audit.js', 'gatetest-sovereign.js', 'gatetest-reliability.js', 'gatetest-agent-hooks.js']) {
       const r = spawnSync(process.execPath, [path.join(isolatedPkg, 'dist', bin), '--help'], {

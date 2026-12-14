@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-// Prepublish gate (ADR-035 / GT-F.327). Cross-platform, fail-closed:
+// Prepublish gate (ADR-035 / GT-F.327). Cross-platform, fast (<15s), fail-closed:
 //   1. `lib/` mirrors `website/app/lib/` (`scripts/sync-lib.js --check`).
 //   2. Static module loader map is in sync (`scripts/generate-module-loader-map.js --check`).
 //   3. Source and compiled `dist/` CLI list all built-in modules cleanly.
 //   4. Compiled `dist/` contains zero `.map` files and passes proprietary audit
 //      (fails closed when `package.json` ships `dist/` or `--strict-audit` is
 //      passed and `dist/gatetest.js` is absent).
-//   5. The full test suite passes (`node --test tests/*.test.js`).
+//   5. Optional `--with-tests` runs the full suite via `scripts/run-tests.js`
+//      (omitted by default inside `prepublishOnly` because publish workflows
+//      run the sharded test suite beforehand and `npm-release.js` enforces a
+//      300s `NPM_TIMEOUT_MS` budget around `npm publish`).
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -56,8 +59,9 @@ if (strictAudit) {
   step('proprietary compiled audit', ['scripts/release/npm-release.js', 'audit']);
 }
 
-const testFiles = readdirSync(join(root, 'tests'))
-  .filter((f) => f.endsWith('.test.js'))
-  .map((f) => join('tests', f));
-
-step('test suite', ['--test', ...testFiles]);
+if (process.argv.includes('--with-tests')) {
+  const testFiles = readdirSync(join(root, 'tests'))
+    .filter((f) => f.endsWith('.test.js'))
+    .map((f) => join('tests', f));
+  step('test suite', ['scripts/run-tests.js', '--timeout', '60000', ...testFiles]);
+}

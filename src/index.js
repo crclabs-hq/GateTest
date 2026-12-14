@@ -360,6 +360,9 @@ const INTERNAL_CORE_LOADERS = Object.freeze({
   'telemetry-notice.js': () => require('./core/telemetry-notice.js'),
   'telemetry-uploader.js': () => require('./core/telemetry-uploader.js'),
   'ai-gateway.js': () => require('./core/ai-gateway.js'),
+  'diff-base.js': () => require('./core/diff-base.js'),
+  'src/core/diff-base.js': () => require('./core/diff-base.js'),
+  'src/modules/fake-fix-detector.js': () => require('./modules/fake-fix-detector.js'),
 });
 
 function loadInternalModule(rel) {
