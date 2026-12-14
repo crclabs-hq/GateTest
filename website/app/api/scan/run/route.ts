@@ -499,15 +499,20 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     }
   }
 
-  // Run the scan — wrap in try/catch so any unexpected throw from scanRepo
-  // (e.g. an unhandled rejection inside a module) returns a 500 JSON response
-  // instead of crashing the Vercel function (Node 24 unhandledRejection = throw).
+  const emitPaidEvidence = async (fn: "recordScanStarted" | "recordScanFailed" | "recordScanOutcome", extra: Record<string, unknown> = {}) => {
+    if (isAdmin || !sessionId) return;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const hooks = require("@/app/lib/scan-evidence-hooks") as Record<string, (s: unknown, o: Record<string, unknown>) => Promise<unknown>>;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const db = require("@/app/lib/db") as { getDb: () => unknown };
+    await hooks[fn](db, { scanId: sessionId, tier: tier || "quick", target: repoUrl, email: ledgerEmail, ...extra });
+  };
+  await emitPaidEvidence("recordScanStarted");
+
+  // Run the scan — wrap in try/catch so any unexpected throw from scanRepo returns 500 JSON.
   let result: Awaited<ReturnType<typeof scanRepo>>;
   try {
-    // A non-admin request only reaches here after the Stripe payment intent
-    // showed `succeeded` (every failure above returned 402/503), so it is a
-    // verified PAID run: its AI review is not gated by, or booked on, our daily
-    // ceiling. An admin run is OUR spend and stays under it (GT-3.3).
+    // Verified PAID run (Stripe payment intent succeeded above) is not gated by the daily ceiling; admin runs stay under it (GT-3.3).
     const read = isAdmin ? null : await readCredentialOrAnonymous({ owner, repo, repoUrl });
     const credential = read && { ...read, host: parsedRepo.host };
     result = await scanRepo(parsedRepo.host, owner, repo, tier || "quick", !isAdmin, credential);
@@ -515,17 +520,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     if (paidBinding && sessionId) await settlePaidRun({ sessionId, kind: "scan" }, "failed");
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[GateTest] scanRepo crashed unexpectedly:", redactForLog(msg));
-    // Fire-and-forget audit write for the crash. Failure to write the audit
-    // entry must never block the response.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { recordEventIfConfigured } = require("@/app/lib/audit-log-store");
-    void recordEventIfConfigured({
-      actor: isAdmin ? "admin" : (sessionId || "anonymous"),
-      action: "scan.crashed",
-      resourceType: "scan",
-      resourceId: `${owner}/${repo}`,
-      metadata: { tier: tier || "quick", source: source || "web", error: redactForLog(msg).slice(0, 200) },
-    });
+    await emitPaidEvidence("recordScanFailed", { result: { error: redactForLog(msg).slice(0, 200) } });
     return NextResponse.json(
       { status: "failed", error: "Scan failed — please try again or contact support." },
       { status: 500 }
@@ -534,26 +529,16 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
 
   // Settle the purchase: a delivered scan spends it, a recorded failure frees it for a retry.
   if (paidBinding && sessionId) await settlePaidRun({ sessionId, kind: "scan" }, result.error ? "failed" : "delivered");
-
-  // Audit-log the scan outcome (completion or in-band failure). Fire-and-
-  // forget — never blocks the customer's response.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { recordEventIfConfigured } = require("@/app/lib/audit-log-store");
-  void recordEventIfConfigured({
-    actor: isAdmin ? "admin" : (sessionId || "anonymous"),
-    action: result.error ? "scan.failed" : "scan.completed",
-    resourceType: "scan",
-    resourceId: `${owner}/${repo}`,
-    metadata: {
-      tier: tier || "quick",
-      source: source || "web",
-      sha: sha || null,
-      totalIssues: result.totalIssues,
-      moduleCount: result.modules?.length || 0,
-      checked: checkedOf(result),
-      error: result.error ? String(result.error).slice(0, 200) : null,
-    },
-  });
+  if (!isAdmin && sessionId) {
+    await emitPaidEvidence("recordScanOutcome", { result: { ...result, status: result.error ? "failed" : "complete" } });
+  } else {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { recordEventIfConfigured } = require("@/app/lib/audit-log-store");
+    void recordEventIfConfigured({
+      actor: isAdmin ? "admin" : "anonymous", action: result.error ? "scan.failed" : "scan.completed", resourceType: "scan", resourceId: `${owner}/${repo}`,
+      metadata: { tier: tier || "quick", source: source || "web", sha: sha || null, totalIssues: result.totalIssues, moduleCount: result.modules?.length || 0, checked: checkedOf(result), error: result.error ? String(result.error).slice(0, 200) : null },
+    });
+  }
 
   // Usage ledger — this scan in the customer's own meter (surface 'web').
   // Deterministic tiers carry ai_calls 0; the AI module's cost/tokens ride
