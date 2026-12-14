@@ -11,7 +11,7 @@ const { repoRelative } = require('../core/repo-path');
 const { diagnosticText } = require('../core/diagnostic');
 const { planTestRun } = require('../core/test-impact');
 const { customerSuiteEnv } = require('../core/suite-env');
-const { dependenciesMissing, offlineEnv, environmentFailureLine } = require('./unit-tests-env');
+const { dependenciesMissing, offlineEnv, environmentFailureLine, unitTestTimeoutMs } = require('./unit-tests-env');
 const flakyLedger = require('../core/flaky-ledger');
 const { parseTestOutcomes } = require('../core/test-outcomes');
 
@@ -122,11 +122,8 @@ class UnitTestsModule extends BaseModule {
       command = plan.command;
       narrowed = plan.impact.mode === 'selected';
     }
-    const { exitCode, stdout, stderr, timedOut } = this._exec(command, {
-      cwd: projectRoot,
-      timeout: this._testTimeoutMs, // 5 minutes
-      env,
-    });
+    const timeoutMs = unitTestTimeoutMs(config, this._testTimeoutMs);
+    const { exitCode, stdout, stderr, timedOut } = this._exec(command, { cwd: projectRoot, timeout: timeoutMs, env });
 
     const out = stdout + stderr;
     if (exitCode === 0) {
@@ -148,8 +145,8 @@ class UnitTestsModule extends BaseModule {
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
         notChecked: true,
-        message: `Not executed — the test command did not finish within ${Math.round(this._testTimeoutMs / 1000)}s here`,
-        suggestion: 'Run the scan where the suite normally runs (CI) to include test results',
+        message: `Not executed — the test command did not finish within ${Math.round(timeoutMs / 1000)}s here`,
+        suggestion: 'Run the scan where the suite normally runs (CI), or raise modules.unitTests.timeoutSeconds in the GateTest config, to include test results',
       });
     } else if (this._looksLikeMissingToolchain(out)) {
       // ModuleNotFoundError / "command not found" / "no such file" — the
