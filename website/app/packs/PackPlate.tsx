@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { customerDetail } from "@/app/lib/not-checked-copy";
+import { SalesGate } from "@/app/components/SalesGate";
 
 export interface PackRule { id: string; cwe?: string | null; title?: string }
 export interface SarifSample { ruleId: string; level: string; path: string; line: number; message: string; basis?: string }
@@ -27,7 +28,7 @@ export interface ChooserPack {
   reports: string[];
   specimens: Specimen[];
   /** Price and how it is sold, from lib/product-catalog.ts. */
-  offer?: { price: string; line: string; cta: string; subject: string };
+  offer?: { price: string; line: string; cta: string; subject: string; checkoutTier?: string };
 }
 
 /** Four answers, told by shape as well as colour (DESIGN.md section 4). */
@@ -176,12 +177,32 @@ export default function PackPlate({ pack, idPrefix, measuredAt, contactEmail }: 
           {pack.offer.line}
         </p>
       ) : null}
-      <a
-        className="btn-primary inline-flex h-[46px] items-center px-6 text-base no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]"
-        href={`mailto:${contactEmail}?subject=${encodeURIComponent(pack.offer?.subject ?? pack.name)}`}
-      >
-        {pack.offer?.cta ?? "Ask about this audit"}
-      </a>
+      {pack.offer?.checkoutTier ? (
+        <SalesGate
+          closed={
+            <a
+              className="btn-primary inline-flex h-[46px] items-center px-6 text-base no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]"
+              href={`mailto:${contactEmail}?subject=${encodeURIComponent(pack.offer.subject)}`}
+            >
+              Talk to us
+            </a>
+          }
+        >
+          <a
+            className="btn-primary inline-flex h-[46px] items-center px-6 text-base no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]"
+            href={`/checkout?tier=${encodeURIComponent(pack.offer.checkoutTier)}`}
+          >
+            {pack.offer.cta}
+          </a>
+        </SalesGate>
+      ) : (
+        <a
+          className="btn-primary inline-flex h-[46px] items-center px-6 text-base no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]"
+          href={`mailto:${contactEmail}?subject=${encodeURIComponent(pack.offer?.subject ?? pack.name)}`}
+        >
+          {pack.offer?.cta ?? "Ask about this audit"}
+        </a>
+      )}
     </article>
   );
 }

@@ -133,8 +133,11 @@ export async function POST(req: NextRequest) {
       if (owned) return NextResponse.json(owned.body, { status: owned.status });
       return claimedSession(req, input.skus as string[], cart.scope, "cart", cart.params, input.consentReceiptId);
     }
-    const built = accountEntitlements.buildPackCheckoutParams({ skuId: input.sku, account, baseUrl: BASE_URL, catalog: productCatalog });
+    const built = accountEntitlements.buildAccountSkuCheckoutParams({ skuId: input.sku, account, baseUrl: BASE_URL, catalog: productCatalog });
     if (!built.ok) return NextResponse.json(accountEntitlements.refusalBody(built), { status: built.status });
+    if (built.kind === "org-subscription") {
+      return gatedSession(req, () => `checkout:${built.scope}`, String(input.sku), new URLSearchParams(built.params), input.consentReceiptId);
+    }
     const ownedSku = await ownedRecurringRefusal({ skuIds: [input.sku], scope: built.scope, sql: getDb(), catalog: productCatalog });
     if (ownedSku) return NextResponse.json(ownedSku.body, { status: ownedSku.status });
     return claimedSession(req, [input.sku as string], built.scope, String(input.sku), built.params, input.consentReceiptId);
@@ -146,6 +149,22 @@ export async function POST(req: NextRequest) {
       { error: `Invalid tier. Options: ${Object.keys(TIERS).join(", ")}`, code: "invalid_request" },
       { status: 400 }
     );
+  }
+
+  // GT-C.6: account-scoped tiers (org plans and pack suites) require CSRF + signed-in customer session.
+  if (tier.target === "account") {
+    if (!csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused", code: "invalid_request" }, { status: 403 });
+    const who = accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "");
+    const account = who.state === "signed_out" ? "" : who.login || "";
+    const skuId = tier.skuId || input.tier || "";
+    const built = accountEntitlements.buildAccountSkuCheckoutParams({ skuId, account, baseUrl: BASE_URL, catalog: productCatalog });
+    if (!built.ok) return NextResponse.json(accountEntitlements.refusalBody(built), { status: built.status });
+    if (built.kind === "org-subscription") {
+      return gatedSession(req, () => `checkout:${built.scope}`, input.tier || "", new URLSearchParams(built.params), input.consentReceiptId);
+    }
+    const ownedSku = await ownedRecurringRefusal({ skuIds: [skuId], scope: built.scope, sql: getDb(), catalog: productCatalog });
+    if (ownedSku) return NextResponse.json(ownedSku.body, { status: ownedSku.status });
+    return claimedSession(req, [skuId], built.scope, input.tier || "", built.params, input.consentReceiptId);
   }
 
   // URL tiers take a live website URL; the MCP tier has no target; every other tier needs a repo URL.

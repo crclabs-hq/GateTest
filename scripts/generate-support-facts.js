@@ -131,6 +131,12 @@ const TIER_ALIASES = Object.freeze({
   wp_health: ['WordPress Health Check — Full Report', 'WordPress Health Check', 'WordPress full report'],
   continuous: ['Continuous'],
   mcp: ['GateTest MCP', 'hosted MCP'],
+  starter: ['Starter', 'Starter plan', 'Starter org plan'],
+  growth: ['Growth', 'Growth plan', 'Growth org plan'],
+  scale: ['Scale', 'Scale plan', 'Scale org plan'],
+  agency_wp: ['Agency / WP', 'Agency WP suite', 'WordPress pack suite'],
+  appsec_cloud: ['AppSec & Cloud', 'AppSec and Cloud suite'],
+  sovereign_compliance: ['Sovereign & Compliance', 'Sovereign and Compliance suite'],
 });
 
 function fact(f) {

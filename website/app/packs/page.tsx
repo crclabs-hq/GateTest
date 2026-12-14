@@ -11,6 +11,10 @@ import { suiteOfPack, maPack, sku, priceLine, usd } from "@/app/lib/product-cata
 function offerFor(packId: string): ChooserPack["offer"] {
   const suite = suiteOfPack(packId);
   if (suite) {
+    if (suite.sale === "checkout" && suite.checkoutTier) {
+      const line = `Part of the ${suite.name} suite: one monthly price covers every pack in it.`;
+      return { price: priceLine(suite), line, cta: "Subscribe", subject: `${suite.name} suite`, checkoutTier: suite.checkoutTier };
+    }
     const line = `Part of the ${suite.name} suite: one monthly price covers every pack in it. Not on sale yet.`;
     return { price: priceLine(suite), line, cta: "Join the list", subject: `${suite.name} suite waitlist` };
   }

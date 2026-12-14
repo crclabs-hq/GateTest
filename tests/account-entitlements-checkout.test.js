@@ -62,14 +62,22 @@ describe('buildPackCheckoutParams (pure)', () => {
 });
 
 describe('sale mode gate', () => {
-  it('contact and waitlist SKUs are refused with the mode named; a checkout-mode SKU is accepted (control)', () => {
-    for (const [id, mode] of [['ma-bundle', 'contact'], ['tech-dd-license', 'contact'], ['agency-wp', 'waitlist']]) {
+  it('contact and waitlist SKUs are refused with the mode named; checkout-mode SKUs are accepted (control)', () => {
+    for (const [id, mode] of [['ma-bundle', 'contact'], ['tech-dd-license', 'contact'], ['mergers-dataroom', 'contact']]) {
       const r = buildPackCheckoutParams({ skuId: id, account: 'acme', baseUrl: BASE });
       assert.equal(r.ok, false, id);
       assert.equal(r.status, 400);
       assert.ok(r.error.includes(`sale mode: ${mode}`), r.error);
     }
     const real = require('../website/app/lib/product-catalog.ts');
+    const waitlisted = { ...real, ALL_SKUS: real.ALL_SKUS.map((x) => (x.id === 'agency-wp' ? { ...x, sale: 'waitlist' } : x)) };
+    const rw = buildPackCheckoutParams({ skuId: 'agency-wp', account: 'acme', baseUrl: BASE, catalog: waitlisted });
+    assert.equal(rw.ok, false);
+    assert.equal(rw.status, 400);
+    assert.ok(rw.error.includes('sale mode: waitlist'), rw.error);
+    for (const id of ['agency-wp', 'appsec-cloud', 'sovereign-compliance']) {
+      assert.equal(buildPackCheckoutParams({ skuId: id, account: 'acme', baseUrl: BASE }).ok, true, id);
+    }
     const open = { ...real, ALL_SKUS: real.ALL_SKUS.map((x) => (x.id === 'ma-bundle' ? { ...x, sale: 'checkout' } : x)) };
     assert.equal(buildPackCheckoutParams({ skuId: 'ma-bundle', account: 'acme', baseUrl: BASE, catalog: open }).ok, true);
   });
