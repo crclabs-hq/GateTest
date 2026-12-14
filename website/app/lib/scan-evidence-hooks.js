@@ -21,6 +21,7 @@ async function emitSafe(sqlOrProvider, buildFn, opts = {}) {
 }
 
 module.exports = {
+  recordConsentAccepted: (sql, o) => emitSafe(sql, (x) => p.buildConsentAcceptedEvent(withIp(x)), o),
   recordScanStarted: (sql, o) => emitSafe(sql, p.buildScanStartedEvent, o),
   recordScanCompleted: (sql, o) => emitSafe(sql, p.buildScanCompletedEvent, o),
   recordScanFailed: (sql, o) => emitSafe(sql, p.buildScanFailedEvent, o),
@@ -29,6 +30,8 @@ module.exports = {
   recordReportViewed: (sql, o) => emitSafe(sql, (x) => p.buildReportAccessEvent({ ...x, action: p.EVIDENCE_ACTIONS.REPORT_VIEWED }), o),
   recordReportDownloaded: (sql, o) => emitSafe(sql, (x) => p.buildReportAccessEvent({ ...x, action: p.EVIDENCE_ACTIONS.REPORT_DOWNLOADED }), o),
   recordStatusViewed: (sql, o) => emitSafe(sql, (x) => p.buildStatusViewedEvent(withIp(x)), o),
+  recordStatusDownloaded: (sql, o) => emitSafe(sql, (x) => p.buildStatusDownloadedEvent(withIp(x)), o),
+  recordClientReportDownloaded: (sql, o) => emitSafe(sql, (x) => p.buildClientReportDownloadedEvent(withIp(x)), o),
   recordAccountExportDownloaded: async (sql, o) => {
     try { const out = []; for (const ev of p.buildAccountExportDownloadedEvents(withIp(o))) out.push(await emitSafe(sql, () => ev, o)); return out; }
     catch (err) { console.warn('[scan-evidence] export write failed:', err && err.message ? err.message : String(err)); return []; } // error-ok

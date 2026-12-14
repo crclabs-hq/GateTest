@@ -14,10 +14,8 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
-/** The shrinking list (stage 3 removes a file when its store stops creating tables; stage 4 empties it). */
-const DDL_ALLOW_LIST = [
-  'website/app/lib/control/migrate-core.js',
-];
+/** The shrinking list (ADR-003 stage 4: emptied to 0 — ONE schema home). */
+const DDL_ALLOW_LIST = [];
 
 /**
  * Stores that STOPPED creating tables (ADR-003 stage 3): each asks requireSchema(1) and the
@@ -78,6 +76,7 @@ const CONVERTED_STORES = {
   'website/app/lib/admin-session-store.ts': { tables: ['admin_sessions'], indexes: ['admin_sessions_subject_idx'] },
   'website/app/api/web/scan/runtime-callback/route.ts': { tables: [], indexes: [] },
   'website/app/lib/scan-queue-store.js': { tables: ['scan_queue', 'scan_slots'], indexes: ['idx_scan_queue_due', 'idx_scan_queue_ready', 'idx_scan_queue_repo_sha'] },
+  'website/app/lib/control/migrate-core.js': { tables: ['control_migrations'], indexes: [] },
 };
 
 /** Files whose DDL-shaped text is data about SQL (lint rules, marketing copy), not DDL. */
