@@ -6,16 +6,25 @@
  * caller that POSTs it must go through the sales-pause gate (lib/sales-pause.js, Boss Rule 1).
  */
 
-const { ALL_SKUS } = require('./product-catalog.ts');
+const { ALL_SKUS, STRIPE_TAX_CODE } = require('./product-catalog.ts');
 const { parseHostedRepoUrl } = require('./repo-url.js');
 
 /** Months billed per year on prepay: 12 minus two free. */
 const ANNUAL_MONTHS_BILLED = 10;
 
-/** SKUs sold without a repository: hosted MCP, and the per-org No-Slop gate. */
-const NO_REPO_SKUS = new Set(['mcp', 'no-slop-gate']);
+/** SKUs sold without a repository: hosted MCP. */
+const NO_REPO_SKUS = new Set(['mcp']);
 /** SKUs scanning a live URL; this builder carries no target_url, so it must not take money for them. */
 const URL_SKUS = new Set(['web_scan', 'wp_health']);
+
+function normalizeOrigin(raw) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim()) return null;
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if (u.origin !== raw || u.username || u.password || u.pathname !== '/' || u.search || u.hash) return null;
+  return u.origin;
+}
 
 /** Annual interval for one monthly SKU, or null when the SKU is not monthly. */
 function annualOf(s) {
@@ -39,12 +48,19 @@ function annualSkus() {
  * @returns {{ ok: true, params: URLSearchParams, mode: string, amountCents: number } | { ok: false, status: number, error: string }}
  */
 function buildTaxAwareCheckoutParams(a) {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
+    return { ok: false, status: 400, error: 'Checkout input object is required' };
+  }
+  const origin = normalizeOrigin(a.baseUrl);
+  if (!origin) return { ok: false, status: 400, error: 'A valid http(s) origin baseUrl is required' };
   const base = ALL_SKUS.find((s) => s.id === a.skuId);
   if (!base) return { ok: false, status: 400, error: `Unknown SKU: ${a.skuId}` };
   if (base.sale !== 'checkout') return { ok: false, status: 400, error: `${base.name} is not sold through checkout (${base.sale})` };
   const annual = a.annual ? annualOf(base) : null;
   if (a.annual && !annual) return { ok: false, status: 400, error: `${base.name} has no annual interval` };
   if (URL_SKUS.has(base.id)) return { ok: false, status: 400, error: `${base.name} needs a site URL; use the URL checkout` };
+  if (base.id === 'no-slop-gate') return { ok: false, status: 400, error: `${base.name} needs an org owner scope; use no-slop-gate-checkout.js` };
+  if (!base.checkoutTier) return { ok: false, status: 400, error: `${base.name} has no checkout tier; use its dedicated checkout` };
   if ((a.repoUrl || !NO_REPO_SKUS.has(base.id)) && !parseHostedRepoUrl(a.repoUrl)) {
     return { ok: false, status: 400, error: 'A valid Merjax or GitHub repository URL is required' };
   }
@@ -55,6 +71,7 @@ function buildTaxAwareCheckoutParams(a) {
   p.set('line_items[0][price_data][unit_amount]', String(amountCents));
   p.set('line_items[0][price_data][tax_behavior]', 'exclusive'); // catalog prices are ex tax
   p.set('line_items[0][price_data][product_data][name]', `GateTest ${annual ? annual.name : base.name}`);
+  p.set('line_items[0][price_data][product_data][tax_code]', STRIPE_TAX_CODE);
   if (recurring) p.set('line_items[0][price_data][recurring][interval]', annual ? 'year' : 'month');
   p.set('line_items[0][quantity]', '1');
   p.set('automatic_tax[enabled]', 'true');
@@ -77,8 +94,8 @@ function buildTaxAwareCheckoutParams(a) {
   for (const [k, v] of [['tier', base.checkoutTier], ['repo_url', a.repoUrl]]) {
     if (v) { p.set(`metadata[${k}]`, v); p.set(`${inner}[metadata][${k}]`, v); }
   }
-  p.set('success_url', `${a.baseUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`);
-  p.set('cancel_url', `${a.baseUrl}/checkout/cancel`);
+  p.set('success_url', `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`);
+  p.set('cancel_url', `${origin}/checkout/cancel`);
   return { ok: true, params: p, mode: recurring ? 'subscription' : 'payment', amountCents };
 }
 

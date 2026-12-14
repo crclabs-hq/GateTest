@@ -21,6 +21,8 @@ const GSTIN = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const SG_GST = /^(M\d{8}[A-Z]|\d{9}[A-Z])$/;
 const CA_GST_HST = /^\d{9}RT\d{4}$/;
 const NZ_GST = /^\d{8,9}$/;
+const ISO_ALPHA2 = /^[A-Z]{2}$/;
+const NON_ISO_COUNTRY_ALIASES = new Set(['UK', 'EL']);
 
 const WEIGHTS_ABN = [10, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19];
 
@@ -44,7 +46,7 @@ function normalizeTaxId(raw) {
 function validateTaxId(raw, country) {
   const id = normalizeTaxId(raw);
   if (!id) return { valid: false, reason: 'empty tax id' };
-  const cc = typeof country === 'string' ? country.toUpperCase() : '';
+  const cc = typeof country === 'string' ? country.trim().toUpperCase() : '';
   const prefix = id.slice(0, 2);
   if (EU_VAT[prefix] && (!cc || cc === prefix || (prefix === 'EL' && cc === 'GR'))) {
     return EU_VAT[prefix].test(id)
@@ -58,9 +60,9 @@ function validateTaxId(raw, country) {
   }
   const digits = id.replace(/^ABN/, '');
   if (cc === 'AU') {
-    return /^\d{11}$/.test(digits) && abnChecksumOk(digits)
+    return /^[1-9]\d{10}$/.test(digits) && abnChecksumOk(digits)
       ? { valid: true, type: 'au_abn', id: digits, country: 'AU', reverseCharge: false }
-      : { valid: false, reason: 'not a valid ABN (11 digits, checksum)' };
+      : { valid: false, reason: 'not a valid ABN (11 digits, no leading 0, checksum)' };
   }
   const gst = { NZ: ['nz_gst', NZ_GST], IN: ['in_gst', GSTIN], SG: ['sg_gst', SG_GST], CA: ['ca_gst_hst', CA_GST_HST] }[cc];
   if (gst) {
@@ -78,12 +80,13 @@ function validateTaxId(raw, country) {
  * @param {{ country?: string, sellerCountry?: string }} [ctx]
  * @returns {string | null}
  */
-function reverseChargeNote(raw, ctx = {}) {
-  const v = validateTaxId(raw, ctx.country);
+function reverseChargeNote(raw, ctx) {
+  const c = ctx && typeof ctx === 'object' ? ctx : {};
+  const v = validateTaxId(raw, c.country);
   if (!v.valid || !v.reverseCharge) return null;
-  const seller = typeof ctx.sellerCountry === 'string' ? ctx.sellerCountry.toUpperCase() : '';
-  // An unknown seller country could be a domestic sale: never zero-rate VAT on a guess.
-  if (!seller || seller === v.country) return null;
+  const seller = typeof c.sellerCountry === 'string' ? c.sellerCountry.trim().toUpperCase() : '';
+  // Require strict ISO-3166 alpha-2 seller country (reject 'UK'/'EL' aliases and invalid strings): never zero-rate VAT on a guess.
+  if (!ISO_ALPHA2.test(seller) || NON_ISO_COUNTRY_ALIASES.has(seller) || seller === v.country) return null;
   return `Reverse charge: VAT to be accounted for by the recipient (customer VAT ID ${v.id}).`;
 }
 
