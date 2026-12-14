@@ -14,6 +14,9 @@
  */
 
 const { EVIDENCE_ACTIONS, hashEvidenceField } = require('./refund-eligibility');
+const { buildSarifReport } = require('./sarif-builder');
+
+const SARIF_LEVELS = { error: 'error', blocking: 'error', warning: 'warning', warn: 'warning', info: 'note', note: 'note' };
 
 const MIN_HMAC_SECRET_LEN = 16;
 const NON_CUSTOMER_ACTOR_RE = /^(?:system|sys|admin|support|staff|internal|bot|anonymous|anon|unknown|guest|cron|worker|medic)(?:[:/_\s-].*)?$/i;
@@ -215,16 +218,65 @@ function buildReportEmailDeliveredEvent({ scanId, providerMessageId, email, targ
   };
 }
 
-function buildReportAccessEvent({ action, actor, scanId, channel, format, email, ip, userAgent, target, hmacSecret } = {}) {
+function buildConsentAcceptedEvent({
+  receiptId, scanId, checkoutSessionId, tier, input, account, req, ip: rawIp, userAgent: rawUa, target, hmacSecret,
+} = {}) {
+  const explicitScanId = normalizeScanId(scanId);
+  const normalizedReceiptId = normalizeScanId(receiptId);
+  const resourceId = explicitScanId || normalizedReceiptId;
+  if (!resourceId) return null;
+  const inp = input && typeof input === 'object' ? input : {};
+  if (inp.termsAccepted !== true || inp.immediateDeliveryWaiver !== true) return null;
+  if (inp.businessInTrade !== 'business' && inp.businessInTrade !== 'consumer') return null;
+  const verified = account && account.state === 'verified' ? account : null;
+  const actor = verified
+    ? (resolveCustomerActor({ email: verified.email, login: verified.login, sessionId: normalizedReceiptId || resourceId, hmacSecret }) || 'anonymous:consent')
+    : 'anonymous:consent';
+  const reqPii = extractRequestPii(req, rawIp);
+  const userAgent = typeof rawUa === 'string' && rawUa.trim() ? rawUa.trim() : reqPii.userAgent;
+  const resolvedTarget = (typeof target === 'string' && target.trim())
+    || (typeof inp.repoUrl === 'string' && inp.repoUrl.trim())
+    || (typeof inp.url === 'string' && inp.url.trim())
+    || undefined;
+  const jurisdiction = typeof inp.jurisdiction === 'string' && inp.jurisdiction.trim()
+    ? inp.jurisdiction.trim().toUpperCase()
+    : undefined;
+  return {
+    actor,
+    action: EVIDENCE_ACTIONS.CONSENT_ACCEPTED,
+    resourceType: explicitScanId ? 'scan' : 'consent_receipt',
+    resourceId,
+    metadata: withOptionalPii(
+      {
+        policyVersion: typeof inp.termsVersion === 'string' ? inp.termsVersion : undefined,
+        b2bInTrade: inp.businessInTrade === 'business',
+        immediateDeliveryConsent: true,
+        tier: typeof tier === 'string' ? tier : undefined,
+        checkoutSessionId: typeof checkoutSessionId === 'string' ? checkoutSessionId : undefined,
+        externalRef: normalizedReceiptId || undefined,
+        jurisdiction,
+      },
+      { email: verified && verified.email, ip: reqPii.ip, userAgent, target: resolvedTarget },
+      { hmacSecret },
+    ),
+  };
+}
+
+function buildReportAccessEvent({ action, actor, scanId, resourceType = 'scan', channel, format, externalRef, email, ip, userAgent, target, hmacSecret } = {}) {
   const resourceId = normalizeScanId(scanId);
+  const resolvedType = typeof resourceType === 'string' && resourceType.trim() ? resourceType.trim() : 'scan';
   if (!resourceId || !CUSTOMER_ACCESS_ACTIONS.has(action) || !isCustomerActor(actor)) return null;
   return {
     actor: actor.trim(),
     action,
-    resourceType: 'scan',
+    resourceType: resolvedType,
     resourceId,
     metadata: withOptionalPii(
-      { channel: typeof channel === 'string' ? channel : undefined, format: typeof format === 'string' ? format : undefined },
+      {
+        channel: typeof channel === 'string' ? channel : undefined,
+        format: typeof format === 'string' ? format : undefined,
+        externalRef: typeof externalRef === 'string' ? externalRef : undefined,
+      },
       { email, ip, userAgent, target },
       { hmacSecret },
     ),
@@ -253,14 +305,73 @@ function authorizeStatusViewer({ viewer, scan, fallbackScanId, hmacSecret } = {}
   return actor ? { actor, email: viewerEmail } : null;
 }
 
-function buildStatusViewedEvent({ viewer, scan, fallbackScanId, req, ip: rawIp, hmacSecret } = {}) {
+function buildStatusAccessEvent({ action, viewer, scan, fallbackScanId, format, req, ip: rawIp, hmacSecret } = {}) {
   const auth = authorizeStatusViewer({ viewer, scan, fallbackScanId, hmacSecret });
   if (!auth) return null;
   const { ip, userAgent } = extractRequestPii(req, rawIp);
   const scanId = (scan && scan.id) || fallbackScanId;
   return buildReportAccessEvent({
-    action: EVIDENCE_ACTIONS.REPORT_VIEWED, actor: auth.actor, scanId, channel: 'web_ui',
+    action, actor: auth.actor, scanId, channel: 'web_ui', format,
     email: auth.email, ip, userAgent, target: scan && scan.repo_url, hmacSecret,
+  });
+}
+
+function buildStatusViewedEvent(opts = {}) {
+  return buildStatusAccessEvent({ ...opts, action: EVIDENCE_ACTIONS.REPORT_VIEWED });
+}
+
+function buildStatusDownloadedEvent(opts = {}) {
+  return buildStatusAccessEvent({ ...opts, action: EVIDENCE_ACTIONS.REPORT_DOWNLOADED, format: opts.format || 'json' });
+}
+
+function buildClientReportDownloadedEvent({ email, login, reportId, period, format, req, ip: rawIp, hmacSecret } = {}) {
+  if (typeof email !== 'string' || !email.trim().includes('@')) return null;
+  const actor = resolveCustomerActor({ email, login, hmacSecret });
+  if (!actor) return null;
+  const safePeriod = cleanHandle(period, 16) || 'current';
+  const safeId = cleanHandle(reportId, 64);
+  const resourceId = safeId ? `client:${safeId}:${safePeriod}` : `attribution:${actor}:${safePeriod}`;
+  const { ip, userAgent } = extractRequestPii(req, rawIp);
+  return buildReportAccessEvent({
+    action: EVIDENCE_ACTIONS.REPORT_DOWNLOADED,
+    actor,
+    scanId: resourceId,
+    resourceType: 'client_report',
+    channel: 'client_report',
+    format: typeof format === 'string' ? format : undefined,
+    externalRef: safeId || safePeriod,
+    email,
+    ip,
+    userAgent,
+    hmacSecret,
+  });
+}
+
+function buildV1ScanSarif(scanId, response) {
+  const findings = response && Array.isArray(response.findings) ? response.findings : [];
+  const safeFile = (f) => {
+    const raw = (f && typeof f.file === 'string' && f.file.trim()) || (response && typeof response.url === 'string' && response.url.trim()) || 'repository';
+    const segs = raw.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/*/, '').replace(/\\/g, '/')
+      .split('/').filter((x) => x && x !== '.' && x !== '..').map((x) => x.replace(/[\x00-\x1f\x7f]/g, ''));
+    return segs.length ? segs.join('/') : 'repository';
+  };
+  return buildSarifReport({
+    toolName: 'GateTest',
+    items: findings.filter((f) => f && typeof f === 'object'),
+    runProperties: { scanId: String(scanId || ''), suite: (response && response.suite) || 'web', checked: (response && response.checked) || 'full' },
+    mapItem: (f) => {
+      const ruleId = String(f.ruleId || f.rule || f.module || 'gatetest-finding').slice(0, 200);
+      const level = SARIF_LEVELS[String(f.severity || '').toLowerCase()] || 'warning';
+      const mapped = {
+        ruleId,
+        ruleText: String(f.title || f.module || ruleId).slice(0, 200),
+        level,
+        message: String(f.body || f.message || f.title || ruleId).slice(0, 2000),
+        uri: safeFile(f),
+      };
+      if (Number.isInteger(f.line) && f.line > 0) mapped.line = f.line;
+      return mapped;
+    },
   });
 }
 
@@ -288,6 +399,7 @@ module.exports = {
   isDeliveredScanResult,
   isCheckedStoredScan,
   failureOriginOfScanResult,
+  buildConsentAcceptedEvent,
   buildScanStartedEvent,
   buildScanCompletedEvent,
   buildScanFailedEvent,
@@ -295,7 +407,10 @@ module.exports = {
   buildReportEmailDeliveredEvent,
   buildReportAccessEvent,
   buildStatusViewedEvent,
+  buildStatusDownloadedEvent,
+  buildClientReportDownloadedEvent,
   buildAccountExportDownloadedEvents,
+  buildV1ScanSarif,
   extractRequestPii,
   authorizeStatusViewer,
 };
