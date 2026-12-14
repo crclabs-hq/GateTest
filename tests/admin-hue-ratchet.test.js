@@ -54,7 +54,7 @@ const RATCHET = Object.freeze({
   'tabs/PlatformSiblings.tsx': 10,
   'tabs/PlatformsTab.tsx': 4,
   'tabs/ScansTab.tsx': 4,
-  'tabs/ServerScanTab.tsx': 13,
+  'tabs/ServerScanTab.tsx': 10,
   'tabs/WatchdogBriefing.tsx': 7,
   'tabs/WatchdogTab.tsx': 11,
   'ui.tsx': 3,

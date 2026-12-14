@@ -16,7 +16,9 @@ const trainer = require("../website/app/lib/trainers/hacker-news-monitor.js");
 const migrateCore = require("../website/app/lib/control/migrate-core.js");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
-const MIGRATION_FILE = path.join(REPO_ROOT, "website", "migrations", "0035_community_mentions.sql");
+const UNIFIED_MIGRATION = "0029_control_schema_unified.sql";
+const MIGRATION_FILE = path.join(REPO_ROOT, "website", "migrations", "schema", UNIFIED_MIGRATION);
+const LEGACY_MIGRATIONS_DIR = path.join(REPO_ROOT, "website", "migrations");
 const TRAINER_FILE = path.join(REPO_ROOT, "website", "app", "lib", "trainers", "hacker-news-monitor.js");
 
 const REAL_ALGOLIA_FIXTURE = {
@@ -330,12 +332,13 @@ describe("GT-C.36: Doctrine 4 one-definition reuse and migration 0035", () => {
     assert.equal(trainer.hitText, hnSource.hitText);
   });
 
-  it("0035_community_mentions.sql defines all four ADR-038 tables, UNIQUE (source, item_id), and applies cleanly", async () => {
+  it("0029_control_schema_unified.sql defines all four ADR-038 tables, UNIQUE (source, item_id), and applies cleanly", async () => {
     assert.equal(fs.existsSync(MIGRATION_FILE), true);
     const sql = fs.readFileSync(MIGRATION_FILE, "utf8");
     const stmts = migrateCore.statementsOf(sql);
-    assert.ok(stmts.length >= 8, `expected >= 8 DDL statements, got ${stmts.length}`);
-    for (const s of stmts) assert.match(s, /IF NOT EXISTS/, `non-idempotent statement: ${s.slice(0, 60)}`);
+    const communityStmts = stmts.filter((s) => /\bcommunity_(?:mentions|drafts|queries|collector_state)\b/.test(s));
+    assert.ok(communityStmts.length >= 8, `expected >= 8 community DDL statements, got ${communityStmts.length}`);
+    for (const s of communityStmts) assert.match(s, /IF NOT EXISTS/, `non-idempotent statement: ${s.slice(0, 60)}`);
     for (const table of ["community_mentions", "community_drafts", "community_queries", "community_collector_state"]) {
       assert.equal(sql.includes(`CREATE TABLE IF NOT EXISTS ${table} (`), true, table);
     }
@@ -345,11 +348,14 @@ describe("GT-C.36: Doctrine 4 one-definition reuse and migration 0035", () => {
 
     const listed = migrateCore.listFiles(path.dirname(MIGRATION_FILE));
     assert.equal(listed.ok, true);
-    assert.ok(listed.files.some((f) => f.name === "0035_community_mentions.sql"));
+    assert.ok(listed.files.some((f) => f.name === UNIFIED_MIGRATION));
+    const listedLegacy = migrateCore.listFiles(LEGACY_MIGRATIONS_DIR);
+    assert.equal(listedLegacy.ok, true);
+    assert.ok(listedLegacy.files.some((f) => f.name === UNIFIED_MIGRATION));
 
     const adapter = { async query() { return []; }, async transaction() {} };
     const res = await migrateCore.apply(adapter, path.dirname(MIGRATION_FILE));
     assert.equal(res.status, "applied");
-    assert.ok(res.applied.includes("0035_community_mentions.sql"));
+    assert.ok(res.applied.includes(UNIFIED_MIGRATION));
   });
 });

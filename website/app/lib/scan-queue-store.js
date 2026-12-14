@@ -54,6 +54,12 @@ const {
   assignTenantShard, parseWorkerShardsConfig, resolveQueueShardCount, claimNextJobInShards, withShardScopedClaim,
   selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
 } = require('./scan-queue-fairness');
+const { SCAN_QUEUE_NOTIFY_CHANNEL, notifyScanQueueReady, createScanQueueListener: createScanQueueListenerCore } = require('../../../src/core/scan-queue-notify');
+function createScanQueueListener(opts = {}) {
+  const needsPg = opts && typeof opts === 'object' && !opts.clientFactory && typeof opts.connectionString === 'string' && opts.connectionString.trim();
+  const factory = needsPg ? ({ connectionString, connectTimeoutMs }) => new (require('pg').Client)({ connectionString, connectionTimeoutMillis: connectTimeoutMs, keepAlive: true, application_name: 'gatetest-scan-worker-listen' }) : opts && opts.clientFactory;
+  return createScanQueueListenerCore(needsPg ? { ...opts, clientFactory: factory } : opts);
+}
 
 const MAX_ATTEMPTS = 5; /** Per-tier stuck thresholds (minutes) from hosted-budget.js (D-AS), bound as JSONB in reclaimStuck/countRunning. */
 const STUCK_TIER_MINUTES_JSON = jsonbSafeStringify(STUCK_TIER_MINUTES_MAP);
@@ -310,10 +316,17 @@ async function ensureScanQueueTable(sql, opts = {}) {
  * @param {Function} sql
  * @param {{concurrency?:number, env?:object}} [opts]
  */
+function requireSql(sql, fnName) {
+  if (!sql || typeof sql !== 'function') throw new Error(`${fnName}: sql tagged-template is required`);
+}
+
+function requireSqlAndId(sql, id, fnName) {
+  requireSql(sql, fnName);
+  if (id === null || id === undefined) throw new Error(`${fnName}: id is required`);
+}
+
 async function ensureScanSlots(sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('ensureScanSlots: sql tagged-template is required');
-  }
+  requireSql(sql, 'ensureScanSlots');
   const n = resolveConcurrency(opts, 'ensureScanSlots');
   await assertSchema(1);
   await sql`INSERT INTO scan_slots (slot)
@@ -427,45 +440,30 @@ async function afterWrite(sql, opts, kind, id, attempts, outcome) {
  * @returns {Promise<{duplicate: boolean, id: number|null, superseded: number, supersededIds: number[]}>}
  */
 async function enqueueScan({
-  eventId,
-  repository,
-  sha,
-  ref = null,
-  pullRequestNumber = null,
-  baseSha = null,
-  host = DEFAULT_HOST,
+  eventId, repository, sha, ref = null, pullRequestNumber = null, baseSha = null, host = DEFAULT_HOST,
   triggeredBy = null, metadata = null, diffFiles = null, diffFilesTruncated = false, supersedes = false,
-  supersedesEventId = null,
-  dailyQuota = null, shardCount = null, checkPaused = false, emit = false, sink = undefined, env = process.env, sql,
+  supersedesEventId = null, dailyQuota = null, shardCount = null, checkPaused = false, emit = false,
+  notify = undefined, sink = undefined, env = process.env, sql,
 }) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('enqueueScan: sql tagged-template is required');
-  }
+  requireSql(sql, 'enqueueScan');
   if (!eventId) throw new Error('enqueueScan: eventId is required');
   if (!repository) throw new Error('enqueueScan: repository is required');
   if (!sha) throw new Error('enqueueScan: sha is required');
 
   const prNum = pullRequestNumber === null || pullRequestNumber === undefined ? null : Number(pullRequestNumber);
-
   const safeHost = normalizeHost(host);
   const safeBase = typeof baseSha === 'string' && /^[0-9a-f]{40}$/i.test(baseSha) ? baseSha : null;
 
   let safeTriggeredBy = null;
   if (triggeredBy !== null && triggeredBy !== undefined) {
-    if (typeof triggeredBy !== 'string' || !triggeredBy.trim()) {
-      throw new Error('enqueueScan: triggeredBy must be a non-empty string when supplied');
-    }
-    if (triggeredBy.length > TRIGGERED_BY_MAX_LEN) {
-      throw new Error(`enqueueScan: triggeredBy exceeds ${TRIGGERED_BY_MAX_LEN} chars`);
-    }
+    if (typeof triggeredBy !== 'string' || !triggeredBy.trim()) throw new Error('enqueueScan: triggeredBy must be a non-empty string when supplied');
+    if (triggeredBy.length > TRIGGERED_BY_MAX_LEN) throw new Error(`enqueueScan: triggeredBy exceeds ${TRIGGERED_BY_MAX_LEN} chars`);
     safeTriggeredBy = triggeredBy;
   }
 
   let metaObj = null;
   if (metadata !== null && metadata !== undefined) {
-    if (typeof metadata !== 'object' || Array.isArray(metadata)) {
-      throw new Error('enqueueScan: metadata must be a plain object when supplied');
-    }
+    if (typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('enqueueScan: metadata must be a plain object when supplied');
     metaObj = { ...metadata };
   }
   if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metaObj = { ...(metaObj || {}), supersedable: true };
@@ -544,6 +542,12 @@ async function enqueueScan({
       for (const sid of supersededIds) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.notChecked, sid, undefined, safeHost, sink);
     }
     const base = { duplicate: false, id: rows[0].id ?? null, superseded: Number(rows[0].superseded) || 0, supersededIds };
+    // off-by-default: 2026-12-13 GT-F.120 PG LISTEN/NOTIFY wake-up; see docs/ops/FEATURE-SWITCHES.md
+    const shouldNotify = notify === true || (notify && typeof notify === 'object') || (notify !== false && env && env.GATETEST_SCAN_QUEUE_NOTIFY === '1');
+    if (shouldNotify) {
+      const nRes = await notifyScanQueueReady({ id: base.id, host: safeHost, ...(shardKey !== null ? { shardKey } : {}) }, { ...(notify && typeof notify === 'object' ? notify : {}), sql: (notify && notify.sql) || sql });
+      base.notified = nRes.notified; if (!nRes.notified && nRes.reason) base.notifyReason = nRes.reason;
+    }
     if (checkPaused === true) {
       const pauseState = await readScanQueuePauseState(sql);
       return { ...base, queuePaused: Boolean(pauseState.paused), pauseState };
@@ -603,7 +607,7 @@ function parseIdList(v) {
  * @returns {Promise<{job: null | object, deferred: null | 'concurrency-cap', concurrency: number}>}
  */
 async function claimNextJobOutcome(sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') throw new Error('claimNextJob: sql tagged-template is required');
+  requireSql(sql, 'claimNextJob');
   const concurrency = resolveConcurrency(opts, 'claimNextJob');
   const ownerCap = resolveOwnerCap(opts, concurrency);
   if (isQueuePausedByEnv(opts.env)) return buildPausedOutcome(concurrency);
@@ -627,8 +631,9 @@ function interpretClaim(rows) {
   if (!row) return { job: null, deferred: null, slots: 0 };
   if (row.outcome === 'paused') return { job: null, deferred: DEFERRED_PAUSED, notChecked: true, reason: QUEUE_PAUSED_REASON, slots: 0 };
   if (row.outcome === 'at-cap') return { job: null, deferred: DEFERRED_CONCURRENCY_CAP, slots: Number(row.slots) || 0 };
-  // eslint-disable-next-line no-unused-vars
-  const { outcome, slots, ...job } = row;
+  const { outcome: _outcome, slots: _slots, ...job } = row;
+  void _outcome;
+  void _slots;
   return { job, deferred: null, slots: 0 };
 }
 
@@ -798,9 +803,7 @@ function runSlotClaim(sql, concurrency, ownerCap = ownerCapFor(concurrency)) {
  *   created_at:string, started_at:string|null, completed_at:string|null, run_ms:number|null}>}
  */
 async function getScanByEventId(eventId, sql) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('getScanByEventId: sql tagged-template is required');
-  }
+  requireSql(sql, 'getScanByEventId');
   if (!eventId || typeof eventId !== 'string') {
     throw new Error('getScanByEventId: eventId is required');
   }
@@ -822,7 +825,7 @@ async function getScanByEventId(eventId, sql) {
  * @param {Function} sql
  */
 async function getScanById(id, sql) {
-  if (!sql || typeof sql !== 'function') throw new Error('getScanById: sql tagged-template is required');
+  requireSql(sql, 'getScanById');
   const n = Number(id);
   if (!Number.isSafeInteger(n) || n <= 0) return null;
   const rows = await sql`
@@ -846,8 +849,7 @@ async function getScanById(id, sql) {
  * @param {Function} sql
  */
 async function recordCallbackVia(id, viaId, sql) {
-  if (!sql || typeof sql !== 'function') throw new Error('recordCallbackVia: sql tagged-template is required');
-  if (id === null || id === undefined) throw new Error('recordCallbackVia: id is required');
+  requireSqlAndId(sql, id, 'recordCallbackVia');
   const via = Number(viaId);
   if (!Number.isSafeInteger(via) || via <= 0) throw new Error('recordCallbackVia: viaId must be a row id');
   const json = jsonbSafeStringify({ via, at: new Date().toISOString() });
@@ -891,10 +893,7 @@ function buildCallbackRecord(delivery) {
  * @param {Function} sql
  */
 async function recordCallbackDelivery(id, delivery, sql) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('recordCallbackDelivery: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) throw new Error('recordCallbackDelivery: id is required');
+  requireSqlAndId(sql, id, 'recordCallbackDelivery');
   const json = jsonbSafeStringify(buildCallbackRecord(delivery));
   await sql`
     UPDATE scan_queue
@@ -994,12 +993,7 @@ function writeOutcome(rows, id, attempts, op) {
  * @returns {Promise<boolean>} true when the slot was refreshed
  */
 async function heartbeatSlot(sql, claim, id) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('heartbeatSlot: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) {
-    throw new Error('heartbeatSlot: id is required');
-  }
+  requireSqlAndId(sql, id, 'heartbeatSlot');
   const attempts = claimAttempts(claim, 'heartbeatSlot');
   if (attempts === null) throw new Error('heartbeatSlot: a claim is required');
   try {
@@ -1043,12 +1037,7 @@ function claimOf(job) {
  * @returns {Promise<{updated:boolean, stale:boolean, twins:object[]}>}
  */
 async function markDone(id, resultJson, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('markDone: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) {
-    throw new Error('markDone: id is required');
-  }
+  requireSqlAndId(sql, id, 'markDone');
   const attempts = claimAttempts(opts && opts.claim, 'markDone');
   // jsonb refuses a NUL or an unpaired surrogate (22P05): the text is made storable here, once.
   const json = jsonbSafeStringify(resultJson || {});
@@ -1146,8 +1135,7 @@ async function markDone(id, resultJson, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function markFailed(id, error, willRetry, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') throw new Error('markFailed: sql tagged-template is required');
-  if (id === null || id === undefined) throw new Error('markFailed: id is required');
+  requireSqlAndId(sql, id, 'markFailed');
   const errText = String(error && error.message ? error.message : error || 'unknown error').slice(0, 1000);
 
   const claimed = claimAttempts(opts && opts.claim, 'markFailed');
@@ -1220,8 +1208,7 @@ async function markFailed(id, error, willRetry, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean, retried:boolean}>}
  */
 async function requeueForReadRetry(id, cause, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') throw new Error('requeueForReadRetry: sql tagged-template is required');
-  if (id === null || id === undefined) throw new Error('requeueForReadRetry: id is required');
+  requireSqlAndId(sql, id, 'requeueForReadRetry');
   const claimed = claimAttempts(opts && opts.claim, 'requeueForReadRetry');
   const marker = jsonbSafeStringify({ count: 1, cause: String(cause || 'deadline').slice(0, 40), at: new Date().toISOString() });
   const backoffSec = RETRY_BACKOFF_SECONDS[0];
@@ -1265,8 +1252,7 @@ async function requeueForReadRetry(id, cause, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function releaseForShutdown(id, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') throw new Error('releaseForShutdown: sql tagged-template is required');
-  if (id === null || id === undefined) throw new Error('releaseForShutdown: id is required');
+  requireSqlAndId(sql, id, 'releaseForShutdown');
   const claimed = claimAttempts(opts && opts.claim, 'releaseForShutdown');
   const rows = await sql`
     WITH moved AS (
@@ -1313,8 +1299,7 @@ async function deferForMemory(id, error, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function markNotChecked(id, reason, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') throw new Error('markNotChecked: sql tagged-template is required');
-  if (id === null || id === undefined) throw new Error('markNotChecked: id is required');
+  requireSqlAndId(sql, id, 'markNotChecked');
   const attempts = claimAttempts(opts && opts.claim, 'markNotChecked');
   const reasonText = String(reason || 'not-checked').slice(0, 200);
   const json = jsonbSafeStringify(buildNotCheckedResult(reasonText, opts && opts.detail));
@@ -1359,9 +1344,7 @@ async function deadLetter(id, error, sql, opts = {}) {
  * @returns {Promise<number>}
  */
 async function getQueueDepth(sql) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('getQueueDepth: sql tagged-template is required');
-  }
+  requireSql(sql, 'getQueueDepth');
   const rows = await sql`SELECT COUNT(*)::int AS depth FROM scan_queue WHERE status = 'queued'`;
   if (!Array.isArray(rows) || rows.length === 0) return 0;
   const depth = rows[0].depth;
@@ -1416,9 +1399,7 @@ const ATTEMPTS_SPENT_SUFFIX = ` attempts were used (limit ${MAX_ATTEMPTS}) and n
  * @returns {Promise<{requeued:number, deadLettered:Array<{id:number, event_id:string, repository:string, sha:string, ref:string|null, pull_request_number:number|null, host:string, base_sha:string|null, triggered_by:string|null, metadata:object|null, attempts:number, last_error:string}>}>}
  */
 async function reclaimStuck(sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('reclaimStuck: sql tagged-template is required');
-  }
+  requireSql(sql, 'reclaimStuck');
   const rows = await sql`
     WITH due AS (
       SELECT id FROM scan_queue
@@ -1662,9 +1643,7 @@ function runSlotUsageRead(sql, cap) {
  * @param {{concurrency?:number, env?:object}} [opts]  the cap to judge against (default: scanConcurrency())
  */
 async function readSlotUsage(sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('readSlotUsage: sql tagged-template is required');
-  }
+  requireSql(sql, 'readSlotUsage');
   const cap = resolveConcurrency(opts, 'readSlotUsage');
   const rows = await runSlotUsageRead(sql, cap);
   const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
@@ -1786,9 +1765,7 @@ function recentNotChecked(err) {
  *   slots: object}>}
  */
 async function getQueueStats(sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('getQueueStats: sql tagged-template is required');
-  }
+  requireSql(sql, 'getQueueStats');
   const [rows, slots, recent, duplicateShaRows, repoBreakdown] = await Promise.all([
     sql`
       SELECT status, COUNT(*)::int AS n,
@@ -1838,7 +1815,7 @@ function withQueueEvents(base, sink) {
  * @returns {Promise<number>}
  */
 async function countRunning(sql) {
-  if (!sql || typeof sql !== 'function') throw new Error('countRunning: sql tagged-template is required');
+  requireSql(sql, 'countRunning');
   const rows = await sql`
     SELECT COUNT(*)::int AS n FROM scan_queue
     WHERE status = 'running'
@@ -1872,4 +1849,5 @@ module.exports = {
   STUCK_MARGIN_MINUTES, STUCK_GRACE_MS, HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS,
   TIER_SCAN_BUDGET_MS, normalizeBudgetTier, getHostedScanBudgetMs,
   getStuckScanThresholdMinutes, getStuckScanThresholdMs, RETRY_BACKOFF_SECONDS,
+  SCAN_QUEUE_NOTIFY_CHANNEL, notifyScanQueueReady, createScanQueueListener,
 };

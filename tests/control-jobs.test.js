@@ -36,7 +36,7 @@ describe('the handler registry', () => {
   });
 
   it('has one empty-or-declared list per owner', () => {
-    assert.deepEqual(Object.keys(registry.OWNERS).sort(), ['launch', 'scans']);
+    assert.deepEqual(Object.keys(registry.OWNERS).sort(), ['community-draft', 'launch', 'scans']);
     for (const o of Object.keys(registry.OWNERS)) assert.ok(fs.existsSync(path.join(WEB, 'app/lib/control/jobs', `${o}.ts`)));
   });
 
@@ -140,11 +140,14 @@ describe('heartbeat interval', () => {
   });
 });
 
-describe('migration 0034', () => {
-  const file = path.join(WEB, 'migrations', '0034_control_jobs.sql');
-  it('is in the persistence block, idempotent, with the dedupe and claim indexes', () => {
+describe('unified control_jobs migration', () => {
+  const schemaDir = path.join(WEB, 'migrations', 'schema');
+  const unified = fs.readdirSync(schemaDir).find((f) => /_control_schema_unified\.sql$/.test(f));
+  const file = path.join(schemaDir, unified);
+  it('is idempotent with the dedupe and claim indexes inside website/migrations/schema/', () => {
+    assert.ok(unified, 'unified control schema migration exists');
     const body = fs.readFileSync(file, 'utf8');
-    const parts = migrate.statementsOf(body);
+    const parts = migrate.statementsOf(body).filter((s) => /control_jobs|control_events_at_idx/.test(s));
     assert.equal(parts.length, 4);
     for (const s of parts) assert.match(s, /IF NOT EXISTS/);
     assert.match(body, /UNIQUE INDEX IF NOT EXISTS control_jobs_dedupe_idx ON control_jobs \(kind, dedupe_key\)/);
@@ -154,7 +157,9 @@ describe('migration 0034', () => {
 
 describe('enqueue keys and handler timeouts', () => {
   it('the migration keeps dedupe_key NOT NULL with the unique index in every state (the hourly purge relies on it)', () => {
-    const body = fs.readFileSync(path.join(WEB, 'migrations', '0034_control_jobs.sql'), 'utf8');
+    const schemaDir = path.join(WEB, 'migrations', 'schema');
+    const unified = fs.readdirSync(schemaDir).find((f) => /_control_schema_unified\.sql$/.test(f));
+    const body = fs.readFileSync(path.join(schemaDir, unified), 'utf8');
     assert.match(body, /dedupe_key\s+TEXT\s+NOT NULL/);
     assert.match(body, /UNIQUE INDEX IF NOT EXISTS control_jobs_dedupe_idx ON control_jobs \(kind, dedupe_key\)\n/);
     assert.doesNotMatch(body, /dedupe_idx[^\n]*WHERE/);
@@ -191,17 +196,17 @@ describe('enqueue keys and handler timeouts', () => {
 });
 
 describe('consoleSchemaState (ticks assert, they never migrate)', () => {
-  const dir = path.join(WEB, 'migrations');
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql'));
-  const sha = (f) => require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(dir, f), 'utf8')).digest('hex');
-  const ledger = (skip = 0) => files.slice(skip).map((name) => ({ name, sha256: sha(name) }));
+  const dir = path.join(WEB, 'migrations', 'schema');
+  const { listMigrations } = require('../website/app/lib/migrate/runner');
+  const all = listMigrations(dir);
+  const ledger = (skip = 0) => all.slice(skip).map((m) => ({ version: m.version, name: m.name, checksum: m.checksum }));
 
-  it('ok when the ledger holds every file; one SELECT, no lock, no DDL; cached once ok (control: not cached when not ok)', async () => {
+  it('ok when schema_migrations holds every file; one SELECT, no lock, no DDL; cached once ok (control: not cached when not ok)', async () => {
     migrate.resetConsoleSchemaCache();
     const seen = [];
     const sql = (strings) => { seen.push(flat(strings)); return Promise.resolve(ledger()); };
     assert.deepEqual(await migrate.consoleSchemaState(sql, { dir }), { state: 'ok' });
-    assert.deepEqual(seen, ['SELECT name, sha256 FROM control_migrations']);
+    assert.deepEqual(seen, ['SELECT version, name, checksum FROM schema_migrations ORDER BY version']);
     await migrate.consoleSchemaState(sql, { dir });
     assert.equal(seen.length, 1, 'cached after ok');
     migrate.resetConsoleSchemaCache();
@@ -216,9 +221,9 @@ describe('consoleSchemaState (ticks assert, they never migrate)', () => {
     migrate.resetConsoleSchemaCache();
     const pending = await migrate.consoleSchemaState(() => Promise.resolve(ledger(2)), { dir });
     assert.match(pending.reason, /^2 pending \(first 0001_/);
-    const changed = await migrate.consoleSchemaState(() => Promise.resolve([{ name: files[0], sha256: 'x' }]), { dir });
-    assert.equal(changed.reason, `${files[0]} changed`);
-    const missing = await migrate.consoleSchemaState(() => Promise.reject(new Error('relation "control_migrations" does not exist')), { dir });
+    const changed = await migrate.consoleSchemaState(() => Promise.resolve([{ version: all[0].version, name: all[0].name, checksum: 'x' }]), { dir });
+    assert.equal(changed.reason, `${all[0].file} changed`);
+    const missing = await migrate.consoleSchemaState(() => Promise.reject(new Error('relation "schema_migrations" does not exist')), { dir });
     assert.equal(missing.reason, 'ledger missing');
     assert.equal((await migrate.consoleSchemaState(() => Promise.reject(new Error('refused')), { dir })).reason, 'ledger unreadable');
     const t0 = Date.now();

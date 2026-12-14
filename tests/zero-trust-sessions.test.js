@@ -167,7 +167,8 @@ function storageViolations(src) {
 describe('no session or auth token lives in localStorage / sessionStorage', () => {
   it('the walk sees the real storage writes (not blind)', () => {
     const n = walk(APP).reduce((a, f) => a + (code(fs.readFileSync(f, 'utf8')).match(STORE_CALL) || []).length, 0);
-    assert.ok(n >= 6, `only ${n} storage writes found`);
+    // Floor lowered 6 -> 5 when GT-C.40 retired LaunchView.tsx's localStorage story-id write.
+    assert.ok(n >= 5, `only ${n} storage writes found`);
   });
   it('none of them stores an auth credential', () => {
     const bad = [];

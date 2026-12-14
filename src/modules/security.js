@@ -53,7 +53,7 @@ const {
 } = require('../core/security-fp-evidence');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
-const { scanEnvExfil } = require('../core/env-exfil-scan');
+const { scanEnvExfil } = require('../core/env-exfil-scan'); const { scanStringTimers, stringTimers, stringTimerFindings, bareFunctionCtors, resolveFunctionCtorAliases } = require('../core/js-security-guards');
 const { judgeWebViewFile, MAX_TAG_CHARS } = require('../core/webview-rules');
 const { isIllustrationPath } = require('../core/scan-scope');
 const {
@@ -648,7 +648,7 @@ class SecurityModule extends BaseModule {
       // marked's own `sanitize` option, documented as not secure (src/core/marked-sanitize.js); env-exfil.js rides the last scan.
       ['unsafe markdown sanitiser', () => this._checkMarkedSanitize(projectRoot, result)],
       // Untrusted HTML in a react-native-webview (src/core/webview-rules.js) + 5 red-team AST rules (src/core/zoobicon-security-wiring.js).
-      ['webview untrusted html', () => { this._checkWebViewHtml(projectRoot, result); scanZoobiconSecurityRules(this, projectRoot, result); scanEnvExfil(this, projectRoot, result); }],
+      ['webview untrusted html', () => { this._checkWebViewHtml(projectRoot, result); scanZoobiconSecurityRules(this, projectRoot, result); scanEnvExfil(this, projectRoot, result); scanStringTimers(this, projectRoot, result); }],
     ];
     const skipped = [];
     const budgetSkipped = [];
@@ -2619,4 +2619,4 @@ class SecurityModule extends BaseModule {
   }
 }
 
-module.exports = SecurityModule;
+module.exports = Object.assign(SecurityModule, { stringTimers, stringTimerFindings, bareFunctionCtors, resolveFunctionCtorAliases });
