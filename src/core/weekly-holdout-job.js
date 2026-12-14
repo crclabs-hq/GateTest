@@ -128,26 +128,32 @@ function roundRobinPick(lists, limit) {
   return picked;
 }
 
-function selectRulePool(entries, maxPerRule) {
+function selectRulePool(entries, maxPerRule, maxPerRepoPerRule = DEFAULT_MAX_PER_REPO) {
   const byRepo = new Map();
   for (const entry of entries) {
     const repoKey = normalizeRepoKey(entry.item.repo) || '__unknown__';
     if (!byRepo.has(repoKey)) byRepo.set(repoKey, []);
     byRepo.get(repoKey).push(entry.item);
   }
-  const buckets = [...byRepo.values()].map((list) => list.slice(0, DEFAULT_MAX_PER_REPO));
+  const buckets = [...byRepo.values()].map((list) => list.slice(0, maxPerRepoPerRule));
   return roundRobinPick(buckets, maxPerRule);
 }
 
 function sampleHoldoutFindings(input) {
-  const { findings, seed, maxPerRule = DEFAULT_MAX_PER_RULE, maxTotal = DEFAULT_MAX_TOTAL, unparsedFiles = 0 } = input || {};
-  const validLimits = Number.isInteger(maxPerRule) && maxPerRule > 0 && Number.isInteger(maxTotal) && maxTotal > 0;
+  const {
+    findings, seed, maxPerRule = DEFAULT_MAX_PER_RULE,
+    maxPerRepoPerRule = DEFAULT_MAX_PER_REPO, maxTotal = DEFAULT_MAX_TOTAL, unparsedFiles = 0,
+  } = input || {};
+  const validLimits = Number.isInteger(maxPerRule) && maxPerRule > 0
+    && Number.isInteger(maxPerRepoPerRule) && maxPerRepoPerRule > 0
+    && Number.isInteger(maxTotal) && maxTotal > 0;
   const validUnparsed = Number.isInteger(unparsedFiles) && unparsedFiles >= 0;
   if (!Array.isArray(findings) || typeof seed !== 'string' || !seed.trim() || !validLimits || !validUnparsed) {
     return {
       status: 'NOT CHECKED', completeCoverage: false,
       reason: 'findings array, non-empty seed, positive caps, and non-negative unparsedFiles are required',
       seed: typeof seed === 'string' ? seed.trim() || null : null,
+      maxPerRepoPerRule: Number.isInteger(maxPerRepoPerRule) && maxPerRepoPerRule > 0 ? maxPerRepoPerRule : null,
       unparsedFiles: validUnparsed ? unparsedFiles : null,
       totalFindings: Array.isArray(findings) ? findings.length : 0, sampled: [], byRule: {},
     };
@@ -165,7 +171,7 @@ function sampleHoldoutFindings(input) {
     grouped.get(entry.item.rule).push(entry);
   }
   const rules = [...grouped.keys()].sort((a, b) => hashDigest(cleanSeed, ['rule', a]).localeCompare(hashDigest(cleanSeed, ['rule', b])) || a.localeCompare(b));
-  const sampled = roundRobinPick(rules.map((rule) => selectRulePool(grouped.get(rule), maxPerRule)), maxTotal);
+  const sampled = roundRobinPick(rules.map((rule) => selectRulePool(grouped.get(rule), maxPerRule, maxPerRepoPerRule)), maxTotal);
   const byRule = {};
   for (const item of sampled) byRule[item.rule] = (byRule[item.rule] || 0) + 1;
   const completeCoverage = unparsedFiles === 0;
@@ -173,7 +179,7 @@ function sampleHoldoutFindings(input) {
     status: completeCoverage ? 'PASSED' : 'NOT CHECKED',
     completeCoverage,
     reason: completeCoverage ? null : `incomplete coverage: ${unparsedFiles} unparsed file(s) prevent PASSED status`,
-    seed: cleanSeed, unparsedFiles, totalFindings: deduped.size, sampled, byRule,
+    seed: cleanSeed, maxPerRepoPerRule, unparsedFiles, totalFindings: deduped.size, sampled, byRule,
   };
 }
 
@@ -229,6 +235,6 @@ function auditRepoHoldoutState(repoRoot) {
 }
 
 module.exports = {
-  DEFAULT_MIN_REPOS, DEFAULT_MAX_PER_RULE, DEFAULT_MAX_TOTAL, HOLDOUT_MANIFEST_REL,
+  DEFAULT_MIN_REPOS, DEFAULT_MAX_PER_RULE, DEFAULT_MAX_PER_REPO, DEFAULT_MAX_TOTAL, HOLDOUT_MANIFEST_REL,
   normalizeRepoKey, validateWeeklyHoldoutManifest, sampleHoldoutFindings, auditRepoHoldoutState,
 };
