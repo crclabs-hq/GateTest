@@ -137,15 +137,23 @@ async function seedScanQueue(sql, { agedCount, freshCount, now }) {
   const insertBatch = async (count, prefix, createdIso, completedIso) => {
     for (let start = 0; start < count; start += INSERT_CHUNK) {
       const end = Math.min(count, start + INSERT_CHUNK);
-      const values = [];
-      const placeholders = [];
+      const eventIds = [];
+      const repos = [];
+      const shas = [];
+      const payloads = [];
       for (let i = start; i < end; i += 1) {
         const result = buildRealisticScanResult(i, prefix);
-        const b = values.length;
-        placeholders.push(`($${b + 1}, $${b + 2}, $${b + 3}, 'done', $${b + 4}::jsonb, $${b + 5}::timestamptz, $${b + 6}::timestamptz)`);
-        values.push(`evt-${prefix}-${String(i).padStart(4, '0')}`, `acme/repo-${i % 20}`, result.commitSha, JSON.stringify(result), createdIso, completedIso);
+        eventIds.push(`evt-${prefix}-${String(i).padStart(4, '0')}`);
+        repos.push(`acme/repo-${i % 20}`);
+        shas.push(result.commitSha);
+        payloads.push(JSON.stringify(result));
       }
-      await sql.query(`INSERT INTO scan_queue (event_id, repository, sha, status, result_json, created_at, completed_at) VALUES ${placeholders.join(',')}`, values);
+      await sql.query(
+        `INSERT INTO scan_queue (event_id, repository, sha, status, result_json, created_at, completed_at)
+         SELECT t.event_id, t.repository, t.sha, 'done', t.result_json::jsonb, $5::timestamptz, $6::timestamptz
+         FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS t(event_id, repository, sha, result_json)`,
+        [eventIds, repos, shas, payloads, createdIso, completedIso],
+      );
     }
   };
   await insertBatch(agedCount, 'aged', new Date(now.getTime() - 11 * DAY_MS).toISOString(), new Date(now.getTime() - 10 * DAY_MS).toISOString());
@@ -157,30 +165,60 @@ async function seedUsageAndApi(sql, { usageCount, apiCount, now }) {
   const tiers = ['free', 'pro', 'team'];
   for (let start = 0; start < usageCount; start += INSERT_CHUNK) {
     const end = Math.min(usageCount, start + INSERT_CHUNK);
-    const values = [];
-    const ph = [];
+    const occurredAt = [];
+    const accountKeys = [];
+    const surfacesCol = [];
+    const tiersCol = [];
+    const tokensIn = [];
+    const tokensOut = [];
+    const usdEstimated = [];
+    const wallMs = [];
+    const bytesRead = [];
     for (let i = start; i < end; i += 1) {
-      const ts = new Date(now.getTime() - ((i % 20) + 1) * 3600_000).toISOString();
-      const b = values.length;
-      ph.push(`($${b + 1}::timestamptz, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10})`);
-      values.push(ts, `acct-${i % 10}`, surfaces[i % 3], tiers[i % 3], tiers[i % 3], 800 + (i % 400), 200 + (i % 150), 0.008 + (i % 5) * 0.002, 350 + (i % 500), 4096 + (i % 8) * 1024);
+      occurredAt.push(new Date(now.getTime() - ((i % 20) + 1) * 3600_000).toISOString());
+      accountKeys.push(`acct-${i % 10}`);
+      surfacesCol.push(surfaces[i % 3]);
+      tiersCol.push(tiers[i % 3]);
+      tokensIn.push(800 + (i % 400));
+      tokensOut.push(200 + (i % 150));
+      usdEstimated.push(0.008 + (i % 5) * 0.002);
+      wallMs.push(350 + (i % 500));
+      bytesRead.push(4096 + (i % 8) * 1024);
     }
-    await sql.query(`INSERT INTO usage_events (occurred_at, account_key, surface, tier, model_tier, tokens_in, tokens_out, usd_estimated, wall_ms, bytes_read) VALUES ${ph.join(',')}`, values);
+    await sql.query(
+      `INSERT INTO usage_events (occurred_at, account_key, surface, tier, model_tier, tokens_in, tokens_out, usd_estimated, wall_ms, bytes_read)
+       SELECT t.occurred_at, t.account_key, t.surface, t.tier, t.tier, t.tokens_in, t.tokens_out, t.usd_estimated, t.wall_ms, t.bytes_read
+       FROM UNNEST($1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::bigint[], $7::double precision[], $8::double precision[], $9::bigint[])
+         AS t(occurred_at, account_key, surface, tier, tokens_in, tokens_out, usd_estimated, wall_ms, bytes_read)`,
+      [occurredAt, accountKeys, surfacesCol, tiersCol, tokensIn, tokensOut, usdEstimated, wallMs, bytesRead],
+    );
   }
   const outIso = new Date(now.getTime() - 48 * 3600_000).toISOString();
   await sql.query('INSERT INTO usage_events (occurred_at, account_key, surface, tier, model_tier, tokens_in, tokens_out, usd_estimated, wall_ms, bytes_read) VALUES ($1::timestamptz, $2, $3, $4, $5, 99999, 99999, 9.99, 9999, 99999)', [outIso, 'acct-old', 'webhook', 'pro', 'pro']);
 
   for (let start = 0; start < apiCount; start += INSERT_CHUNK) {
     const end = Math.min(apiCount, start + INSERT_CHUNK);
-    const values = [];
-    const ph = [];
+    const apiKeyIds = [];
+    const repoUrls = [];
+    const tiersCol = [];
+    const issuesFound = [];
+    const durationMs = [];
+    const createdAt = [];
     for (let i = start; i < end; i += 1) {
-      const ts = new Date(now.getTime() - ((i % 18) + 1) * 3600_000).toISOString();
-      const b = values.length;
-      ph.push(`($${b + 1}, $${b + 2}, $${b + 3}, 200, $${b + 4}, $${b + 5}, $${b + 6}::timestamptz)`);
-      values.push(`key-${i % 12}`, `acme/repo-${i % 20}`, i % 2 === 0 ? 'free' : 'pro', i % 5, 110 + (i % 240), ts);
+      apiKeyIds.push(`key-${i % 12}`);
+      repoUrls.push(`acme/repo-${i % 20}`);
+      tiersCol.push(i % 2 === 0 ? 'free' : 'pro');
+      issuesFound.push(i % 5);
+      durationMs.push(110 + (i % 240));
+      createdAt.push(new Date(now.getTime() - ((i % 18) + 1) * 3600_000).toISOString());
     }
-    await sql.query(`INSERT INTO api_calls (api_key_id, repo_url, tier, status_code, issues_found, duration_ms, created_at) VALUES ${ph.join(',')}`, values);
+    await sql.query(
+      `INSERT INTO api_calls (api_key_id, repo_url, tier, status_code, issues_found, duration_ms, created_at)
+       SELECT t.api_key_id, t.repo_url, t.tier, 200, t.issues_found, t.duration_ms, t.created_at
+       FROM UNNEST($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[])
+         AS t(api_key_id, repo_url, tier, issues_found, duration_ms, created_at)`,
+      [apiKeyIds, repoUrls, tiersCol, issuesFound, durationMs, createdAt],
+    );
   }
   await sql.query('INSERT INTO api_calls (api_key_id, repo_url, tier, status_code, issues_found, duration_ms, created_at) VALUES ($1, $2, $3, 200, 0, 8888, $4::timestamptz)', ['key-old', 'acme/old', 'free', outIso]);
 }
