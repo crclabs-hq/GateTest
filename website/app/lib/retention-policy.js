@@ -7,18 +7,12 @@
 
 const { DEFAULT_RETENTION_YEARS: AUDIT_LOG_RETENTION_YEARS } = require('./audit-log-store');
 
-const DAY_MS = 86_400_000;
-const MAX_ROWS_MIN = 1;
-const MAX_ROWS_MAX = 10_000;
-const DEFAULT_MAX_ROWS = 1_000;
-const MAX_RETENTION_DAYS = 36_500;
-const MAX_FUTURE_SKEW_MS = 60_000;
+const DAY_MS = 86_400_000, MAX_ROWS_MIN = 1, MAX_ROWS_MAX = 10_000, DEFAULT_MAX_ROWS = 1_000;
+const MAX_RETENTION_DAYS = 36_500, MAX_FUTURE_SKEW_MS = 60_000;
 const AUDIT_LOG_MIN_DAYS = AUDIT_LOG_RETENTION_YEARS * 365;
-// Merjax re-asks supersede lookback (GATETEST_SUPERSEDE_LOOKBACK_MS = 7 days, as the Merjax lead stated it,
-// 2026-11-23). If Merjax raises it, change this one constant: the floor and the load-time check follow.
+// Merjax supersede lookback (GATETEST_SUPERSEDE_LOOKBACK_MS = 7d, 2026-11-23) + 1d margin (GT-4.1).
 const MERJAX_SUPERSEDE_LOOKBACK_DAYS = 7;
-const SCAN_QUEUE_MARGIN_DAYS = 1;
-const SCAN_QUEUE_MIN_DAYS = MERJAX_SUPERSEDE_LOOKBACK_DAYS + SCAN_QUEUE_MARGIN_DAYS; // 8 (GT-4.1)
+const SCAN_QUEUE_MIN_DAYS = MERJAX_SUPERSEDE_LOOKBACK_DAYS + 1;
 const IDENTIFIER_RE = /^[a-z][a-z0-9_]{0,62}$/;
 
 const deepFreeze = (obj) => {
@@ -40,8 +34,7 @@ const RETENTION_POLICY = deepFreeze({
   audit_logs: { table: 'audit_log', idColumn: 'id', timestampColumn: 'created_at', days: AUDIT_LOG_MIN_DAYS, minDays: AUDIT_LOG_MIN_DAYS },
 });
 
-// Load-time guard: a scan_queue window below the Merjax lookback + margin would delete event_id rows that
-// supersede still needs. Throwing here fails the worker tick and the purge CLI loudly (never a silent short window).
+// Load-time guard: fail loudly if any scan_queue window drops below Merjax lookback + margin.
 for (const [dataClass, rule] of Object.entries(RETENTION_POLICY)) {
   if (rule.table === 'scan_queue' && (rule.days < SCAN_QUEUE_MIN_DAYS || rule.minDays < SCAN_QUEUE_MIN_DAYS)) {
     throw new Error(`retention-policy: ${dataClass} window ${rule.days}d/${rule.minDays}d is under the ${SCAN_QUEUE_MIN_DAYS}d scan_queue floor`);
@@ -113,29 +106,18 @@ function resolveTargetClasses(policy, tables) {
 
 function buildStatement(dataClass, entry, nowMs, maxRowsPerTable) {
   if (!isValidIdentifier(dataClass)) return { status: 'BLOCKED', violation: `${String(dataClass)}: unsafe dataClass identifier` };
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-    return { status: 'NOT CHECKED', reason: `unreadable-policy-entry:${dataClass}` };
-  }
-  const table = entry.table;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { status: 'NOT CHECKED', reason: `unreadable-policy-entry:${dataClass}` };
+  const { table, timestampColumn } = entry;
   const idColumn = entry.idColumn === undefined ? 'id' : entry.idColumn;
-  const timestampColumn = entry.timestampColumn;
-  if (!isValidIdentifier(table) || !isValidIdentifier(idColumn) || !isValidIdentifier(timestampColumn)) {
-    return { status: 'BLOCKED', violation: `${dataClass}: unsafe SQL identifier` };
-  }
+  if (!isValidIdentifier(table) || !isValidIdentifier(idColumn) || !isValidIdentifier(timestampColumn)) return { status: 'BLOCKED', violation: `${dataClass}: unsafe SQL identifier` };
   if (!Number.isInteger(entry.days)) return { status: 'NOT CHECKED', reason: `invalid-retention-days:${dataClass}` };
-  if (entry.minDays !== undefined && (!Number.isInteger(entry.minDays) || entry.minDays < 1 || entry.minDays > MAX_RETENTION_DAYS)) {
-    return { status: 'NOT CHECKED', reason: `invalid-min-days:${dataClass}` };
-  }
+  if (entry.minDays !== undefined && (!Number.isInteger(entry.minDays) || entry.minDays < 1 || entry.minDays > MAX_RETENTION_DAYS)) return { status: 'NOT CHECKED', reason: `invalid-min-days:${dataClass}` };
   const minDays = Math.max(resolveBaselineFloor(dataClass, table), entry.minDays || 1);
-  if (entry.days < minDays) {
-    return { status: 'BLOCKED', violation: `${dataClass}: retention ${entry.days}d violates minimum floor ${minDays}d` };
-  }
+  if (entry.days < minDays) return { status: 'BLOCKED', violation: `${dataClass}: retention ${entry.days}d violates minimum floor ${minDays}d` };
   if (entry.days > MAX_RETENTION_DAYS) return { status: 'NOT CHECKED', reason: `retention-days-out-of-range:${dataClass}` };
   const cutoffMs = nowMs - entry.days * DAY_MS;
   const cutoffDate = new Date(cutoffMs);
-  if (!Number.isFinite(cutoffMs) || !Number.isFinite(cutoffDate.getTime())) {
-    return { status: 'NOT CHECKED', reason: `cutoff-timestamp-overflow:${dataClass}` };
-  }
+  if (!Number.isFinite(cutoffMs) || !Number.isFinite(cutoffDate.getTime())) return { status: 'NOT CHECKED', reason: `cutoff-timestamp-overflow:${dataClass}` };
   const cutoffIso = cutoffDate.toISOString();
   const { countSql, deleteSql } = formatSql(table, idColumn, timestampColumn);
   return {
