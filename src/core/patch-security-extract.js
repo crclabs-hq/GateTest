@@ -25,33 +25,25 @@ function isHexString(str) {
   if (!str) return false;
   for (let i = 0; i < str.length; i += 1) {
     const c = str.charCodeAt(i);
-    const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
-    if (!ok) return false;
+    if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102))) return false;
   }
   return true;
 }
 
 function isOctalString(str) {
   if (!str) return false;
-  for (let i = 0; i < str.length; i += 1) {
-    const c = str.charCodeAt(i);
-    if (c < 48 || c > 55) return false;
-  }
+  for (let i = 0; i < str.length; i += 1) { const c = str.charCodeAt(i); if (c < 48 || c > 55) return false; }
   return true;
 }
 
 function hasUnsafeMetaChar(line) {
-  for (let i = 0; i < line.length; i += 1) {
-    if (UNSAFE_META_CHARS.has(line[i])) return true;
-  }
+  for (let i = 0; i < line.length; i += 1) if (UNSAFE_META_CHARS.has(line[i])) return true;
   return false;
 }
 
 function isSinglePathToken(str) {
   if (!str) return false;
-  for (let i = 0; i < str.length; i += 1) {
-    if (str[i] === ' ' || str[i] === '\t') return false;
-  }
+  for (let i = 0; i < str.length; i += 1) if (str[i] === ' ' || str[i] === '\t') return false;
   return true;
 }
 
@@ -131,87 +123,42 @@ function isSafeDiffMetadataLine(line) {
 function extractDiffParts(diffText) {
   const raw = String(diffText || '');
   const lines = splitAllLines(raw);
-  const context = [];
-  const added = [];
-  const after = [];
-  const outside = [];
-  let hasHunk = false;
-  let oldLeft = 0;
-  let newLeft = 0;
+  const context = [], added = [], after = [], outside = [];
+  let hasHunk = false, oldLeft = 0, newLeft = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (oldLeft > 0 || newLeft > 0) {
       if (line === '\\ No newline at end of file') continue;
       if (line.startsWith('+')) {
-        if (newLeft > 0) newLeft -= 1;
-        else oldLeft -= 1;
-        const body = line.slice(1);
-        added.push(body);
-        after.push(body);
-        continue;
+        if (newLeft > 0) newLeft -= 1; else oldLeft -= 1;
+        const body = line.slice(1); added.push(body); after.push(body); continue;
       }
-      if (line.startsWith('-') && oldLeft > 0) {
-        oldLeft -= 1;
-        continue;
-      }
+      if (line.startsWith('-') && oldLeft > 0) { oldLeft -= 1; continue; }
       if (line.startsWith(' ')) {
         if (oldLeft > 0) oldLeft -= 1;
         if (newLeft > 0) newLeft -= 1;
-        const ctx = line.slice(1);
-        context.push(ctx);
-        after.push(ctx);
-        continue;
+        const ctx = line.slice(1); context.push(ctx); after.push(ctx); continue;
       }
       if (newLeft > 0) newLeft -= 1;
       if (oldLeft > 0) oldLeft -= 1;
-      added.push(line);
-      after.push(line);
-      continue;
+      added.push(line); after.push(line); continue;
     }
     const h = parseHunkHeader(line);
     if (h) {
-      hasHunk = true;
-      oldLeft = h.oldLeft;
-      newLeft = h.newLeft;
+      hasHunk = true; oldLeft = h.oldLeft; newLeft = h.newLeft;
       if (h.trailing) outside.push(h.trailing);
       continue;
     }
-    if (isSafeSinglePathHeader(line, '--- ') && i + 1 < lines.length && isSafeSinglePathHeader(lines[i + 1], '+++ ')) {
-      i += 1;
-      continue;
-    }
+    if (isSafeSinglePathHeader(line, '--- ') && i + 1 < lines.length && isSafeSinglePathHeader(lines[i + 1], '+++ ')) { i += 1; continue; }
     if (isSafeDiffMetadataLine(line)) continue;
-    if (hasHunk && line.startsWith('+')) {
-      const body = line.slice(1);
-      added.push(body);
-      after.push(body);
-      continue;
-    }
-    if (hasHunk && line.startsWith(' ')) {
-      const ctx = line.slice(1);
-      context.push(ctx);
-      after.push(ctx);
-      continue;
-    }
+    if (hasHunk && line.startsWith('+')) { const body = line.slice(1); added.push(body); after.push(body); continue; }
+    if (hasHunk && line.startsWith(' ')) { const ctx = line.slice(1); context.push(ctx); after.push(ctx); continue; }
     outside.push(line);
   }
-  if (!hasHunk) {
-    return { hasHunk: false, before: '', context: '', added: raw, after: raw, outside: '' };
-  }
-  return {
-    hasHunk: true,
-    before: context.join('\n'),
-    context: context.join('\n'),
-    added: added.join('\n'),
-    after: after.join('\n'),
-    outside: outside.join('\n'),
-  };
+  if (!hasHunk) return { hasHunk: false, before: '', context: '', added: raw, after: raw, outside: '' };
+  const ctxText = context.join('\n');
+  return { hasHunk: true, before: ctxText, context: ctxText, added: added.join('\n'), after: after.join('\n'), outside: outside.join('\n') };
 }
 
-module.exports = {
-  ...md,
-  parseHunkHeader,
-  isSafeDiffMetadataLine,
-  extractDiffParts,
-};
+module.exports = { ...md, parseHunkHeader, isSafeDiffMetadataLine, extractDiffParts };

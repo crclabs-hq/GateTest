@@ -405,16 +405,20 @@ function segmentShellEnvSend(rawSeg) {
   return { send: net && env, net, env };
 }
 
+const SHELL_ANY_CMD = /\b(?:curl|wget|nc|ncat|netcat|socat|telnet|https?|xh|ftp|scp|sftp|rsync|node|nodejs|deno|bun|python3?|ruby|perl|php)\b/;
+
 /** Count shell statements/lines sending environment data or credentials over the network (joins `\` continuations; splits unquoted `;`, `&&`, `||`, `&`; keeps single `|` pipelines together). */
 function countShellEnvSends(text) {
   const s = String(text);
   const joined = s.includes('\\') ? s.replace(/\\(?:\r\n|\n|\r)/g, ' ') : s;
+  if (!SHELL_ANY_CMD.test(joined)) return 0;
   let total = 0;
   for (let start = 0; start < joined.length;) {
     let end = start;
     while (end < joined.length && joined.charCodeAt(end) !== 10 && joined.charCodeAt(end) !== 13) end += 1;
-    if (end - start >= 6) {
-      const segments = splitShellStatements(joined.slice(start, end));
+    const line = end - start >= 6 ? joined.slice(start, end) : '';
+    if (line && SHELL_ANY_CMD.test(line)) {
+      const segments = splitShellStatements(line);
       let lineCount = 0, pendingEnv = false;
       for (const rawSeg of segments) {
         if (rawSeg.length < 2) continue;

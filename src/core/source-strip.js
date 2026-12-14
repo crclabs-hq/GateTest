@@ -323,43 +323,57 @@ function literalKindAt(rawLines, maskedLines, i, col) {
  * finding, `echo "|| true"` was a finding, and a jq program containing a
  * literal `|` broke the pipeline splitter below.
  */
-const SHELL_ESCAPABLE = new Set(["'", '"', '`', '\\', '#', ';', '|', '&', '$', '(', ')']);
+const SHELL_ESCAPABLE_CODES = new Set([39, 34, 96, 92, 35, 59, 124, 38, 36, 40, 41]);
+const SHELL_SPECIAL = /['"\\#$)]/g;
 
 function stripShellLiterals(raw) {
+  const n = raw.length;
+  if (!/['"\\#]/.test(raw)) return raw;
   const stack = [];
-  let out = '';
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i];
+  const parts = [];
+  let copyFrom = 0;
+  const emitSpaces = (from, to) => {
+    if (from > copyFrom) parts.push(raw.slice(copyFrom, from));
+    if (to > from) parts.push(' '.repeat(to - from));
+    copyFrom = to;
+  };
+  for (let i = 0; i < n;) {
     const ctx = stack[stack.length - 1];
     if (ctx === 'sq') {                       // single quotes: nothing expands
-      out += c === "'" ? (stack.pop(), c) : ' ';
+      const close = raw.indexOf("'", i);
+      if (close < 0) { emitSpaces(i, n); break; }
+      emitSpaces(i, close); stack.pop(); i = close + 1; continue;
+    }
+    if (ctx === 'aq' || ctx === 'dq') {       // ANSI-C $'...' and double quotes (only $( ) is code in dq)
+      const q = ctx === 'aq' ? 39 : 34;
+      let j = i;
+      while (j < n) {
+        const d = raw.charCodeAt(j);
+        if (d === 92 && j + 1 < n) { j += 2; continue; }
+        if (d === q || (q === 34 && d === 36 && j + 1 < n && raw.charCodeAt(j + 1) === 40)) break;
+        j += 1;
+      }
+      emitSpaces(i, j);
+      if (j >= n) break;
+      if (raw.charCodeAt(j) === q) { stack.pop(); i = j + 1; } else { stack.push('cmd'); i = j + 2; }
       continue;
     }
-    if (ctx === 'aq') {                       // ANSI-C $'...' quotes: backslash escapes apply
-      if (c === '\\' && i + 1 < raw.length) { out += '  '; i++; continue; }
-      out += c === "'" ? (stack.pop(), c) : ' ';
-      continue;
-    }
-    if (ctx === 'dq') {                       // double quotes: only $( ) is code
-      if (c === '\\' && i + 1 < raw.length) { out += '  '; i++; continue; }
-      if (c === '"') { stack.pop(); out += c; continue; }
-      if (c === '$' && raw[i + 1] === '(') { stack.push('cmd'); out += '$('; i++; continue; }
-      out += ' ';
-      continue;
-    }
-    if (c === '\\' && i + 1 < raw.length && SHELL_ESCAPABLE.has(raw[i + 1])) { out += '  '; i++; continue; }
-    if (c === '$' && raw[i + 1] === "'") { stack.push('aq'); out += "$'"; i++; continue; }
-    if (c === "'") { stack.push('sq'); out += c; continue; }
-    if (c === '"') { stack.push('dq'); out += c; continue; }
-    if (c === '$' && raw[i + 1] === '(') { stack.push('cmd'); out += '$('; i++; continue; }
-    if (c === ')' && ctx === 'cmd') { stack.pop(); out += c; continue; }
-    if (c === '#' && stack.length === 0 && (i === 0 || /[\s;&|(]/.test(raw[i - 1]))) {
-      out += ' '.repeat(raw.length - i);
-      break;
-    }
-    out += c;
+    SHELL_SPECIAL.lastIndex = i;
+    const m = SHELL_SPECIAL.exec(raw);
+    if (!m) break;
+    i = m.index;
+    const c = raw.charCodeAt(i);
+    if (c === 92 && i + 1 < n && SHELL_ESCAPABLE_CODES.has(raw.charCodeAt(i + 1))) { emitSpaces(i, i + 2); i += 2; continue; }
+    if (c === 36 && i + 1 < n && raw.charCodeAt(i + 1) === 39) { stack.push('aq'); i += 2; continue; }
+    if (c === 36 && i + 1 < n && raw.charCodeAt(i + 1) === 40) { stack.push('cmd'); i += 2; continue; }
+    if (c === 39 || c === 34) { stack.push(c === 39 ? 'sq' : 'dq'); i += 1; continue; }
+    if (c === 41 && ctx === 'cmd') { stack.pop(); i += 1; continue; }
+    if (c === 35 && stack.length === 0 && (i === 0 || /[\s;&|(]/.test(raw[i - 1]))) { emitSpaces(i, n); break; }
+    i += 1;
   }
-  return out;
+  if (parts.length === 0) return raw;
+  if (copyFrom < n) parts.push(raw.slice(copyFrom));
+  return parts.join('');
 }
 
 
