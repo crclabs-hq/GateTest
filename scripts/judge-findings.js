@@ -54,6 +54,7 @@ function parseArgs(argv) {
     outDir: path.join('.gatetest', 'judge-out'), cacheDir: null,
     repoLabel: 'unspecified', date: new Date().toISOString().slice(0, 10),
     models: {}, adjudications: null, strictIndependence: false, rollupOut: null,
+    holdoutSample: null, holdoutManifest: null,
   };
   const val = (i) => { if (i >= argv.length) throw new Error(`${argv[i - 1]} needs a value`); return argv[i]; };
   for (let i = 0; i < argv.length; i += 1) {
@@ -81,6 +82,8 @@ function parseArgs(argv) {
     else if (a === '--adjudications') o.adjudications = path.resolve(val(++i));
     else if (a === '--strict-independence') o.strictIndependence = true;
     else if (a === '--rollup-out') o.rollupOut = path.resolve(val(++i));
+    else if (a === '--holdout-sample') o.holdoutSample = path.resolve(val(++i));
+    else if (a === '--holdout-manifest') o.holdoutManifest = path.resolve(val(++i));
     else throw new Error(`unknown option ${a}`);
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(o.date)) throw new Error(`--date must be YYYY-MM-DD, got ${o.date}`);
@@ -99,6 +102,7 @@ function resolveModels(chosen) {
 function packetsFor(items) {
   const seen = new Set(); const packets = []; const notChecked = {};
   for (const it of items) {
+    if (!it.root) { notChecked['checkout-not-in-manifest'] = (notChecked['checkout-not-in-manifest'] || 0) + 1; continue; }
     const r = buildPacket(it.finding, it.root);
     if (!r.ok) { notChecked[r.reason] = (notChecked[r.reason] || 0) + 1; continue; }
     if (seen.has(r.packet.identity)) continue;
@@ -181,21 +185,72 @@ function importedRows(o, log) {
   const imp = agent.importJudgements({ dir: o.importJudgements, models });
   if (imp.state.mode !== 'judge') throw new Error('this export was made for --calibrate, not for judging reports');
   logImportRejects(log, imp.rejected);
-  return { rows: imp.rows, models, notChecked: imp.state.unbuildable || {}, caps: new Caps({ maxCalls: 1, maxUsd: 1 }), rejected: imp.rejected };
+  const sampleUnparsedFiles = imp.state.holdout && Number.isInteger(imp.state.holdout.unparsedFiles) && imp.state.holdout.unparsedFiles > 0
+    ? imp.state.holdout.unparsedFiles
+    : 0;
+  return { rows: imp.rows, models, notChecked: imp.state.unbuildable || {}, sampleUnparsedFiles, caps: new Caps({ maxCalls: 1, maxUsd: 1 }), rejected: imp.rejected };
+}
+
+/** Load multi-repo sampled holdout findings paired with each repo's pinned checkout from manifest.json. */
+function loadHoldoutSampleItems(sampleFile, manifestFile) {
+  const sampleDoc = readJson(sampleFile);
+  const manifestDoc = readJson(manifestFile);
+  if (!sampleDoc || !Array.isArray(sampleDoc.sampled)) throw new Error(`${sampleFile}: must have a sampled array`);
+  if (!manifestDoc || !Array.isArray(manifestDoc.repos)) throw new Error(`${manifestFile}: must have a repos array`);
+  const checkoutByRepo = new Map();
+  for (const r of manifestDoc.repos) {
+    if (r && typeof r.id === 'string' && typeof r.checkout === 'string' && r.checkout.trim()) {
+      checkoutByRepo.set(r.id, r.checkout);
+    }
+  }
+  const items = sampleDoc.sampled.map((item) => ({
+    finding: {
+      ruleId: item.rule || item.ruleId,
+      repo: item.repo || '',
+      commit: item.commit || '',
+      file: item.file,
+      line: Number(item.line) || 1,
+      message: item.message || '',
+    },
+    root: checkoutByRepo.get(item.repo) || null,
+  }));
+  const sampleUnparsedFiles = Number.isInteger(sampleDoc.unparsedFiles) && sampleDoc.unparsedFiles > 0
+    ? sampleDoc.unparsedFiles
+    : 0;
+  return {
+    items,
+    meta: {
+      week: sampleDoc.week || manifestDoc.week || null,
+      seed: sampleDoc.seed || null,
+      totalFindings: Number.isInteger(sampleDoc.totalFindings) ? sampleDoc.totalFindings : items.length,
+      sampledCount: items.length,
+      unparsedFiles: sampleUnparsedFiles,
+    },
+  };
 }
 
 async function liveRows(o, judge, log) {
-  const findings = o.reports.flatMap((f) => loadFindings(path.resolve(f)));
-  const { packets, notChecked } = packetsFor(findings.map((finding) => ({ finding, root: o.root })));
+  let items;
+  let holdoutMeta = null;
+  if (o.holdoutSample) {
+    const loaded = loadHoldoutSampleItems(o.holdoutSample, o.holdoutManifest);
+    items = loaded.items;
+    holdoutMeta = loaded.meta;
+  } else {
+    const findings = o.reports.flatMap((f) => loadFindings(path.resolve(f)));
+    items = findings.map((finding) => ({ finding, root: o.root }));
+  }
+  const { packets, notChecked } = packetsFor(items);
   if (o.exportPackets) {
-    const r = agent.exportPackets({ dir: o.exportPackets, packets: packets.map((p) => p.packet), mode: 'judge', extra: { unbuildable: notChecked }, date: o.date });
+    const extra = { unbuildable: notChecked, ...(holdoutMeta ? { holdout: holdoutMeta } : {}) };
+    const r = agent.exportPackets({ dir: o.exportPackets, packets: packets.map((p) => p.packet), mode: 'judge', extra, date: o.date });
     logExport(log, o, r);
-    return { done: { exitCode: 0, summary: { exported: r.count, byFamily: r.byFamily, unbuildable: notChecked } } };
+    return { done: { exitCode: 0, summary: { exported: r.count, byFamily: r.byFamily, unbuildable: notChecked, sampleUnparsedFiles: holdoutMeta ? holdoutMeta.unparsedFiles : 0 } } };
   }
   const models = resolveModels(o.models);
   const caps = new Caps({ maxCalls: o.maxCalls, maxUsd: o.maxUsd });
   const rows = await judgeAll({ packets: packets.map((p) => p.packet), judge, models, caps, cacheDir: o.cacheDir });
-  return { rows, models, notChecked, caps };
+  return { rows, models, notChecked, sampleUnparsedFiles: holdoutMeta ? holdoutMeta.unparsedFiles : 0, caps };
 }
 
 /** Load optional third-party adjudications keyed by finding id. */
@@ -221,31 +276,40 @@ function evaluateJudgementBatch(records, options = {}) {
 }
 
 async function judgeReports(o, judge, log) {
-  if (!o.importJudgements && (!o.reports.length || !o.root)) throw new Error('judging needs --report and --root (or use --calibrate)');
+  const hasHoldout = Boolean(o.holdoutSample || o.holdoutManifest);
+  if (!o.importJudgements) {
+    if (hasHoldout && (!o.holdoutSample || !o.holdoutManifest)) {
+      throw new Error('--holdout-sample and --holdout-manifest must be provided together');
+    }
+    if (!hasHoldout && (!o.reports.length || !o.root)) {
+      throw new Error('judging needs --report and --root (or --holdout-sample and --holdout-manifest, or --calibrate)');
+    }
+  }
   const calibration = fs.existsSync(o.calibration) ? readJson(o.calibration) : null;
   const adjudications = o.adjudications ? loadAdjudications(o.adjudications) : null;
   const src = o.importJudgements ? importedRows(o, log) : await liveRows(o, judge, log);
   if (src.done) return src.done;
-  const { rows, models, notChecked, caps } = src;
+  const { rows, models, notChecked, sampleUnparsedFiles = 0, caps } = src;
   const unbuildableCount = Object.values(notChecked).reduce((s, n) => s + n, 0);
+  const totalUnparsedFiles = unbuildableCount + sampleUnparsedFiles;
   const out = buildOutputs({
     rows, models, calibration, kappa: combine(rows).kappa,
     repoLabel: o.repoLabel, judgedOn: o.date,
-    adjudications, strictIndependence: o.strictIndependence, unparsedFiles: unbuildableCount,
+    adjudications, strictIndependence: o.strictIndependence, unparsedFiles: totalUnparsedFiles,
   });
   writeJson(path.join(o.outDir, `${out.doc.id}.json`), out.doc);
   writeJson(path.join(o.outDir, `${out.doc.id}.review.json`), out.review);
   if (o.rollupOut) writeJson(o.rollupOut, out.standingRollup);
   const nc = out.counts.notChecked + unbuildableCount;
-  log(`judged ${out.counts.findings}: agreed ${out.counts.agreed}, adjudicated ${out.counts.adjudicated}, emitted ${out.counts.emitted}, disputed ${out.counts.disputed}, invalid ${out.counts.invalid}, blocked ${out.counts.blocked}, not checked ${nc}, kappa ${out.doc.source.kappa}, spend $${caps.usd.toFixed(4)} in ${caps.calls} calls`);
+  log(`judged ${out.counts.findings}: agreed ${out.counts.agreed}, adjudicated ${out.counts.adjudicated}, emitted ${out.counts.emitted}, disputed ${out.counts.disputed}, invalid ${out.counts.invalid}, blocked ${out.counts.blocked}, not checked ${nc}, unparsed ${totalUnparsedFiles}, kappa ${out.doc.source.kappa}, spend $${caps.usd.toFixed(4)} in ${caps.calls} calls`);
   if (src.rejected && (src.rejected.unknownIds.length || src.rejected.unattributedLines)) {
-    return { exitCode: 3, summary: { ...out.counts, notCheckedTotal: nc, rejected: src.rejected, standingRollup: out.standingRollup } };
+    return { exitCode: 3, summary: { ...out.counts, notCheckedTotal: nc, unparsedFiles: totalUnparsedFiles, rejected: src.rejected, standingRollup: out.standingRollup } };
   }
   // An imported answer whose quote is not in its packet cannot be told from a guess: it reads NOT CHECKED too.
-  const unchecked = nc + (src.rejected ? out.counts.invalid : 0);
+  const unchecked = nc + sampleUnparsedFiles + (src.rejected ? out.counts.invalid : 0);
   return {
     exitCode: unchecked ? 3 : 0,
-    summary: { ...out.counts, notCheckedTotal: nc, unbuildable: notChecked, gated: out.gated.length, standingRollup: out.standingRollup },
+    summary: { ...out.counts, notCheckedTotal: nc, unparsedFiles: totalUnparsedFiles, unbuildable: notChecked, gated: out.gated.length, standingRollup: out.standingRollup },
   };
 }
 
@@ -276,4 +340,4 @@ if (require.main === module) {
   run(process.argv.slice(2)).then((r) => process.exit(r.exitCode), (err) => { process.stderr.write(`judge-findings: ${err.message}\n`); process.exit(1); });
 }
 
-module.exports = { run, parseArgs, resolveModels, loadAdjudications, evaluateJudgementBatch };
+module.exports = { run, parseArgs, resolveModels, loadAdjudications, loadHoldoutSampleItems, evaluateJudgementBatch };

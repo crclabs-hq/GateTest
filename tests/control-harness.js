@@ -104,6 +104,13 @@ function makeFakeSql(opts = {}) {
     if (/^SELECT \* FROM control_audit/.test(text)) return db.audit.filter((r) => r.seq > v[0] && r.seq <= v[1]).slice(0, v[2]).map((r) => ({ ...r }));
     if (/^INSERT INTO control_events/.test(text)) { db.events.push({ id: db.nextEvent++, at: new Date().toISOString(), kind: v[0], actor: v[1], host: v[2], data: JSON.parse(v[3]) }); return []; }
     if (/^SELECT id, at, kind, actor, host, data FROM control_events/.test(text)) return db.events.filter((e) => e.id > v[0]).slice(0, v[1]);
+    if (/^SELECT version, name, checksum FROM schema_migrations/.test(text)) {
+      return [...db.ledger.values()].sort((a, b) => a.version - b.version);
+    }
+    if (/^INSERT INTO schema_migrations/.test(text)) {
+      db.ledger.set(`${v[1]}.sql`, { version: Number(v[0]), name: String(v[1]), checksum: String(v[2]) });
+      return [];
+    }
     if (/^SELECT name, sha256 FROM control_migrations/.test(text)) return [...db.ledger].map(([name, sha256]) => ({ name, sha256 }));
     if (/^INSERT INTO control_migrations/.test(text)) { db.ledger.set(v[0], v[1]); return []; }
     return [];
