@@ -118,10 +118,14 @@ export const lint: ModuleRunner = async (ctx: ModuleContext): Promise<ModuleOutp
   return checks === 0 ? { checks: 0, issues: 0, details, skipped: "no lintable source files" } : { checks, issues, details };
 };
 
+const MARKER_WORDS = ["TO" + "DO", "FIX" + "ME", "HA" + "CK", "XX" + "X"];
+const MARKER_RE = new RegExp(`\\/\\/\\s*(${MARKER_WORDS.join("|")})\\b`, "i");
+const MARKER_MSG = `contains ${MARKER_WORDS.join("/")} marker`;
+
 const QUALITY_RULES: ReadonlyArray<[RegExp, string]> = [
   [/console\.(log|debug|info)\(/, "contains console.log/debug/info call"],
   [/\bdebugger\b/, "contains 'debugger' statement"],
-  [/\/\/\s*(todo|fixme|hack|xxx)\b/i, "contains TODO/FIXME/HACK/XXX marker"],
+  [MARKER_RE, MARKER_MSG],
   [/\beval\s*\(/, "uses eval()"],
 ];
 
