@@ -9,6 +9,7 @@ const BaseModule = require('./base-module');
 const { honoured, marker, reasonedMarkerAt } = require('../core/inline-markers');
 const { hasMutatingHandler } = require('../core/route-grammar');
 const { findSqlConcatInjection } = require('../core/request-sink-rules');
+const { onlyQuotedIdentifierHoles } = require('../core/sql-identifier-holes');
 const { scanMigrationDirs, listMigrationFiles } = require('../core/migration-dirs');
 const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
 const fs = require('fs');
@@ -684,13 +685,12 @@ class DataIntegrityModule extends BaseModule {
         const before = content.slice(0, sqlMatch.index);
         const lineNo = before.split(/\r?\n/).length;
         const lineStart = before.lastIndexOf('\n') + 1;
-        const lineText = content.slice(lineStart, content.indexOf('\n', sqlMatch.index) === -1
-          ? content.length
-          : content.indexOf('\n', sqlMatch.index));
+        const lineEnd = content.indexOf('\n', sqlMatch.index);
+        const lineText = content.slice(lineStart, lineEnd === -1 ? content.length : lineEnd);
         const col = sqlMatch.index - lineStart;
 
         if (this._isCommentLine(lineText)) continue;
-        if ((masked[lineNo - 1] || '')[col] !== lineText[col]) continue;
+        if ((masked[lineNo - 1] || '')[col] !== lineText[col] || onlyQuotedIdentifierHoles(content, sqlMatch.index)) continue;
         if (!hits.has(lineNo)) hits.set(lineNo, { column: col, message: `${relPath}:${lineNo} Possible SQL injection — string interpolation inside a SQL query call` });
       }
       for (const hit of findSqlConcatInjection(content.split(/\r?\n/), masked)) {

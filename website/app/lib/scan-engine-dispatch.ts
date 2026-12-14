@@ -46,7 +46,7 @@ const { redactForLog } = require("./api-error") as { redactForLog: (text: string
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { licensedModulesForTier, entitlementMeta } = require("./licensed-entitlement") as {
   licensedModulesForTier: (tier: string, opts?: { entitlements?: string[] }) => string[];
-  entitlementMeta: (tier: string, licensed: string[]) => Record<string, unknown>;
+  entitlementMeta: (tier: string, licensed: string[], opts?: { packEntitlements?: { status: string; entitlements: string[]; reason?: string | null } }) => Record<string, unknown>;
 };
 
 // The tier exclusion lists live in tier-exclusions.js (one definition, also read
@@ -102,6 +102,7 @@ interface EngineDispatchInput {
    *  Quick and the free public-repo comment no. A licensed module not listed
    *  is reported NOT CHECKED by the runner, never passed. */
   licensedModules?: string[];
+  packEntitlements?: { status: string; entitlements: string[]; packIds?: string[]; reason?: string | null };
   /** What the file loader knows about this tree: `truncated` when a cap stopped the read. The
    *  dispatcher completes the fact from `files` (the whole tree the loader listed) and
    *  `fileContents` (what it handed over) and gives it to the engine (src/core/tree-coverage.js):
@@ -340,7 +341,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
           modules: resultModules,
           totalIssues: cliResult.totalIssues,
           engineUsed: "cli",
-          engineMeta: { ...(cliResult.engineMeta || {}), ...entitlementMeta(tier, licensedModules), ...aiSpendMeta, tier },
+          engineMeta: { ...(cliResult.engineMeta || {}), ...entitlementMeta(tier, licensedModules, { packEntitlements: input.packEntitlements }), ...aiSpendMeta, tier },
           findings: resultFindings,
           findingSummary: cliResult.findingSummary || null,
           rootCause: cliResult.rootCause || null,

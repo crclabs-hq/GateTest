@@ -1,0 +1,9 @@
+{
+  "owner": "community query settings (GT-C.41)",
+  "actions": [
+    {
+      "name": "community.query-edit",
+      "test": "tests/gt-c41-shared-threat-intel-collector.test.js"
+    }
+  ]
+}
