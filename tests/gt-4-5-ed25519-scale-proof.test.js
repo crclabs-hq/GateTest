@@ -28,7 +28,7 @@ const { spawnSync } = require('node:child_process');
 const { GateTestConfig } = require('../src/core/config');
 const { GateTestRunner } = require('../src/core/runner');
 const { JsonReporter } = require('../src/reporters/json-reporter');
-const { signReport, verifyReport } = require('../src/core/report-provenance');
+const { signReport, signatureFor, verifyReport } = require('../src/core/report-provenance');
 const { createObjectStore, signRequest } = require('../src/core/object-store');
 const { offloadArtifactToStore, fetchVerifiedArtifact, pruneExpiredArtifacts } = require('../src/core/object-storage-artifacts');
 
@@ -240,6 +240,14 @@ describe('[GT-4.5] Ed25519 asymmetric report signing & offline CLI verify-report
     assert.equal(rBadFindings.status, 1, rBadFindings.stderr);
     assert.match(rBadFindings.stdout, /NOT VERIFIED:.*unsigned/);
     assert.equal(rBadFindings.stderr, '');
+
+    // Non-PEM / wrong-type GATETEST_REPORT_SIGNING_PRIVATE_KEY must fail closed as UNSIGNED, never downgrade to HMAC-SHA256
+    for (const badPriv of ['/etc/gatetest/ed25519.pem', 'x', primaryKeys.publicKey]) {
+      const sig = signatureFor(report.provenance, { GATETEST_REPORT_SIGNING_PRIVATE_KEY: badPriv });
+      assert.equal(sig.algorithm, null, `must not downgrade ${badPriv.slice(0, 24)} to ${sig.algorithm}`);
+      assert.equal(sig.signature, null);
+      assert.ok(typeof sig.unsigned === 'string' && sig.unsigned.length > 0);
+    }
   });
 });
 

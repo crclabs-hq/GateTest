@@ -298,6 +298,17 @@ function signProvenanceHmac(provenance, key) {
   };
 }
 
+function signProvenanceEd25519(provenance, key) {
+  const canonical = canonicalJson(provenance);
+  const privKey = toEd25519PrivateKey(key);
+  const pubKey = crypto.createPublicKey(privKey);
+  return {
+    algorithm: 'Ed25519',
+    keyId: keyIdForPublicKey(pubKey),
+    signature: crypto.sign(null, Buffer.from(canonical, 'utf8'), privKey).toString('base64'),
+  };
+}
+
 /**
  * Ed25519 or HMAC-SHA256 over the canonical provenance. `keyId` lets a
  * verifier pick the right key without the signing key ever appearing in the report.
@@ -305,16 +316,7 @@ function signProvenanceHmac(provenance, key) {
  * @param {string|crypto.KeyObject} key
  */
 function signProvenance(provenance, key) {
-  if (isAsymmetricKeyInput(key)) {
-    const canonical = canonicalJson(provenance);
-    const privKey = toEd25519PrivateKey(key);
-    const pubKey = crypto.createPublicKey(privKey);
-    return {
-      algorithm: 'Ed25519',
-      keyId: keyIdForPublicKey(pubKey),
-      signature: crypto.sign(null, Buffer.from(canonical, 'utf8'), privKey).toString('base64'),
-    };
-  }
+  if (isAsymmetricKeyInput(key)) return signProvenanceEd25519(provenance, key);
   return signProvenanceHmac(provenance, key);
 }
 
@@ -370,7 +372,7 @@ function signatureFor(provenance, env = process.env) {
   const privPem = env.GATETEST_REPORT_SIGNING_PRIVATE_KEY;
   if (typeof privPem === 'string' && privPem.trim().length > 0) {
     try {
-      return signProvenance(provenance, privPem);
+      return signProvenanceEd25519(provenance, privPem);
     } catch (err) {
       warnBadPrivateKey('GATETEST_REPORT_SIGNING_PRIVATE_KEY', err);
       return { algorithm: null, keyId: null, signature: null, unsigned: `GATETEST_REPORT_SIGNING_PRIVATE_KEY invalid (${err.message})` };
@@ -379,13 +381,13 @@ function signatureFor(provenance, env = process.env) {
   const key = env.GATETEST_REPORT_SIGNING_KEY;
   if (typeof key === 'string' && key.includes('-----BEGIN')) {
     try {
-      return signProvenance(provenance, key);
+      return signProvenanceEd25519(provenance, key);
     } catch (err) {
       warnBadPrivateKey('GATETEST_REPORT_SIGNING_KEY', err);
       return { algorithm: null, keyId: null, signature: null, unsigned: `GATETEST_REPORT_SIGNING_KEY invalid (${err.message})` };
     }
   }
-  if (typeof key === 'string' && key.length >= MIN_SIGNING_KEY_LENGTH) return signProvenance(provenance, key);
+  if (typeof key === 'string' && key.length >= MIN_SIGNING_KEY_LENGTH) return signProvenanceHmac(provenance, key);
   warnShortKey(key);
   return {
     algorithm: null,
@@ -470,4 +472,4 @@ function verifyReport(report, key, opts = {}) {
 
 module.exports = {
   MIN_SIGNING_KEY_LENGTH,
-  signingKeyProblem, fingerprintFindings, readGitHeadSha, buildProvenance, signProvenance, signReport, signatureFor, verifyReport, canonicalJson, packClaimDigests, PACK_KINDS, REPORT_CLAIM_FIELDS };
+  signingKeyProblem, fingerprintFindings, readGitHeadSha, buildProvenance, signProvenance, signProvenanceEd25519, signReport, signatureFor, verifyReport, canonicalJson, packClaimDigests, PACK_KINDS, REPORT_CLAIM_FIELDS };
