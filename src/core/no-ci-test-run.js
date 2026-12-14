@@ -7,7 +7,8 @@
  * Jobs are built through microvm-job-contract.js; never run on the production host.
  */
 
-const { buildMicroVmScanJobSpec, verifyMicroVmDispatchResult, TIER_PROFILES } = require('./microvm-job-contract');
+const { buildMicroVmScanJobSpec, verifyMicroVmDispatchResult, computePayloadDigest, TIER_PROFILES } = require('./microvm-job-contract');
+const { COMPUTE_SIZE_TIERS } = require('./compute-metering-tier');
 
 const SUITE = 'test-run';
 const LEDGER_TABLE = 'no_ci_test_run_ledger';
@@ -131,4 +132,82 @@ function renderTestRunSection(request, dispatch, meter) {
   return lines.join('\n');
 }
 
-module.exports = { SUITE, LEDGER_TABLE, detectNoCi, pickTestCommand, buildNoCiTestRunRequest, buildMeterRecord, buildLedgerInsert, renderTestRunSection };
+/**
+ * Package a `test-runner.js` runTests() outcome into a microVM dispatch envelope
+ * with a verified SHA-256 payload digest. `opts.backendUsed` must be supplied
+ * explicitly by the isolation runtime (never defaulted to firecracker-microvm).
+ */
+function formatTestRunnerDispatchResult(runResult, opts = {}) {
+  const r = runResult && typeof runResult === 'object' ? runResult : {};
+  const total = Number.isInteger(r.total) && r.total >= 0 ? r.total : null;
+  const passed = Number.isInteger(r.passed) && r.passed >= 0 ? r.passed : null;
+  const failed = Number.isInteger(r.failed) && r.failed >= 0 ? r.failed : null;
+  const skipped = Number.isInteger(r.skipped) && r.skipped >= 0 ? r.skipped : 0;
+  const durationMs = typeof r.duration === 'number' && Number.isFinite(r.duration) && r.duration >= 0
+    ? Math.round(r.duration)
+    : (typeof r.durationMs === 'number' && Number.isFinite(r.durationMs) && r.durationMs >= 0 ? Math.round(r.durationMs) : null);
+  const payload = {
+    runner: typeof r.runner === 'string' ? r.runner : 'unknown',
+    total,
+    passed,
+    failed,
+    skipped,
+    durationMs,
+    testExitCode: Number.isInteger(r.exitCode) ? r.exitCode : null,
+  };
+  return {
+    backendUsed: typeof opts.backendUsed === 'string' ? opts.backendUsed : null,
+    exitCode: Number.isInteger(opts.vmExitCode) ? opts.vmExitCode : 0,
+    killedByOom: opts.killedByOom === true,
+    timedOut: opts.timedOut === true,
+    outputDigestSha256: computePayloadDigest(payload),
+    resultPayload: payload,
+  };
+}
+
+/**
+ * Build a canonical `usage_events` event for a completed no-CI microVM test run
+ * (GT-C.34 + GT-4.6) using the canonical tier table in compute-metering-tier.js.
+ */
+function buildNoCiUsageEvent(input) {
+  const i = input && typeof input === 'object' ? input : {};
+  const accountKey = typeof i.accountKey === 'string' ? i.accountKey.trim() : '';
+  if (!accountKey) return { ok: false, status: 'NOT CHECKED', event: null, reason: 'accountKey is required' };
+  const scanId = typeof i.scanId === 'string' ? i.scanId.trim() : '';
+  if (!scanId) return { ok: false, status: 'NOT CHECKED', event: null, reason: 'scanId is required' };
+  const rawTier = typeof i.assignedSize === 'string' ? i.assignedSize : i.computeTier;
+  const assignedSize = typeof rawTier === 'string' ? rawTier.trim().toLowerCase() : '';
+  if (!Object.prototype.hasOwnProperty.call(COMPUTE_SIZE_TIERS, assignedSize)) {
+    return { ok: false, status: 'NOT CHECKED', event: null, reason: `invalid compute tier: ${String(rawTier)}` };
+  }
+  const durationMs = typeof i.durationMs === 'number' && Number.isFinite(i.durationMs) && i.durationMs >= 0
+    ? Math.round(i.durationMs)
+    : null;
+  if (durationMs === null) return { ok: false, status: 'NOT CHECKED', event: null, reason: 'durationMs not measured' };
+  const failed = Number.isInteger(i.failedTests) && i.failedTests > 0 ? i.failedTests : 0;
+  return {
+    ok: true,
+    status: 'PASSED',
+    reason: null,
+    event: {
+      accountKey,
+      surface: typeof i.surface === 'string' && i.surface.trim() ? i.surface.trim().toLowerCase() : 'push',
+      repo: typeof i.repository === 'string' ? i.repository : (typeof i.repo === 'string' ? i.repo : null),
+      suite: SUITE,
+      scanId,
+      durationMs,
+      assignedSize,
+      modulesRun: 1,
+      findingsTotal: failed,
+      findingsBlocking: failed,
+      sourceEventId: typeof i.sourceEventId === 'string' && i.sourceEventId.trim() ? i.sourceEventId.trim() : `no-ci:${scanId}`,
+      ...(i.occurredAt ? { occurredAt: i.occurredAt } : {}),
+    },
+  };
+}
+
+module.exports = {
+  SUITE, LEDGER_TABLE, detectNoCi, pickTestCommand, buildNoCiTestRunRequest,
+  buildMeterRecord, buildLedgerInsert, renderTestRunSection,
+  formatTestRunnerDispatchResult, buildNoCiUsageEvent,
+};
