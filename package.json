@@ -78,7 +78,8 @@
     "guardrails:local": "node scripts/enforce-goal-guardrails.mjs --mode=local",
     "guardrails:ci": "node scripts/enforce-goal-guardrails.mjs --mode=ci",
     "ui:taste-check": "node scripts/ops/ui-taste-check.js --ratchet",
-    "ui:screenshot-verify": "node scripts/ops/ui-screenshot-verify.js"
+    "ui:screenshot-verify": "node scripts/ops/ui-screenshot-verify.js",
+    "check:precision-copy": "node scripts/ops/check-precision-copy.js"
   },
   "keywords": [
     "testing",
