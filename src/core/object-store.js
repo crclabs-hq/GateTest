@@ -110,6 +110,13 @@ function createObjectStore(config, opts = {}) {
       if (r.statusCode < 200 || r.statusCode >= 300) return { ok: false, status: 'NOT CHECKED', code: 'OBJECT_STORE_HTTP', reason: `PUT ${r.statusCode}` };
       return { ok: true };
     },
+    async del(key) {
+      const r = await request('DELETE', key);
+      if (!r.ok) return r;
+      if (r.statusCode === 404) return { ok: true, deleted: false };
+      if (r.statusCode < 200 || r.statusCode >= 300) return { ok: false, status: 'NOT CHECKED', code: 'OBJECT_STORE_HTTP', reason: `DELETE ${r.statusCode}` };
+      return { ok: true, deleted: true };
+    },
   };
 }
 

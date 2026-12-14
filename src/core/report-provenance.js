@@ -15,9 +15,11 @@
  *                SHA-256 digest of the canonical finding set (the same
  *                fingerprint the determinism gate uses, so "same digest"
  *                means "same findings").
- *   signature  — HMAC-SHA256 over the canonical provenance + digest, keyed
- *                by GATETEST_REPORT_SIGNING_KEY when set. Absent the key the
- *                report says so, rather than carrying a decorative field.
+ *   signature  — Ed25519 (preferred, offline public-key verification via
+ *                GATETEST_REPORT_SIGNING_PRIVATE_KEY) or HMAC-SHA256
+ *                (backward-compatible via GATETEST_REPORT_SIGNING_KEY) over
+ *                the canonical provenance + digest. Absent a key the report
+ *                says so, rather than carrying a decorative field.
  */
 
 const crypto = require('crypto');
@@ -26,7 +28,7 @@ const path = require('path');
 
 const PKG_VERSION = require('../../package.json').version;
 const { provenanceLine: ruleStandingLine } = require('./rule-standing');
-const { canonicalJson, sha256Hex: sha256, safeHexEqual } = require('./dsse-envelope');
+const { canonicalJson, sha256Hex: sha256, safeHexEqual, decodeStrictBase64, keyIdForPublicKey } = require('./dsse-envelope');
 
 /**
  * The canonical identity of every failing check in a run — order-independent
@@ -251,14 +253,58 @@ function buildProvenance(summary, opts = {}) {
   };
 }
 
+const PRIVATE_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+const PUBLIC_PEM_RE = /-----BEGIN [A-Z0-9 ]*PUBLIC KEY-----/;
+
+function isAsymmetricKeyInput(key) {
+  if (key && typeof key === 'object' && (key.type === 'private' || key.type === 'public')) return true;
+  return typeof key === 'string' && key.includes('-----BEGIN');
+}
+
+function toEd25519PrivateKey(key) {
+  if (key && typeof key === 'object' && key.type === 'private') {
+    if (key.asymmetricKeyType !== 'ed25519') throw new Error(`expected ed25519 private key, got ${key.asymmetricKeyType}`);
+    return key;
+  }
+  if (typeof key !== 'string' || !PRIVATE_PEM_RE.test(key)) {
+    throw new Error('expected Ed25519 private key PEM');
+  }
+  const priv = crypto.createPrivateKey(key);
+  if (priv.asymmetricKeyType !== 'ed25519') throw new Error(`expected ed25519 private key, got ${priv.asymmetricKeyType}`);
+  return priv;
+}
+
+function toEd25519PublicKey(key) {
+  if (key && typeof key === 'object') {
+    if (key.type !== 'public') throw new Error(`expected public KeyObject, got ${key.type}`);
+    if (key.asymmetricKeyType !== 'ed25519') throw new Error(`expected ed25519 public key, got ${key.asymmetricKeyType}`);
+    return key;
+  }
+  if (typeof key !== 'string' || PRIVATE_PEM_RE.test(key) || !PUBLIC_PEM_RE.test(key)) {
+    throw new Error('expected Ed25519 public key PEM');
+  }
+  const pub = crypto.createPublicKey(key);
+  if (pub.asymmetricKeyType !== 'ed25519') throw new Error(`expected ed25519 public key, got ${pub.asymmetricKeyType}`);
+  return pub;
+}
+
 /**
- * HMAC-SHA256 over the canonical provenance. `keyId` lets a verifier pick
- * the right key without the key ever appearing in the report.
+ * Ed25519 or HMAC-SHA256 over the canonical provenance. `keyId` lets a
+ * verifier pick the right key without the signing key ever appearing in the report.
  * @param {object} provenance
- * @param {string} key
+ * @param {string|crypto.KeyObject} key
  */
 function signProvenance(provenance, key) {
   const canonical = canonicalJson(provenance);
+  if (isAsymmetricKeyInput(key)) {
+    const privKey = toEd25519PrivateKey(key);
+    const pubKey = crypto.createPublicKey(privKey);
+    return {
+      algorithm: 'Ed25519',
+      keyId: keyIdForPublicKey(pubKey),
+      signature: crypto.sign(null, Buffer.from(canonical, 'utf8'), privKey).toString('base64'),
+    };
+  }
   return {
     algorithm: 'HMAC-SHA256',
     keyId: sha256(key).slice(0, 12),
@@ -266,11 +312,15 @@ function signProvenance(provenance, key) {
   };
 }
 
-/** Attach canonical reportClaims and HMAC-SHA256 signature to a report object without mutating it. */
+/** Attach canonical reportClaims and Ed25519/HMAC-SHA256 signature to a report object without mutating it. */
 function signReport(report, key) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) throw new Error('report must be an object');
   if (!report.provenance || typeof report.provenance !== 'object' || Array.isArray(report.provenance)) throw new Error('report missing provenance');
-  if (typeof key !== 'string' || key.length < MIN_SIGNING_KEY_LENGTH) throw new Error(`signing key must be at least ${MIN_SIGNING_KEY_LENGTH} characters`);
+  if (isAsymmetricKeyInput(key)) {
+    toEd25519PrivateKey(key);
+  } else if (typeof key !== 'string' || key.length < MIN_SIGNING_KEY_LENGTH) {
+    throw new Error(`signing key must be at least ${MIN_SIGNING_KEY_LENGTH} characters`);
+  }
   const provenance = {
     ...report.provenance,
     artifacts: { ...(report.provenance.artifacts || {}), reportClaims: packClaimDigests(report, REPORT_CLAIM_FIELDS) },
@@ -281,6 +331,7 @@ function signReport(report, key) {
 /** The shortest signing key accepted; a shorter one yields an unsigned report. */
 const MIN_SIGNING_KEY_LENGTH = 16;
 let warnedShortKey = false;
+let warnedBadPrivKey = false;
 
 /** Why `key` cannot sign, or null when it can (also used by verify-report). */
 function signingKeyProblem(key) {
@@ -299,12 +350,35 @@ function warnShortKey(key) {
   process.stderr.write(`[GateTest] Warning: GATETEST_REPORT_SIGNING_KEY is set but the ${problem}; this report is UNSIGNED.\n`);
 }
 
+function warnBadPrivateKey(envName, err) {
+  if (warnedBadPrivKey) return;
+  warnedBadPrivKey = true;
+  process.stderr.write(`[GateTest] Warning: ${envName} is invalid (${err.message}); this report is UNSIGNED.\n`);
+}
+
 /**
  * Sign when a key is present; otherwise say plainly that the report is
- * unsigned and why. A missing field would read as "signing is not a thing".
+ * unsigned and why. Prefers Ed25519 via GATETEST_REPORT_SIGNING_PRIVATE_KEY.
  */
 function signatureFor(provenance, env = process.env) {
+  const privPem = env.GATETEST_REPORT_SIGNING_PRIVATE_KEY;
+  if (typeof privPem === 'string' && privPem.trim().length > 0) {
+    try {
+      return signProvenance(provenance, privPem);
+    } catch (err) {
+      warnBadPrivateKey('GATETEST_REPORT_SIGNING_PRIVATE_KEY', err);
+      return { algorithm: null, keyId: null, signature: null, unsigned: `GATETEST_REPORT_SIGNING_PRIVATE_KEY invalid (${err.message})` };
+    }
+  }
   const key = env.GATETEST_REPORT_SIGNING_KEY;
+  if (typeof key === 'string' && key.includes('-----BEGIN')) {
+    try {
+      return signProvenance(provenance, key);
+    } catch (err) {
+      warnBadPrivateKey('GATETEST_REPORT_SIGNING_KEY', err);
+      return { algorithm: null, keyId: null, signature: null, unsigned: `GATETEST_REPORT_SIGNING_KEY invalid (${err.message})` };
+    }
+  }
   if (typeof key === 'string' && key.length >= MIN_SIGNING_KEY_LENGTH) return signProvenance(provenance, key);
   warnShortKey(key);
   return {
@@ -316,21 +390,50 @@ function signatureFor(provenance, env = process.env) {
 }
 
 /**
- * Verify a report: the signature must match the provenance under `key`,
- * and the provenance's findings digest must match the findings actually in
- * the file — so neither block can be edited without the other noticing.
+ * Verify a report: the signature (Ed25519 public key or legacy HMAC-SHA256
+ * secret) must match the provenance under `key`, and the provenance's findings
+ * digest must match the findings actually in the file.
  * @param {object} report  a parsed gatetest-report JSON
- * @param {string} key
+ * @param {string|crypto.KeyObject} key
+ * @param {{publicKeyOnly?:boolean, hmacOnly?:boolean}} [opts]
  * @returns {{ok:boolean, reason:string}}
  */
-function verifyReport(report, key) {
+function verifyReport(report, key, opts = {}) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) return { ok: false, reason: 'report is not an object' };
   if (!report.provenance || typeof report.provenance !== 'object' || Array.isArray(report.provenance)) return { ok: false, reason: 'report has no provenance block' };
   if (!report.signature || typeof report.signature !== 'object' || !report.signature.signature) return { ok: false, reason: 'report is unsigned' };
-  if (report.signature.algorithm && report.signature.algorithm !== 'HMAC-SHA256') return { ok: false, reason: `unsupported signature algorithm (${report.signature.algorithm})` };
-  const expected = signProvenance(report.provenance, key);
-  if (expected.keyId !== report.signature.keyId) return { ok: false, reason: `signed with a different key (keyId ${report.signature.keyId})` };
-  if (!safeHexEqual(expected.signature, report.signature.signature)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
+  const alg = report.signature.algorithm || 'HMAC-SHA256';
+  if (alg === 'Ed25519') {
+    if (opts.hmacOnly === true) return { ok: false, reason: 'report is signed with Ed25519; verify with --public-key <pub.pem>' };
+    let pubKey;
+    try {
+      pubKey = toEd25519PublicKey(key);
+    } catch (err) {
+      return { ok: false, reason: `invalid Ed25519 public key: ${err.message}` };
+    }
+    const expectedKeyId = keyIdForPublicKey(pubKey);
+    if (!safeHexEqual(expectedKeyId, report.signature.keyId)) {
+      return { ok: false, reason: `signed with a different key (keyId ${report.signature.keyId})` };
+    }
+    const sigBuf = decodeStrictBase64(report.signature.signature);
+    if (!sigBuf || sigBuf.length !== 64) {
+      return { ok: false, reason: 'signature does not match the provenance — malformed Ed25519 signature' };
+    }
+    const valid = crypto.verify(null, Buffer.from(canonicalJson(report.provenance), 'utf8'), pubKey, sigBuf);
+    if (!valid) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
+  } else if (alg === 'HMAC-SHA256') {
+    if (opts.publicKeyOnly === true || (key && typeof key === 'object' && key.type === 'public') || (typeof key === 'string' && PUBLIC_PEM_RE.test(key))) {
+      return { ok: false, reason: 'report is signed with HMAC-SHA256, not Ed25519; refusing to verify HMAC with a public key' };
+    }
+    if (typeof key !== 'string' || !key) {
+      return { ok: false, reason: 'HMAC-SHA256 verification requires a shared secret key string' };
+    }
+    const expected = signProvenance(report.provenance, key);
+    if (expected.keyId !== report.signature.keyId) return { ok: false, reason: `signed with a different key (keyId ${report.signature.keyId})` };
+    if (!safeHexEqual(expected.signature, report.signature.signature)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
+  } else {
+    return { ok: false, reason: `unsupported signature algorithm (${report.signature.algorithm})` };
+  }
   if (report.provenance.gateStatus !== undefined && (!report.gatetest || report.gatetest.gateStatus !== report.provenance.gateStatus)) return { ok: false, reason: `gate status in the report (${report.gatetest && report.gatetest.gateStatus}) does not match the signed provenance (${report.provenance.gateStatus}) — the status was edited` };
   if (!report.provenance.findings || typeof report.provenance.findings !== 'object' || typeof report.provenance.findings.sha256 !== 'string') return { ok: false, reason: 'provenance is missing a valid findings digest' };
   if (report.results !== undefined) {

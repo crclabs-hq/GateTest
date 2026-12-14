@@ -218,6 +218,137 @@ function planArtifactRetentionLifecycle(input) {
   return { status, toDelete, retained, heldByLegalHold, skippedInvalid };
 }
 
+/**
+ * Offload a full artifact payload (e.g. multi-MB signed scan report) to an
+ * S3-compatible object store under a content-addressed key, returning only a
+ * compact metadata/digest pointer suitable for database persistence.
+ */
+async function offloadArtifactToStore(store, input) {
+  if (!store || typeof store.put !== 'function') {
+    return { ok: false, status: 'NOT CHECKED', pointer: null, reason: 'object_store_unavailable' };
+  }
+  const opts = isPlainObject(input) ? input : {};
+  const extension = opts.extension !== undefined ? opts.extension : 'json';
+  const built = buildContentAddressedArtifactKey({
+    tenantId: opts.tenantId,
+    kind: opts.kind,
+    content: opts.content,
+    extension,
+  });
+  if (!built.ok) {
+    return { ok: false, status: 'BLOCKED', pointer: null, reason: built.reason };
+  }
+  const buf = toContentBuffer(opts.content);
+  const putRes = await store.put(built.key, buf);
+  if (!putRes || putRes.ok !== true) {
+    return {
+      ok: false,
+      status: putRes && putRes.status === 'BLOCKED' ? 'BLOCKED' : 'NOT CHECKED',
+      pointer: null,
+      reason: (putRes && (putRes.code || putRes.reason)) || 'object_store_put_failed',
+    };
+  }
+  const nowMs = opts.now !== undefined ? parseTimestampMs(opts.now) : Date.now();
+  const storedAt = new Date(nowMs === null ? Date.now() : nowMs).toISOString();
+  const pointer = {
+    tenantId: opts.tenantId,
+    kind: opts.kind,
+    key: built.key,
+    sha256: built.sha256,
+    bytes: built.bytes,
+    extension,
+    storedAt,
+  };
+  if (isPlainObject(opts.metadata)) {
+    const safeMeta = {};
+    for (const [k, v] of Object.entries(opts.metadata)) {
+      if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+        safeMeta[k] = v;
+      }
+    }
+    if (Object.keys(safeMeta).length > 0) pointer.metadata = safeMeta;
+  }
+  return { ok: true, status: 'PASSED', pointer, reason: 'offloaded' };
+}
+
+/**
+ * Fetch an offloaded artifact from the object store and verify tenant prefix,
+ * key digest, and payload SHA-256 before returning bytes.
+ */
+async function fetchVerifiedArtifact(store, input) {
+  if (!store || typeof store.get !== 'function') {
+    return { status: 'NOT CHECKED', body: null, sha256: null, bytes: 0, reason: 'object_store_unavailable' };
+  }
+  const opts = isPlainObject(input) ? input : {};
+  const parsed = parseArtifactKey(opts.key);
+  if (!parsed) return { status: 'BLOCKED', body: null, sha256: null, bytes: 0, reason: 'invalid_artifact_key' };
+  if (!isValidTenantId(opts.expectedTenantId)) {
+    return { status: 'NOT CHECKED', body: null, sha256: null, bytes: 0, reason: 'invalid_expected_tenant' };
+  }
+  if (parsed.tenantId !== opts.expectedTenantId) {
+    return { status: 'BLOCKED', body: null, sha256: null, bytes: 0, reason: 'cross_tenant_key_substitution' };
+  }
+  const fetched = await store.get(opts.key);
+  if (!fetched || fetched.ok !== true) {
+    return {
+      status: fetched && fetched.status === 'BLOCKED' ? 'BLOCKED' : 'NOT CHECKED',
+      body: null,
+      sha256: null,
+      bytes: 0,
+      reason: (fetched && (fetched.code || fetched.reason)) || 'object_store_get_failed',
+    };
+  }
+  if (!fetched.found) {
+    return { status: 'NOT CHECKED', body: null, sha256: null, bytes: 0, reason: 'artifact_not_found' };
+  }
+  const check = verifyArtifactIntegrity({
+    key: opts.key,
+    expectedSha256: opts.expectedSha256,
+    content: fetched.body,
+    expectedTenantId: opts.expectedTenantId,
+  });
+  if (check.status !== 'PASSED') {
+    return { ...check, body: null };
+  }
+  return { ...check, body: fetched.body };
+}
+
+/**
+ * Plan and execute bounded retention expiry pruning against an object store.
+ * Refuses deletion whenever planArtifactRetentionLifecycle returns NOT CHECKED.
+ */
+async function pruneExpiredArtifacts(store, planInput) {
+  const plan = planArtifactRetentionLifecycle(planInput);
+  if (plan.status !== 'PASSED') {
+    return { ...plan, deleted: [], failed: [] };
+  }
+  if (!store || typeof store.del !== 'function') {
+    return {
+      status: 'NOT CHECKED',
+      deleted: [],
+      failed: plan.toDelete.map((e) => ({ key: e.key, reason: 'object_store_delete_unavailable' })),
+      retained: plan.retained,
+      heldByLegalHold: plan.heldByLegalHold,
+      skippedInvalid: plan.skippedInvalid,
+    };
+  }
+  const deleted = [];
+  const failed = [];
+  for (const entry of plan.toDelete) {
+    const res = await store.del(entry.key);
+    if (res && res.ok === true) deleted.push(entry);
+    else failed.push({ ...entry, reason: (res && (res.code || res.reason)) || 'object_store_delete_failed' });
+  }
+  return {
+    status: failed.length === 0 ? 'PASSED' : 'NOT CHECKED',
+    deleted,
+    failed,
+    retained: plan.retained,
+    heldByLegalHold: plan.heldByLegalHold,
+    skippedInvalid: plan.skippedInvalid,
+  };
+}
+
 module.exports = {
   ALLOWED_ARTIFACT_KINDS,
   DEFAULT_MAX_DELETE_BATCH,
@@ -225,4 +356,7 @@ module.exports = {
   buildContentAddressedArtifactKey,
   verifyArtifactIntegrity,
   planArtifactRetentionLifecycle,
+  offloadArtifactToStore,
+  fetchVerifiedArtifact,
+  pruneExpiredArtifacts,
 };
