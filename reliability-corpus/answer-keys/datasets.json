@@ -120,6 +120,48 @@
           "modules": ["security", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
         }
       }
+    },
+    {
+      "id": "codeql-query-tests-mit",
+      "title": "CodeQL Query Tests (MIT queries/libraries/tests; ADR-034 Stage 2)",
+      "kind": "codeql-query-tests", "stage": 2, "optIn": true, "status": "not-checked",
+      "url": "https://github.com/github/codeql",
+      "sha": "39217b4c39ad0d6fc0e1074d000f650661889c07",
+      "ref": "main at 2026-12-13 (pinned for Stage 2 lab loader; unrun)",
+      "license": "MIT", "licenseMatch": "Permission is hereby granted, free of charge",
+      "licenseNote": "MIT for queries, libraries and query tests only (LICENSE read at pinned SHA on 2026-12-13). CodeQL CLI is not MIT and is never installed, invoked or shipped; fetched into lab cache only.",
+      "files": { "LICENSE": "66056d06b874e3eb6a22f5fff297e1676a23dc43e8c8b81279c1ef33a6a270df", "javascript/ql/test/query-tests/Security/CWE-089/untyped/SqlInjection.expected": "e895462221c1c2e2891bdc004a8868d1b24dea2a9b2cb8321e7d6c823c6edfc2" },
+      "labelFile": "javascript/ql/test/query-tests/Security/CWE-089/untyped/SqlInjection.expected",
+      "ruleScope": ["security:", "cross-file-taint:", "taint:", "python:", "java:", "go:", "ssrf:", "redos:"],
+      "controls": { "reach": [{ "file": "javascript/ql/test/query-tests/Security/CWE-089/untyped/athena.js", "rule": "security:sql-injection" }] }
+    },
+    {
+      "id": "openssf-cve-benchmark",
+      "title": "OpenSSF CVE Benchmark (MIT metadata; ADR-034 Stage 2)",
+      "kind": "openssf-cve-benchmark", "stage": 2, "optIn": true, "status": "not-checked",
+      "url": "https://github.com/ossf-cve-benchmark/ossf-cve-benchmark",
+      "sha": "91c59fd54b2b768c0f310bb0027d2ac59cdf74d4",
+      "ref": "main at 2026-12-13 (pinned for Stage 2 lab loader; unrun)",
+      "license": "MIT", "licenseMatch": "Permission is hereby granted, free of charge",
+      "licenseNote": "MIT benchmark metadata (LICENSE read at pinned SHA on 2026-12-13). Target prePatch/postPatch repositories keep their own licences and are fetched into the lab cache only; never vendored.",
+      "files": { "LICENSE": "67e154434f81cdcd27b37600739971dff7339937a45cb35b9ee9cab11afc635b", "CVEs/CVE-2019-10744.json": "046ed2a75fd4f2dd895daf86b3fe7238d487f4f7e53c29637ba2264c7bc8bc54" },
+      "labelFile": "CVEs/CVE-2019-10744.json",
+      "ruleScope": ["security:", "cross-file-taint:", "taint:", "ssrf:", "redos:"],
+      "controls": { "reach": [{ "file": "CVEs/CVE-2019-10744.json", "rule": "security:eval()" }] }
+    },
+    {
+      "id": "ghsa-osv-cleanvul",
+      "title": "GHSA / OSV CleanVul-Filtered Fix-Commit Pairs (CC-BY-4.0 metadata; ADR-034 Stage 2)",
+      "kind": "ghsa-osv-cleanvul", "stage": 2, "optIn": true, "status": "not-checked",
+      "url": "https://github.com/pypa/advisory-database",
+      "sha": "bed79cecc7930305e85125904a36601940e146e9",
+      "ref": "main at 2026-12-13 (OSV/GHSA advisory index pinned for Stage 2 CleanVul filter; unrun)",
+      "license": "CC-BY-4.0", "licenseMatch": "Attribution 4\\.0 International",
+      "licenseNote": "CC-BY-4.0 advisory metadata (OSV schema with GHSA aliases; LICENSE read at pinned SHA on 2026-12-13). CleanVul-style filter rules are applied to our own pair selection; the unlicensed CleanVul dataset itself is never used. Mined fix commits stay in lab cache only.",
+      "files": { "LICENSE": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411", "README.md": "1c52665318ed4c423bcad3d079cb33eb2fa42ebaca9ef1d816a8ff21084abc45" },
+      "labelFile": "README.md",
+      "ruleScope": ["security:", "python:", "java:", "cross-file-taint:", "taint:", "ssrf:", "redos:"],
+      "controls": { "reach": [{ "file": "README.md", "rule": "python:sql-concat" }] }
     }
   ]
 }

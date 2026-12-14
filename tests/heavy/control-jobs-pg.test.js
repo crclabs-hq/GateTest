@@ -59,8 +59,8 @@ suite('control jobs and queue events on a real PostgreSQL', () => {
   before(async () => {
     const m = await migrate.ensureMigrated(neonLike(), { dir: path.join(WEB, 'migrations') });
     assert.equal(m.state, 'ok', m.reason);
-    assert.ok(m.applied.includes('0034_control_jobs.sql'));
-    assert.equal((await runMigrations(fromUrl(pg.url), path.join(WEB, 'migrations', 'schema'))).status, 'applied');
+    assert.ok(m.applied.some((f) => /_control_schema_unified\.sql$/.test(f)), JSON.stringify(m.applied));
+    assert.equal((await runMigrations(fromUrl(pg.url), path.join(WEB, 'migrations', 'schema'))).status, 'current');
     gate.useAdapterForTests(fromUrl(pg.url));
     await store.ensureScanQueueTable(sql, { concurrency: 2 });
   });
@@ -194,7 +194,7 @@ suite('control jobs and queue events on a real PostgreSQL', () => {
     const real = createSql(pg.url);
     let statements = 0;
     const counted = (strings, ...v) => { statements += 1; return real(strings, ...v); };
-    const dir = path.join(WEB, 'migrations');
+    const dir = path.join(WEB, 'migrations', 'schema');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'console-schema-'));
     try {
       migrate.resetConsoleSchemaCache();
@@ -203,18 +203,21 @@ suite('control jobs and queue events on a real PostgreSQL', () => {
       assert.deepEqual(await migrate.consoleSchemaState(counted, { dir }), { state: 'ok' });
       assert.equal(statements, 1, 'a second call after ok runs zero statements');
 
-      // A build with one file the ledger has not seen.
-      for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.sql'))) fs.copyFileSync(path.join(dir, f), path.join(tmp, f));
-      fs.writeFileSync(path.join(tmp, '0049_zz_probe.sql'), 'SELECT 1');
+      // A build with one file the ledger has not seen (contiguous next version).
+      const shipped = fs.readdirSync(dir).filter((x) => x.endsWith('.sql')).sort();
+      for (const f of shipped) fs.copyFileSync(path.join(dir, f), path.join(tmp, f));
+      const nextFile = `${String(shipped.length + 1).padStart(4, '0')}_zz_probe.sql`;
+      const lastFile = shipped[shipped.length - 1];
+      fs.writeFileSync(path.join(tmp, nextFile), 'SELECT 1');
       migrate.resetConsoleSchemaCache();
       const pending = await migrate.consoleSchemaState(counted, { dir: tmp });
-      assert.deepEqual(pending, { state: 'not_checked', reason: '1 pending (first 0049_zz_probe.sql)' });
+      assert.deepEqual(pending, { state: 'not_checked', reason: `1 pending (first ${nextFile})` });
 
       // A build whose applied file differs from what was applied.
-      fs.rmSync(path.join(tmp, '0049_zz_probe.sql'));
-      fs.appendFileSync(path.join(tmp, '0034_control_jobs.sql'), '\n-- edited after apply\n');
+      fs.rmSync(path.join(tmp, nextFile));
+      fs.appendFileSync(path.join(tmp, lastFile), '\n-- edited after apply\n');
       migrate.resetConsoleSchemaCache();
-      assert.deepEqual(await migrate.consoleSchemaState(counted, { dir: tmp }), { state: 'not_checked', reason: '0034_control_jobs.sql changed' });
+      assert.deepEqual(await migrate.consoleSchemaState(counted, { dir: tmp }), { state: 'not_checked', reason: `${lastFile} changed` });
       assert.equal((await migrate.consoleSchemaState(counted, { dir })).state, 'ok', 'control: the real directory is still current');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
