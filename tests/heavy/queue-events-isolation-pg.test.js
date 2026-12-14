@@ -105,6 +105,8 @@ suite('scan transitions are independent of the console tables', () => {
   let baseline;
 
   it('world A (main\'s behaviour, no console tables): every transition does its work once', async () => {
+    // Unified schema migrations create control_events; drop it explicitly to simulate world A/B (no console tables).
+    await sql`DROP TABLE IF EXISTS control_events`;
     assert.equal((await sql`SELECT to_regclass('control_events') IS NULL AS gone`)[0].gone, true, 'control: the console tables are really absent');
     baseline = await runAll(false);
     for (const [name, status] of Object.entries(EXPECT)) assert.equal(baseline[name].status, status, name);
@@ -122,20 +124,24 @@ suite('scan transitions are independent of the console tables', () => {
     const real = createSql(pg.url);
     const seen = [];
     const counted = (strings, ...v) => { seen.push(strings.join('?').replace(/\s+/g, ' ')); return real(strings, ...v); };
+    const savedRows = await sql`SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version`;
     try {
-      const dir = path.join(__dirname, '..', '..', 'website', 'migrations');
-      // The product baseline creates an EMPTY control_migrations: every file is pending, and nothing is applied by the check.
+      const dir = path.join(__dirname, '..', '..', 'website', 'migrations', 'schema');
+      await sql`TRUNCATE schema_migrations`;
       const empty = await migrate.consoleSchemaState(counted, { dir });
       assert.equal(empty.state, 'not_checked');
-      assert.match(empty.reason, /^\d+ pending \(first 0001_control_audit\.sql\)$/);
+      assert.match(empty.reason, /^\d+ pending \(first 0001_baseline\.sql\)$/);
       seen.length = 0;
-      await sql`DROP TABLE control_migrations`;
+      await sql`DROP TABLE schema_migrations`;
       const r = await migrate.consoleSchemaState(counted, { dir });
       assert.deepEqual(r, { state: 'not_checked', reason: 'ledger missing' });
-      assert.deepEqual(seen, ['SELECT name, sha256 FROM control_migrations'], 'one read: no lock, no DDL');
-      assert.equal((await sql`SELECT to_regclass('public.control_migrations') IS NULL AS gone`)[0].gone, true, 'the check created nothing');
+      assert.deepEqual(seen, ['SELECT version, name, checksum FROM schema_migrations ORDER BY version'], 'one read: no lock, no DDL');
+      assert.equal((await sql`SELECT to_regclass('public.schema_migrations') IS NULL AS gone`)[0].gone, true, 'the check created nothing');
     } finally {
-      await sql`CREATE TABLE IF NOT EXISTS control_migrations (name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`;
+      await sql`CREATE TABLE IF NOT EXISTS schema_migrations (version INT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`;
+      for (const row of savedRows) {
+        await sql`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (${row.version}, ${row.name}, ${row.checksum}, ${row.applied_at}) ON CONFLICT (version) DO NOTHING`;
+      }
       await closePools();
     }
   });

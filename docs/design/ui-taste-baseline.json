@@ -1,0 +1,199 @@
+{
+  "schemaVersion": 1,
+  "planRow": "GT-F.136",
+  "ratchetPolicy": "downward-only",
+  "note": "Downward-only UI craft-rules baseline for website/. Any new violation in a new or existing file, any rule total above maxByRule, or any unparsed (NOT CHECKED) UI file fails CI. Ceilings may only move downward as pre-existing UI debt is cleaned up.",
+  "target": "website",
+  "recordedAt": "2026-12-13",
+  "filesScannedAtBaseline": 405,
+  "maxFilesBlocked": 53,
+  "maxTotalFindings": 157,
+  "maxByRule": {
+    "ui-taste:no-transition-all": 15,
+    "ui-taste:motion-over-300ms": 37,
+    "ui-taste:focus-outline-removed": 8,
+    "ui-taste:missing-reduced-motion": 14,
+    "ui-taste:unscoped-hover": 83
+  },
+  "maxByFile": {
+    "app/admin/(console)/_ui/ui.css": {
+      "ui-taste:unscoped-hover": 2
+    },
+    "app/admin/_ui/primitives.css": {
+      "ui-taste:unscoped-hover": 2
+    },
+    "app/admin/admin.css": {
+      "ui-taste:unscoped-hover": 7
+    },
+    "app/admin/feedback/data-screens.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/admin/health/health.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/admin/integrations/screens.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/admin/learning/learning.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/admin/overview/overview.css": {
+      "ui-taste:unscoped-hover": 3
+    },
+    "app/admin/pipeline-trace/pipeline-trace.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/admin/secrets/secrets.css": {
+      "ui-taste:motion-over-300ms": 2,
+      "ui-taste:unscoped-hover": 4
+    },
+    "app/admin/tabs/NuclearScanTab.tsx": {
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/admin/tabs/PlatformSiblings.tsx": {
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/admin/tabs/RepoScanTab.tsx": {
+      "ui-taste:focus-outline-removed": 1,
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/admin/tabs/ServerScanTab.tsx": {
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/admin/tabs/WatchdogTab.tsx": {
+      "ui-taste:focus-outline-removed": 3
+    },
+    "app/admin/tabs/watchdog.css": {
+      "ui-taste:unscoped-hover": 2
+    },
+    "app/admin/tokens.css": {
+      "ui-taste:motion-over-300ms": 2,
+      "ui-taste:unscoped-hover": 5
+    },
+    "app/checkout/page.tsx": {
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/checkout/success/page.tsx": {
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/coming/coming.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/components/ChatWidget.tsx": {
+      "ui-taste:focus-outline-removed": 1
+    },
+    "app/components/CopyButton.tsx": {
+      "ui-taste:no-transition-all": 1
+    },
+    "app/components/ForensicFindingsTable.tsx": {
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/components/LiveScanTerminal.tsx": {
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/components/Pricing.tsx": {
+      "ui-taste:no-transition-all": 2
+    },
+    "app/components/StackBar.tsx": {
+      "ui-taste:no-transition-all": 1
+    },
+    "app/components/chat-launcher.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/components/hub/hub.css": {
+      "ui-taste:focus-outline-removed": 1,
+      "ui-taste:unscoped-hover": 3
+    },
+    "app/components/marketing/marketing.css": {
+      "ui-taste:unscoped-hover": 4
+    },
+    "app/components/mega-nav.css": {
+      "ui-taste:unscoped-hover": 4
+    },
+    "app/components/panel/panel.css": {
+      "ui-taste:motion-over-300ms": 2,
+      "ui-taste:unscoped-hover": 6
+    },
+    "app/components/report/report-rows.css": {
+      "ui-taste:missing-reduced-motion": 1,
+      "ui-taste:motion-over-300ms": 2,
+      "ui-taste:unscoped-hover": 2
+    },
+    "app/components/report/report.css": {
+      "ui-taste:motion-over-300ms": 1,
+      "ui-taste:unscoped-hover": 2
+    },
+    "app/components/url-scan-flow-cards.tsx": {
+      "ui-taste:motion-over-300ms": 1,
+      "ui-taste:no-transition-all": 1
+    },
+    "app/components/url-scan-flow-progress.tsx": {
+      "ui-taste:missing-reduced-motion": 1
+    },
+    "app/components/visual/scene.css": {
+      "ui-taste:motion-over-300ms": 2
+    },
+    "app/dashboard/intelligence/page.tsx": {
+      "ui-taste:missing-reduced-motion": 1,
+      "ui-taste:no-transition-all": 1
+    },
+    "app/for/country-personal.css": {
+      "ui-taste:unscoped-hover": 3
+    },
+    "app/for/country.css": {
+      "ui-taste:unscoped-hover": 4
+    },
+    "app/globals.css": {
+      "ui-taste:motion-over-300ms": 16,
+      "ui-taste:unscoped-hover": 9
+    },
+    "app/gloss.css": {
+      "ui-taste:motion-over-300ms": 2,
+      "ui-taste:unscoped-hover": 5
+    },
+    "app/home-agency.css": {
+      "ui-taste:focus-outline-removed": 1,
+      "ui-taste:unscoped-hover": 5
+    },
+    "app/home-lower.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/home.css": {
+      "ui-taste:focus-outline-removed": 1,
+      "ui-taste:missing-reduced-motion": 1,
+      "ui-taste:motion-over-300ms": 2,
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/playground/_components/ResultVerdict.tsx": {
+      "ui-taste:motion-over-300ms": 1
+    },
+    "app/playground/page.tsx": {
+      "ui-taste:motion-over-300ms": 2,
+      "ui-taste:no-transition-all": 4
+    },
+    "app/product/product.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/proof-page.css": {
+      "ui-taste:unscoped-hover": 1
+    },
+    "app/scan/preview/PreviewResults.tsx": {
+      "ui-taste:no-transition-all": 1
+    },
+    "app/scan/preview/page.tsx": {
+      "ui-taste:missing-reduced-motion": 1,
+      "ui-taste:no-transition-all": 2
+    },
+    "app/scan/status/UpgradeCards.tsx": {
+      "ui-taste:no-transition-all": 1
+    },
+    "app/scan/url/page.tsx": {
+      "ui-taste:missing-reduced-motion": 1,
+      "ui-taste:motion-over-300ms": 1,
+      "ui-taste:no-transition-all": 1
+    },
+    "app/score/[owner]/[repo]/page.tsx": {
+      "ui-taste:motion-over-300ms": 1
+    }
+  }
+}
