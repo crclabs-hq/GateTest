@@ -12,7 +12,16 @@ const { SarifReporter } = require('./sarif-reporter');
 const { GitlabReporter, buildCodeQuality, buildSast } = require('./gitlab-reporter');
 const { JunitReporter } = require('./junit-reporter');
 const { BitbucketReporter, buildBitbucketCodeInsights } = require('./bitbucket-reporter');
-const { AzureDevOpsReporter, buildAzureDevOpsPrStatus } = require('./azure-devops-reporter');
+const {
+  AzureDevOpsReporter,
+  buildAzureDevOpsPrStatus,
+  escapeVsoProperty,
+  escapeVsoMessage,
+  formatAzureDevOpsLogIssue,
+  formatAzureDevOpsArtifactUpload,
+  formatAzureDevOpsComplete,
+  formatAzureDevOpsLoggingCommands,
+} = require('./azure-devops-reporter');
 const { ComplianceReporter } = require('./compliance-reporter');
 const { CraReporter } = require('./cra-reporter');
 const { EaaReporter } = require('./eaa-reporter');
@@ -32,6 +41,12 @@ module.exports = {
   buildBitbucketCodeInsights,
   AzureDevOpsReporter,
   buildAzureDevOpsPrStatus,
+  escapeVsoProperty,
+  escapeVsoMessage,
+  formatAzureDevOpsLogIssue,
+  formatAzureDevOpsArtifactUpload,
+  formatAzureDevOpsComplete,
+  formatAzureDevOpsLoggingCommands,
   ComplianceReporter,
   CraReporter,
   EaaReporter,

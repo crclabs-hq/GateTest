@@ -15,7 +15,6 @@ const drain = require('./scan-drain'); const { withStopDetail } = require('./sca
 const { handleMemoryDeferral } = require('./scan-memory-deferral');
 const { recordJobOutcome } = require('./dead-repo-guard');
 const { MAX_ATTEMPTS, MERGE_GATE_REASON, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { safeEqual } = require('./github-signature');
 const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-history-store');
@@ -29,7 +28,7 @@ const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
 const { isDataError } = require('../../../src/core/finding-text');
-const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
+const { TRUST, runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
 const { DEFAULT_MAX_DIFF_FILES, applyDiffSizeBreaker } = require('../../../src/core/diff-size-breaker');
 const { loggedFailure } = require('./api-error');
 const { noCiSectionFor } = require('./no-ci-test-run-wiring');
@@ -90,7 +89,7 @@ async function recordDelivery({ queueStore, sql, job, callback, ms, hasSender = 
 const MAX_DIFF_FILES = DEFAULT_MAX_DIFF_FILES;
 
 const { isGitRepoUrl } = require('./git-repo-url');
-const { requestTierOf, doorReadOf } = require('./scan-enqueue-poll');
+const { GRADE_RESCAN_KIND, requestTierOf, doorReadOf } = require('./scan-enqueue-poll');
 
 /** scan_queue.metadata comes back parsed (JSONB) from a real driver, but a
  *  test double or an older row may hand back a JSON string — accept both. */
@@ -128,7 +127,7 @@ async function resolveJobCredential({ job, repository, githubApp }) {
   const meta = parseJobMetadata(job);
   const [owner, repo] = repository.split('/');
   try {
-    const app = githubApp || require('./github-app'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const app = githubApp || require('./github-app');
     const r = await app.installationTokenForRepo(owner, repo, meta && meta.installationId ? Number(meta.installationId) : null);
     if (r && r.token) return { credential: { token: r.token, source: 'github-app' } };
     return { note: (r && r.error) || 'no GitHub App installation covers this repository' };
@@ -216,6 +215,57 @@ function scanUsageFields(usageStore, scanResult) {
   };
 }
 
+/** Best-effort usage ledger write shared by api-host and repo-host completed scans. */
+async function recordUsageBestEffort({ usageStore, sql, buildPayload, label }) {
+  if (!usageStore || typeof usageStore.recordUsage !== 'function') return;
+  try {
+    await usageStore.recordUsage(sql, buildPayload());
+  } catch (err) { // error-ok — the ledger must never fail the tick; one warning, scan already done
+    console.warn(`[scan-worker] usage ledger write failed${label ? ` (${label})` : ''} (continuing):`, err && err.message ? err.message : err);
+  }
+}
+
+/** Synthesize a failed scan result when `runScan` throws unexpectedly. */
+function crashedScanResult(detail) {
+  return { status: 'failed', modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0, error: `scan crashed: ${detail}` };
+}
+
+/** Best-effort markFailed with claim-token stale check; returns staleTickResult or null. */
+async function safeMarkFailed({ queueStore, job, errMsg, willRetry, sql, reclaimed, label }) {
+  try {
+    if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
+      return staleTickResult(job, reclaimed);
+    }
+  } catch (err) { // error-ok — the failure outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
+    console.error(`[scan-worker] markFailed${label ? ` (${label})` : ''} failed:`, err && err.message ? err.message : err);
+  }
+  return null;
+}
+
+/** Best-effort markNotChecked with claim-token stale check; returns staleTickResult or null. */
+async function safeMarkNotChecked({ queueStore, job, reason, sql, reclaimed, label }) {
+  try {
+    if (isStale(await queueStore.markNotChecked(job.id, reason, sql, { claim: claimOf(job) }))) {
+      return staleTickResult(job, reclaimed);
+    }
+  } catch (err) { // error-ok — the not-checked outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
+    console.error(`[scan-worker] markNotChecked${label ? ` (${label})` : ''} failed:`, err && err.message ? err.message : err);
+  }
+  return null;
+}
+
+/** Classify a failed scan result into retry/terminal state and formatted error message. */
+function classifyFailureOutcome(scanResult, job) {
+  const rawErrMsg = (scanResult && scanResult.error) || `scan returned status=${scanResult && scanResult.status}`;
+  const terminal = isTerminalScanResult(scanResult, rawErrMsg);
+  const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
+  const nextScanResult = (!willRetry && scanResult && scanResult.error)
+    ? { ...scanResult, error: finalAttemptText(scanResult.error) }
+    : scanResult;
+  const errMsg = withStopDetail(terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry), nextScanResult);
+  return { rawErrMsg, terminal, willRetry, errMsg, scanResult: nextScanResult };
+}
+
 /**
  * Record a completed `api`-host scan on the API caller's usage ledger.
  * Identity: the API key id parsed out of `triggered_by` ("api_key:<id>",
@@ -227,25 +277,13 @@ function scanUsageFields(usageStore, scanResult) {
 async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
   if (!usageStore || typeof usageStore.recordUsage !== 'function') return;
   const match = /^api_key:(.+)$/.exec(String(job.triggered_by || ''));
-  const apiKeyId = match ? match[1] : null;
-  try {
-    await usageStore.recordUsage(sql, {
-      accountKey: usageStore.resolveAccountKey({
-        apiKeyId,
-        fallback: job.triggered_by || undefined,
-      }),
-      surface: 'api',
-      repo,
-      suite: null,
-      scanId: job.event_id || null,
-      ...scanUsageFields(usageStore, scanResult),
-    });
-  } catch (err) { // error-ok — the ledger must never fail the tick; one warning, scan already done
-    console.warn(
-      '[scan-worker] usage ledger write failed for api-host job (continuing):',
-      err && err.message ? err.message : err
-    );
-  }
+  await recordUsageBestEffort({
+    usageStore, sql, label: 'api-host job',
+    buildPayload: () => ({
+      accountKey: usageStore.resolveAccountKey({ apiKeyId: match ? match[1] : null, fallback: job.triggered_by || undefined }),
+      surface: 'api', repo, suite: null, scanId: job.event_id || null, ...scanUsageFields(usageStore, scanResult),
+    }),
+  });
 }
 
 /**
@@ -256,7 +294,6 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
 function scopedScanOptions(metadata, out) {
   if (!metadata) return null;
   if (metadata.modules !== undefined && metadata.modules !== null) {
-    // eslint-disable-next-line global-require
     const checked = require('./cli-engine-runner').validateModuleList(metadata.modules);
     if (!checked.ok) return checked.error;
     out.modules = checked.modules;
@@ -286,13 +323,8 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
 
   if (!targetUrl) {
     const errMsg = '[terminal] api row has no metadata.url to scan';
-    try {
-      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
-        return staleTickResult(job, reclaimed);
-      }
-    } catch (err) { // error-ok — the terminal result below is returned to the caller regardless; a lost write is logged, not fatal to the tick
-      console.error('[scan-worker] markFailed (api, no url) failed:', err && err.message ? err.message : err);
-    }
+    const stale = await safeMarkFailed({ queueStore, job, errMsg, willRetry: false, sql, reclaimed, label: 'api, no url' });
+    if (stale) return stale;
     return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: 'api', error: errMsg };
   }
 
@@ -305,13 +337,8 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
   const scopeError = scopedScanOptions(metadata, scopedOpts);
   if (scopeError) {
     const errMsg = `[terminal] ${scopeError}`;
-    try {
-      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
-        return staleTickResult(job, reclaimed);
-      }
-    } catch (err) { // error-ok — the terminal result below is returned to the caller regardless; a lost write is logged, not fatal to the tick
-      console.error('[scan-worker] markFailed (api, bad scope) failed:', err && err.message ? err.message : err);
-    }
+    const stale = await safeMarkFailed({ queueStore, job, errMsg, willRetry: false, sql, reclaimed, label: 'api, bad scope' });
+    if (stale) return stale;
     return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: 'api', error: errMsg };
   }
 
@@ -326,13 +353,8 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
       missing = ['web-runtime-gate:threw'];
     }
     const reason = missing.length > 0 ? 'web-runtime:not-configured' : 'web-runtime:not-wired';
-    try {
-      if (isStale(await queueStore.markNotChecked(job.id, reason, sql, { claim: claimOf(job) }))) {
-        return staleTickResult(job, reclaimed);
-      }
-    } catch (err) { // error-ok — the not-checked outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
-      console.error('[scan-worker] markNotChecked failed:', err && err.message ? err.message : err);
-    }
+    const stale = await safeMarkNotChecked({ queueStore, job, reason, sql, reclaimed });
+    if (stale) return stale;
     return { ok: true, jobId: job.id, notChecked: true, reason, reclaimed };
   }
 
@@ -343,27 +365,17 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
   // job.sha is a digest of the URL (enqueueScan's placeholder for a
   // repository-shaped row), not a real commit — passing it as `ref` would
   // ask runScan to check out a ref that does not exist. Default to HEAD.
-  // A request-door row (GT-F.116) may ask for the free `quick` suite, honoured only as a downgrade; never wider than the tick's tier.
+  const isGradeRescan = Boolean(metadata && metadata.requestKind === GRADE_RESCAN_KIND);
   const runTier = requestTierOf(metadata, tier);
   let scanResult;
   try {
-    // The engine stops at the hosted budget (always, GT-3.12): GET
-    // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
-    // budget-cut run reads "partial" or "not_checked" there, never a clean
-    // "completed" (review of PR 7173).
+    // Hosted budget applies (GT-3.12); public doors and grade-rescan rows run strictly untrusted (GT-F.105, GT-D.8).
     const { withoutServerCredential } = require('./host-credential');
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (door.merjax ? runScan(targetUrl, runTier, { ...door.opts, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }) : withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length + Object.keys(door.opts).length > 0 ? runScan(targetUrl, runTier, { ...scopedOpts, ...door.opts }) : runScan(targetUrl, runTier)))) });
+    const runOpts = { ...scopedOpts, ...door.opts, ...(isGradeRescan ? { trust: TRUST.UNTRUSTED } : {}) };
+    const exec = () => (door.merjax ? runScan(targetUrl, runTier, { ...door.opts, credential: { token: '', source: 'anonymous' }, gatePublicMerjax: true }) : withoutServerCredential('github', '', () => (Object.keys(runOpts).length > 0 ? runScan(targetUrl, runTier, runOpts) : runScan(targetUrl, runTier))));
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (isGradeRescan || door.merjax || door.opts.trust === TRUST.UNTRUSTED ? runWithTrust(TRUST.UNTRUSTED, exec) : exec()) });
   } catch (err) {
-    scanResult = {
-      status: 'failed',
-      modules: [],
-      totalModules: 0,
-      completedModules: 0,
-      totalIssues: 0,
-      totalFixed: 0,
-      duration: 0,
-      error: `scan crashed: ${err && err.message ? err.message : err}`,
-    };
+    scanResult = crashedScanResult(err && err.message ? err.message : err);
   }
 
   // A git-host scan can come back honestly unable-to-check rather than
@@ -374,13 +386,8 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
   // markNotChecked here (not markFailed) — never a retry storm.
   if (scanResult && scanResult.notChecked) {
     const reason = String(scanResult.notCheckedReason || 'not-accessible').slice(0, 200);
-    try {
-      if (isStale(await queueStore.markNotChecked(job.id, reason, sql, { claim: claimOf(job) }))) {
-        return staleTickResult(job, reclaimed);
-      }
-    } catch (err) { // error-ok — the not-checked outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
-      console.error('[scan-worker] markNotChecked (api-git) failed:', err && err.message ? err.message : err);
-    }
+    const stale = await safeMarkNotChecked({ queueStore, job, reason, sql, reclaimed, label: 'api-git' });
+    if (stale) return stale;
     return { ok: true, jobId: job.id, notChecked: true, reason, reclaimed };
   }
 
@@ -391,9 +398,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
       if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
         return staleTickResult(job, reclaimed);
       }
-      // An API-submitted scan has no signed host payload behind it (the URL and metadata are the caller's), so
-      // it is never public: its visibility is not checked, and a public read never serves it.
-      await recordCompletedScan({ sql, repoUrl: targetUrl, tier: runTier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
+      // API-submitted scans carry no signed host payload so visibility stays NOT_CHECKED; grade-rescan rows skip
+      // scan_history so an anonymous rescan never overwrites a public repo's verified visibility with private (GT-D.8).
+      if (!isGradeRescan) await recordCompletedScan({ sql, repoUrl: targetUrl, tier: runTier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -404,19 +411,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier: 
 
   const memDeferred = await handleMemoryDeferral({ job, scanResult, sql, queueStore, reclaimed, withStopDetail, claimOf, isStale, staleTickResult, logTag: 'api-git' });
   if (memDeferred) return memDeferred;
-  const rawErrMsg = (scanResult && scanResult.error) || `scan returned status=${scanResult && scanResult.status}`;
-  const terminal = isTerminalScanResult(scanResult, rawErrMsg);
-  const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
-  // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
-  if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
-  const errMsg = withStopDetail(terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry), scanResult);
-  try {
-    if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
-      return staleTickResult(job, reclaimed);
-    }
-  } catch (err) { // error-ok — the failure outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
-    console.error('[scan-worker] markFailed (api-git) failed:', err && err.message ? err.message : err);
-  }
+  const { terminal, willRetry, errMsg } = classifyFailureOutcome(scanResult, job);
+  const stale = await safeMarkFailed({ queueStore, job, errMsg, willRetry, sql, reclaimed, label: 'api-git' });
+  if (stale) return stale;
   return { ok: false, jobId: job.id, attempts: job.attempts, willRetry, terminal, reclaimed, error: String(errMsg).slice(0, 500) };
 }
 
@@ -762,26 +759,9 @@ async function claimAndRunNextJob({
   // /api/v1/scans/:id report it (Doctrine #1).
   if (!REPO_HOSTS.includes(jobHost)) {
     const errMsg = `[terminal] host '${jobHost}' rows are not executed by the queue worker: no repository source to fetch and no host callback to post to`;
-    try {
-      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
-        return staleTickResult(job, reclaimed);
-      }
-    } catch (err) {
-      console.error(
-        '[scan-worker] markFailed (non-repo host) failed:',
-        err && err.message ? err.message : err
-      );
-    }
-    return {
-      ok: false,
-      jobId: job.id,
-      attempts: job.attempts,
-      willRetry: false,
-      terminal: true,
-      reclaimed,
-      host: jobHost,
-      error: errMsg,
-    };
+    const stale = await safeMarkFailed({ queueStore, job, errMsg, willRetry: false, sql, reclaimed, label: 'non-repo host' });
+    if (stale) return stale;
+    return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: jobHost, error: errMsg };
   }
 
   // The URL carries the HOST. scan-executor only needs owner/repo from it,
@@ -882,16 +862,7 @@ async function claimAndRunNextJob({
       )),
     });
   } catch (err) {
-    scanResult = {
-      status: 'failed',
-      modules: [],
-      totalModules: 0,
-      completedModules: 0,
-      totalIssues: 0,
-      totalFixed: 0,
-      duration: 0,
-      error: `scan crashed: ${err && err.message ? err.message : err}`,
-    };
+    scanResult = crashedScanResult(err && err.message ? err.message : err);
   }
 
   // Not checked, with the reason: a read that failed after no installation could be used names why.
@@ -957,42 +928,27 @@ async function claimAndRunNextJob({
       // not-checked with an authored reason, instead of re-running it MAX_ATTEMPTS times.
       // A connection error is not one: the row stays running and is reclaimed, as before.
       if (isDataError(err)) {
-        try {
-          if (isStale(await queueStore.markNotChecked(job.id, 'result-not-storable: the scan finished but its result could not be stored', sql, { claim: claimOf(job) }))) {
-            return staleTickResult(job, reclaimed);
-          }
-        } catch (err2) { // error-ok — the row is reclaimed if even this write fails; logged, never silent
-          console.error('[scan-worker] markNotChecked (unstorable result) failed:', err2 && err2.message ? err2.message : err2);
-        }
+        const stale = await safeMarkNotChecked({ queueStore, job, reason: 'result-not-storable: the scan finished but its result could not be stored', sql, reclaimed, label: 'unstorable result' });
+        if (stale) return stale;
       }
     }
 
     await recordJobOutcome({ sql, job, ok: true }); // a working repository clears any dead-repo suppression
     // Usage ledger (the customer's own meter): key = Continuous e-mail, else Stripe customer, else repo org. Best-effort.
     if (usageStore && typeof usageStore.recordUsage === 'function') {
-      try {
-        const org = repository && repository.includes('/')
-          ? `${hostDomain}/${repository.split('/')[0]}`
-          : null;
-        await usageStore.recordUsage(sql, {
+      const org = repository && repository.includes('/') ? `${hostDomain}/${repository.split('/')[0]}` : null;
+      await recordUsageBestEffort({
+        usageStore, sql,
+        buildPayload: () => ({
           accountKey: usageStore.resolveAccountKey({
             email: continuousSubscription && continuousSubscription.customer_email,
             stripeCustomerId: continuousSubscription && continuousSubscription.stripe_customer_id,
             org,
           }),
-          surface: 'push',
-          repo: repository,
-          suite: scanTier,
-          tier: continuousSubscription ? 'continuous' : null,
-          scanId: job.event_id || null,
-          ...scanUsageFields(usageStore, scanResult),
-        });
-      } catch (err) { // error-ok — the ledger must never fail the tick; one warning, scan already done
-        console.warn(
-          '[scan-worker] usage ledger write failed (continuing):',
-          err && err.message ? err.message : err
-        );
-      }
+          surface: 'push', repo: repository, suite: scanTier, tier: continuousSubscription ? 'continuous' : null,
+          scanId: job.event_id || null, ...scanUsageFields(usageStore, scanResult),
+        }),
+      });
     }
 
     // First-party flywheel feed (ADR-012): a scan of an estate-registry repo
@@ -1068,14 +1024,9 @@ async function claimAndRunNextJob({
   // Terminal errors (404 repo, dead credentials, empty repository) fail
   // identically on every attempt — dead-letter immediately instead of
   // burning MAX_ATTEMPTS ticks (advancement #11: terminal classification).
-  const rawErrMsg =
-    (scanResult && scanResult.error) ||
-    `scan returned status=${scanResult && scanResult.status}`;
-  const terminal = isTerminalScanResult(scanResult, rawErrMsg);
-  const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
-  // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
-  if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
-  const errMsg = withStopDetail(terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry), scanResult);
+  const classified = classifyFailureOutcome(scanResult, job);
+  const { rawErrMsg, terminal, willRetry, errMsg } = classified;
+  scanResult = classified.scanResult;
   try {
     // Stale: the newer run owns this row. Do not requeue it, and do not send the dead-letter notice for a run that is not current.
     if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
@@ -1083,10 +1034,7 @@ async function claimAndRunNextJob({
     }
     await recordJobOutcome({ sql, job, ok: false, scanResult, message: rawErrMsg, final: !willRetry }); // only a claim that still owns the row counts; final not-found / no-access failure
   } catch (err) {
-    console.error(
-      '[scan-worker] markFailed failed:',
-      err && err.message ? err.message : err
-    );
+    console.error('[scan-worker] markFailed failed:', err && err.message ? err.message : err);
   }
 
   // Final attempt: notify host with error verdict and persist delivery state + sanitized error result if undelivered (KI 126c).

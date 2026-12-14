@@ -20,6 +20,7 @@ export const ACTIONS_NOTE = "Navigation only: actions arrive with Stage 1.";
 
 const PILLARS: ReadonlyArray<{ id: string; label: string; href: string; stage: string | null; key?: string }> = [
   ...Object.entries(GO_SEQUENCES).map(([key, t]) => ({ id: t.id, label: t.label, href: t.href, stage: t.stage, key })),
+  { id: "community", label: "Community", href: "/admin/launch?view=community", stage: null },
   // The vault is a legacy page that already exists; it has no sequence.
   { id: "secrets", label: "Secrets", href: "/admin/secrets", stage: null },
 ];

@@ -142,34 +142,28 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     assert.equal((await c.query('SELECT version FROM schema_migrations', [])).length, allNames.length);
   });
 
-  it('(d) the baseline builds the same schema as the stores\' own DDL', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {
+  it('(d) stage 4: zero inline store DDL remains; every baseline and later-migration object is accounted for in pg_dump', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {
     const stores = await freshDb('mig_stores');
     await applyStoreDdl(stores);
-    // Stage 3 converts stores one batch at a time: a converted store no longer carries DDL, so the
-    // baseline is compared with those tables (and their indexes) left out of its dump. The converted
-    // stores' own proof is tests/heavy/stores-schema-pg.test.js.
+    // Stage 4 emptied DDL_ALLOW_LIST to 0: no runtime file carries inline DDL anymore.
+    // Every baseline table is claimed in CONVERTED_STORES (proven by stores-schema-pg.test.js),
+    // and every Mission Control table lives in website/migrations/schema/ (proven by console-migrate-pg.test.js).
+    assert.equal(DDL_ALLOW_LIST.length, 0, 'ADR-003 stage 4: DDL_ALLOW_LIST must remain empty');
     const storeTables = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql)).tables;
     const storeIndexes = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql)).indexes;
-    // A table a converted store still shaped (an ALTER it carried) while an unconverted file creates
-    // it (customers: schema.sql creates it, release-notifier.js added release_emails_opt_in) is the
-    // converted store's too: omitted here, proven by stores-schema-pg.test.js on the baseline.
+    assert.deepEqual(storeTables, []);
+    assert.deepEqual(storeIndexes, []);
     const claimed = Object.values(CONVERTED_STORES).flatMap((c) => c.tables);
-    const convertedTables = baselineNames.tables.filter((t) => !storeTables.includes(t) || claimed.includes(t));
-    const convertedIndexes = baselineNames.indexes.filter((i) => !storeIndexes.includes(i));
-    assert.ok(convertedTables.length > 0 && convertedTables.length < baselineNames.tables.length, `${convertedTables.length} converted tables`);
-    // Tables a later migration owns have no store DDL to compare with: their proof is their own heavy test.
-    const omit = [...convertedTables, ...convertedIndexes, ...laterNames.tables, ...laterNames.indexes, ...laterNames.functions, ...laterNames.triggers, ...laterPolicies];
+    const convertedTables = baselineNames.tables.filter((t) => claimed.includes(t));
+    assert.equal(convertedTables.length, baselineNames.tables.length, 'every baseline table is claimed by CONVERTED_STORES');
+    const omit = [...baselineNames.tables, ...baselineNames.indexes, ...laterNames.tables, ...laterNames.indexes, ...laterNames.functions, ...laterNames.triggers, ...laterPolicies];
     const rlsToggleRe = laterRlsTables.length
       ? new RegExp(`^ALTER TABLE (?:ONLY )?(?:public\\.)?(?:${laterRlsTables.join('|')}) (?:ENABLE|FORCE) ROW LEVEL SECURITY$`, 'i')
       : null;
     const fromBaseline = dumpOf('mig_a', omit).filter((s) => !(rlsToggleRe && rlsToggleRe.test(s)));
     const fromStores = dumpOf('mig_stores', omit);
-    // Derived floor: every table still compared yields at least one statement (its CREATE), so the
-    // dump cannot be empty or truncated; a typed count went stale with every stage 3b batch.
-    const compared = baselineNames.tables.filter((t) => !convertedTables.includes(t));
-    assert.ok(compared.length > 0 && fromStores.length >= compared.length, `dump has ${fromStores.length} statements for ${compared.length} compared tables`);
-    assert.deepEqual(fromBaseline.filter((s) => !fromStores.includes(s)), [], 'only in the baseline');
-    assert.deepEqual(fromStores.filter((s) => !fromBaseline.includes(s)), [], 'only in the stores');
+    assert.deepEqual(fromStores, [], 'empty allow-list creates zero tables');
+    assert.deepEqual(fromBaseline, [], 'every object in mig_a belongs to 0001_baseline or a numbered later migration');
   });
 
   it('(d) control: the comparison notices a missing column', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {

@@ -172,6 +172,8 @@
   "/api/github/admin-callback": {"probe":"declared","reason":"state-changing or flow-starting GET: never requested"},
   "/api/github/admin-login": {"probe":"declared","reason":"state-changing or flow-starting GET: never requested"},
   "/api/github/callback": {"probe":"declared","reason":"state-changing or flow-starting GET: never requested"},
+  "/api/grade/og": {"probe":"declared","reason":"dark behind GATETEST_GRADE_PAGES_ENABLED (returns 404 while off): never requested"},
+  "/api/grade/rescan": {"probe":"mount","expect":[405]},
   "/api/heal/sentry-webhook": {"probe":"mount","expect":[405]},
   "/api/health/deep": {"probe":"read","expect":[200,503],"jsonKey":"status"},
   "/api/health": {"probe":"read","expect":[200],"jsonKey":"ok"},

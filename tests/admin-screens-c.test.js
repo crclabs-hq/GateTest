@@ -82,73 +82,72 @@ describe('Ops app: pair and revoke keep their guard and say what happened', () =
   });
 });
 
-describe('Launch: empty is only claimed after a finished poll of THIS thread (page on the control plane, A18)', () => {
-  const src = read('(console)', 'launch', 'LaunchView.tsx');
-  // The real functions the page uses, not a copy of their condition.
+describe('Launch + Community: honest states and zero auto-post after ADR-038 Stage 5 fold (GT-C.40)', () => {
+  const launchSrc = read('(console)', 'launch', 'LaunchView.tsx');
+  const communitySrc = read('(console)', 'community', 'CommunityView.tsx');
+  const triageSrc = read('(console)', 'community', 'CommunityTriage.tsx');
   const model = require('./control-harness').loadControl('app/lib/control/launch-shared.ts');
-  const job = (o = {}) => ({ kind: model.POLL_KIND, state: 'done', storyId: 43210000, result: { drafts: [] }, ...o });
-  const claims = (jobs, story, over = {}) => model.mayClaimNoNewComments({ ...model.pollsOfStory(jobs, story), visibleCount: 0, busy: false, ...over });
-  // The old hook reset five fields on a story change. The page keeps none of them: drafts, title, stats and the
-  // reading all come from the newest finished poll OF THE STORY IN THE BOX, so they cannot outlive it.
-  const reading = (jobs, story) => model.pollsOfStory(jobs, story).poll?.result;
-  const oldThread = job({ result: { drafts: [{ commentId: 7 }], storyMeta: { title: 'Old thread' }, stats: { totalCommentsInThread: 9 }, polledAt: '2026-11-17T01:00:00Z' } });
 
-  it('the page asks mayClaimNoNewComments about the story in the box, and an unread thread says "Not read"', () => {
-    assert.match(src, /\{mayClaimNoNewComments\(\{ latest, poll: polled, visibleCount: drafts\.length, busy \}\) \?/);
-    assert.match(src, /const \{ latest, poll: polled \} = pollsOfStory\(jobs, story\);/);
-    assert.match(src, /Not read: this thread has not been polled yet/);
-  });
-
-  it('a story change after a successful poll returns to not read', () => {
-    assert.equal(claims([job()], '43210000'), true, 'anti-vacuity: a successful poll of the watched story may claim empty');
-    assert.deepEqual(model.pollsOfStory([job()], '99999999'), { latest: undefined, poll: undefined });
-    assert.equal(claims([job()], '99999999'), false, 'the new thread has not been read: no claim');
-    // What the old hook reset field by field is now absent by construction: nothing of the old thread is read for the new story.
-    assert.equal(reading([oldThread], '43210000').drafts.length, 1, 'anti-vacuity: the watched story shows its own drafts, title and stats');
-    assert.equal(reading([oldThread], '99999999')?.drafts, undefined, 'no old drafts under the new story');
-    assert.equal(reading([oldThread], '99999999')?.storyMeta, undefined, 'no old title under the new story');
-    assert.equal(reading([oldThread], '99999999')?.stats, undefined, 'no old stats under the new story');
-    assert.equal(reading([oldThread], 'not a story'), undefined, 'a box that names no story reads nothing');
+  it('CommunityView never declares empty when collector or launch thread-watch is NOT CHECKED, unconfigured, or invalid', () => {
+    assert.match(communitySrc, /data-state="NOT CHECKED"/);
+    assert.match(communitySrc, /Collector is NOT CHECKED; mentions cannot be declared empty\./);
+    assert.match(communitySrc, /No launch thread-watch is configured in community_queries\./);
+    assert.match(communitySrc, /Invalid thread id; enter a numeric HN story id/);
+    assert.match(communitySrc, /All Community mentions/);
+    assert.match(communitySrc, /Launch saved view/);
+    assert.match(communitySrc, /Escaped plain text only; nothing posts externally\./);
+    assert.doesNotMatch(communitySrc, /dangerouslySetInnerHTML/);
   });
 
-  it('CONTROL: a successful poll of the NEW story then reads as read, and a failed one never does', () => {
-    const polledNew = [job({ storyId: 99999999 }), job()];
-    assert.equal(claims(polledNew, 'https://news.ycombinator.com/item?id=99999999'), true);
-    assert.equal(claims([job({ storyId: 99999999, state: 'failed', result: null }), ...polledNew], '99999999'), false, 'a failure after a read clears the claim');
-    assert.equal(claims(polledNew, '99999999', { busy: true }), false, 'not while a poll is in flight');
-    assert.equal(claims(polledNew, '99999999', { visibleCount: 1 }), false, 'not with a draft showing');
-    assert.equal(claims(polledNew, ''), false, 'not with nothing watched');
-    assert.equal(claims([job({ storyId: 99999999, state: 'running', result: null }), ...polledNew], '99999999'), false, 'not while the newest poll of this story has not finished');
+  it('storyIdOf accepts HN story ids and news.ycombinator.com/item URLs while refusing non-HN hosts and junk', () => {
+    assert.equal(model.storyIdOf('43210000'), 43210000);
+    assert.equal(model.storyIdOf(43210000), 43210000);
+    assert.equal(model.storyIdOf('https://news.ycombinator.com/item?id=99999999'), 99999999);
+    assert.equal(model.storyIdOf('http://news.ycombinator.com/item?id=99999999'), null);
+    assert.equal(model.storyIdOf('not a story'), null);
+    assert.equal(model.storyIdOf('not-a-number?id=99999999'), null);
+    assert.equal(model.storyIdOf('https://evil.example/?id=99999999'), null);
+    assert.equal(model.storyIdOf('12345678901234567'), null);
+    assert.equal(model.storyIdOf('0'), null);
+    assert.equal(model.storyIdOf(''), null);
   });
 
-  it('the page derives drafts, title and stats from that one reading and keeps no copy that could go stale', () => {
-    assert.match(src, /const poll = polled\?\.result as/);
-    assert.match(src, /\(poll\?\.drafts \?\? \[\]\)/);
-    assert.match(src, /poll\.storyMeta\?\.title/);
-    assert.match(src, /poll\.stats\?\.totalCommentsInThread/);
-    assert.doesNotMatch(src, /setDrafts|setStoryMeta|setStats|setLastPolledAt/, 'a stored copy is what a story change had to reset');
+  it('normalizeCommunityDraft validates positive mentionId and trims optional operator hints', () => {
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42 }), { mentionId: 42 });
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42, hint: '  short  ' }), { mentionId: 42, hint: 'short' });
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42, hint: '   ' }), { mentionId: 42 });
+    assert.equal(model.normalizeCommunityDraft({ mentionId: 0 }), null);
+    assert.equal(model.normalizeCommunityDraft({ mentionId: 42, hint: 'x'.repeat(301) }), null);
   });
 
-  it('a late answer for the old story cannot appear under the new one, and cannot hide the new one', () => {
-    const lateOld = job({ id: 3, result: { drafts: [{ commentId: 8 }] } });
-    const newDone = job({ id: 2, storyId: 99999999, result: { drafts: [{ commentId: 9 }] } });
-    assert.equal(model.pollsOfStory([lateOld], '99999999').latest, undefined, 'the old answer is not the new thread\'s latest');
-    assert.equal(reading([lateOld, newDone], '99999999').drafts[0].commentId, 9, 'the new story shows its own poll though the old one is newer');
-    assert.equal(reading([lateOld, newDone], '43210000').drafts[0].commentId, 8, 'CONTROL: the old story still shows its own');
-    assert.equal(claims([job({ storyId: 99999999, state: 'failed', result: null }), lateOld], '43210000'), true, 'a failure of the new story does not unread the old one');
-    assert.equal(claims([lateOld, job({ id: 4, kind: model.DRAFT_KIND, storyId: 99999999 })], '99999999'), false, 'a draft job is not a poll of the story');
+  it('LaunchView renders NOT CHECKED honestly when launch metrics/SEO read fails and shows failed SEO jobs', () => {
+    assert.match(launchSrc, /read === null \|\| read\.state === "not_checked"[\s\S]{0,160}NOT CHECKED:/);
+    assert.match(launchSrc, /NOT CHECKED: metrics need the launch read model\./);
+    assert.match(launchSrc, /seoJob\?\.state === "failed"/);
+    assert.match(launchSrc, /Submit sitemap to search engines/);
+    assert.match(launchSrc, /Push to result, p95 \(14 d\)/);
+    assert.match(launchSrc, /Dead letters \(last 10\)/);
+    assert.match(launchSrc, /Reviewer dismissals/);
+    assert.match(communitySrc, /Launch thread saved view inside Community/);
+    assert.doesNotMatch(launchSrc, /launch\.poll|launch\.draft/, 'retired launch.poll / launch.draft stay removed');
   });
 
-  it('a failed job is shown as failed with its reason, never as an empty thread', () => {
-    assert.match(src, /latest\?\.state === "failed" \? `Failed: \$\{latest\.lastError/);
+  it('CommunityTriage enforces fail-closed spend guard and step-up for community.draft', () => {
+    assert.match(triageSrc, /COMMUNITY_DRAFT_ACTION/);
+    assert.match(triageSrc, /stepUp/);
+    assert.match(triageSrc, /spendGuard/);
+    assert.doesNotMatch(triageSrc, /dangerouslySetInnerHTML/);
   });
-  it('a poll that did not read says NOT CHECKED, and a draft that failed says no draft was made', () => {
-    assert.match(src, /read === null \|\| read\.state === "not_checked"[\s\S]{0,160}NOT CHECKED: /);
-    assert.match(src, /NOT CHECKED: no draft, /);
-  });
-  it('nothing posts to HN: the card only copies and links out', () => {
-    assert.match(src, /target="_blank" rel="noopener noreferrer"/);
-    assert.doesNotMatch(src, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/);
+
+  it('nothing posts to HN across LaunchView, CommunityView, and CommunityTriage: copy and link out only', () => {
+    const src = communitySrc;
+    assert.match(src, /target="_blank" rel="noopener noreferrer/);
+    assert.match(triageSrc, /target="_blank" rel="noopener noreferrer/);
+    assert.match(src, /Open on source/);
+    assert.match(triageSrc, /Copy/);
+    assert.doesNotMatch(src, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'CommunityView must never POST to HN');
+    assert.doesNotMatch(launchSrc, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'LaunchView must never POST to HN');
+    assert.doesNotMatch(triageSrc, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'CommunityTriage must never POST to HN');
   });
 });
 

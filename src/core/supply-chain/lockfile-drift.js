@@ -11,16 +11,18 @@
 'use strict';
 
 const { satisfies } = require('./semver-lite');
+const { parseLockfileTuples, extractNpmManifestTuples } = require('./tuples');
 
 const BLOCKS = ['dependencies', 'devDependencies', 'optionalDependencies'];
+const BLOCK_SET = new Set(BLOCKS);
 const REGISTRY_SPEC = /^(?:[\^~<>=v*xX0-9]|latest$|$)/;
 
 function declaredDeps(pkg) {
   const out = new Map();
-  for (const b of BLOCKS) {
-    for (const [name, spec] of Object.entries(pkg[b] || {})) {
-      if (typeof spec === 'string' && REGISTRY_SPEC.test(spec.trim()) && !out.has(name)) out.set(name, spec.trim());
-    }
+  for (const t of extractNpmManifestTuples(pkg)) {
+    if (!BLOCK_SET.has(t.block)) continue;
+    const spec = String(t.version || '').trim();
+    if (REGISTRY_SPEC.test(spec) && !out.has(t.name)) out.set(t.name, spec);
   }
   return out;
 }
@@ -61,13 +63,13 @@ function npmOrphans(packages) {
 }
 
 function npmLockDrift(pkg, lockText) {
-  let lock;
-  try { lock = JSON.parse(lockText); } catch { return { notChecked: 'package-lock.json is not valid JSON' }; }
+  const parsed = parseLockfileTuples('package-lock.json', lockText);
+  if (!parsed.ok) return { notChecked: parsed.notChecked };
+  const lock = parsed.meta.lock;
   const declared = declaredDeps(pkg);
   const findings = [];
   const packages = lock.packages;
   const v1 = !packages && lock.dependencies;
-  if (!packages && !v1) return { notChecked: 'package-lock.json has no packages table' };
   const root = (packages && packages['']) || null;
   for (const [name, spec] of declared) {
     const entry = packages ? packages[`node_modules/${name}`] : v1[name];
@@ -87,12 +89,9 @@ function npmLockDrift(pkg, lockText) {
 
 /** yarn.lock (classic and berry): every declared name@range must have a key. */
 function yarnLockDrift(pkg, lockText) {
-  const keys = new Set();
-  for (const line of lockText.split(/\r?\n/)) {
-    if (!line || line[0] === ' ' || line[0] === '#' || !line.endsWith(':')) continue;
-    for (const part of line.slice(0, -1).split(',')) keys.add(part.trim().replace(/^"|"$/g, '').replace('@npm:', '@'));
-  }
-  if (keys.size === 0) return { notChecked: 'yarn.lock has no recognisable entries' };
+  const parsed = parseLockfileTuples('yarn.lock', lockText);
+  if (!parsed.ok || parsed.meta.specifierKeys.size === 0) return { notChecked: parsed.ok ? 'yarn.lock has no recognisable entries' : parsed.notChecked };
+  const keys = parsed.meta.specifierKeys;
   const findings = [];
   for (const [name, spec] of declaredDeps(pkg)) {
     if (!keys.has(`${name}@${spec}`)) findings.push({ kind: 'missing', name, spec });
@@ -102,22 +101,11 @@ function yarnLockDrift(pkg, lockText) {
 
 /** pnpm-lock.yaml (v6+ importer layout): the recorded specifier must equal package.json's. */
 function pnpmLockDrift(pkg, lockText) {
-  const specs = new Map();
-  const lines = lockText.split(/\r?\n/);
-  const hasImporters = lines.some((l) => /^importers:/.test(l));
-  let inRoot = !hasImporters;
-  let cur = null;
-  for (const l of lines) {
-    if (/^importers:/.test(l)) inRoot = false;
-    if (/^ {2}\.:\s*$/.test(l)) { inRoot = true; continue; }
-    if (/^ {2}\S/.test(l) && !/^ {2}\.:/.test(l) && hasImporters) inRoot = false;
-    if (!inRoot) continue;
-    const name = /^\s+['"]?([^\s'":]+(?:\/[^\s'":]+)?)['"]?:\s*$/.exec(l);
-    const spec = /^\s+specifier:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(l);
-    if (name && !/^(dependencies|devDependencies|optionalDependencies|importers|specifier|version)$/.test(name[1])) cur = name[1];
-    if (spec && cur) specs.set(cur, spec[1]);
+  const parsed = parseLockfileTuples('pnpm-lock.yaml', lockText);
+  if (!parsed.ok || parsed.meta.rootSpecifiers.size === 0) {
+    return { notChecked: parsed.ok ? 'pnpm-lock.yaml layout not recognised (needs v6 or later)' : parsed.notChecked };
   }
-  if (specs.size === 0) return { notChecked: 'pnpm-lock.yaml layout not recognised (needs v6 or later)' };
+  const specs = parsed.meta.rootSpecifiers;
   const findings = [];
   for (const [name, spec] of declaredDeps(pkg)) {
     if (!specs.has(name)) findings.push({ kind: 'missing', name, spec });

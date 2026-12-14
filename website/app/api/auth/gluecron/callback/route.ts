@@ -26,8 +26,7 @@ import { cookies } from "next/headers";
 import {
   getGluecronOAuthConfig,
   signCustomerSession,
-  CUSTOMER_COOKIE_NAME,
-  CUSTOMER_MAX_AGE_SECONDS,
+  buildCustomerSessionCookieHeader,
 } from "../../../../lib/customer-session";
 import { loginErrorPath, safeNext } from "../../../../lib/session-gate";
 import { CLAIM_COOKIE, saveClaimOnSignIn } from "../../../../lib/scan-claim-server";
@@ -123,7 +122,6 @@ export async function GET(req: NextRequest) {
   // profileFromUserinfo refused anything but `email_verified: true` above,
   // so the address in this session is provider-verified.
   const token = signCustomerSession(login, email, sessionSecret, undefined, true);
-  const isProduction = process.env.NODE_ENV === "production";
 
   // "Save this scan" (lib/scan-claim.js): the pending claim becomes a row
   // for this account; the landing page checks whether it landed.
@@ -136,17 +134,7 @@ export async function GET(req: NextRequest) {
   if (claimCookie && claimResult !== "unverified") cookieStore.delete(CLAIM_COOKIE);
 
   const response = NextResponse.redirect(`${baseUrl}${landing}`);
-  response.headers.set(
-    "Set-Cookie",
-    [
-      `${CUSTOMER_COOKIE_NAME}=${token}`,
-      `Max-Age=${CUSTOMER_MAX_AGE_SECONDS}`,
-      "Path=/",
-      "HttpOnly",
-      "SameSite=Lax",
-      ...(isProduction ? ["Secure"] : []),
-    ].join("; ")
-  );
+  response.headers.set("Set-Cookie", buildCustomerSessionCookieHeader(token));
 
   return response;
 }
