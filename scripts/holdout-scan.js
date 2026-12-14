@@ -30,6 +30,7 @@ const { fetchCommit } = require('./lib/realvuln-load');
 const { readList, validateHoldoutManifest, LIST_PATH } = require('./lib/holdout-list');
 const {
   DEFAULT_MAX_PER_RULE,
+  DEFAULT_MAX_PER_REPO,
   DEFAULT_MAX_TOTAL,
   sampleHoldoutFindings,
 } = require('../src/core/weekly-holdout-job');
@@ -46,7 +47,8 @@ function parseArgs(argv) {
     outDir: path.join(ROOT, '.gatetest-holdout', 'out'),
     list: LIST_PATH, repos: null, shard: null, limit: null,
     packs: true, dryRun: false, strictManifest: false,
-    seed: null, maxPerRule: DEFAULT_MAX_PER_RULE, maxTotal: DEFAULT_MAX_TOTAL, sampleOut: null,
+    seed: null, maxPerRule: DEFAULT_MAX_PER_RULE, maxPerRepoPerRule: DEFAULT_MAX_PER_REPO,
+    maxTotal: DEFAULT_MAX_TOTAL, sampleOut: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -60,12 +62,14 @@ function parseArgs(argv) {
     else if (a === '--strict-manifest') o.strictManifest = true;
     else if (a === '--seed') o.seed = String(argv[++i] || '').trim();
     else if (a === '--max-per-rule') o.maxPerRule = Number(argv[++i]);
+    else if (a === '--max-per-repo-per-rule') o.maxPerRepoPerRule = Number(argv[++i]);
     else if (a === '--max-total') o.maxTotal = Number(argv[++i]);
     else if (a === '--sample-out') o.sampleOut = path.resolve(argv[++i]);
     else throw new Error(`unknown option ${a}`);
   }
   if (o.limit !== null && !(Number.isInteger(o.limit) && o.limit > 0)) throw new Error('--limit must be a positive integer');
   if (!(Number.isInteger(o.maxPerRule) && o.maxPerRule > 0)) throw new Error('--max-per-rule must be a positive integer');
+  if (!(Number.isInteger(o.maxPerRepoPerRule) && o.maxPerRepoPerRule > 0)) throw new Error('--max-per-repo-per-rule must be a positive integer');
   if (!(Number.isInteger(o.maxTotal) && o.maxTotal > 0)) throw new Error('--max-total must be a positive integer');
   return o;
 }
@@ -91,9 +95,10 @@ function runScan(dir, outDir) {
   const r = runFreshScan([CLI, 'scan', '--suite', 'full', '--project', dir, '--json'], {
     cwd: ROOT, maxBuffer: 512 * 1024 * 1024, timeout: 25 * MIN, env: { ...process.env, GATETEST_NO_TELEMETRY: '1' },
   }, { label: 'holdout' });
-  const seconds = Math.round((Date.now() - t) / 1000);
-  if (r.crash) return { status: 'not checked', reason: r.crash, seconds };
-  if (!r.reportText) return { status: 'not checked', reason: r.noReport || 'the scan wrote no report', seconds };
+  const elapsedMs = Date.now() - t;
+  const seconds = Math.round(elapsedMs / 1000);
+  if (r.crash) return { status: 'not checked', reason: r.crash, seconds, elapsedMs };
+  if (!r.reportText) return { status: 'not checked', reason: r.noReport || 'the scan wrote no report', seconds, elapsedMs };
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, 'scan-report.json'), r.reportText);
   const checksSummary = r.report && r.report.summary && r.report.summary.checks;
@@ -103,7 +108,7 @@ function runScan(dir, outDir) {
     || (blockingErrors !== null
       ? (blockingErrors > 0 ? 'BLOCKED' : (unparsedFiles > 0 ? 'NOT CHECKED' : 'PASSED'))
       : null);
-  return { status: 'scanned', gateStatus, blockingErrors, unparsedFiles, exit: r.res.status, seconds, report: 'scan-report.json' };
+  return { status: 'scanned', gateStatus, blockingErrors, unparsedFiles, exit: r.res.status, seconds, elapsedMs, report: 'scan-report.json' };
 }
 
 /** Every pack under packs/ except the SDK, by directory name. */
@@ -231,29 +236,62 @@ function extractBlockingFindings(report, repoRow) {
 /** Deterministically sample blocking findings across scanned holdout repos via ADR-034 weekly-holdout-job. */
 function buildHoldoutSample({
   list, rows = [], outDir = null, seed = null,
-  maxPerRule = DEFAULT_MAX_PER_RULE, maxTotal = DEFAULT_MAX_TOTAL,
-  findings = null, unparsedFiles = null,
+  maxPerRule = DEFAULT_MAX_PER_RULE, maxPerRepoPerRule = DEFAULT_MAX_PER_REPO,
+  maxTotal = DEFAULT_MAX_TOTAL, findings = null, unparsedFiles = null,
+  elapsedMs = null, generatedAt = null,
 }) {
   const allFindings = Array.isArray(findings) ? [...findings] : [];
   let totalUnparsed = Number.isInteger(unparsedFiles) && unparsedFiles >= 0 ? unparsedFiles : 0;
+  const repoSummaries = [];
   if (!Array.isArray(findings)) {
     for (const row of rows) {
-      if (row.status !== 'scanned') { totalUnparsed += 1; continue; }
+      const scanMs = row.scan && Number.isInteger(row.scan.elapsedMs) ? row.scan.elapsedMs : null;
+      const baseSummary = {
+        id: row.id || null, url: row.url || null, sha: row.sha || null,
+        language: row.language || null, status: row.status || 'not checked', elapsedMs: scanMs,
+      };
+      if (row.status !== 'scanned') {
+        totalUnparsed += 1;
+        repoSummaries.push({ ...baseSummary, gateStatus: 'NOT CHECKED', blockingTotal: 0, unparsedFiles: 1 });
+        continue;
+      }
       const reportPath = outDir && row.scan && row.scan.report ? path.join(outDir, row.id, row.scan.report) : null;
-      if (!reportPath || !fs.existsSync(reportPath)) { totalUnparsed += 1; continue; }
+      if (!reportPath || !fs.existsSync(reportPath)) {
+        totalUnparsed += 1;
+        repoSummaries.push({ ...baseSummary, gateStatus: 'NOT CHECKED', blockingTotal: 0, unparsedFiles: 1 });
+        continue;
+      }
       const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
       const extracted = extractBlockingFindings(report, row);
       allFindings.push(...extracted.findings);
       totalUnparsed += extracted.unparsedFiles;
+      const gateStatus = (row.scan && row.scan.gateStatus)
+        || (extracted.findings.length > 0 ? 'BLOCKED' : (extracted.unparsedFiles > 0 ? 'NOT CHECKED' : 'PASSED'));
+      repoSummaries.push({
+        ...baseSummary,
+        gateStatus,
+        blockingTotal: extracted.findings.length,
+        unparsedFiles: extracted.unparsedFiles,
+      });
     }
   }
   const effectiveSeed = (typeof seed === 'string' && seed.trim())
     || (list && typeof list.seed === 'string' && list.seed.trim())
     || (list && list.week ? `holdout-${list.week}` : '');
   const sample = sampleHoldoutFindings({
-    findings: allFindings, seed: effectiveSeed, maxPerRule, maxTotal, unparsedFiles: totalUnparsed,
+    findings: allFindings, seed: effectiveSeed, maxPerRule, maxPerRepoPerRule, maxTotal, unparsedFiles: totalUnparsed,
   });
-  return { schema: 1, week: (list && list.week) || null, ...sample };
+  return {
+    schema: 1,
+    week: (list && list.week) || null,
+    generatedAt: generatedAt || new Date().toISOString(),
+    elapsedMs: Number.isInteger(elapsedMs) && elapsedMs >= 0 ? elapsedMs : null,
+    repoCount: rows.length,
+    blockingTotal: allFindings.length,
+    ...sample,
+    sampledBlockingFindings: sample.sampled,
+    repos: repoSummaries,
+  };
 }
 
 function main(argv) {
@@ -267,15 +305,21 @@ function main(argv) {
   fs.mkdirSync(o.outDir, { recursive: true });
   const startedAt = Date.now();
   const rows = todo.map((r) => { const row = scanRepo(r, o); console.log(`${row.status.padEnd(11)} ${r.id} (${row.scan ? row.scan.seconds : 0}s)`); return row; });
-  const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-  const sampleDoc = buildHoldoutSample({ list, rows, outDir: o.outDir, seed: o.seed, maxPerRule: o.maxPerRule, maxTotal: o.maxTotal });
+  const elapsedMs = Date.now() - startedAt;
+  const elapsedSeconds = Math.round(elapsedMs / 1000);
+  const generatedAt = new Date().toISOString();
+  const sampleDoc = buildHoldoutSample({
+    list, rows, outDir: o.outDir, seed: o.seed,
+    maxPerRule: o.maxPerRule, maxPerRepoPerRule: o.maxPerRepoPerRule, maxTotal: o.maxTotal,
+    elapsedMs, generatedAt,
+  });
   const sampleName = o.shard ? `sample-${o.shard[0]}of${o.shard[1]}.json` : 'sample.json';
   const samplePath = o.sampleOut || path.join(o.outDir, sampleName);
   fs.mkdirSync(path.dirname(samplePath), { recursive: true });
   fs.writeFileSync(samplePath, `${JSON.stringify(sampleDoc, null, 2)}\n`);
   const name = o.shard ? `manifest-${o.shard[0]}of${o.shard[1]}.json` : 'manifest.json';
   const doc = {
-    schema: 1, week: list.week, generatedAt: new Date().toISOString(), elapsedSeconds,
+    schema: 1, week: list.week, generatedAt, elapsedMs, elapsedSeconds,
     engine: require('../package.json').version, suite: 'full', packs: o.packs ? packIds() : [],
     manifestValidation: { status: manifestValidation.status, repoCount: manifestValidation.repoCount, violations: manifestValidation.violations },
     sampleFile: path.relative(o.outDir, samplePath), sampleStatus: sampleDoc.status,
