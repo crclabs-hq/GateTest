@@ -257,12 +257,13 @@ const PRIVATE_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 const PUBLIC_PEM_RE = /-----BEGIN [A-Z0-9 ]*PUBLIC KEY-----/;
 
 function isAsymmetricKeyInput(key) {
-  if (key && typeof key === 'object' && (key.type === 'private' || key.type === 'public')) return true;
+  if (key instanceof crypto.KeyObject && (key.type === 'private' || key.type === 'public')) return true;
   return typeof key === 'string' && key.includes('-----BEGIN');
 }
 
 function toEd25519PrivateKey(key) {
-  if (key && typeof key === 'object' && key.type === 'private') {
+  if (key instanceof crypto.KeyObject) {
+    if (key.type !== 'private') throw new Error(`expected private KeyObject, got ${key.type}`);
     if (key.asymmetricKeyType !== 'ed25519') throw new Error(`expected ed25519 private key, got ${key.asymmetricKeyType}`);
     return key;
   }
@@ -275,7 +276,7 @@ function toEd25519PrivateKey(key) {
 }
 
 function toEd25519PublicKey(key) {
-  if (key && typeof key === 'object') {
+  if (key instanceof crypto.KeyObject) {
     if (key.type !== 'public') throw new Error(`expected public KeyObject, got ${key.type}`);
     if (key.asymmetricKeyType !== 'ed25519') throw new Error(`expected ed25519 public key, got ${key.asymmetricKeyType}`);
     return key;
@@ -288,6 +289,15 @@ function toEd25519PublicKey(key) {
   return pub;
 }
 
+function signProvenanceHmac(provenance, key) {
+  const canonical = canonicalJson(provenance);
+  return {
+    algorithm: 'HMAC-SHA256',
+    keyId: sha256(key).slice(0, 12),
+    signature: crypto.createHmac('sha256', key).update(canonical).digest('hex'),
+  };
+}
+
 /**
  * Ed25519 or HMAC-SHA256 over the canonical provenance. `keyId` lets a
  * verifier pick the right key without the signing key ever appearing in the report.
@@ -295,8 +305,8 @@ function toEd25519PublicKey(key) {
  * @param {string|crypto.KeyObject} key
  */
 function signProvenance(provenance, key) {
-  const canonical = canonicalJson(provenance);
   if (isAsymmetricKeyInput(key)) {
+    const canonical = canonicalJson(provenance);
     const privKey = toEd25519PrivateKey(key);
     const pubKey = crypto.createPublicKey(privKey);
     return {
@@ -305,11 +315,7 @@ function signProvenance(provenance, key) {
       signature: crypto.sign(null, Buffer.from(canonical, 'utf8'), privKey).toString('base64'),
     };
   }
-  return {
-    algorithm: 'HMAC-SHA256',
-    keyId: sha256(key).slice(0, 12),
-    signature: crypto.createHmac('sha256', key).update(canonical).digest('hex'),
-  };
+  return signProvenanceHmac(provenance, key);
 }
 
 /** Attach canonical reportClaims and Ed25519/HMAC-SHA256 signature to a report object without mutating it. */
@@ -422,13 +428,16 @@ function verifyReport(report, key, opts = {}) {
     const valid = crypto.verify(null, Buffer.from(canonicalJson(report.provenance), 'utf8'), pubKey, sigBuf);
     if (!valid) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
   } else if (alg === 'HMAC-SHA256') {
-    if (opts.publicKeyOnly === true || (key && typeof key === 'object' && key.type === 'public') || (typeof key === 'string' && PUBLIC_PEM_RE.test(key))) {
+    if (opts.publicKeyOnly === true || (key instanceof crypto.KeyObject && key.type === 'public') || (typeof key === 'string' && PUBLIC_PEM_RE.test(key))) {
       return { ok: false, reason: 'report is signed with HMAC-SHA256, not Ed25519; refusing to verify HMAC with a public key' };
+    }
+    if (isAsymmetricKeyInput(key)) {
+      return { ok: false, reason: 'report is signed with HMAC-SHA256, not Ed25519; refusing to verify HMAC with an asymmetric/PEM key' };
     }
     if (typeof key !== 'string' || !key) {
       return { ok: false, reason: 'HMAC-SHA256 verification requires a shared secret key string' };
     }
-    const expected = signProvenance(report.provenance, key);
+    const expected = signProvenanceHmac(report.provenance, key);
     if (expected.keyId !== report.signature.keyId) return { ok: false, reason: `signed with a different key (keyId ${report.signature.keyId})` };
     if (!safeHexEqual(expected.signature, report.signature.signature)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
   } else {

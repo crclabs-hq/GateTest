@@ -30,11 +30,7 @@ const { GateTestRunner } = require('../src/core/runner');
 const { JsonReporter } = require('../src/reporters/json-reporter');
 const { signReport, verifyReport } = require('../src/core/report-provenance');
 const { createObjectStore, signRequest } = require('../src/core/object-store');
-const {
-  offloadArtifactToStore,
-  fetchVerifiedArtifact,
-  pruneExpiredArtifacts,
-} = require('../src/core/object-storage-artifacts');
+const { offloadArtifactToStore, fetchVerifiedArtifact, pruneExpiredArtifacts } = require('../src/core/object-storage-artifacts');
 
 const CLI_BIN = path.join(__dirname, '..', 'bin', 'gatetest.js');
 const S3_SECRET = 'gt45-scale-proof-s3-secret-key';
@@ -76,20 +72,11 @@ async function generateSignedReport(projectDir, envOverrides = {}) {
     new JsonReporter(runner, config);
     runner.register('secrets', {
       async run(result) {
-        result.addCheck('secrets:src/auth.js', false, {
-          severity: 'error',
-          file: 'src/auth.js',
-          line: 14,
-          message: 'hardcoded credential detected',
-        });
+        result.addCheck('secrets:src/auth.js', false, { severity: 'error', file: 'src/auth.js', line: 14, message: 'hardcoded credential detected' });
         result.addCheck('secrets:src/index.js', true);
       },
     });
-    runner.register('lint', {
-      async run(result) {
-        result.addCheck('lint:clean', true);
-      },
-    });
+    runner.register('lint', { async run(result) { result.addCheck('lint:clean', true); } });
     await runner.run(['secrets', 'lint']);
     const reportPath = path.join(projectDir, '.gatetest', 'reports', 'gatetest-report-latest.json');
     return { reportPath, report: JSON.parse(fs.readFileSync(reportPath, 'utf8')) };
@@ -102,12 +89,7 @@ async function generateSignedReport(projectDir, envOverrides = {}) {
 }
 
 describe('[GT-4.5] Ed25519 asymmetric report signing & offline CLI verify-report', () => {
-  let tmpDir;
-  let primaryKeys;
-  let otherKeys;
-  let pubPemPath;
-  let otherPubPemPath;
-  let privPemPath;
+  let tmpDir; let primaryKeys; let otherKeys; let pubPemPath; let otherPubPemPath; let privPemPath;
 
   before(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt45-ed25519-'));
@@ -120,10 +102,7 @@ describe('[GT-4.5] Ed25519 asymmetric report signing & offline CLI verify-report
     fs.writeFileSync(otherPubPemPath, otherKeys.publicKey, 'utf8');
     fs.writeFileSync(privPemPath, primaryKeys.privateKey, 'utf8');
   });
-
-  after(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
+  after(() => { fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
   it('signs via JsonReporter with Ed25519 and verifies offline via CLI --public-key with zero shared secret', async () => {
     const repoDir = path.join(tmpDir, 'repo-ed25519');
@@ -223,6 +202,44 @@ describe('[GT-4.5] Ed25519 asymmetric report signing & offline CLI verify-report
     const direct = verifyReport(report, primaryKeys.publicKey);
     assert.equal(direct.ok, false);
     assert.match(direct.reason, /refusing to verify HMAC with a public key/);
+
+    // Direct API guard blocks passing a PEM private key to verify an HMAC report (no throw, no Ed25519 confusion)
+    const hmacWithPrivPem = verifyReport(report, primaryKeys.privateKey);
+    assert.equal(hmacWithPrivPem.ok, false);
+    assert.match(hmacWithPrivPem.reason, /refusing to verify HMAC with an asymmetric\/PEM key/);
+
+    // Fake plain KeyObject must fail closed without throwing TypeError
+    const edSigned = signReport(report, primaryKeys.privateKey);
+    const fakeKeyRes = verifyReport(edSigned, { type: 'public', asymmetricKeyType: 'ed25519' });
+    assert.equal(fakeKeyRes.ok, false);
+    assert.match(fakeKeyRes.reason, /invalid Ed25519 public key/);
+
+    // Malformed & truncated Ed25519 base64 signatures fail closed cleanly
+    for (const badSig of ['not!valid!base64', Buffer.from('short-sig').toString('base64')]) {
+      const badReport = structuredClone(edSigned);
+      badReport.signature.signature = badSig;
+      const res = verifyReport(badReport, primaryKeys.publicKey, { publicKeyOnly: true });
+      assert.equal(res.ok, false);
+      assert.match(res.reason, /malformed Ed25519 signature/);
+    }
+
+    // CLI verify-report handles JSON `null` report and malformed provenance fields cleanly (no uncaught TypeError)
+    const nullReportPath = path.join(tmpDir, 'null-report.json');
+    fs.writeFileSync(nullReportPath, 'null\n', 'utf8');
+    const rNull = runVerifyCli([nullReportPath, '--public-key', pubPemPath]);
+    assert.equal(rNull.status, 1, rNull.stderr);
+    assert.match(rNull.stdout, /NOT VERIFIED:.*not an object/);
+    assert.equal(rNull.stderr, '');
+
+    const badFindingsPath = path.join(tmpDir, 'bad-findings-report.json');
+    fs.writeFileSync(badFindingsPath, JSON.stringify({
+      provenance: { engine: { name: 'gatetest', version: '1.0.0' }, findings: { sha256: null }, policy: { configFile: null, ignoreFile: { present: true, sha256: 42 } } },
+      signature: { signature: null },
+    }), 'utf8');
+    const rBadFindings = runVerifyCli([badFindingsPath, '--public-key', pubPemPath]);
+    assert.equal(rBadFindings.status, 1, rBadFindings.stderr);
+    assert.match(rBadFindings.stdout, /NOT VERIFIED:.*unsigned/);
+    assert.equal(rBadFindings.stderr, '');
   });
 });
 
@@ -241,50 +258,19 @@ describe('[GT-4.5] Content-addressed object-storage multi-MB report offload & re
         const auth = req.headers.authorization || '';
         const m = /Credential=([^/]+)\/(\d{8})\/([^/]+)\/s3\/aws4_request, SignedHeaders=([^,]+), Signature=(\w+)/.exec(auth);
         const expect = m && signRequest({
-          method: req.method,
-          host: req.headers.host,
-          canonicalPath: req.url,
-          body,
-          region: m[3],
-          accessKeyId: m[1],
-          secretAccessKey: S3_SECRET,
-          now: new Date(Date.UTC(
-            +m[2].slice(0, 4),
-            +m[2].slice(4, 6) - 1,
-            +m[2].slice(6),
-            ...req.headers['x-amz-date'].slice(9).match(/../g).map(Number),
-          )),
+          method: req.method, host: req.headers.host, canonicalPath: req.url, body,
+          region: m[3], accessKeyId: m[1], secretAccessKey: S3_SECRET,
+          now: new Date(Date.UTC(+m[2].slice(0, 4), +m[2].slice(4, 6) - 1, +m[2].slice(6), ...req.headers['x-amz-date'].slice(9).match(/../g).map(Number))),
         });
-        if (!expect || expect.authorization !== auth) {
-          res.statusCode = 403;
-          res.end();
-          return;
-        }
+        if (!expect || expect.authorization !== auth) { res.statusCode = 403; res.end(); return; }
         operations.push({ method: req.method, url: req.url, bytes: body.byteLength });
-        if (req.method === 'PUT') {
-          objects.set(req.url, body);
-          res.statusCode = 200;
-          res.end();
-          return;
-        }
-        if (req.method === 'DELETE') {
-          const existed = objects.delete(req.url);
-          res.statusCode = existed ? 204 : 404;
-          res.end();
-          return;
-        }
+        if (req.method === 'PUT') { objects.set(req.url, body); res.statusCode = 200; res.end(); return; }
+        if (req.method === 'DELETE') { res.statusCode = objects.delete(req.url) ? 204 : 404; res.end(); return; }
         if (req.method === 'GET') {
-          if (objects.has(req.url)) {
-            res.statusCode = 200;
-            res.end(objects.get(req.url));
-            return;
-          }
-          res.statusCode = 404;
-          res.end();
-          return;
+          if (objects.has(req.url)) { res.statusCode = 200; res.end(objects.get(req.url)); return; }
+          res.statusCode = 404; res.end(); return;
         }
-        res.statusCode = 405;
-        res.end();
+        res.statusCode = 405; res.end();
       });
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -450,5 +436,21 @@ describe('[GT-4.5] Content-addressed object-storage multi-MB report offload & re
     assert.equal(badPrune.status, 'NOT CHECKED');
     assert.equal(badPrune.deleted.length, 0);
     assert.equal((await store.get(fresh.pointer.key)).found, true);
+
+    // Negative control: object-store rejects empty, traversal, leading/trailing slash, and non-string keys BEFORE any HTTP request.
+    const opsBefore = operations.length;
+    for (const badKey of ['', '../other-bucket/secret', 'a/../../x', '/leading/slash', 'trailing/', 'a//b', 'a\\b', 'a\x00b', null, undefined, 42]) {
+      const delRes = await store.del(badKey);
+      assert.equal(delRes.ok, false, `del(${String(badKey)}) must fail closed`);
+      assert.equal(delRes.status, 'BLOCKED');
+      assert.equal(delRes.code, 'INVALID_OBJECT_KEY');
+      const getRes = await store.get(badKey);
+      assert.equal(getRes.ok, false);
+      assert.equal(getRes.code, 'INVALID_OBJECT_KEY');
+      const putRes = await store.put(badKey, 'x');
+      assert.equal(putRes.ok, false);
+      assert.equal(putRes.code, 'INVALID_OBJECT_KEY');
+    }
+    assert.equal(operations.length, opsBefore, 'invalid object keys must never emit any outbound HTTP request');
   });
 });

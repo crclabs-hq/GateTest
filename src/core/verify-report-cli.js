@@ -84,13 +84,15 @@ function main(argv = [], env = process.env) {
     v = verifyReport(report, key, { hmacOnly: true });
   }
 
-  const p = report.provenance || {};
+  const p = (report && typeof report === 'object' && !Array.isArray(report) && report.provenance && typeof report.provenance === 'object') ? report.provenance : {};
   console.log(`${v.ok ? 'VERIFIED' : 'NOT VERIFIED'}: ${v.reason}`);
-  if (p.engine) {
-    console.log(`  engine ${p.engine.name} v${p.engine.version}${p.engine.commit ? ` @ ${p.engine.commit}` : ''} · gate ${p.gateStatus} · ${p.findings ? p.findings.count : '?'} findings · digest ${p.findings ? p.findings.sha256.slice(0, 12) : '?'}…`);
+  if (p.engine && typeof p.engine === 'object') {
+    const count = p.findings && p.findings.count !== undefined ? p.findings.count : '?';
+    const digest = p.findings && typeof p.findings.sha256 === 'string' ? p.findings.sha256.slice(0, 12) : '?';
+    console.log(`  engine ${p.engine.name} v${p.engine.version}${p.engine.commit ? ` @ ${p.engine.commit}` : ''} · gate ${p.gateStatus} · ${count} findings · digest ${digest}…`);
   }
-  if (p.policy) {
-    const d = (f) => (!f || !f.present ? 'absent' : f.sha256 ? `${f.sha256.slice(0, 12)}…` : 'unreadable');
+  if (p.policy && typeof p.policy === 'object') {
+    const d = (f) => (!f || typeof f !== 'object' || !f.present ? 'absent' : typeof f.sha256 === 'string' ? `${f.sha256.slice(0, 12)}…` : 'unreadable');
     console.log(`  policy .gatetest.json ${d(p.policy.configFile)} · .gatetestignore ${d(p.policy.ignoreFile)}`);
   }
   return v.ok ? 0 : 1;
