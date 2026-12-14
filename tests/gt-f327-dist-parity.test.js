@@ -134,20 +134,21 @@ describe('[GT-F.327] Stages 2-3: build:dist, isolated compiled execution, parity
   let distFiles;
 
   before(() => {
-    const buildRes = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-dist.mjs')], {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f327-dist-'));
+    const builtDistDir = path.join(tmp, 'dist');
+    const buildRes = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-dist.mjs'), '--out', builtDistDir], {
       cwd: ROOT,
       encoding: 'utf8',
       timeout: 60_000,
     });
     assert.equal(buildRes.status, 0, `build:dist failed:\n${buildRes.stdout}\n${buildRes.stderr}`);
-    distFiles = walkFiles(path.join(ROOT, 'dist')).map((f) => `dist/${f}`);
+    distFiles = walkFiles(builtDistDir).map((f) => `dist/${f}`);
 
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f327-dist-'));
     isolatedPkg = path.join(tmp, 'compiled-pkg');
     fs.mkdirSync(isolatedPkg, { recursive: true });
 
     // Copy ONLY compiled dist/ + runtime JSON data + packs (ZERO src/, ZERO bin/, ZERO lib/*.js)
-    fs.cpSync(path.join(ROOT, 'dist'), path.join(isolatedPkg, 'dist'), { recursive: true });
+    fs.cpSync(builtDistDir, path.join(isolatedPkg, 'dist'), { recursive: true });
     fs.mkdirSync(path.join(isolatedPkg, 'lib'), { recursive: true });
     fs.copyFileSync(path.join(ROOT, 'lib', 'rule-standing.json'), path.join(isolatedPkg, 'lib', 'rule-standing.json'));
     fs.mkdirSync(path.join(isolatedPkg, 'data'), { recursive: true });
@@ -205,7 +206,7 @@ describe('[GT-F.327] Stages 2-3: build:dist, isolated compiled execution, parity
     assert.ok(distFiles.includes('dist/suite-guard.js'), 'dist/suite-guard.js missing');
     for (const rel of BIN_ENTRIES) {
       assert.ok(distFiles.includes(rel), `${rel} missing from dist/`);
-      const firstLine = fs.readFileSync(path.join(ROOT, rel), 'utf8').split(/\r?\n/, 1)[0];
+      const firstLine = fs.readFileSync(path.join(isolatedPkg, rel), 'utf8').split(/\r?\n/, 1)[0];
       assert.equal(firstLine, '#!/usr/bin/env node', `${rel} must start with #!/usr/bin/env node`);
     }
   });

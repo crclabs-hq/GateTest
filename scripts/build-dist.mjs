@@ -391,19 +391,28 @@ export async function buildDist({ outDir = DEFAULT_OUT } = {}) {
       throw new Error(`build-dist refused output with unbundled relative requires:\n  ${unbundled.join('\n  ')}`);
     }
 
-    // 6. Atomic directory swap
+    // 6. Atomic directory swap (no existsSync TOCTOU checks)
     const backupDir = `${absOut}.old-${process.pid}-${Date.now()}`;
-    const hadOld = fs.existsSync(absOut);
-    if (hadOld) fs.renameSync(absOut, backupDir);
+    let movedOld = false;
+    try {
+      fs.renameSync(absOut, backupDir);
+      movedOld = true;
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') throw err;
+    }
     try {
       fs.renameSync(stageDir, absOut);
     } catch (err) {
-      if (hadOld && fs.existsSync(backupDir) && !fs.existsSync(absOut)) {
-        fs.renameSync(backupDir, absOut);
+      if (movedOld) {
+        try {
+          fs.renameSync(backupDir, absOut);
+        } catch (restoreErr) {
+          if (restoreErr && restoreErr.code !== 'ENOENT') throw restoreErr;
+        }
       }
       throw err;
     }
-    if (hadOld && fs.existsSync(backupDir)) {
+    if (movedOld) {
       fs.rmSync(backupDir, { recursive: true, force: true });
     }
 
