@@ -1,8 +1,5 @@
 'use strict';
-/**
- * Extra test-integrity rules (GT-F.263): `assertion-swallowed` (KI #130) and `empty-test-table` (KI #137).
- * Walks ESTree AST via shared `acorn` + `ast-walk`; partial hunks/TS fall back to masked balanced scanning.
- */
+// Extra test-integrity rules (GT-F.263): assertion-swallowed (KI #130) & empty-test-table (KI #137); ESTree AST + masked fallback.
 const { maskSource } = require('./source-strip');
 const { loadAcorn } = require('./js-parser-loader');
 const { walkAst, walkAstSome } = require('./ast-walk');
@@ -175,21 +172,14 @@ function fileViews(file, group, readHead) {
 
 function spanTouched(startLine, endLine, addedLines, removedAtLines) {
   for (let ln = startLine; ln <= endLine; ln += 1) if (addedLines.has(ln)) return true;
-  if (removedAtLines && endLine > startLine) {
-    for (let ln = startLine + 1; ln <= endLine; ln += 1) if (removedAtLines.has(ln)) return true;
-  }
+  if (removedAtLines && endLine > startLine) for (let ln = startLine + 1; ln <= endLine; ln += 1) if (removedAtLines.has(ln)) return true;
   return false;
 }
 
 function pushOnce(seen, findings, key, ruleId, file, line, snippet, detail, explanation) {
   if (seen.has(key)) return;
   seen.add(key);
-  findings.push({
-    ruleId, file, line, severity: 'error',
-    title: `${TITLE_BY_ID[ruleId]} (${detail})`,
-    explanation: `${file}:${line} — ${explanation}`,
-    snippet: String(snippet || '').trim().slice(0, 160),
-  });
+  findings.push({ ruleId, file, line, severity: 'error', title: `${TITLE_BY_ID[ruleId]} (${detail})`, explanation: `${file}:${line} — ${explanation}`, snippet: String(snippet || '').trim().slice(0, 160) });
 }
 
 const SWALLOW_MSG = (kind) => `assertion inside try is swallowed by a ${kind} catch block, so it can never fail the test. Remove the catch, rethrow the error, or use try/finally.`;
