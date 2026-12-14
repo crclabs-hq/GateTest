@@ -44,12 +44,14 @@ describe('P2.1an Wave 40 — async-iteration & web-headers standing promotion an
       assert.ok(e && e.standing === 'proven' && e.controlPair === true, `${ruleId} must be proven with controlPair`);
       assert.ok(e.n >= 73 && e.lowerBound >= 0.95 && e.fp / e.n <= 0.05 && e.distinctRepos >= minDistinctRepos(e.tp), `${ruleId} failed standing bar`);
     }
+    // Note: web-headers:cors-wildcard-with-credentials earned proven standing in Wave 50 (P2.1ax,
+    // 156/158 across 136 repos, lb 0.9550) while strictly preserving holdout-w49-2026-11-30's FP.
     const cors = ledger.rules.find((r) => r.ruleId === 'web-headers:cors-wildcard-with-credentials');
     assert.ok(cors, 'web-headers:cors-wildcard-with-credentials missing from ledger');
-    assert.notEqual(cors.standing, 'proven');
-    assert.equal(cors.standing, 'warning');
+    assert.notEqual(cors.standing, 'unproven');
+    assert.equal(cors.standing, 'proven');
     assert.equal(cors.controlPair, true);
-    assert.ok(cors.lowerBound < 0.95, 'web-headers:cors-wildcard-with-credentials lowerBound must remain below 0.95 with holdout FP');
+    assert.ok(cors.lowerBound >= 0.95, 'web-headers:cors-wildcard-with-credentials lowerBound must clear 0.95 after Wave 50 while preserving holdout FP');
     assert.ok(Array.isArray(cors.judged) && cors.judged.some((j) => j.source === 'holdout-w49-2026-11-30' && j.falsePositive > 0), 'holdout-w49-2026-11-30 must be preserved in web-headers:cors-wildcard-with-credentials judged sources');
     assert.ok(cors.judged.some((j) => j.source === 'p2-1an-real-world-oss-2026-12-05'), 'wave 40 judged source must be preserved');
   });
