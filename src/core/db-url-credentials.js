@@ -35,17 +35,39 @@ function queryCarriesPassword(url) {
   return false;
 }
 
+const USERINFO_PW_RE = /^[a-z][a-z0-9+.-]*:\/\/[^:@/?#\s]*:([^@/?#\s]+)@/i;
+const ELIDED_RE = /\.{3,}|\u2026/;
+
+/**
+ * True when `url` carries a real, non-placeholder, non-elided credential in
+ * its userinfo password or query string. A real leaked password must never be
+ * silenced by a generic filler word (`example`, `todo`, `dummy`) in the host
+ * or database name — `_databaseUrlIsPlaceholder` judges the credential itself.
+ * @param {string} url
+ * @returns {boolean}
+ */
+function urlCarriesRealPassword(url) {
+  if (queryCarriesPassword(url)) return true;
+  const resolved = resolveExpansions(url);
+  const m = USERINFO_PW_RE.exec(resolved);
+  if (!m) return false;
+  const pw = m[1];
+  return !ELIDED_RE.test(pw) && !isPlaceholderValue(pw);
+}
+
 /**
  * A Database URL with its credential VALUES taken out (expansions resolved,
  * the userinfo password and every password-named query value removed), so the
  * generic "this match contains a stand-in word" gate judges the host and
  * path only. The credential itself is judged whole by
  * `_databaseUrlIsPlaceholder`: `changeme2024!` contains a stand-in word and
- * is still a password.
+ * is still a password. When a real credential IS present, host/path filler
+ * words (`example.com`, `/todo`) never silence it unless the URL is elided.
  * @param {string} url
  * @returns {string}
  */
 function urlWithoutCredentialValues(url) {
+  if (urlCarriesRealPassword(url)) return ELIDED_RE.test(String(url)) ? '...' : '';
   const [head, query = ''] = resolveExpansions(url).split('?');
   const bare = head.replace(/(\/\/[^:@/\s]*):[^@/\s]*@/, '$1@');
   const kept = query.split(/[&;#]/).filter((pair) => {

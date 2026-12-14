@@ -46,9 +46,8 @@ const DEFAULT_RULE_OVERRIDES = Object.freeze({
   // 2026-09-05: GATE PASSED, "1 soft (low confidence)"; the Fifty, move 30).
   // Keyed by rule, not module: an empty catch or a `return true` added to a
   // test is still priced as test code.
-  'fake-fix:pattern:test-skip-added': { ignoreTestPath: true, ignoreFixturePath: true },
-  'fake-fix:pattern:test-xit-added': { ignoreTestPath: true, ignoreFixturePath: true },
-  'fake-fix:pattern:test-only-added': { ignoreTestPath: true, ignoreFixturePath: true },
+  ...Object.fromEntries(['test-skip-added', 'test-xit-added', 'test-only-added', 'assertion-swallowed', 'empty-test-table']
+    .map((id) => [`fake-fix:pattern:${id}`, { ignoreTestPath: true, ignoreFixturePath: true }])),
   // The test-integrity rules (GT-D.4) are about test files and the config that
   // scores them — every finding sits in a test path or a snapshot. Keyed from
   // the registered ids (rule-identity.js), never typed here.
