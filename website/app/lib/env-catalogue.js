@@ -303,9 +303,9 @@ const IGNORED = [
       // libpq's own startup options variable, read (never set) by website/app/lib/migrate/snapshot.js
       // to fail closed when session/role GUC overrides could diverge from pg_dump.
       'PGOPTIONS',
-      // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
-      // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
-      'GATETEST_E2E_FAKE_UPSTREAMS',
+      // E2E/Sandbox-only flags (never set in production): fake upstreams (e2e-env.ts -> visible.js) and
+      // test-key-only Stripe ToS opt-in for unactivated Sandboxes (consent-receipt.js; live keys stay fail-closed).
+      'GATETEST_E2E_FAKE_UPSTREAMS', 'GATETEST_SANDBOX_SKIP_STRIPE_TOS',
       // The CI runner's temp dir and the nightly mutation workflow's journal file (src/core/suite-sandbox.js).
       'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL',
       // Handed to one CI-fixer run by its dispatcher (src/core/ci-fix-spend.js): the failed run's id and head commit, and the
