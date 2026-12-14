@@ -126,10 +126,23 @@ function uuidFrom(text) {
   return `urn:uuid:${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
+function readPkgMeta(projectRoot) {
+  const pkgPath = path.join(projectRoot, 'package.json');
+  if (!fs.existsSync(pkgPath)) return { name: null, version: null };
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (!pkg || typeof pkg !== 'object') return { name: null, version: null };
+    return {
+      name: typeof pkg.name === 'string' && pkg.name.trim() ? pkg.name.trim() : null,
+      version: typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null,
+    };
+  } catch { return { name: null, version: null }; } // error-ok: optional package.json fallback for root metadata
+}
+
 /**
  * @returns {{status:'generated'|'not-checked', bom:object|null, parsed:string[], notChecked:{file:string,ecosystem:string,reason:string}[], reason?:string}}
  */
-function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
+function buildCycloneDx(projectRoot, { timestamp, version, appName: optAppName, appVersion: optAppVersion } = {}) {
   const notChecked = [];
   for (const [file, ecosystem] of Object.entries(UNSUPPORTED)) {
     if (fs.existsSync(path.join(projectRoot, file))) {
@@ -141,7 +154,8 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
   const edges = new Map(); // ref -> Set<ref>
   const parsed = [];
   const parseErrors = [];
-  let appName = path.basename(path.resolve(projectRoot));
+  let appName = typeof optAppName === 'string' && optAppName.trim() ? optAppName.trim() : null;
+  let appVersion = typeof optAppVersion === 'string' && optAppVersion.trim() ? optAppVersion.trim() : null;
 
   const addComponent = (entry, linkRoot = false) => {
     const c = componentOf(entry);
@@ -173,7 +187,11 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
         recordParseFailure('package-lock.json', 'npm', res.notChecked);
       } else {
         const lock = res.meta.lock;
-        if (lock && lock.name) appName = String(lock.name);
+        if (!appName && lock && typeof lock.name === 'string' && lock.name.trim()) appName = lock.name.trim();
+        const lockVer = (lock && typeof lock.version === 'string' && lock.version.trim())
+          || (lock && lock.packages && lock.packages[''] && typeof lock.packages[''].version === 'string' && lock.packages[''].version.trim())
+          || null;
+        if (!appVersion && lockVer) appVersion = lockVer;
         const entries = res.tuples.filter((t) => !t.link && !t.isLocal && t.version);
         const lockEdges = buildPackageLockEdges(lock, entries);
         for (const e of entries) addComponent(e, false);
@@ -239,6 +257,13 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
     dependencies.push({ ref, dependsOn: deps });
   }
 
+  if (!appName || !appVersion) {
+    const pkgMeta = readPkgMeta(projectRoot);
+    if (!appName && pkgMeta.name) appName = pkgMeta.name;
+    if (!appVersion && pkgMeta.version) appVersion = pkgMeta.version;
+  }
+  if (!appName) appName = path.basename(path.resolve(projectRoot));
+
   const bom = {
     bomFormat: 'CycloneDX',
     specVersion: '1.6',
@@ -247,7 +272,7 @@ function buildCycloneDx(projectRoot, { timestamp, version } = {}) {
     metadata: {
       timestamp: timestamp || new Date().toISOString(),
       tools: { components: [{ type: 'application', name: 'GateTest', ...(version ? { version } : {}) }] },
-      component: { type: 'application', name: appName, 'bom-ref': 'root' },
+      component: { type: 'application', name: appName, ...(appVersion ? { version: appVersion } : {}), 'bom-ref': 'root' },
     },
     components,
     dependencies,
