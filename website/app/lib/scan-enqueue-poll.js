@@ -88,10 +88,12 @@ async function readRequestScan({ eventId, requesterKey, sql, store = defaultStor
   return { state: 'failed', eventId, reason: 'scan-failed' };
 }
 
-/** Only the free `quick` suite can be asked for, by a row naming a request kind; else the worker's own tier. */
+const GRADE_RESCAN_KIND = 'grade-rescan';
+
+/** Only the free `quick` suite can be asked for, by a row naming a request kind (or grade-rescan); else the worker's own tier. */
 function requestTierOf(metadata, workerTier) {
   const m = metadata && typeof metadata === 'object' ? metadata : {};
-  return REQUEST_SCAN_KINDS.includes(m.requestKind) && m.tier === 'quick' ? 'quick' : workerTier;
+  return (REQUEST_SCAN_KINDS.includes(m.requestKind) || m.requestKind === GRADE_RESCAN_KIND) && m.tier === 'quick' ? 'quick' : workerTier;
 }
 
 /** `merjax`: public Merjax url read anonymously behind the public gate; `opts`: free-suite kinds read the free suite's files and public doors enforce untrusted trust. */
@@ -99,8 +101,8 @@ function doorReadOf(metadata, url) {
   const kind = metadata && metadata.requestKind;
   const merjax = REQUEST_SCAN_KINDS.includes(kind) && isMerjaxRepoUrl(url);
   const opts = FREE_SUITE_KINDS.includes(kind) ? { freeSuite: true } : {};
-  if (opts.freeSuite || merjax) opts.trust = 'untrusted';
+  if (opts.freeSuite || merjax || kind === GRADE_RESCAN_KIND) opts.trust = 'untrusted';
   return { merjax, opts };
 }
 
-module.exports = { doorReadOf, FREE_SUITE_KINDS, requestTierOf, REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };
+module.exports = { doorReadOf, FREE_SUITE_KINDS, GRADE_RESCAN_KIND, requestTierOf, REQUEST_SCAN_KINDS, POLL_RETRY_SECONDS, MAX_INFLIGHT_PER_REQUESTER, enqueueRequestScan, readRequestScan, isRequestEventId };

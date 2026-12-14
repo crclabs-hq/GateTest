@@ -50,11 +50,15 @@ describe('the DDL detector (control pair)', () => {
     });
     assert.deepEqual(filesWithDdl(root), []);
   });
-  it('a file not on the allow-list is a violation; an allow-listed path is not', () => {
-    const root = plant({ 'website/app/lib/new-store.js': DDL, [DDL_ALLOW_LIST[0]]: DDL });
+  it('with an empty allow-list, any DDL outside website/migrations/ is a violation (LEDGER_OWNER is exempt)', () => {
+    const root = plant({
+      'website/app/lib/new-store.js': DDL,
+      'website/app/lib/control/migrate-core.js': DDL,
+      'website/app/lib/migrate/runner.js': DDL,
+    });
     const found = filesWithDdl(root);
-    assert.deepEqual(found.filter((f) => !DDL_ALLOW_LIST.includes(f)), ['website/app/lib/new-store.js']);
-    assert.ok(found.includes(DDL_ALLOW_LIST[0]));
+    assert.deepEqual(found.filter((f) => !DDL_ALLOW_LIST.includes(f)), ['website/app/lib/control/migrate-core.js', 'website/app/lib/new-store.js']);
+    assert.ok(!found.includes('website/app/lib/migrate/runner.js'));
   });
 });
 
@@ -74,7 +78,7 @@ describe('the real tree', () => {
     assert.deepEqual([...DDL_ALLOW_LIST], [...DDL_ALLOW_LIST].sort());
     assert.equal(new Set(DDL_ALLOW_LIST).size, DDL_ALLOW_LIST.length);
     assert.deepEqual(DDL_ALLOW_LIST.filter((f) => NOT_DDL.includes(f)), []);
-    assert.equal(DDL_ALLOW_LIST.length, 1, 'size changed: update this number in the same commit that shrinks the list');
+    assert.equal(DDL_ALLOW_LIST.length, 0, 'DDL_ALLOW_LIST is locked at 0 (ADR-003 stage 4 / GT-4.3: one schema home)');
   });
 
   it('no allow-listed statement is built by interpolation (the extractor could not read it)', () => {
@@ -156,5 +160,10 @@ describe('GT-4.3 stage 4: schema-migration-runner inline DDL sprawl & discovery 
     assert.equal(disc.status, 'PASSED', JSON.stringify(disc.violations));
     assert.ok(disc.migrations.length >= 1);
     assert.equal(disc.migrations[0].filename, '0001_baseline.sql');
+  });
+
+  it('zero orphaned .sql files exist directly under retired website/migrations/', () => {
+    const orphaned = fs.readdirSync(path.join(ROOT, 'website', 'migrations')).filter((f) => f.endsWith('.sql'));
+    assert.deepEqual(orphaned, [], `new migrations belong in website/migrations/schema/, not website/migrations/: ${orphaned.join(', ')}`);
   });
 });
