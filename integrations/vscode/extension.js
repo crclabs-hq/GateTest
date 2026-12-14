@@ -11,6 +11,7 @@
  */
 
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const SUPPORTED_LANGUAGES = Object.freeze([
@@ -74,12 +75,18 @@ function loadEditorApi(injected) {
   }
 }
 
+function resolveDefaultLspCommand(baseDir = __dirname) {
+  const compiled = path.resolve(baseDir, '..', '..', 'dist', 'gatetest-lsp.js');
+  if (fs.existsSync(compiled)) return compiled;
+  return path.resolve(baseDir, '..', '..', 'bin', 'gatetest-lsp.js');
+}
+
 function activate(context, injectedApi) {
   const vscode = loadEditorApi(injectedApi);
   if (!vscode) return { active: false, reason: 'editor_api_unavailable' };
 
   const cfg = vscode.workspace.getConfiguration('gatetest');
-  const lspCommand = cfg.get('lspCommand') || path.resolve(__dirname, '..', '..', 'bin', 'gatetest-lsp.js');
+  const lspCommand = cfg.get('lspCommand') || resolveDefaultLspCommand();
   const airgap = cfg.get('airgap') !== false;
   const collection = vscode.languages.createDiagnosticCollection('gatetest');
   const openUris = new Set();
@@ -193,5 +200,6 @@ module.exports = {
   deactivate,
   encodeFrame,
   createResponseParser,
+  resolveDefaultLspCommand,
   SUPPORTED_LANGUAGES,
 };

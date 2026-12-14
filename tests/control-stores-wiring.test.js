@@ -109,22 +109,22 @@ describe('stores with the default guard: ledger behind writes nothing, ledger cu
   const path = require('node:path');
   const core = require('../website/app/lib/control/migrate-core');
   const { WEB } = require('./helpers/load-ts-route');
-  const files = core.listFiles(path.join(WEB, 'migrations')).files;
+  const files = core.listFiles(path.join(WEB, 'migrations', 'schema')).files;
   const run = { source: 'fleet', platform: 'github', repo: 'o/r', state: 'ok', complete: true };
 
-  /** The fake database plus a control_migrations ledger holding `rows`; counts every statement it was sent. */
+  /** The fake database plus a schema_migrations ledger holding `rows`; counts every statement it was sent. */
   function withLedger(rows) {
     const { sql, t } = makeDb();
     const seen = [];
     const wrapped = async (strings, ...v) => {
       const q = strings.join('?').replace(/\s+/g, ' ');
       seen.push(q);
-      if (/FROM control_migrations/.test(q)) return rows;
+      if (/FROM schema_migrations/.test(q)) return rows;
       return sql(strings, ...v);
     };
     return { sql: wrapped, t, seen };
   }
-  const full = files.map((f) => ({ name: f.name, sha256: f.sha }));
+  const full = files.map((f) => ({ version: f.version, name: f.baseName, checksum: f.sha }));
 
   it('behind (nothing applied): estate and self-scan answer not_checked with the reason and run no statement but the ledger read', async () => {
     core.resetCache();
@@ -132,9 +132,9 @@ describe('stores with the default guard: ledger behind writes nothing, ledger cu
     const estate = loadStore('estate');
     const r = await estate.recordRun(sql, run);
     assert.equal(r.persistence.state, 'not_checked');
-    assert.match(r.persistence.reason, /^\d+ pending \(first 0001_control_audit\.sql\)$/);
+    assert.match(r.persistence.reason, /^\d+ pending \(first 0001_baseline\.sql\)$/);
     assert.equal(t.runs.length, 0);
-    assert.deepEqual([...new Set(seen)], ['SELECT name, sha256 FROM control_migrations']);
+    assert.deepEqual([...new Set(seen)], ['SELECT version, name, checksum FROM schema_migrations ORDER BY version']);
     const heartbeats = loadStore('heartbeats');
     assert.equal((await heartbeats.beat(sql, 'worker_tick', 'ok', {})).state, 'not_checked');
     assert.equal(t.heartbeats.size, 0);
@@ -142,7 +142,7 @@ describe('stores with the default guard: ledger behind writes nothing, ledger cu
 
   it('a changed applied file is not_checked and names it', async () => {
     core.resetCache();
-    const { sql } = withLedger(full.map((x, i) => (i === 0 ? { ...x, sha256: 'e'.repeat(64) } : x)));
+    const { sql } = withLedger(full.map((x, i) => (i === 0 ? { ...x, checksum: 'e'.repeat(64) } : x)));
     const r = await loadStore('estate').recordRun(sql, run);
     assert.deepEqual(r.persistence, { state: 'not_checked', reason: `${files[0].name} changed` });
   });

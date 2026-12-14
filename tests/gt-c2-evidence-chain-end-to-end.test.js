@@ -164,11 +164,11 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClai
 
   it('POSITIVE CONTROL: consent -> session -> scan -> email -> status download -> verifyChain -> assessRefundClaim (B2B + EU consumer waiver)', async (t) => {
     if (skipNoPg(t)) return;
-    process.env.STRIPE_SECRET_KEY = 'sk_test_gt_c2_e2e';
+    process.env.STRIPE_SECRET_KEY = 'sk_test_' + '0'.repeat(16);
     process.env.GATETEST_EVIDENCE_HMAC_SECRET = TEST_HMAC;
     process.env.MAIL_PROVIDER = 'capture';
     process.env.GATETEST_MAIL_CAPTURE_DIR = mailCaptureDir;
-    process.env.SESSION_SECRET = 'test-session-secret-32-chars-ok!';
+    process.env.SESSION_SECRET = '0'.repeat(32);
 
     const consentRoute = loadConsentRouteWithSql(sql);
     const statusRoute = loadTsRoute('app/api/scan/status/route.ts', {
@@ -186,11 +186,7 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClai
 
     // 1A. B2B buyer submits clickwrap consent via POST /api/checkout/consent.
     const b2bConsentRes = await consentRoute.POST({
-      json: async () => ({
-        tier: 'full', repoUrl: REPO,
-        termsAccepted: true, businessInTrade: 'business', immediateDeliveryWaiver: true,
-        termsVersion: consentReceipt.CURRENT_TERMS_VERSION,
-      }),
+      json: async () => ({ tier: 'full', repoUrl: REPO, termsAccepted: true, businessInTrade: 'business', immediateDeliveryWaiver: true, termsVersion: consentReceipt.CURRENT_TERMS_VERSION }),
       cookies: { get: (k) => (k === 'gatetest_customer' ? { value: 'tok-alice' } : undefined) },
       headers: new Headers({ 'x-forwarded-for': '203.0.113.40', 'user-agent': 'GateTestE2E/1.0' }),
     });
@@ -254,11 +250,7 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClai
 
     // 1B. EU consumer (anonymous at consent time) with immediate-delivery waiver -> DELIVERED_FINAL_WITH_CONSENT.
     const euConsentRes = await consentRoute.POST({
-      json: async () => ({
-        tier: 'full', repoUrl: REPO_EU, jurisdiction: 'DE',
-        termsAccepted: true, businessInTrade: 'consumer', immediateDeliveryWaiver: true,
-        termsVersion: consentReceipt.CURRENT_TERMS_VERSION,
-      }),
+      json: async () => ({ tier: 'full', repoUrl: REPO_EU, jurisdiction: 'DE', termsAccepted: true, businessInTrade: 'consumer', immediateDeliveryWaiver: true, termsVersion: consentReceipt.CURRENT_TERMS_VERSION }),
       cookies: { get: () => undefined },
       headers: new Headers({ 'x-forwarded-for': '198.51.100.7', 'user-agent': 'EuBrowser/1.0' }),
     });
@@ -290,6 +282,24 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClai
     assert.equal(euAssessed.evaluation.summary.immediateConsent, true);
     assert.equal(euAssessed.evaluation.summary.delivered, true);
     assert.ok(euAssessed.disputePacket && euAssessed.disputePacket.consent_receipt.immediateDeliveryConsent === true);
+
+    // 1C. Cart checkout consent (tier="cart", GT-C.8 + GT-C.2) records legal.consent_accepted with verified actor & HMAC PII hashing.
+    const cartConsentRes = await consentRoute.POST({
+      json: async () => ({ tier: 'cart', termsAccepted: true, businessInTrade: 'business', immediateDeliveryWaiver: true, termsVersion: consentReceipt.CURRENT_TERMS_VERSION }),
+      cookies: { get: (k) => (k === 'gatetest_customer' ? { value: 'tok-alice' } : undefined) },
+      headers: new Headers({ 'x-forwarded-for': '203.0.113.44', 'user-agent': 'GateTestCart/1.0' }),
+    });
+    assert.equal(cartConsentRes.status, 200);
+    const cartReceiptId = cartConsentRes.body.consentReceiptId;
+    assert.match(cartReceiptId, /^cr_/);
+    const cartEvRows = await sql`SELECT actor, metadata FROM audit_log WHERE action = ${EVIDENCE_ACTIONS.CONSENT_ACCEPTED} AND resource_type = 'consent_receipt' AND resource_id = ${cartReceiptId}`;
+    assert.equal(cartEvRows.length, 1);
+    assert.equal(cartEvRows[0].actor, aliceActor);
+    assert.equal(cartEvRows[0].metadata.tier, 'cart');
+    assert.equal(cartEvRows[0].metadata.b2bInTrade, true);
+    assert.equal(cartEvRows[0].metadata.immediateDeliveryConsent, true);
+    const cartJson = JSON.stringify(cartEvRows[0]);
+    assert.ok(!cartJson.includes(ALICE) && !cartJson.includes('203.0.113.44'), 'no raw PII in cart consent evidence');
   });
 
   it('POSITIVE + NEGATIVE CONTROL: report download endpoints (/api/v1/scans/:id SARIF/JSON & /api/account/clients HTML/CSV)', async (t) => {
@@ -390,11 +400,7 @@ describe('GT-C.2 real PostgreSQL 16 end-to-end evidence chain & assessRefundClai
     process.env.GATETEST_EVIDENCE_HMAC_SECRET = TEST_HMAC;
     const consentRoute = loadConsentRouteWithSql(sql);
     const cRes = await consentRoute.POST({
-      json: async () => ({
-        tier: 'full', repoUrl: REPO_FAIL,
-        termsAccepted: true, businessInTrade: 'business', immediateDeliveryWaiver: true,
-        termsVersion: consentReceipt.CURRENT_TERMS_VERSION,
-      }),
+      json: async () => ({ tier: 'full', repoUrl: REPO_FAIL, termsAccepted: true, businessInTrade: 'business', immediateDeliveryWaiver: true, termsVersion: consentReceipt.CURRENT_TERMS_VERSION }),
       cookies: { get: (k) => (k === 'gatetest_customer' ? { value: 'tok-alice' } : undefined) },
       headers: new Headers({ 'x-forwarded-for': '203.0.113.55', 'user-agent': 'GateTestE2E/1.0' }),
     });
