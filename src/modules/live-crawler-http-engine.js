@@ -12,6 +12,7 @@ const { createMeter, addMeter } = require('./live-crawler-timing');
 const { createPolicy, postOnlyHrefs } = require('./live-crawler-politeness');
 const { extractVisibleText, extractTopHeadings, replaceSpans, tagKind } = require('../core/html-extract');
 const { isApiEndpointPath } = require('../core/api-path');
+const { diagnosticText } = require('../core/diagnostic');
 
 // Does the HTML carry <tag> with these attribute values and a non-empty
 // `need` attribute — in ANY attribute order? `<meta content="…"
@@ -327,7 +328,7 @@ async function crawlWithHttp(ctx) {
         // A page a hosted scan refuses to request is NOT checked, never a fetch failure.
         blocked.push({ url, kind: 'page', reason: err.reason });
       } else {
-        errors.push({ url, type: 'fetch-error', message: `Failed to fetch: ${err.message}` });
+        errors.push({ url, type: 'fetch-error', message: 'Could not reach target URL during HTTP crawl.', diagnostic: diagnosticText(err) });
       }
     }
   }

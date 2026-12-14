@@ -35,6 +35,7 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
 };
 
 const accountEntitlements = require("../../../../src/core/account-entitlements");
+const { buildCartCheckoutParams, ownedRecurringRefusal, claimPackCheckout } = require("@/app/lib/pack-checkout");
 const { CUSTOMER_COOKIE_NAME } = require("@/app/lib/customer-session");
 const { accountFromToken } = require("@/app/lib/verified-account");
 const productCatalog = require("@/app/lib/product-catalog");
@@ -103,7 +104,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let input: { tier?: string; repoUrl?: string; url?: string; sku?: string; consentReceiptId?: string };
+  let input: { tier?: string; repoUrl?: string; url?: string; sku?: string; skus?: unknown; consentReceiptId?: string };
   try {
     input = await req.json();
   } catch {
@@ -119,13 +120,24 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // GT-C.6: pack or bundle SKU. The account is the signed-in login (never the body); the same consent gate applies.
-  if (typeof input.sku === "string" && input.sku) {
+  // GT-C.6: pack or bundle SKU; GT-C.8: a cart ({ skus: [...] }) is one session. The account is the signed-in login
+  // (never the body); only SKU ids come from the body; the same consent gate applies to both.
+  if (Array.isArray(input.skus) || (typeof input.sku === "string" && input.sku)) {
     if (!csrfOk(req)) return NextResponse.json({ error: "Cross-site request refused", code: "invalid_request" }, { status: 403 });
     const who = accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, process.env.SESSION_SECRET || "");
-    const built = accountEntitlements.buildPackCheckoutParams({ skuId: input.sku, account: who.state === "signed_out" ? "" : who.login || "", baseUrl: BASE_URL, catalog: productCatalog });
+    const account = who.state === "signed_out" ? "" : who.login || "";
+    if (Array.isArray(input.skus)) {
+      const cart = buildCartCheckoutParams({ skus: input.skus, account, baseUrl: BASE_URL, catalog: productCatalog });
+      if (!cart.ok) return NextResponse.json(cart.body, { status: cart.status });
+      const owned = await ownedRecurringRefusal({ skuIds: input.skus, scope: cart.scope, sql: getDb(), catalog: productCatalog });
+      if (owned) return NextResponse.json(owned.body, { status: owned.status });
+      return claimedSession(req, input.skus as string[], cart.scope, "cart", cart.params, input.consentReceiptId);
+    }
+    const built = accountEntitlements.buildPackCheckoutParams({ skuId: input.sku, account, baseUrl: BASE_URL, catalog: productCatalog });
     if (!built.ok) return NextResponse.json(accountEntitlements.refusalBody(built), { status: built.status });
-    return gatedSession(req, () => `checkout:${built.scope}`, input.sku, new URLSearchParams(built.params), input.consentReceiptId);
+    const ownedSku = await ownedRecurringRefusal({ skuIds: [input.sku], scope: built.scope, sql: getDb(), catalog: productCatalog });
+    if (ownedSku) return NextResponse.json(ownedSku.body, { status: ownedSku.status });
+    return claimedSession(req, [input.sku as string], built.scope, String(input.sku), built.params, input.consentReceiptId);
   }
 
   const tier = TIERS[input.tier || ""];
@@ -226,6 +238,20 @@ export async function GET() {
 }
 
 /** The one place a Checkout Session is created: only after a matching consent receipt is claimed (terms + tax id collection). */
+// One open pack checkout per (account, pack): the claim lives in Postgres, the session expires before it does, and a
+// session that was not made gives the claim back.
+async function claimedSession(req: NextRequest, skuIds: string[], scope: string, tier: string, params: string, receiptId: unknown) {
+  const claim = await claimPackCheckout({ skuIds, scope, sql: getDb(), catalog: productCatalog });
+  if (claim.refusal) return NextResponse.json(claim.refusal.body, { status: claim.refusal.status });
+  const p = new URLSearchParams(params);
+  if (claim.expiresAt) p.set("expires_at", String(claim.expiresAt));
+  try {
+    const res = await gatedSession(req, () => `checkout:${scope}`, tier, p, receiptId);
+    if (res.status >= 400) await claim.release();
+    return res;
+  } catch (err) { await claim.release(); throw err; }
+}
+
 async function gatedSession(req: NextRequest, tenantId: () => string, tier: string, params: URLSearchParams, receiptId: unknown) {
   try {
     const session = await consentReceipts.createCheckoutSessionWithConsent(getDb(), {

@@ -8,10 +8,10 @@ const { assertSchema } = require('./migrate/require-schema');
 const { withTenantTransaction } = require('./tenant-rls');
 const { normalizeRepoUrl } = require('./continuous-subscription-store');
 const { renderHtmlReport } = require('./ciso-report-generator');
+const { aggregateClientAttribution, buildClientHeaderHtml, buildClientReportMarkdown, renderAttributionCsv } = require('../../../src/core/client-attribution');
 
 const MAX_REPOS = 200;
 const PERIOD_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** { name, logoUrl, repos } from untrusted input, or { invalid: the offending field name } (name 1-80 chars, https logo, at most MAX_REPOS repository URLs). Logos must be https; repos normalise to host/owner/repo. */
 function parseClientInput(body, { partial = false } = {}) {
@@ -49,26 +49,21 @@ function periodRange(period, now = new Date()) {
 const ownerKey = (email) => String(email || '').trim().toLowerCase();
 /** Schema gate (0021 client_groups) then the normalised owner key. */
 const begin = async (raw) => { await assertSchema(21); return ownerKey(raw); };
-/** Clients with repos and the period's scan count each: one tenant transaction, three reads. */
-async function listClients(sql, rawOwner, range) {
+/** Clients with repos, scan counts, and spend attribution plus unattributed totals: one tenant transaction, three reads. */
+async function listClientsWithAttribution(sql, rawOwner, range) {
   const owner = await begin(rawOwner);
-  const [clients, repos, counts] = await withTenantTransaction(sql, owner, (tx) => [
+  const [clients, repos, scanRows] = await withTenantTransaction(sql, owner, (tx) => [
     tx`SELECT id, name, logo_url, created_at FROM client_groups WHERE owner_email = ${owner} ORDER BY lower(name)`,
     tx`SELECT client_id, repo FROM client_group_repos WHERE owner_email = ${owner} ORDER BY repo`,
-    tx`SELECT repo_url, COUNT(*)::int AS n FROM scans WHERE LOWER(customer_email) = ${owner}
-       AND created_at >= ${range.start} AND created_at < ${range.end} GROUP BY repo_url`,
+    tx`SELECT repo_url, tier, status, COUNT(*)::int AS n,
+              COUNT(*) FILTER (WHERE status = 'completed' AND COALESCE(tier_price_usd, 0) > 0)::int AS paid_n,
+              COALESCE(SUM(ROUND(tier_price_usd * 100)) FILTER (WHERE status = 'completed' AND COALESCE(tier_price_usd, 0) > 0), 0)::bigint AS paid_cents
+       FROM scans WHERE LOWER(customer_email) = ${owner}
+       AND created_at >= ${range.start} AND created_at < ${range.end} GROUP BY repo_url, tier, status`,
   ]);
-  const perRepo = new Map();
-  for (const c of counts) { const k = normalizeRepoUrl(c.repo_url); if (k) perRepo.set(k, (perRepo.get(k) || 0) + c.n); }
-  return clients.map((c) => {
-    const mine = repos.filter((r) => String(r.client_id) === String(c.id)).map((r) => r.repo);
-    return {
-      id: String(c.id), name: c.name, logoUrl: c.logo_url, repos: mine,
-      scans: mine.reduce((sum, r) => sum + (perRepo.get(r) || 0), 0),
-      repoScans: mine.map((r) => ({ repo: r, scans: perRepo.get(r) || 0 })),
-    };
-  });
+  return aggregateClientAttribution({ clients, repos, scanRows, normalizeRepo: normalizeRepoUrl });
 }
+const listClients = async (sql, rawOwner, range) => (await listClientsWithAttribution(sql, rawOwner, range)).clients;
 
 /** Create a client (null when the name is taken). Repos already in another client move here. */
 async function createClient(sql, rawOwner, input) {
@@ -112,13 +107,11 @@ async function deleteClient(sql, rawOwner, id) {
   return rows.length > 0;
 }
 
-/** The existing HTML report renderer over a per-client summary, with the client's logo and name injected. */
+/** The existing HTML report renderer over a per-client summary + attribution, with the client's logo and name escaped. */
 function renderClientReport(client, range) {
-  const md = [`# ${client.name}: scan activity ${range.period}`, '', `**${client.scans}** scans across **${client.repos.length}** repositories.`, '', '| Repository | Scans |', '| --- | --- |',
-    ...client.repoScans.map((r) => `| ${r.repo} | ${r.scans} |`)].join('\n');
-  const logo = client.logoUrl ? `<img src="${esc(client.logoUrl)}" alt="${esc(client.name)} logo" style="max-height:64px" />` : '';
-  const header = `<header style="display:flex;align-items:center;gap:1rem">${logo}<strong>${esc(client.name)}</strong></header>`;
-  return renderHtmlReport(md, client.name).replace('<body>', `<body>\n${header}`);
+  const md = buildClientReportMarkdown(client, range);
+  const header = buildClientHeaderHtml(client);
+  return renderHtmlReport(md, client.name).replace('<body>', () => `<body>\n${header}`);
 }
 
-module.exports = { parseClientInput, periodRange, listClients, createClient, updateClient, deleteClient, renderClientReport };
+module.exports = { parseClientInput, periodRange, listClients, listClientsWithAttribution, createClient, updateClient, deleteClient, renderClientReport, renderAttributionCsv };

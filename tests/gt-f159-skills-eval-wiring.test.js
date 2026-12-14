@@ -80,10 +80,10 @@ describe('[GT-F.159] scripts/ops/skills-eval-check.js production wiring', () => 
     assert.equal(report.status, 'PASSED');
     assert.equal(report.evalCoverageStatus, 'NOT CHECKED');
     assert.equal(report.mode, 'truthfulness');
-    assert.equal(report.summary.totalSkills, 12);
+    assert.equal(report.summary.totalSkills, 13);
     assert.equal(report.summary.passed, 0);
     assert.equal(report.summary.blocked, 0);
-    assert.equal(report.summary.notChecked, 12);
+    assert.equal(report.summary.notChecked, 13);
     assert.equal(report.summary.readmeUnverifiedClaims, 0);
     assert.deepEqual(report.findings, []);
 

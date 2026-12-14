@@ -10,12 +10,13 @@
 // refused call is `ok: false` — never a "Diagnosis unavailable" verdict.
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { applyUnifiedDiff, parseUnifiedDiff } = require('../website/app/lib/heal/unified-diff');
 const diagnose = require('../website/app/lib/heal/diagnose');
 const { CHEAP_MODEL } = require('../website/app/lib/engine-models');
+const { allowServerSpend } = require('./helpers/server-ceiling');
 
 const PATH = 'website/app/lib/example.js';
 const FILE = ['a', 'b', 'c', 'd', 'e', 'f'].join('\n') + '\n';
@@ -96,6 +97,9 @@ describe('applyUnifiedDiff — applies exactly or refuses with the reason', () =
 });
 
 describe('diagnoseWithClaude — pure, counted, three-state', () => {
+  let restoreCeiling;
+  beforeEach(() => { restoreCeiling = allowServerSpend(); }); // D-C: a blank ceiling is not checked
+  afterEach(() => restoreCeiling());
   const target = {
     errorType: 'TypeError', message: 'x', culprit: 'c', file: PATH, lineno: 3, functionName: 'f', frames: [],
     issueUrl: '', issueTitle: '', repoName: null, sentryIssueId: 's1',

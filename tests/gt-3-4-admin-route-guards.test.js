@@ -194,7 +194,10 @@ async function freshFor(cookies) {
 
 describe('GT-3.4 inventory (generated from the tree)', () => {
   it('finds the mutating handlers and classifies every one', () => {
-    assert.ok(HANDLERS.length >= 33, `expected at least 33 mutating handlers, found ${HANDLERS.length}`);
+    // Floor 31: PR #11961 (GT-F.330) retired the mutating POST handlers of api/admin/hn-launch/draft and
+    // api/admin/seo/submit (33 -> 31). hn-launch/poll and metrics/launch were GET-only; the replacement
+    // api/control/launch is GET-only, so no mutating handler escaped the inventory.
+    assert.ok(HANDLERS.length >= 31, `expected at least 31 mutating handlers, found ${HANDLERS.length}`);
     const unclassified = HANDLERS.filter((h) => h.c.kind === 'unclassified').map(label);
     assert.deepEqual(unclassified, [], 'a mutating admin handler calls no known guard');
   });

@@ -28,15 +28,28 @@ export async function GET(req: NextRequest) {
   if ("refusal" in who) return who.refusal;
   const range = store.periodRange(req.nextUrl.searchParams.get("period"));
   if (!range) return json({ error: "period must be YYYY-MM" }, 400);
+  const format = req.nextUrl.searchParams.get("format");
+  const reportId = req.nextUrl.searchParams.get("report");
+  if (format !== null && format !== "json" && format !== "csv") return json({ error: "format must be json or csv" }, 400);
+  if (reportId !== null && format === "csv") return json({ error: "report and format=csv cannot be combined" }, 400);
   try {
-    const clients = await store.listClients(getDb(), who.email, range);
-    const reportId = req.nextUrl.searchParams.get("report");
-    if (reportId === null) return json({ period: range.period, clients });
+    const { clients, unattributed } = typeof store.listClientsWithAttribution === "function"
+      ? await store.listClientsWithAttribution(getDb(), who.email, range)
+      : { clients: await store.listClients(getDb(), who.email, range), unattributed: null };
+    if (format === "csv") {
+      return new NextResponse(store.renderAttributionCsv(clients, range, unattributed), {
+        headers: { ...NO_STORE, "content-type": "text/csv; charset=utf-8", "x-content-type-options": "nosniff",
+          "content-disposition": `attachment; filename="client-attribution-${range.period}.csv"` },
+      });
+    }
+    if (reportId === null) return json(unattributed ? { period: range.period, clients, unattributed } : { period: range.period, clients });
     const client = clients.find((c: { id: string }) => c.id === reportId);
     if (!client) return json({ error: "client not found" }, 404);
+    const safeId = String(client.id).replace(/[^A-Za-z0-9_-]/g, "");
     return new NextResponse(store.renderClientReport(client, range), {
-      headers: { ...NO_STORE, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https:",
-        "content-disposition": `attachment; filename="client-report-${client.id}-${range.period}.html"` },
+      headers: { ...NO_STORE, "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https:",
+        "content-disposition": `attachment; filename="client-report-${safeId}-${range.period}.html"` },
     });
   } catch (err) {
     return json(publicError(err, "database_unavailable", "account/clients"), 503);

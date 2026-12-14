@@ -1,8 +1,8 @@
 'use strict';
 /**
- * Paid audit packs (ADR-035 stage 4): the registry, the CLI gate and the
- * licence-key path. The shipped registry is EMPTY until Craig approves a price,
- * so the gate is exercised through the `paidPacks` test seam with a real pack id.
+ * Paid audit packs (ADR-035 stage 4, GT-S.28): the catalog-derived PAID_PACKS
+ * registry, the CLI gate, and the licence-key / pack-licence path. Gate unit
+ * tests also exercise the `paidPacks` test seam with a real pack id.
  */
 
 const { describe, it } = require('node:test');
@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { makeTempDir, tempDirEnv } = require('./helpers/tmp-dir');
-const { PAID_PACKS, isPaidPack, packEntitlement, entitlementForPackId, packNotCheckedLine } = require('../src/core/paid-packs');
+const { PACK_IDS, PAID_PACKS, isPaidPack, packEntitlement, entitlementForPackId, packNotCheckedLine } = require('../src/core/paid-packs');
 const licensed = require('../src/core/licensed-modules');
 const { runPackAudit, resolvePackOptions } = require('../bin/gatetest-audit');
 const { siteUrl } = require('../src/core/site-url');
@@ -31,8 +31,9 @@ const audit = (extra) => runPackAudit({ targetDir: target(), profile: PACK, pack
 const stubVerify = (entitlements) => async () => ({ status: 200, json: async () => ({ entitlements, org: 'acme', expiresAt: null }) });
 
 describe('the registry', () => {
-  it('starts empty: no pack is paid until its price is approved', () => {
-    assert.deepStrictEqual(Object.keys(PAID_PACKS), []);
+  it('is derived from the catalog pack list (GT-S.28) and frozen', () => {
+    assert.deepStrictEqual(Object.keys(PAID_PACKS), [...PACK_IDS]);
+    assert.ok(Object.keys(PAID_PACKS).length > 0);
     assert.ok(Object.isFrozen(PAID_PACKS));
   });
 
@@ -85,7 +86,7 @@ describe('the gate', () => {
   });
 
   it('control: a free pack is unaffected, with or without entitlements', () => {
-    for (const extra of [{}, { entitlements: new Set() }, { paidPacks: {} }]) {
+    for (const extra of [{ paidPacks: {} }, { paidPacks: {}, entitlements: new Set() }]) {
       const res = audit(extra);
       assert.strictEqual(res.error, null);
       assert.ok(res.report);
@@ -129,7 +130,7 @@ describe('the licence key path (same resolver as No-Slop, verify call stubbed)',
 
   it('resolvePackOptions makes no verify call for a free pack and leaves argv untouched', async () => {
     let called = false;
-    const argv = ['somewhere', `--profile=${PACK}`];
+    const argv = ['somewhere', '--profile=not-a-paid-pack'];
     const out = await resolvePackOptions(argv, { GATETEST_API_KEY: KEY }, async () => { called = true; return {}; });
     assert.strictEqual(called, false);
     assert.strictEqual(out, argv);
@@ -143,16 +144,20 @@ describe('our own tooling', () => {
     assert.match(src, /require\('\.\.\/\.\.\/bin\/gatetest-audit\.js'\)\.main\(/);
   });
 
-  it('the wrapper runs a free pack end to end', () => {
+  it('the wrapper runs a paid pack end to end under the first-party grant', () => {
     const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'lib', 'first-party-audit-cli.js'), target(), `--profile=${PACK}`], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...tempDirEnv(makeTempDir('gt-paid-fp-')) } });
     assert.strictEqual(JSON.parse(res.stdout).packId, PACK);
   });
 });
 
 describe('the CLI process', () => {
-  it('a free pack exits exactly as before and prints no licence line', () => {
-    const res = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'gatetest-audit.js'), target(), `--profile=${PACK}`, '--format=json'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...tempDirEnv(makeTempDir('gt-paid-cli-')) } });
-    assert.ok(!/licence key/.test(res.stderr));
-    assert.strictEqual(JSON.parse(res.stdout).packId, PACK);
+  it('control: a shipped pack with no key exits 2 NOT CHECKED and names the licence key', () => {
+    const env = { ...process.env, ...tempDirEnv(makeTempDir('gt-paid-cli-')) };
+    delete env.GATETEST_API_KEY;
+    delete env.GATETEST_OFFLINE_ENTITLEMENT_TOKEN;
+    delete env.GATETEST_PACK_LICENCE;
+    const res = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'gatetest-audit.js'), target(), `--profile=${PACK}`, '--format=json'], { cwd: ROOT, encoding: 'utf8', env });
+    assert.strictEqual(res.status, 2);
+    assert.match(res.stderr, /NOT CHECKED.*licence key/);
   });
 });

@@ -13,6 +13,7 @@ const { ParseIndex } = require('../core/parse-index');
 const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = require('../core/synthetic-value');
 const { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues } = require('../core/ast-secrets');
 const { safeReadTextFile, resolveProjectRoot, ensureResult, recordFileNotChecked } = require('../core/module-file-guard');
+const { failureDetails } = require('../core/diagnostic');
 const { checkEnvTemplates } = require('./secrets-env-template');
 const { isAgentCredentialPath, redactProviderKeys, findStructuredSecrets, buildSecretCheckPayload } = require('./secrets-structured');
 
@@ -1791,9 +1792,7 @@ class SecretsModule extends BaseModule {
         result.addCheck(`secrets:tracked-${filename}`, false, {
           file: filename,
           severity: verdict.severity,
-          message: unconfirmed
-            ? `${verdict.message} — git could not confirm whether it is tracked (${why}); reported so a committed credential cannot hide behind a git failure`
-            : verdict.message,
+          ...failureDetails(unconfirmed ? `${verdict.message} — git could not confirm whether it is tracked (${why}); reported so a committed credential cannot hide behind a git failure` : verdict.message, verdict.diagnostic),
           suggestion: `Add "${filename}" to .gitignore and remove from git tracking`,
         });
       }
@@ -1818,8 +1817,9 @@ class SecretsModule extends BaseModule {
     if (!read.ok) {
       recordFileNotChecked(result, 'secrets', filename, read);
       if (read.error === 'Not a regular file') return null;
-      const why = read.reason === 'oversize' ? `exceeds ${read.maxBytes}-byte scan limit` : (read.error || 'unreadable');
-      return { severity: 'warning', message: `${filename} is tracked by git but could not be read (${why}) — verify it holds no credential` };
+      const oversize = read.reason === 'oversize';
+      const msg = `${filename} is tracked by git but could not be read${oversize ? ` (exceeds ${read.maxBytes}-byte scan limit)` : ''} — verify it holds no credential`;
+      return failureDetails(msg, oversize ? undefined : read.error, { severity: 'warning' });
     }
     const content = read.content;
     const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith(';'));

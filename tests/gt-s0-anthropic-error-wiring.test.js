@@ -13,6 +13,7 @@
 
 const { describe, it, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const { allowServerSpend } = require('./helpers/server-ceiling');
 const http = require('node:http');
 const https = require('node:https');
 // Pre-load guarded-fetch before any globalThis.fetch loopback routing so NATIVE_FETCH captures real fetch.
@@ -115,17 +116,19 @@ describe('hosted AI callers over real loopback HTTP server', () => {
   const realHttpsRequest = https.request;
   let savedKey;
   let savedBudget;
+  let restoreCeiling;
 
   beforeEach(() => {
     requestCount = 0;
     savedKey = process.env.ANTHROPIC_API_KEY;
     savedBudget = process.env.GATETEST_DAILY_API_BUDGET_USD;
     process.env.ANTHROPIC_API_KEY = SYNTHETIC_KEY;
-    delete process.env.GATETEST_DAILY_API_BUDGET_USD;
+    restoreCeiling = allowServerSpend();
     https.request = (opts, cb) => http.request({ ...opts, host: '127.0.0.1', hostname: '127.0.0.1', port }, cb);
   });
 
   afterEach(() => {
+    restoreCeiling();
     https.request = realHttpsRequest;
     if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = savedKey;
     if (savedBudget === undefined) delete process.env.GATETEST_DAILY_API_BUDGET_USD; else process.env.GATETEST_DAILY_API_BUDGET_USD = savedBudget;

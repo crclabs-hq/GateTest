@@ -498,8 +498,6 @@ function diagnoseCacheHeaders(headers: Headers): string[] {
   return diagnoses;
 }
 
-const SHA_RE_40 = /\b([a-f0-9]{40})\b/i;
-
 function extractSha(body: string): { sha: string | null; nextBuildId: string | null } {
   // Priority 1: <meta name="commit" content="<40-hex>">
   const meta1 = body.match(/<meta\s+name=["']commit["']\s+content=["']([a-f0-9]{40})["']/i);

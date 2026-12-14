@@ -216,9 +216,9 @@ export function getRegulationBySlug(slug: string): Regulation | null {
 }
 
 /**
- * Module-name → URL slug (matches /modules/<slug> route). Mirrors the
- * algorithm in components/howitworks/module-slugs.ts so that links from
- * regulation pages resolve to the right module page.
+ * Module-name → URL slug (matches /modules/<slug> route). The one TS
+ * definition: components/howitworks/module-slugs.ts imports it. The all-urls.js
+ * worker re-implements it in plain JS (tests/seo-auto-submission.test.js checks sample slugs).
  */
 export function moduleNameToSlug(name: string): string {
   return name

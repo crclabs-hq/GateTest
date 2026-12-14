@@ -5,9 +5,8 @@
  */
 
 const {
-  DEFAULT_METHOD_NOTE,
-  buildPublicPrecisionPageData,
-  auditPublicPrecisionHonesty,
+  DEFAULT_METHOD_NOTE, buildPublicPrecisionPageData, auditPublicPrecisionHonesty,
+  ANSWER_KEY_METHOD_NOTE, buildAnswerKeyRecallData, loadAnswerKeyRecall, auditAnswerKeyRecallHonesty, resolveAnswerKeyRecall,
 } = require('../../../src/core/public-precision-page-data');
 
 /**
@@ -70,8 +69,6 @@ function resolvePrecisionStanding(precisionDoc, ruleStandingLedger) {
 }
 
 module.exports = {
-  DEFAULT_METHOD_NOTE,
-  buildPublicPrecisionPageData,
-  auditPublicPrecisionHonesty,
-  resolvePrecisionStanding,
+  DEFAULT_METHOD_NOTE, buildPublicPrecisionPageData, auditPublicPrecisionHonesty, resolvePrecisionStanding,
+  ANSWER_KEY_METHOD_NOTE, buildAnswerKeyRecallData, loadAnswerKeyRecall, auditAnswerKeyRecallHonesty, resolveAnswerKeyRecall,
 };

@@ -22,7 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const BaseModule = require('./base-module');
-const { parseBunLock } = require('../core/lockfiles/bun-lock');
+const { parseLockfileTuples, parseManifestTuples } = require('../core/supply-chain/tuples');
 const { diagnosticText, failureDetails } = require('../core/diagnostic');
 const { repoRelative } = require('../core/repo-path');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
@@ -36,6 +36,11 @@ class SbomModule extends BaseModule {
     const root = config.projectRoot || process.cwd();
     const components = [];
     const warnings = [];
+    let hasParseErrors = false;
+    const recordFailure = (file, reason, diagnostic) => {
+      hasParseErrors = true;
+      this._recordNotChecked(result, file, reason, warnings, diagnostic);
+    };
 
     // ── npm / yarn / pnpm ────────────────────────────────────────────────────
     const pkgJsonPath = path.join(root, 'package.json');
@@ -51,14 +56,19 @@ class SbomModule extends BaseModule {
         }, 'lockfile', lockfiles);
         warnings.push(filed ? 'npm lockfile missing' : 'npm lockfile not read (in the repository, or the tree was partial)');
       } else {
-        const npmComponents = this._parseNpm(root, pkgJsonPath, foundLock ? path.join(root, foundLock) : null);
+        const npmErrors = [];
+        const npmComponents = this._parseNpm(root, pkgJsonPath, foundLock ? path.join(root, foundLock) : null, npmErrors);
         components.push(...npmComponents);
+        let bunFailed = false;
         if (foundLock === 'bun.lock') {
           const bun = this._bunLockRead(path.join(root, 'bun.lock'));
           if (bun.ok) components.push(...this._bunComponents(bun, npmComponents));
-          else this._bunNotChecked(result, bun, warnings);
+          else { bunFailed = true; hasParseErrors = true; this._bunNotChecked(result, bun, warnings); }
         }
-        result.addCheck('sbom:npm', true, { message: `npm: ${npmComponents.length} packages inventoried` });
+        for (const e of npmErrors) recordFailure(e.file, e.reason, e.diagnostic);
+        if (npmErrors.length === 0 && !bunFailed) {
+          result.addCheck('sbom:npm', true, { message: `npm: ${npmComponents.length} packages inventoried` });
+        }
       }
     }
 
@@ -66,39 +76,56 @@ class SbomModule extends BaseModule {
     const reqFiles = ['requirements.txt', 'Pipfile.lock', 'poetry.lock'];
     const foundReq = reqFiles.find(f => fs.existsSync(path.join(root, f)));
     if (foundReq) {
-      const pyComponents = this._parsePython(path.join(root, foundReq));
+      const pyErrors = [];
+      const pyComponents = this._parsePython(path.join(root, foundReq), pyErrors);
       components.push(...pyComponents);
-      result.addCheck('sbom:python', true, { message: `Python: ${pyComponents.length} packages inventoried` });
+      for (const e of pyErrors) recordFailure(e.file, e.reason, e.diagnostic);
+      if (pyErrors.length === 0) {
+        result.addCheck('sbom:python', true, { message: `Python: ${pyComponents.length} packages inventoried` });
+      }
     }
 
     // ── Go ───────────────────────────────────────────────────────────────────
     const goSum = path.join(root, 'go.sum');
     if (fs.existsSync(goSum)) {
-      const goComponents = this._parseGoSum(goSum);
+      const goErrors = [];
+      const goComponents = this._parseGoSum(goSum, goErrors);
       components.push(...goComponents);
-      result.addCheck('sbom:go', true, { message: `Go: ${goComponents.length} modules inventoried` });
+      for (const e of goErrors) recordFailure(e.file, e.reason, e.diagnostic);
+      if (goErrors.length === 0) {
+        result.addCheck('sbom:go', true, { message: `Go: ${goComponents.length} modules inventoried` });
+      }
     }
 
     // ── Rust ─────────────────────────────────────────────────────────────────
     const cargoLock = path.join(root, 'Cargo.lock');
     if (fs.existsSync(cargoLock)) {
-      const rustComponents = this._parseCargoLock(cargoLock);
+      const rustErrors = [];
+      const rustComponents = this._parseCargoLock(cargoLock, rustErrors);
       components.push(...rustComponents);
-      result.addCheck('sbom:rust', true, { message: `Rust: ${rustComponents.length} crates inventoried` });
+      for (const e of rustErrors) recordFailure(e.file, e.reason, e.diagnostic);
+      if (rustErrors.length === 0) {
+        result.addCheck('sbom:rust', true, { message: `Rust: ${rustComponents.length} crates inventoried` });
+      }
     }
 
     // ── Ruby ─────────────────────────────────────────────────────────────────
     const gemfileLock = path.join(root, 'Gemfile.lock');
     if (fs.existsSync(gemfileLock)) {
-      const rubyComponents = this._parseGemfileLock(gemfileLock);
+      const rubyErrors = [];
+      const rubyComponents = this._parseGemfileLock(gemfileLock, rubyErrors);
       components.push(...rubyComponents);
-      result.addCheck('sbom:ruby', true, { message: `Ruby: ${rubyComponents.length} gems inventoried` });
+      for (const e of rubyErrors) recordFailure(e.file, e.reason, e.diagnostic);
+      if (rubyErrors.length === 0) {
+        result.addCheck('sbom:ruby', true, { message: `Ruby: ${rubyComponents.length} gems inventoried` });
+      }
     }
 
     if (components.length === 0 && warnings.length === 0) {
       result.addCheck('sbom:no-deps', true, { message: 'No recognized dependency files found — SBOM is empty' });
       return;
     }
+    if (components.length === 0 && hasParseErrors) return;
 
     // ── Emit the SBOM as a JSON artifact ─────────────────────────────────────
     // Move 17: the artifact root (`<project>/.gatetest/` by default, the
@@ -168,53 +195,67 @@ class SbomModule extends BaseModule {
     } catch { return path.basename(root); }
   }
 
-  _parseNpm(root, pkgJsonPath, lockPath) {
+  _parseNpm(root, pkgJsonPath, lockPath, errors = null) {
     const components = [];
+    let manifest;
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
-      const allDeps = {
-        ...pkg.dependencies,
-        ...pkg.devDependencies,
-        ...pkg.peerDependencies,
-        ...pkg.optionalDependencies,
-      };
+      manifest = parseManifestTuples('npm', fs.readFileSync(pkgJsonPath, 'utf8'), 'package.json');
+    } catch (err) {
+      if (errors) errors.push({ file: 'package.json', reason: 'package.json could not be read', diagnostic: diagnosticText(err) });
+      return components;
+    }
+    if (!manifest.ok) {
+      if (errors) errors.push({ file: 'package.json', reason: manifest.notChecked, diagnostic: manifest.diagnostic });
+      return components;
+    }
 
-      // Try to read exact versions from lockfile
-      let exactVersions = {};
-      if (lockPath && fs.existsSync(lockPath)) {
-        try {
-          const lockName = path.basename(lockPath);
-          if (lockName === 'bun.lock') {
-            const bun = this._bunLockRead(lockPath);
-            // Root-level entries (path === name) are the versions the manifest resolves to.
-            if (bun.ok) for (const p of bun.packages) if (p.path === p.name) exactVersions[p.name] = p.version;
-          }
-          if (lockName === 'package-lock.json') {
-            const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-            const packages = lock.packages || lock.dependencies || {};
-            for (const [key, val] of Object.entries(packages)) {
-              const name = key.replace(/^node_modules\//, '');
-              if (name && val.version) exactVersions[name] = val.version;
+    const exactVersions = new Map();
+    if (lockPath && fs.existsSync(lockPath)) {
+      const lockName = path.basename(lockPath);
+      try {
+        const parsed = parseLockfileTuples(lockName, fs.readFileSync(lockPath, 'utf8'));
+        if (parsed.ok) {
+          for (const t of parsed.tuples) {
+            if (!t.version) continue;
+            if (lockName === 'bun.lock') {
+              if (t.path === t.name) exactVersions.set(t.name, t.version);
+            } else if (lockName === 'package-lock.json') {
+              if (!t.path || t.path === `node_modules/${t.name}` || !exactVersions.has(t.name)) exactVersions.set(t.name, t.version);
+            } else if (!exactVersions.has(t.name)) {
+              exactVersions.set(t.name, t.version);
             }
           }
-        } catch { /* error-ok — use range from package.json */ }
+        } else if (errors && lockName !== 'bun.lock') {
+          errors.push({ file: lockName, reason: parsed.notChecked, diagnostic: parsed.diagnostic });
+        }
+      } catch (err) {
+        if (errors && lockName !== 'bun.lock') errors.push({ file: lockName, reason: `${lockName} could not be read`, diagnostic: diagnosticText(err) });
       }
+    }
 
-      for (const [name, range] of Object.entries(allDeps)) {
-        const version = exactVersions[name] || range.replace(/^[\^~>=<]/, '');
-        components.push({
-          type: 'npm',
-          name,
-          version,
-          purl: `pkg:npm/${name.replace('/', '%2F')}@${version}`,
-        });
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
+    const byName = new Map();
+    for (const t of manifest.tuples) byName.set(t.name, t.version);
+    for (const [name, range] of byName) {
+      const version = exactVersions.get(name) || range.replace(/^[\^~>=<]/, '');
+      components.push({
+        type: 'npm',
+        name,
+        version,
+        purl: `pkg:npm/${name.replace('/', '%2F')}@${version}`,
+      });
+    }
     return components;
   }
 
   _bunLockRead(lockPath) {
-    try { return parseBunLock(fs.readFileSync(lockPath, 'utf8')); } catch (err) { return { ok: false, reason: 'bun.lock could not be read', diagnostic: diagnosticText(err) }; }
+    try {
+      const res = parseLockfileTuples('bun.lock', fs.readFileSync(lockPath, 'utf8'));
+      return res.ok
+        ? { ok: true, packages: res.meta.rawPackages, workspaces: res.meta.workspaces }
+        : { ok: false, reason: res.notChecked, ...(res.diagnostic ? { diagnostic: res.diagnostic } : {}) };
+    } catch (err) {
+      return { ok: false, reason: 'bun.lock could not be read', diagnostic: diagnosticText(err) };
+    }
   }
 
   /** Every resolved registry package in a bun.lock, workspace links excluded. */
@@ -236,93 +277,72 @@ class SbomModule extends BaseModule {
     return bun.ok ? this._bunComponents(bun) : [];
   }
 
-  _bunNotChecked(result, bun, warnings) {
-    result.addCheck('sbom:not-checked:bun.lock', false, failureDetails(`bun.lock NOT checked: ${bun.reason}; its packages are not in the SBOM`, bun.diagnostic, {
+  _recordNotChecked(result, file, reason, warnings, diagnostic) {
+    result.addCheck(`sbom:not-checked:${file}`, false, failureDetails(`${file} NOT checked: ${reason}; its packages are not in the SBOM`, diagnostic, {
       severity: 'info',
       notChecked: true,
     }));
-    warnings.push('bun.lock not read');
+    warnings.push(`${file} not read`);
   }
 
-  _parsePython(filePath) {
-    const components = [];
+  _bunNotChecked(result, bun, warnings) {
+    this._recordNotChecked(result, 'bun.lock', bun.reason, warnings, bun.diagnostic);
+  }
+
+  _parsePython(filePath, errors = null) {
     const name = path.basename(filePath);
-    try {
-      const content = fs.readFileSync(filePath, 'utf8');
-      if (name === 'requirements.txt') {
-        for (const line of content.split(/\r?\n/)) {
-          const clean = line.split('#')[0].trim();
-          if (!clean) continue;
-          const m = clean.match(/^([A-Za-z0-9_.-]+)\s*[=><~!]+\s*([^\s,]+)/);
-          if (m) components.push({ type: 'pypi', name: m[1].toLowerCase(), version: m[2], purl: `pkg:pypi/${m[1].toLowerCase()}@${m[2]}` });
-        }
-      } else if (name === 'poetry.lock') {
-        const blocks = content.split(/\n\[\[package\]\]\n/).slice(1);
-        for (const block of blocks) {
-          const nameM = block.match(/name = "([^"]+)"/);
-          const verM = block.match(/version = "([^"]+)"/);
-          if (nameM && verM) {
-            components.push({ type: 'pypi', name: nameM[1], version: verM[1], purl: `pkg:pypi/${nameM[1]}@${verM[1]}` });
-          }
-        }
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
-    return components;
+    let content;
+    try { content = fs.readFileSync(filePath, 'utf8'); } catch (err) {
+      if (errors) errors.push({ file: name, reason: `${name} could not be read`, diagnostic: diagnosticText(err) });
+      return [];
+    }
+    if (name === 'requirements.txt') {
+      const res = parseManifestTuples('pip', content, name);
+      if (!res.ok) { if (errors) errors.push({ file: name, reason: res.notChecked }); return []; }
+      return res.tuples.filter((t) => t.version).map((t) => ({
+        type: 'pypi', name: t.name.toLowerCase(), version: t.version, purl: `pkg:pypi/${t.name.toLowerCase()}@${t.version}`,
+      }));
+    }
+    if (name === 'poetry.lock') {
+      const res = parseLockfileTuples('poetry.lock', content);
+      if (!res.ok) { if (errors) errors.push({ file: name, reason: res.notChecked }); return []; }
+      return res.tuples.map((t) => ({ type: 'pypi', name: t.name, version: t.version, purl: `pkg:pypi/${t.name}@${t.version}` }));
+    }
+    if (errors) errors.push({ file: name, reason: `no extractor for ${name}` });
+    return [];
   }
 
-  _parseGoSum(goSumPath) {
-    const components = [];
-    const seen = new Set();
-    try {
-      const content = fs.readFileSync(goSumPath, 'utf8');
-      for (const line of content.split(/\r?\n/)) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length < 2) continue;
-        const [modver] = parts;
-        const lastAt = modver.lastIndexOf('@');
-        if (lastAt < 0) continue;
-        const modPath = modver.slice(0, lastAt);
-        const version = modver.slice(lastAt + 1).replace(/\/go\.mod$/, '');
-        const key = `${modPath}@${version}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        components.push({ type: 'golang', name: modPath, version, purl: `pkg:golang/${modPath}@${version}` });
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
-    return components;
+  _parseGoSum(goSumPath, errors = null) {
+    let content;
+    try { content = fs.readFileSync(goSumPath, 'utf8'); } catch (err) {
+      if (errors) errors.push({ file: 'go.sum', reason: 'go.sum could not be read', diagnostic: diagnosticText(err) });
+      return [];
+    }
+    const res = parseLockfileTuples('go.sum', content);
+    if (!res.ok) { if (errors) errors.push({ file: 'go.sum', reason: res.notChecked }); return []; }
+    return res.tuples.map((t) => ({ type: 'golang', name: t.name, version: t.version, purl: `pkg:golang/${t.name}@${t.version}` }));
   }
 
-  _parseCargoLock(cargoLockPath) {
-    const components = [];
-    try {
-      const content = fs.readFileSync(cargoLockPath, 'utf8');
-      const blocks = content.split('\n[[package]]\n').slice(1);
-      for (const block of blocks) {
-        const nameM = block.match(/name = "([^"]+)"/);
-        const verM = block.match(/version = "([^"]+)"/);
-        if (nameM && verM) {
-          components.push({ type: 'cargo', name: nameM[1], version: verM[1], purl: `pkg:cargo/${nameM[1]}@${verM[1]}` });
-        }
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
-    return components;
+  _parseCargoLock(cargoLockPath, errors = null) {
+    let content;
+    try { content = fs.readFileSync(cargoLockPath, 'utf8'); } catch (err) {
+      if (errors) errors.push({ file: 'Cargo.lock', reason: 'Cargo.lock could not be read', diagnostic: diagnosticText(err) });
+      return [];
+    }
+    const res = parseLockfileTuples('Cargo.lock', content);
+    if (!res.ok) { if (errors) errors.push({ file: 'Cargo.lock', reason: res.notChecked }); return []; }
+    return res.tuples.map((t) => ({ type: 'cargo', name: t.name, version: t.version, purl: `pkg:cargo/${t.name}@${t.version}` }));
   }
 
-  _parseGemfileLock(gemfileLockPath) {
-    const components = [];
-    let inSpecs = false;
-    try {
-      const content = fs.readFileSync(gemfileLockPath, 'utf8');
-      for (const line of content.split(/\r?\n/)) {
-        if (line.match(/^\s{4}SPECS:/)) { inSpecs = true; continue; }
-        if (inSpecs && line.match(/^[A-Z]/)) { inSpecs = false; }
-        if (inSpecs) {
-          const m = line.match(/^\s{4}([a-z0-9_-]+)\s+\(([^)]+)\)/);
-          if (m) components.push({ type: 'gem', name: m[1], version: m[2], purl: `pkg:gem/${m[1]}@${m[2]}` });
-        }
-      }
-    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
-    return components;
+  _parseGemfileLock(gemfileLockPath, errors = null) {
+    let content;
+    try { content = fs.readFileSync(gemfileLockPath, 'utf8'); } catch (err) {
+      if (errors) errors.push({ file: 'Gemfile.lock', reason: 'Gemfile.lock could not be read', diagnostic: diagnosticText(err) });
+      return [];
+    }
+    const res = parseLockfileTuples('Gemfile.lock', content);
+    if (!res.ok) { if (errors) errors.push({ file: 'Gemfile.lock', reason: res.notChecked }); return []; }
+    return res.tuples.map((t) => ({ type: 'gem', name: t.name, version: t.version, purl: `pkg:gem/${t.name}@${t.version}` }));
   }
 }
 

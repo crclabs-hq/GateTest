@@ -102,7 +102,7 @@ describe('buildOpsSnapshot', () => {
   it('no database — DB-backed sections are not_checked with a reason, never zeros; deploy still reads', async () => {
     const s = await buildOpsSnapshot(deps({
       getSql: () => { throw new Error('DATABASE_URL is not set.'); },
-      checkServerSpend: async () => ({ allowed: true, spentMicros: 0, ceilingMicros: null, reason: 'not-configured' }),
+      checkServerSpend: async () => ({ allowed: false, spentMicros: 0, ceilingMicros: null, reason: 'ceiling-unset' }),
     }));
     for (const k of ['queue', 'latency', 'deadLetters', 'spend']) {
       assert.equal(s[k].state, 'not_checked', k);
@@ -116,7 +116,7 @@ describe('buildOpsSnapshot', () => {
 
   it('spend with no ceiling set is warn, not ok', async () => {
     const s = await buildOpsSnapshot(deps({
-      checkServerSpend: async () => ({ allowed: true, spentMicros: 0, ceilingMicros: null, reason: 'not-configured' }),
+      checkServerSpend: async () => ({ allowed: false, spentMicros: 0, ceilingMicros: null, reason: 'ceiling-unset' }),
     }));
     assert.equal(s.spend.state, 'warn');
     assert.match(s.spend.reason, /no ceiling set — GATETEST_DAILY_API_BUDGET_USD unset/);

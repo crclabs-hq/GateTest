@@ -2,14 +2,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_LABEL } from "@/app/components/ScanCta";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { MarketingPage, Block } from "../../components/marketing/MarketingPage";
 import { ModuleGrid, ExampleList } from "../../components/marketing/blocks";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "TypeScript Code Quality & Strict Mode Enforcement — GateTest",
   description:
     "GateTest enforces TypeScript strict mode, catches @ts-ignore abuse, detects any-type leaks, and flags tsconfig regressions before they reach production. AI auto-fix at the Scan + Fix tier and above.",
+  path: "/for/typescript",
   keywords: [
     "TypeScript code quality",
     "TypeScript strict mode enforcement",
@@ -20,17 +21,6 @@ export const metadata: Metadata = withDefaultOgImage({
     "TypeScript import cycles",
     "TypeScript security",
   ],
-  alternates: {
-    canonical: "/for/typescript",
-  },
-  openGraph: {
-    title: "TypeScript Code Quality & Strict Mode Enforcement — GateTest",
-    description:
-      "GateTest enforces TypeScript strict mode, catches @ts-ignore abuse, detects any-type leaks, and flags tsconfig regressions before they reach production.",
-    url: "/for/typescript",
-    siteName: "GateTest",
-    type: "website",
-  },
 });
 
 const faqItems = [

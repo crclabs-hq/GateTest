@@ -12,8 +12,7 @@ import { cookies } from "next/headers";
 import {
   getGitLabOAuthConfig,
   signCustomerSession,
-  CUSTOMER_COOKIE_NAME,
-  CUSTOMER_MAX_AGE_SECONDS,
+  buildCustomerSessionCookieHeader,
 } from "../../../../lib/customer-session";
 import { safeNext } from "../../../../lib/session-gate";
 
@@ -83,20 +82,9 @@ export async function GET(req: NextRequest) {
   }
 
   const token = signCustomerSession(login, email, sessionSecret);
-  const isProduction = process.env.NODE_ENV === "production";
 
   const response = NextResponse.redirect(`${baseUrl}${landing}`);
-  response.headers.set(
-    "Set-Cookie",
-    [
-      `${CUSTOMER_COOKIE_NAME}=${token}`,
-      `Max-Age=${CUSTOMER_MAX_AGE_SECONDS}`,
-      "Path=/",
-      "HttpOnly",
-      "SameSite=Lax",
-      ...(isProduction ? ["Secure"] : []),
-    ].join("; ")
-  );
+  response.headers.set("Set-Cookie", buildCustomerSessionCookieHeader(token));
 
   return response;
 }

@@ -1,0 +1,15 @@
+{
+  "owner": "launch (A18, folded into Community in GT-C.40)",
+  "actions": [
+    {
+      "name": "launch.seo-submit",
+      "test": "tests/launch-console.test.js"
+    }
+  ],
+  "jobs": [
+    {
+      "kind": "launch_seo_submit",
+      "test": "tests/launch-console.test.js"
+    }
+  ]
+}

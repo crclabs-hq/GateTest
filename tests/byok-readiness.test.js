@@ -137,8 +137,11 @@ describe('one definition and the tier it shows', () => {
 
 describe('server AI call sites without a key say so (the watch tick: tests/watch-tick-honest-states.test.js)', () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', f), 'utf8');
-  it('the reply drafter answers 503, the forensic fallback says the diagnosis did not run', () => {
-    assert.match(src('admin/hn-launch/draft/route.ts'), /if \(!process\.env\.ANTHROPIC_API_KEY\)[\s\S]{0,200}status: 503/);
+  it('the reply drafter is not checked (503), the forensic fallback says the diagnosis did not run', () => {
+    // community.draft (renamed from launch.draft in ADR-038 Stage 5 / GT-C.40) refuses before queueing a job without a key.
+    const draft = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'control', 'actions', 'community.ts'), 'utf8');
+    assert.match(draft, /process\.env\.ANTHROPIC_API_KEY[\s\S]{0,200}notChecked\("Not checked: no server AI key is configured"\)/);
+    assert.match(draft, /name:\s*COMMUNITY_DRAFT_ACTION[\s\S]{0,120}stepUp:\s*true,\s*effects:\s*\["spends"\]/);
     assert.match(src('scan/server-fix/route.ts'), /forensicAllowed \? \{ notChecked:/);
   });
 });
