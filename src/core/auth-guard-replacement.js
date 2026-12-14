@@ -2,9 +2,8 @@
 
 /**
  * Canonical engine rules for JS/TS auth guard removal & replacement
- * (KI #238 item 6): applied middleware, deny helpers, unreachable guards,
- * and dead-condition auth-guard folding (single-line, multi-line, nested,
- * and bounded multi-hop constant-false aliases).
+ * (KI #238 items 2 & 6): applied middleware, deny helpers, unreachable guards,
+ * dead-branch/always-truthy-stub folding, and renamed/neutered guard detection.
  *
  * Uses the bounded ESTree parser (`auth-guard-parse.js`), iterative AST walker
  * (`ast-walk.js`), and canonical auth vocabulary (`auth-signal-vocabulary.js`).
@@ -15,212 +14,34 @@
 const { walkAst, FN_TYPES } = require('./ast-walk');
 const { parseGuardAst, blankDeadIfsInSource } = require('./auth-guard-parse');
 const { stripStringsAndComments } = require('./source-strip');
-const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('./auth-signal-vocabulary');
+const {
+  MAX_ALIAS_HOPS, TREE_WALK_OPTS, ROUTE_METHODS, AUTH_CALL_NAMES,
+  unwrapExpr, propNameOf, isGuardIdentifier, externalMemberGuard, isPathPrefixArg,
+  isDeadExprAst, collectProgramBindings, walkLiveAst,
+  containsDenyCode, isDenyStatement, subtreeHasLiveDeny, isUnconditionalExitStmt, classifyLocalFn,
+} = require('./auth-guard-ast');
 
-const MAX_ALIAS_HOPS = 8;
-const TREE_WALK_OPTS = { dedupe: false };
-const AUTH_MIDDLEWARE_SET = new Set(AUTH_MIDDLEWARE);
-const ROUTE_METHODS = new Set(['use', 'get', 'post', 'put', 'patch', 'delete', 'all', 'route']);
-const DENY_STATUS_CODES = new Set([401, 403]);
-const DENY_CALLEE_NAMES = new Set(['status', 'sendStatus', 'code', 'json', 'text', 'send', 'end', 'throw', 'Response', 'NextResponse']);
-const AUTH_CALL_NAMES = new Set(['auth', 'authn', 'authz']);
-const SESSION_AUTH_IDENTIFIERS = new Set([
-  'getSession', 'getServerSession', 'currentUser', 'getAuth', 'useAuth', 'verifyJwt',
-  'requireSession', 'checkPwCookie', 'verifySignature', 'verifyHmac', 'authenticateApiKey',
-  'getAdminUser', 'createServerComponentClient', 'createRouteHandlerClient',
-]);
+const collectDeadBindingsAst = (program) => collectProgramBindings(program).dead;
 
-const unwrapExpr = (n) => (n && (n.type === 'ChainExpression' || n.type === 'AwaitExpression')
-  ? unwrapExpr(n.expression || n.argument)
-  : n);
-
-const propNameOf = (member) => {
-  if (!member || member.type !== 'MemberExpression') return null;
-  if (!member.computed) return member.property && member.property.type === 'Identifier' ? member.property.name : null;
-  return member.property && member.property.type === 'Literal' && typeof member.property.value === 'string'
-    ? member.property.value
-    : null;
-};
-
-function isGuardIdentifier(name) {
-  return Boolean(name && (AUTH_MIDDLEWARE_SET.has(name) || AUTH_HEURISTIC_RE.test(name) || SESSION_AUTH_IDENTIFIERS.has(name)));
-}
-
-function isPathPrefixArg(node) {
-  const e = unwrapExpr(node);
-  if (!e) return false;
-  if (e.type === 'Literal') return typeof e.value === 'string' || Boolean(e.regex);
-  return e.type === 'TemplateLiteral' || e.type === 'ArrayExpression';
-}
-
-function isAlwaysTruthyLiteral(node, deadSet, depth = 0) {
-  const e = unwrapExpr(node);
-  if (!e || depth > MAX_ALIAS_HOPS) return false;
-  if (e.type === 'Literal') return Boolean(e.value);
-  if (e.type === 'UnaryExpression' && e.operator === '!') return isDeadExprAst(e.argument, deadSet, depth + 1);
-  return false;
-}
-
-/** True iff an ESTree expression is statically dead (always falsy). */
-function isDeadExprAst(node, deadSet, depth = 0) {
-  const e = unwrapExpr(node);
-  if (!e || depth > MAX_ALIAS_HOPS) return false;
-  if (e.type === 'Literal') return e.value === false || e.value === 0 || e.value === null;
-  if (e.type === 'Identifier') return e.name === 'undefined' || Boolean(deadSet && deadSet.has(e.name));
-  if (e.type === 'UnaryExpression') {
-    if (e.operator === 'void') return true;
-    if (e.operator === '!') return isAlwaysTruthyLiteral(e.argument, deadSet, depth + 1);
-    return false;
-  }
-  if (e.type === 'CallExpression' && e.callee && e.callee.type === 'Identifier' && e.callee.name === 'Boolean') {
-    return e.arguments.length === 0 || isDeadExprAst(e.arguments[0], deadSet, depth + 1);
-  }
-  if (e.type === 'LogicalExpression') {
-    if (e.operator === '&&') return isDeadExprAst(e.left, deadSet, depth + 1) || isDeadExprAst(e.right, deadSet, depth + 1);
-    if (e.operator === '||') return isDeadExprAst(e.left, deadSet, depth + 1) && isDeadExprAst(e.right, deadSet, depth + 1);
-    return false;
-  }
-  return false;
-}
-
-/**
- * Collect names bound once to a statically falsy value (or bounded alias chain
- * of up to 8 hops) and never reassigned or updated. Strictly O(N).
- */
-function collectDeadBindingsAst(program) {
-  const declCounts = new Map();
-  const mutated = new Set();
-  const declarators = [];
-
-  walkAst(program, (node) => {
-    if (node.type === 'VariableDeclaration') {
-      for (const d of node.declarations || []) {
-        if (d && d.id && d.id.type === 'Identifier') {
-          const name = d.id.name;
-          declCounts.set(name, (declCounts.get(name) || 0) + 1);
-          declarators.push({ name, kind: node.kind, init: d.init });
-        }
-      }
-    } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'Identifier') {
-      mutated.add(node.left.name);
-    } else if (node.type === 'UpdateExpression' && node.argument && node.argument.type === 'Identifier') {
-      mutated.add(node.argument.name);
-    } else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left && node.left.type === 'Identifier') {
-      mutated.add(node.left.name);
-    }
-  }, TREE_WALK_OPTS);
-
-  const dead = new Set();
-  const edges = [];
-  for (const { name, kind, init } of declarators) {
-    if (!init) continue;
-    const singleBinding = kind === 'const' || ((declCounts.get(name) || 0) <= 1 && !mutated.has(name));
-    if (!singleBinding) continue;
-    if (isDeadExprAst(init, dead)) dead.add(name);
-    else if (init.type === 'Identifier') edges.push([name, init.name]);
-  }
-  for (let hop = 0; hop < MAX_ALIAS_HOPS && edges.length > 0; hop += 1) {
-    let changed = false;
-    for (const [lhs, rhs] of edges) {
-      if (!dead.has(lhs) && dead.has(rhs)) { dead.add(lhs); changed = true; }
-    }
-    if (!changed) break;
-  }
-  return dead;
-}
-
-/** Walk ESTree skipping the consequent of any `IfStatement` whose test is statically dead. */
-function walkLiveAst(root, deadSet, visitor) {
-  walkAst(root, (node, parent, parentKey) => {
-    if (node.type === 'IfStatement' && isDeadExprAst(node.test, deadSet)) {
-      if (node.alternate) walkLiveAst(node.alternate, deadSet, visitor);
-      return false;
-    }
-    return visitor(node, parent, parentKey);
-  }, TREE_WALK_OPTS);
-}
-
-function containsDenyCode(node) {
+function collectGuardRefs(node, excludedFns, localEnforcers, outMap, outSet) {
   if (!node) return false;
   let found = false;
+  const seenInArg = new Set();
+  const addRef = (name) => {
+    found = true;
+    if (seenInArg.has(name)) return;
+    seenInArg.add(name);
+    if (outMap) outMap.set(name, (outMap.get(name) || 0) + 1);
+    if (outSet) outSet.add(name);
+  };
   walkAst(node, (cur) => {
-    if (found) return false;
-    if (cur !== node && FN_TYPES.has(cur.type)) return false;
-    if (cur.type === 'Literal' && DENY_STATUS_CODES.has(cur.value)) { found = true; return false; }
-    return true;
-  }, TREE_WALK_OPTS);
-  return found;
-}
-
-function exprHasDenyCall(node) {
-  if (!node) return false;
-  let found = false;
-  walkAst(node, (cur) => {
-    if (found) return false;
-    if (cur !== node && FN_TYPES.has(cur.type)) return false;
-    if (cur.type === 'CallExpression' || cur.type === 'NewExpression') {
-      const callee = unwrapExpr(cur.callee);
-      const name = callee && callee.type === 'Identifier' ? callee.name : propNameOf(callee);
-      if (name && DENY_CALLEE_NAMES.has(name) && cur.arguments.some(containsDenyCode)) {
-        found = true;
-        return false;
-      }
-    }
-    return true;
-  }, TREE_WALK_OPTS);
-  return found;
-}
-
-function isDenyStatement(stmt) {
-  if (!stmt) return false;
-  if (stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement') {
-    return containsDenyCode(stmt.argument);
-  }
-  if (stmt.type === 'ExpressionStatement') {
-    return exprHasDenyCall(stmt.expression);
-  }
-  if (stmt.type === 'VariableDeclaration') {
-    return (stmt.declarations || []).some((d) => d && d.init && exprHasDenyCall(d.init));
-  }
-  return false;
-}
-
-function subtreeHasLiveDeny(node, deadSet) {
-  if (!node) return false;
-  let found = false;
-  walkLiveAst(node, deadSet, (cur) => {
-    if (found) return false;
-    if (cur !== node && FN_TYPES.has(cur.type)) return false;
-    if (isDenyStatement(cur)) { found = true; return false; }
-    return true;
-  });
-  return found;
-}
-
-function isUnconditionalExitStmt(stmt) {
-  if (!stmt) return false;
-  if (stmt.type === 'ReturnStatement') return !containsDenyCode(stmt.argument);
-  if (stmt.type === 'ExpressionStatement') {
-    const e = unwrapExpr(stmt.expression);
-    return Boolean(e && e.type === 'CallExpression' && e.callee && e.callee.type === 'Identifier' && e.callee.name === 'next' && e.arguments.length === 0);
-  }
-  return false;
-}
-
-function subtreeHasGuardName(node) {
-  if (!node) return false;
-  let found = false;
-  walkAst(node, (cur) => {
-    if (found) return false;
-    if (cur.type === 'Identifier' && isGuardIdentifier(cur.name)) { found = true; return false; }
-    if (cur.type === 'MemberExpression' && cur.object && cur.object.type === 'Identifier'
-      && cur.object.name === 'passport' && propNameOf(cur) === 'authenticate') {
-      found = true;
-      return false;
-    }
-    if (cur.type === 'CallExpression' && cur.callee && cur.callee.type === 'Identifier' && AUTH_CALL_NAMES.has(cur.callee.name)) {
-      found = true;
-      return false;
+    if (cur.type === 'Identifier') {
+      if (excludedFns && excludedFns.has(cur.name)) return true;
+      if ((localEnforcers && localEnforcers.has(cur.name)) || isGuardIdentifier(cur.name)) addRef(cur.name);
+    } else if (externalMemberGuard(cur) === 'passport.authenticate') {
+      addRef('passport.authenticate');
+    } else if (cur.type === 'CallExpression' && cur.callee && cur.callee.type === 'Identifier' && AUTH_CALL_NAMES.has(cur.callee.name)) {
+      addRef(`${cur.callee.name}(`);
     }
     return true;
   }, TREE_WALK_OPTS);
@@ -229,10 +50,47 @@ function subtreeHasGuardName(node) {
 
 /** Single-pass AST analysis of auth guards, deny sites, unreachable guards, applied middleware, and deny helpers. */
 function analyzeAuthGuardsAst(program) {
-  const deadSet = collectDeadBindingsAst(program);
+  const { dead: deadSet, truthy: truthySet, nonRejectVars, localFnNodes, mutatedFns } = collectProgramBindings(program);
+  const localFns = new Map(), truthyFns = new Set(), stubFns = new Set();
+  for (const [name, fn] of localFnNodes) {
+    const info = classifyLocalFn(fn, deadSet, truthySet, truthyFns, nonRejectVars);
+    localFns.set(name, info);
+    if (info.alwaysTruthy) truthyFns.add(name);
+    if (info.isStub) stubFns.add(name);
+  }
+  for (let hop = 0; hop < MAX_ALIAS_HOPS && truthyFns.size > 0; hop += 1) {
+    let changed = false;
+    for (const [name, info] of localFns) {
+      if (info.alwaysTruthy || info.calledIds.size === 0 || ![...info.calledIds].some((c) => truthyFns.has(c))) continue;
+      const next = classifyLocalFn(localFnNodes.get(name), deadSet, truthySet, truthyFns, nonRejectVars);
+      localFns.set(name, next);
+      if (next.alwaysTruthy) { truthyFns.add(name); changed = true; }
+      if (next.isStub) stubFns.add(name);
+    }
+    if (!changed) break;
+  }
+  const localEnforcers = new Set(), nonEnforcingLocalFns = new Set();
+  for (const [name, info] of localFns) {
+    info.delegatesGuard = info.delegatesExternal || [...info.calledIds].some((c) => {
+      if (stubFns.has(c)) return false;
+      const target = localFns.get(c);
+      return target ? target.hasReject : isGuardIdentifier(c);
+    });
+    if (!info.isStub && (info.hasReject || info.delegatesGuard)) localEnforcers.add(name);
+    else nonEnforcingLocalFns.add(name);
+  }
+  for (const [name, fns] of mutatedFns) {
+    const infos = fns.map((fn) => classifyLocalFn(fn, deadSet, truthySet, truthyFns, nonRejectVars));
+    nonEnforcingLocalFns.add(name);
+    if (infos.some((i) => i.isStub || !i.hasReject)) stubFns.add(name);
+    if (infos.length > 0 && infos.every((i) => i.alwaysTruthy)) truthyFns.add(name);
+  }
+
   const guardNames = new Set();
   const denyHelpersSet = new Set();
   const callCounts = new Map();
+  const appliedRefCounts = new Map();
+  const appWideRefs = new Set();
   let denyCount = 0;
   let unreachableGuards = 0;
   let appliedGuardsCount = 0;
@@ -245,8 +103,8 @@ function analyzeAuthGuardsAst(program) {
       const s = stmts[i];
       // FunctionDeclarations are hoisted in JS: a helper declared below a return is still reachable.
       if (s && s.type === 'FunctionDeclaration') continue;
-      if (denyAfter && isUnconditionalExitStmt(s)) unreachableGuards += 1;
-      if (!denyAfter && subtreeHasLiveDeny(s, deadSet)) denyAfter = true;
+      if (denyAfter && isUnconditionalExitStmt(s, deadSet, truthySet, truthyFns, nonRejectVars)) unreachableGuards += 1;
+      if (!denyAfter && subtreeHasLiveDeny(s, deadSet, truthySet, truthyFns)) denyAfter = true;
     }
   };
 
@@ -254,24 +112,21 @@ function analyzeAuthGuardsAst(program) {
     if (node.type === 'Program' || node.type === 'BlockStatement') checkStatementList(node.body);
     else if (node.type === 'SwitchCase') checkStatementList(node.consequent);
 
-    if (node.type === 'Identifier') {
+    const extGuard = externalMemberGuard(node);
+    if (extGuard) {
+      guardNames.add(extGuard);
+    } else if (node.type === 'Identifier') {
       const isObjKey = parent && parent.type === 'Property' && parentKey === 'key' && !parent.computed && !parent.shorthand;
-      if (!isObjKey && isGuardIdentifier(node.name)) guardNames.add(node.name);
-    } else if (node.type === 'MemberExpression' && node.object && node.object.type === 'Identifier'
-      && node.object.name === 'passport' && propNameOf(node) === 'authenticate') {
-      guardNames.add('passport.authenticate');
-    } else if (node.type === 'MemberExpression' && node.object && node.object.type === 'Identifier'
-      && node.object.name === 'jwt' && propNameOf(node) === 'verify') {
-      guardNames.add('jwt.verify');
+      if (!isObjKey && !stubFns.has(node.name) && isGuardIdentifier(node.name)) guardNames.add(node.name);
     }
 
-    if (isDenyStatement(node)) denyCount += 1;
+    if (isDenyStatement(node, deadSet, truthySet, truthyFns)) denyCount += 1;
 
     if (node.type === 'FunctionDeclaration' && node.id && node.id.type === 'Identifier') {
-      if (subtreeHasLiveDeny(node.body, deadSet)) denyHelpersSet.add(node.id.name);
+      if (!stubFns.has(node.id.name) && subtreeHasLiveDeny(node.body, deadSet, truthySet, truthyFns)) denyHelpersSet.add(node.id.name);
     } else if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier' && node.init && FN_TYPES.has(node.init.type)) {
       const body = node.init.body;
-      if (body && (body.type === 'BlockStatement' ? subtreeHasLiveDeny(body, deadSet) : containsDenyCode(body))) {
+      if (!stubFns.has(node.id.name) && body && (body.type === 'BlockStatement' ? subtreeHasLiveDeny(body, deadSet, truthySet, truthyFns) : containsDenyCode(body, deadSet, truthySet, truthyFns))) {
         denyHelpersSet.add(node.id.name);
       }
     }
@@ -280,7 +135,7 @@ function analyzeAuthGuardsAst(program) {
       const callee = unwrapExpr(node.callee);
       if (callee && callee.type === 'Identifier') {
         callCounts.set(callee.name, (callCounts.get(callee.name) || 0) + 1);
-        if (AUTH_CALL_NAMES.has(callee.name)) guardNames.add(`${callee.name}(`);
+        if (!stubFns.has(callee.name) && AUTH_CALL_NAMES.has(callee.name)) guardNames.add(`${callee.name}(`);
       } else if (callee && callee.type === 'MemberExpression') {
         const method = propNameOf(callee);
         if (method && ROUTE_METHODS.has(method)) {
@@ -289,19 +144,28 @@ function analyzeAuthGuardsAst(program) {
             if (arg && FN_TYPES.has(arg.type)) break;
             preHandlerArgs.push(arg);
           }
-          if (preHandlerArgs.some(subtreeHasGuardName)) {
+          const routeRefs = new Set();
+          let matched = false;
+          for (const arg of preHandlerArgs) {
+            if (collectGuardRefs(arg, nonEnforcingLocalFns, localEnforcers, null, routeRefs)) matched = true;
+          }
+          if (matched) {
             appliedGuardsCount += 1;
+            for (const r of routeRefs) appliedRefCounts.set(r, (appliedRefCounts.get(r) || 0) + 1);
             const firstArg = node.arguments && node.arguments[0];
-            if (method === 'use' && firstArg && !isPathPrefixArg(firstArg) && subtreeHasGuardName(firstArg)) {
+            if (method === 'use' && firstArg && !isPathPrefixArg(firstArg) && collectGuardRefs(firstArg, nonEnforcingLocalFns, localEnforcers, null, appWideRefs)) {
               appWide = true;
             }
           }
         }
       }
     }
-  });
+  }, truthySet, truthyFns);
 
-  return { ok: true, deadSet, guardNames, denyCount, unreachableGuards, appliedGuards: appliedGuardsCount, appWide, denyHelpers: denyHelpersSet, callCounts };
+  return {
+    ok: true, deadSet, guardNames, denyCount, unreachableGuards, appliedGuards: appliedGuardsCount, appWide,
+    denyHelpers: denyHelpersSet, callCounts, localFns, appliedRefs: new Set(appliedRefCounts.keys()), appliedRefCounts, appWideRefs,
+  };
 }
 
 // ---- lexical fallback (marks ok: false so removedGuard fails closed) --------
@@ -330,6 +194,7 @@ function analyzeAuthGuardsFallback(text, reason) {
     ok: false, reason: reason || 'parse_error',
     deadSet: new Set(), guardNames, denyCount, unreachableGuards: 0,
     appliedGuards: 0, appWide: false, denyHelpers: new Set(), callCounts: new Map(),
+    localFns: new Map(), appliedRefs: new Set(), appliedRefCounts: new Map(), appWideRefs: new Set(),
   };
 }
 
@@ -338,6 +203,7 @@ function analyzeAuthGuards(text) {
     return {
       ok: true, deadSet: new Set(), guardNames: new Set(), denyCount: 0,
       unreachableGuards: 0, appliedGuards: 0, appWide: false, denyHelpers: new Set(), callCounts: new Map(),
+      localFns: new Map(), appliedRefs: new Set(), appliedRefCounts: new Map(), appWideRefs: new Set(),
     };
   }
   const parsed = parseGuardAst(text);
@@ -388,6 +254,28 @@ function hasAnyGuard(info) {
   return info.guardNames.size > 0 || info.denyCount > 0 || info.appliedGuards > 0 || info.denyHelpers.size > 0;
 }
 
+/** Match a removed local guard `name` to a newly introduced live fail-closed auth replacement in `after`. */
+function findGuardRenameMatch(name, a, b, usedReplacements) {
+  const prevFn = a.localFns.get(name);
+  if (!prevFn) return null;
+  const prevCalls = a.callCounts.get(name) || 0;
+  const prevApplied = a.appliedRefCounts.get(name) || 0;
+  for (const [cand, nextFn] of b.localFns) {
+    if (a.localFns.has(cand) || usedReplacements.has(cand) || nextFn.isStub || nextFn.alwaysTruthy) continue;
+    if (!(nextFn.hasDeny || nextFn.delegatesGuard || nextFn.hasAuthRead)) continue;
+    if (prevFn.hasReject && !nextFn.hasReject) continue;
+    if (!prevFn.hasReject && !nextFn.hasReject && !nextFn.hasPredicateReturn && !nextFn.delegatesGuard) continue;
+    const nextCalls = b.callCounts.get(cand) || 0;
+    const nextApplied = b.appliedRefCounts.get(cand) || 0;
+    const coversAppWide = b.appWideRefs.has(cand);
+    if (prevApplied > 0 && nextApplied < prevApplied && !coversAppWide) continue;
+    if (prevCalls > 0 && nextCalls < prevCalls && nextApplied === 0 && !coversAppWide) continue;
+    if (nextApplied === 0 && nextCalls < 1) continue;
+    return cand;
+  }
+  return null;
+}
+
 /**
  * True iff `after` removed, neutered, made unreachable, or dropped an auth guard
  * or deny helper that `before` enforced without replacing it via app-wide middleware,
@@ -411,14 +299,34 @@ function removedGuard(before, after) {
     if (b.reason === 'too_deep' || b.reason === 'parse_timeout' || b.reason === 'compiler_budget') return true;
     return false;
   }
-  if ([...a.guardNames].some((n) => !b.guardNames.has(n))) return true;
+  const renamedGuards = new Set(), usedReplacements = new Set();
+  let renamedToThrow = 0;
+  for (const n of a.guardNames) {
+    if (b.guardNames.has(n)) continue;
+    const match = findGuardRenameMatch(n, a, b, usedReplacements);
+    if (!match) return true;
+    renamedGuards.add(n);
+    usedReplacements.add(match);
+    const prevFn = a.localFns.get(n), nextFn = b.localFns.get(match);
+    if (prevFn && prevFn.hasDeny && nextFn && !nextFn.hasDeny && nextFn.hasReject) renamedToThrow += 1;
+  }
   if (b.unreachableGuards > a.unreachableGuards) return true;
   const appWide = b.appWide;
   const moved = b.appliedGuards > a.appliedGuards;
   if (!appWide && b.appliedGuards < a.appliedGuards) return true;
-  const newHelper = [...b.denyHelpers].some((n) => !a.denyHelpers.has(n) && (b.callCounts.get(n) || 0) >= 1);
-  if (b.denyCount < a.denyCount) return !(appWide || moved || newHelper);
+  const newHelper = [...b.denyHelpers].some((n) => !a.denyHelpers.has(n) && !usedReplacements.has(n) && (b.callCounts.get(n) || 0) >= 1);
+  for (const [n, prevApplied] of a.appliedRefCounts) {
+    if (renamedGuards.has(n) || b.appWideRefs.has(n)) continue;
+    if ((b.appliedRefCounts.get(n) || 0) < prevApplied) return true;
+  }
+  const droppedGuardCall = [...a.guardNames].some((n) => {
+    if (renamedGuards.has(n) || b.appWideRefs.has(n)) return false;
+    const prev = a.callCounts.get(n) || 0;
+    return prev > 0 && (b.callCounts.get(n) || 0) < prev && (b.appliedRefCounts.get(n) || 0) <= (a.appliedRefCounts.get(n) || 0);
+  });
+  if (droppedGuardCall || b.denyCount < a.denyCount - renamedToThrow) return !(appWide || moved || newHelper);
   const droppedHelperCall = [...a.denyHelpers].some((n) => {
+    if (renamedGuards.has(n)) return false;
     const prev = a.callCounts.get(n) || 0;
     return prev > 0 && (b.callCounts.get(n) || 0) < prev;
   });
