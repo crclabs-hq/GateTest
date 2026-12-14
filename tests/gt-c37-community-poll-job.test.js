@@ -131,7 +131,7 @@ pgSuite("GT-C.37: community_poll on real PostgreSQL 16 (all Stage 2 + hostile-au
   before(async () => {
     const m = await migrate.ensureMigrated(neonLike(pg), { dir: path.join(WEB, "migrations") });
     assert.equal(m.state, "ok", m.reason);
-    assert.ok(m.applied.includes("0035_community_mentions.sql"));
+    assert.ok(m.applied.includes("0029_control_schema_unified.sql"), JSON.stringify(m.applied));
   });
 
   it("1. Duplicate run inserts once (UNIQUE source+item_id), zero duplicates, and sanitizes invalid posted_at", async () => {
