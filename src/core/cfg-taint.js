@@ -428,6 +428,8 @@ function buildHelperSummaries(namedFns, ctx) {
   }
 }
 
+const CFG_REQ_CALL_RE = /\b(?:parseurl|(?:req|request)\.(?:get|header)|ctx\.get|c\.req\.header)\s*\(/;
+
 function analyzeJsTaint(code, filePath, options = {}) {
   // A minified or generated bundle is NOT CHECKED, never a finding at "line 1" (src/core/minified-source.js).
   const split = splitMinified(code);
@@ -435,9 +437,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
   code = split.code; // over-long lines are blanked, the rest is analysed
   const tsOpt = options.ts || (options.parseIndex && options.parseIndex._ts) || null;
   const parsed = parseJsAst(code, filePath, options.parseIndex, tsOpt);
-  if (parsed.status !== 'ok') {
-    return { status: parsed.status, findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: parsed.error || null };
-  }
+  if (parsed.status !== 'ok') return { status: parsed.status, findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: parsed.error || null };
 
   let program = parsed.ast;
   if (parsed.dialect === 'typescript') {
@@ -446,10 +446,12 @@ function analyzeJsTaint(code, filePath, options = {}) {
     program = tsToEstree(parsed.ast, parsed.ast, ts);
   }
 
+  const webOnly = options.webOnly === true;
+  const runDataflow = !webOnly || CFG_REQ_CALL_RE.test(code);
   const namedFns = collectNamedFunctions(program);
   const structuralRedirectSanitizers = collectStructuralRedirectSanitizers(namedFns);
   const ctx = { returnTaintParams: new Map(), sinkParams: new Map(), structuralRedirectSanitizers, analyzedFns: null, depth: 0, depthExceeded: false };
-  buildHelperSummaries(namedFns, ctx);
+  if (runDataflow) buildHelperSummaries(namedFns, ctx);
   ctx.analyzedFns = new WeakSet();
 
   const findings = [];
@@ -462,17 +464,20 @@ function analyzeJsTaint(code, filePath, options = {}) {
     findings.push({ sink, line, source: taint.source, sourceLine: taint.line, path: taint.path });
   };
 
-  const topEnv = analyzeStatements(program.body || [], new Map(), ctx, recordFinding, null);
-  for (const [, info] of namedFns) {
-    if (!ctx.analyzedFns.has(info.node)) {
+  if (runDataflow) {
+    const topEnv = analyzeStatements(program.body || [], new Map(), ctx, recordFinding, null);
+    for (const [, info] of namedFns) {
+      if (ctx.analyzedFns.has(info.node)) continue;
       ctx.analyzedFns.add(info.node);
       analyzeFunctionBody(info.node, forkEnv(topEnv), ctx, recordFinding, null);
     }
   }
+  const passOpts = webOnly ? { webOnly: true } : null;
+  const passes = webOnly
+    ? [() => analyzeJsStructuralPatterns(program, namedFns, code, passOpts), () => analyzeJsStructuralProvers(program, code, passOpts), () => analyzeJsWebSinks(program, ctx.structuralRedirectSanitizers)]
+    : [() => analyzeJsStructuralPatterns(program, namedFns, code), () => analyzeJsExtraPatterns(program, code), () => analyzeJsStructuralProvers(program, code), () => analyzeJsWebSinks(program, ctx.structuralRedirectSanitizers)];
   const extraFindings = [];
-  for (const runPass of [() => analyzeJsStructuralPatterns(program, namedFns), () => analyzeJsExtraPatterns(program), () => analyzeJsStructuralProvers(program), () => analyzeJsWebSinks(program, ctx.structuralRedirectSanitizers)]) {
-    try { extraFindings.push(...runPass()); } catch (err) { if (err instanceof RangeError) ctx.depthExceeded = true; else throw err; }
-  }
+  for (const runPass of passes) { try { extraFindings.push(...runPass()); } catch (err) { if (err instanceof RangeError) ctx.depthExceeded = true; else throw err; } }
   for (const pf of extraFindings) {
     const key = `${pf.sink}:${pf.line}:${pf.source}`;
     if (!seen.has(key)) { seen.add(key); findings.push(pf); }
