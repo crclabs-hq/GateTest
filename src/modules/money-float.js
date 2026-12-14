@@ -176,8 +176,8 @@ function isCountLeafOnMoneyParent(identifier) {
 
 // quantity x price is real money math: the count-leaf exception holds only when
 // no OTHER operand in the expression is money-shaped (a money-named or
-// price/fx/cpc/cpm-style identifier, a 2-decimal literal, or a non-count dotted name).
-const MONEY_OPERAND_RE = /\b(price|fx|cost|fee|amount|tax|cpc|cpm)s?\b/i;
+// price/rate/fx/cpc/cpm-style identifier, a 2-decimal literal, or a non-count dotted name).
+const MONEY_OPERAND_RE = /\b(price|rate|fx|cost|fee|amount|tax|cpc|cpm)s?\b/i;
 function hasMoneyShapedOperand(code, mArith) {
   const before = code.slice(0, mArith.index);
   const eq = before.lastIndexOf('=');

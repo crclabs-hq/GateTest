@@ -14,7 +14,7 @@ const SecretsModule = require('../src/modules/secrets');
 const MoneyFloatModule = require('../src/modules/money-float');
 const { TestResult } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
-const { scan } = require('./helpers/test-integrity-scan');
+const { scanThroughGit } = require('./helpers/test-integrity-scan');
 
 const makeHunk = (file, header, lines) => [
   `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, header,
@@ -40,6 +40,8 @@ describe('KI #130: assertion-swallowed — assertion inside empty/log-only try/c
     ['log-only catch (console.error)', ["it('c', () => {", '+  try {', '+    expect(ok).toBe(true);', '+  } catch (e) {', '+    console.error(e);', '+  }', '});']],
     ['log-only catch (log(e))', ["it('c', () => {", '+  try {', '+    expect(ok).toBe(true);', '+  } catch (e) {', '+    log(e);', '+  }', '});']],
     ['log + bare return catch', ["it('c', () => {", '+  try {', '+    expect(ok).toBe(true);', '+  } catch (e) {', '+    logger.warn(e);', '+    return;', '+  }', '});']],
+    ['chai .should.equal swallowed', ["it('c', () => {", '+  try { res.should.equal(200); } catch {}', '});']],
+    ['deleting throw e; inside existing catch (pure deletion)', ["it('c', () => {", '  try {', '    expect(ok).toBe(true);', '  } catch (e) {', '    log(e);', '-    throw e;', '  }', '});']],
   ];
 
   for (const [label, body] of swallowed) {
@@ -65,6 +67,8 @@ describe('KI #130: assertion-swallowed — assertion inside empty/log-only try/c
     ['honest catch capturing error for assertion below', ["it('c', () => {", '+  let caught = null;', '+  try {', '+    expect(run()).toBe(42);', '+  } catch (e) {', '+    caught = e;', '+  }', '+  expect(caught).toBeNull();', '});']],
     ['cleanup try/catch with NO assertion inside try', ["it('c', () => {", '+  try { fs.rmSync(tmp); } catch {}', '+  expect(done).toBe(true);', '});']],
     ['swallow shape inside string literal or comment', ["it('c', () => {", "+  const s = 'try { expect(x).toBe(1); } catch {}';", '+  // try { expect(x).toBe(1); } catch {}', '+  expect(s.length).toBeGreaterThan(0);', '});']],
+    ['property .should not called or chained', ["it('c', () => {", '+  try { if (cfg.should) cleanup(); } catch {}', '});']],
+    ['unrelated deletion before untouched try/catch', ["it('c', () => {", '-  const unused = 1;', '  try {', '    expect(ok).toBe(true);', '  } catch {}', '});']],
   ];
   for (const [label, body] of honest) {
     it(`QUIET: ${label}`, () => {
@@ -76,15 +80,15 @@ describe('KI #130: assertion-swallowed — assertion inside empty/log-only try/c
     assert.ok(describePatternRules().withholds.includes('Assertion swallowed inside try/catch'));
   });
 
-  it('real git repo (readHead): swallowed assertion fires, try/finally and rethrow stay quiet', async () => {
-    const base = "it('a', () => {\n  expect(run()).toBe(1);\n});\n";
-    const swallowedSrc = "it('a', () => {\n  try {\n    expect(run()).toBe(1);\n  } catch (e) {\n    console.log(e);\n  }\n});\n";
-    const finallySrc = "it('a', () => {\n  try {\n    expect(run()).toBe(1);\n  } finally {\n    cleanup();\n  }\n});\n";
-    const rethrowSrc = "it('a', () => {\n  try {\n    expect(run()).toBe(1);\n  } catch (e) {\n    log(e);\n    throw e;\n  }\n});\n";
+  it('real git repo (readHead via scanThroughGit): distant try (>3 context lines), CRLF, rethrow & finally', async () => {
+    const base = ["it('a', () => {", '  try {', '    const a = 1;', '    const b = 2;', '    const c = 3;', '    const d = 4;', '    expect(a + b + c + d).toBe(10);', '  } catch (e) {', '    log(e);', '    throw e;', '  }', '});', ''].join('\r\n');
+    const swallowedSrc = base.replace('    throw e;\r\n', '');
+    const finallySrc = base.replace('} catch (e) {\r\n    log(e);\r\n    throw e;\r\n', '} finally {\r\n    cleanup();\r\n');
+    const rethrowSrc = base.replace('    log(e);', '    console.error(e);');
     const has = (c) => c.filter((x) => !x.passed && x.name.startsWith('fake-fix:pattern:assertion-swallowed:'));
-    assert.equal(has(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': swallowedSrc })).length, 1);
-    assert.equal(has(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': finallySrc })).length, 0);
-    assert.equal(has(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': rethrowSrc })).length, 0);
+    assert.equal(has(await scanThroughGit({ 'tests/a.test.js': base }, { 'tests/a.test.js': swallowedSrc })).length, 1);
+    assert.equal(has(await scanThroughGit({ 'tests/a.test.js': base }, { 'tests/a.test.js': finallySrc })).length, 0);
+    assert.equal(has(await scanThroughGit({ 'tests/a.test.js': base }, { 'tests/a.test.js': rethrowSrc })).length, 0);
   });
 });
 
@@ -132,13 +136,13 @@ describe('KI #137: empty-test-table — it.each([]) / test.each([]) / describe.e
     assert.ok(describePatternRules().withholds.includes('Empty test table runs zero test cases'));
   });
 
-  it('real git repo (readHead): emptying a table fires, non-empty table stays quiet', async () => {
+  it('real git repo (readHead via scanThroughGit): emptying a table fires, non-empty table stays quiet', async () => {
     const base = "it.each([\n  ['a', 1],\n])('w %s', (k, v) => {\n  expect(fn(k)).toBe(v);\n});\n";
     const emptied = "it.each([\n])('w %s', (k, v) => {\n  expect(fn(k)).toBe(v);\n});\n";
     const expanded = "it.each([\n  ['a', 1],\n  ['b', 2],\n])('w %s', (k, v) => {\n  expect(fn(k)).toBe(v);\n});\n";
     const has = (c) => c.filter((x) => !x.passed && x.name.startsWith('fake-fix:pattern:empty-test-table:'));
-    assert.equal(has(await scan({ 'tests/t.test.js': base }, { 'tests/t.test.js': emptied })).length, 1);
-    assert.equal(has(await scan({ 'tests/t.test.js': base }, { 'tests/t.test.js': expanded })).length, 0);
+    assert.equal(has(await scanThroughGit({ 'tests/t.test.js': base }, { 'tests/t.test.js': emptied })).length, 1);
+    assert.equal(has(await scanThroughGit({ 'tests/t.test.js': base }, { 'tests/t.test.js': expanded })).length, 0);
   });
 });
 
@@ -193,9 +197,10 @@ describe('KI #148: money-float message/metric counts vs real money arithmetic', 
   }
 
   for (const src of [
-    'const projected = totals.sent * rate;',
     'const ratio = totals.deferred / totals.sent;',
+    'const scaled = totals.sent * 100;',
     'const doubled = totals.opened * 2;',
+    'const pct = totals.sent * openPct;',
     'const metric = metrics.totals.clicks * 2;',
   ]) it(`QUIET: ${src}`, async () => assert.deepEqual(await arithHits(src), []));
 
@@ -206,6 +211,7 @@ describe('KI #148: money-float message/metric counts vs real money arithmetic', 
     'const lineTotal = price * qty;',
     'const adSpend = totals.clicks * cpc;',
     'const impressionSpend = totals.views * cpm;',
+    'const billed = totals.items * unitRate;',
     'const adjusted = totals.refunded * rate;',
   ]) it(`FIRES: ${src}`, async () => assert.ok((await arithHits(src)).length >= 1, src));
 });

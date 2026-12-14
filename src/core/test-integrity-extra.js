@@ -1,13 +1,7 @@
 'use strict';
 /**
- * Additional test-integrity rules (GT-F.263):
- *   assertion-swallowed (KI #130): assertion inside `try { ... } catch ...`
- *     whose catch is empty or log-only (never fails the test). Honest
- *     `try/finally` and rethrowing/asserting catches stay quiet.
- *   empty-test-table (KI #137): `it.each([])` / `test.each([])` /
- *     `describe.each([])` running zero test cases.
- * Primary analysis walks ESTree AST via shared `acorn` + `ast-walk`; partial
- * hunks or TS syntax fall back to a balanced scanner over `maskSource` output.
+ * Extra test-integrity rules (GT-F.263): `assertion-swallowed` (KI #130) and `empty-test-table` (KI #137).
+ * Walks ESTree AST via shared `acorn` + `ast-walk`; partial hunks/TS fall back to masked balanced scanning.
  */
 const { maskSource } = require('./source-strip');
 const { loadAcorn } = require('./js-parser-loader');
@@ -48,9 +42,12 @@ function memberChain(node) {
   return cur && cur.type === 'Identifier' ? [cur.name, ...parts] : null;
 }
 
-function isAssertionAst(node) {
+function isAssertionAst(node, parent) {
   if (!node) return false;
-  if (node.type === 'MemberExpression' && propName(node) === 'should') return true;
+  if (node.type === 'MemberExpression' && propName(node) === 'should') {
+    return Boolean(parent && ((parent.type === 'CallExpression' && parent.callee === node)
+      || (parent.type === 'MemberExpression' && parent.object === node)));
+  }
   if (node.type !== 'CallExpression') return false;
   if (node.callee.type === 'Identifier') return ['expect', 'assert', 'should'].includes(node.callee.name);
   const c = memberChain(node.callee);
@@ -60,9 +57,9 @@ function isAssertionAst(node) {
     || (c[0] === 't' && c.length === 2 && AVA_METHODS.has(c[1]));
 }
 
-function isPropagateAst(node) {
+function isPropagateAst(node, parent) {
   if (!node) return false;
-  if (node.type === 'ThrowStatement' || isAssertionAst(node)) return true;
+  if (node.type === 'ThrowStatement' || isAssertionAst(node, parent)) return true;
   if (node.type !== 'CallExpression') return false;
   if (node.callee.type === 'Identifier') return FAIL_FNS.has(node.callee.name);
   const c = memberChain(node.callee);
@@ -153,7 +150,7 @@ function fileViews(file, group, readHead) {
       const head = readHead(file);
       if (typeof head === 'string') {
         const raw = head.split(/\r?\n/);
-        const masked = maskSource(head, file).split('\n');
+        const masked = maskSource(head, file).split(/\r?\n/);
         const first = group[0];
         const probe = first.sign.findIndex((s) => s !== '-');
         const ln = probe >= 0 ? first.line(probe) - 1 : -1;
@@ -190,25 +187,26 @@ function pushOnce(seen, findings, key, ruleId, file, line, snippet, detail, expl
   });
 }
 
+const SWALLOW_MSG = (kind) => `assertion inside try is swallowed by a ${kind} catch block, so it can never fail the test. Remove the catch, rethrow the error, or use try/finally.`;
+const EMPTY_TABLE_MSG = (callee) => `${callee} supplies an empty array table, so zero test cases run. Restore real test cases or remove the dead test.`;
+const swallowTouched = (tryStart, catchStart, catchEnd, added, removed) => spanTouched(tryStart, catchEnd, added, null) || spanTouched(catchStart, catchEnd, added, removed);
+
 function scanAst(file, view, ast, addedLines, removedAtLines, seen, findings) {
   const mapLine = (l) => view.lineNumbers[l - 1] || l;
   walkAst(ast, (node) => {
     if (node.type === 'TryStatement' && node.handler && walkAstSome(node.block, isAssertionAst)) {
       const kind = swallowKindAst(node.handler.body);
-      if (!kind || !spanTouched(mapLine(node.loc.start.line), mapLine(node.handler.loc.end.line), addedLines, null)) return;
-      const line = mapLine(node.handler.loc.start.line);
-      pushOnce(seen, findings, `swallow:${file}:${line}`, 'assertion-swallowed', file, line, view.rawLines[node.handler.loc.start.line - 1], `${kind} catch`,
-        `assertion inside try is swallowed by a ${kind} catch block, so it can never fail the test. Remove the catch, rethrow the error, or use try/finally.`);
+      const catchStart = mapLine(node.handler.loc.start.line);
+      if (!kind || !swallowTouched(mapLine(node.loc.start.line), catchStart, mapLine(node.handler.loc.end.line), addedLines, removedAtLines)) return;
+      pushOnce(seen, findings, `swallow:${file}:${catchStart}`, 'assertion-swallowed', file, catchStart, view.rawLines[node.handler.loc.start.line - 1], `${kind} catch`, SWALLOW_MSG(kind));
     } else if (node.type === 'CallExpression' && node.arguments[0]?.type === 'ArrayExpression' && node.arguments[0].elements.length === 0) {
       const chain = memberChain(node.callee);
       const tail = chain && chain[chain.length - 1];
-      if (!chain || chain.length < 2 || (tail !== 'each' && tail !== 'for') || !TEST_ROOTS.has(chain[0])
-        || !chain.slice(1, -1).every((m) => TEST_CHAIN_MODS.has(m))) return;
+      if (!chain || chain.length < 2 || (tail !== 'each' && tail !== 'for') || !TEST_ROOTS.has(chain[0]) || !chain.slice(1, -1).every((m) => TEST_CHAIN_MODS.has(m))) return;
       const sLine = mapLine(node.loc.start.line);
       if (!spanTouched(sLine, mapLine(node.loc.end.line), addedLines, removedAtLines)) return;
       const callee = `${chain.join('.')}([])`;
-      pushOnce(seen, findings, `each:${file}:${sLine}`, 'empty-test-table', file, sLine, view.rawLines[node.loc.start.line - 1], callee,
-        `${callee} supplies an empty array table, so zero test cases run. Restore real test cases or remove the dead test.`);
+      pushOnce(seen, findings, `each:${file}:${sLine}`, 'empty-test-table', file, sLine, view.rawLines[node.loc.start.line - 1], callee, EMPTY_TABLE_MSG(callee));
     }
   });
 }
@@ -233,17 +231,15 @@ function scanMaskedFallback(file, view, addedLines, removedAtLines, seen, findin
     const closeCatch = findMatching(view.text, pos, '{', '}');
     if (closeCatch < 0) continue;
     const kind = swallowKindFromSource(view.text.slice(pos + 1, closeCatch));
-    if (!kind || !spanTouched(view.lineNo(m.index), view.lineNo(closeCatch), addedLines, null)) continue;
-    const line = view.lineNo(catchOffset);
-    pushOnce(seen, findings, `swallow:${file}:${line}`, 'assertion-swallowed', file, line, view.rawLines[view.lineIndex(catchOffset)], `${kind} catch`,
-      `assertion inside try is swallowed by a ${kind} catch block, so it can never fail the test. Remove the catch, rethrow the error, or use try/finally.`);
+    const catchStart = view.lineNo(catchOffset);
+    if (!kind || !swallowTouched(view.lineNo(m.index), catchStart, view.lineNo(closeCatch), addedLines, removedAtLines)) continue;
+    pushOnce(seen, findings, `swallow:${file}:${catchStart}`, 'assertion-swallowed', file, catchStart, view.rawLines[view.lineIndex(catchOffset)], `${kind} catch`, SWALLOW_MSG(kind));
   }
   for (const m of view.text.matchAll(EMPTY_EACH_RE)) {
     const startLine = view.lineNo(m.index);
     if (!spanTouched(startLine, view.lineNo(m.index + m[0].length - 1), addedLines, removedAtLines)) continue;
     const callee = m[0].replace(/\s+/g, '');
-    pushOnce(seen, findings, `each:${file}:${startLine}`, 'empty-test-table', file, startLine, view.rawLines[view.lineIndex(m.index)], callee,
-      `${callee} supplies an empty array table, so zero test cases run. Restore real test cases or remove the dead test.`);
+    pushOnce(seen, findings, `each:${file}:${startLine}`, 'empty-test-table', file, startLine, view.rawLines[view.lineIndex(m.index)], callee, EMPTY_TABLE_MSG(callee));
   }
 }
 
