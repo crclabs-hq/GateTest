@@ -226,8 +226,8 @@ describe('W2-1 GT-F.240: estate intake route, 26h platform-status freshness, and
 });
 
 describe('W2-2 GT-4.3 stage 4: /api/db/init delegates to migration runner with zero inline DDL', () => {
-  it('static guard: db/init left DDL_ALLOW_LIST (size 1) and passes auditInlineDdlSprawl', () => {
-    assert.equal(DDL_ALLOW_LIST.length, 1);
+  it('static guard: db/init and control/migrate-core left DDL_ALLOW_LIST (size 0) and pass auditInlineDdlSprawl', () => {
+    assert.equal(DDL_ALLOW_LIST.length, 0);
     assert.ok(!DDL_ALLOW_LIST.includes('website/app/api/db/init/route.ts'));
     assert.ok(Object.prototype.hasOwnProperty.call(CONVERTED_STORES, 'website/app/api/db/init/route.ts'));
     const src = fs.readFileSync(path.join(ROOT, 'website/app/api/db/init/route.ts'), 'utf8');

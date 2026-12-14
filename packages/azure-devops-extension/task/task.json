@@ -1,0 +1,88 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Microsoft/azure-pipelines-task-lib/master/tasks.schema.json",
+  "id": "7f3c8e2a-4b91-4d6e-9a12-8c5f0b3e7d19",
+  "name": "GateTestGate",
+  "friendlyName": "GateTest Security & Quality Gate",
+  "description": "Run GateTest static security and quality analysis with fail-closed three-state reporting.",
+  "helpMarkDown": "[Documentation](https://gatetest.io/docs/azure-devops)",
+  "category": "Test",
+  "visibility": [
+    "Build",
+    "Release"
+  ],
+  "author": "GateTest",
+  "version": {
+    "Major": 1,
+    "Minor": 64,
+    "Patch": 1
+  },
+  "instanceNameFormat": "GateTest Gate ($(suite))",
+  "inputs": [
+    {
+      "name": "targetPath",
+      "type": "filePath",
+      "label": "Target Path",
+      "defaultValue": "$(Build.SourcesDirectory)",
+      "required": false,
+      "helpMarkDown": "Directory to scan. Fails closed when missing or unreadable."
+    },
+    {
+      "name": "suite",
+      "type": "pickList",
+      "label": "Suite",
+      "defaultValue": "quick",
+      "required": false,
+      "options": {
+        "quick": "quick",
+        "standard": "standard",
+        "full": "full"
+      },
+      "helpMarkDown": "GateTest suite to execute."
+    },
+    {
+      "name": "modules",
+      "type": "string",
+      "label": "Modules (optional)",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Comma-separated GateTest module names (overrides suite when provided)."
+    },
+    {
+      "name": "failOnBlocking",
+      "type": "boolean",
+      "label": "Fail on Blocking Findings",
+      "defaultValue": "true",
+      "required": false,
+      "helpMarkDown": "Fail the pipeline task when blocking findings are detected."
+    },
+    {
+      "name": "failOnNotChecked",
+      "type": "boolean",
+      "label": "Fail on NOT CHECKED",
+      "defaultValue": "true",
+      "required": false,
+      "helpMarkDown": "Fail closed when any file or module cannot be checked."
+    },
+    {
+      "name": "publishSarif",
+      "type": "boolean",
+      "label": "Publish SARIF Artifact",
+      "defaultValue": "false",
+      "required": false,
+      "helpMarkDown": "Generate a SARIF report and emit an Azure Pipelines artifact upload logging command."
+    },
+    {
+      "name": "sarifArtifactName",
+      "type": "string",
+      "label": "SARIF Artifact Name",
+      "defaultValue": "CodeAnalysisLogs",
+      "required": false,
+      "helpMarkDown": "Azure Pipelines artifact name used when publishing SARIF output."
+    }
+  ],
+  "execution": {
+    "Node20_1": {
+      "target": "run.js"
+    }
+  }
+}
