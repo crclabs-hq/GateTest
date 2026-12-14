@@ -23,6 +23,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
@@ -121,17 +122,17 @@ function localRequires(source, file) {
 const GUARD_FILES = new Set(['hosted-mode.js', 'base-module.js']);
 
 /** Helper files (transitively, under src/) that `file` pulls in and that carry a vector: { relPath: [vectors] }. */
-function helperVectors(file) {
+function helperVectors(file, { root = ROOT, srcRoot = path.join(root, 'src') } = {}) {
   const seen = new Set([file]);
   const queue = [file];
   const hits = {};
   while (queue.length) {
     const cur = queue.pop();
     for (const dep of localRequires(fs.readFileSync(cur, 'utf8'), cur)) {
-      if (seen.has(dep) || !dep.startsWith(path.join(ROOT, 'src')) || GUARD_FILES.has(path.basename(dep))) continue;
+      if (seen.has(dep) || !dep.startsWith(srcRoot) || GUARD_FILES.has(path.basename(dep))) continue;
       seen.add(dep);
       const v = executionVectors(fs.readFileSync(dep, 'utf8'));
-      if (v.length) hits[path.relative(ROOT, dep)] = v;
+      if (v.length) hits[path.relative(root, dep)] = v;
       queue.push(dep);
     }
   }
@@ -280,14 +281,16 @@ describe('privacy: "the hosted engine does not execute your code"', () => {
   });
 
   it('helper control: a helper that imports node:child_process is found through a module that requires it', () => {
-    const dir = fs.mkdtempSync(path.join(ROOT, 'src', '.privacy-probe-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-privacy-probe-'));
+    const dir = path.join(tmpRoot, 'src');
+    fs.mkdirSync(dir, { recursive: true });
     try {
       fs.writeFileSync(path.join(dir, 'helper.js'), "const cp = require('node:child_process');\nmodule.exports = () => cp.execFile('sh', []);\n");
       fs.writeFileSync(path.join(dir, 'mod.js'), "const h = require('./helper');\nmodule.exports = h;\n");
       fs.writeFileSync(path.join(dir, 'clean.js'), "const p = require('path');\nmodule.exports = p;\n");
-      assert.ok(Object.keys(helperVectors(path.join(dir, 'mod.js'))).length > 0);
-      assert.deepEqual(helperVectors(path.join(dir, 'clean.js')), {});
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+      assert.ok(Object.keys(helperVectors(path.join(dir, 'mod.js'), { root: tmpRoot })).length > 0);
+      assert.deepEqual(helperVectors(path.join(dir, 'clean.js'), { root: tmpRoot }), {});
+    } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
   });
 
   it('the hosted runner runs the engine hosted and cannot drop the refusal list', () => {

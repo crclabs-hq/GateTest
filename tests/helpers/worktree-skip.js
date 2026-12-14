@@ -21,6 +21,18 @@ const DEFAULT_SKIP_DIRS = Object.freeze([
   'coverage',
 ]);
 
+/**
+ * Ephemeral dot-directories created by mkdtemp-style test fixtures (e.g.
+ * `.gt-lint-fixture-XXXXXX`, `.gt-*-fixture-XXXXXX`, `.gt-lint-nc-XXXXXX`).
+ * Tree walkers skip entering these directories so parallel CI suites never race
+ * on ephemeral temp dirs while never silently swallowing real missing files.
+ */
+const EPHEMERAL_FIXTURE_DIR_RE = /^\.gt-(?:[a-z0-9-]+-)?fixture-[A-Za-z0-9_-]+$|^\.gt-lint-nc-[A-Za-z0-9_-]+$/;
+
+function isEphemeralFixtureDir(dirName) {
+  return typeof dirName === 'string' && EPHEMERAL_FIXTURE_DIR_RE.test(dirName);
+}
+
 function cleanGitEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -156,7 +168,7 @@ function walkRepoFiles(repoRoot, options = {}) {
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name)) continue;
+        if (skipDirs.has(entry.name) || isEphemeralFixtureDir(entry.name)) continue;
         if (isInsideWorktree(full, worktreePaths) || hasDotGitMarker(full)) continue;
         visit(full);
       } else if (entry.isFile() || (includeSymlinks && entry.isSymbolicLink())) {
@@ -174,8 +186,10 @@ function walkRepoFiles(repoRoot, options = {}) {
 
 module.exports = {
   DEFAULT_SKIP_DIRS,
+  EPHEMERAL_FIXTURE_DIR_RE,
   getRegisteredWorktreePaths,
   hasDotGitMarker,
+  isEphemeralFixtureDir,
   isInsideWorktree,
   walkRepoFiles,
 };
