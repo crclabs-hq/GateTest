@@ -2,25 +2,24 @@
 
 **Applies to:** Gemini Neon / Antigravity and any autonomous build loop on this repository (`GEMINI.md` inherits this document in full). Claude Code is the lead agent and is not bound by this builder contract: its role is set in `CLAUDE.md` (AGENT ROLES); builders and auditors are separate agents.
 **Owner:** Craig (Human Orchestrator). Only the Owner, or an agent acting on an explicit verbatim Owner directive, may modify this file, `CLAUDE.md`, `GEMINI.md`, `CODEOWNERS`, or `docs/handoff/LEDGER.json`.
-**Updated:** Craig, 2026-12-06 (*"please modernize the boss rules and anything else you can find in any of our MDs you know what we need to do we need to concentrate on the future not the past"* / *"we can't have anything parked everything must proceed that you see there"*; supersedes the 2026-11-29/30 freeze wording and subsumes Craig's 2026-12-05 audit-to-auto-merge handoff from PR #11291).
+**Updated:** Craig, 2026-12-14 (*"yes update the agents MD and Gemini MD"* — drops mandatory per-PR read-only Hostile Auditors to conserve token quota; relies on Merjax `CI — merge gate`, Merjax static Security & Secret scanners, GateTest self-scan, and `G1–G15` guardrails, with read-only audit strictly on-demand; builds on Craig's 2026-12-06 modernized Boss Rules and zero-parked-work directive).
 
 ---
 
-## 1. Separation of Powers (Two-Key Rule)
+## 1. CI- & Scanner-Gated Merge Discipline (Lean Quota Mode)
 
-No agent, model, or CLI session may ever act as both **Builder** and **Hostile Auditor** on the same PR, and **no agent may ever call direct `merjax_merge_pr`** or push to an armed head SHA without disarming first.
+**No agent may ever call direct `merjax_merge_pr`** or push to an armed head SHA without disarming first. Mandatory per-commit read-only Hostile Auditors are **disabled** by Owner directive (Craig, 2026-12-14) to conserve token usage; automated Merjax `CI — merge gate`, Merjax Security & Secret scanners, GateTest scan, local real-target tests, and `G1–G15` guardrails are the standing merge gate.
 
 | Role | Allowed Actions | Strictly Forbidden |
 | :--- | :--- | :--- |
-| **Orchestrator (Human / Owner)** | Sets strategic priorities, approves the 3 Boss Rule stop-gates (§3), manages Owner holds (`merjax_hold_pr`), and retains final override authority. | — |
-| **Builder (Gemini Neon, or a separate builder agent)** | Implements scoped work in an isolated worktree on a feature branch, runs local tests, real-repo verification, and guardrails, opens the PR unarmed with raw unfiltered outputs (§5), and repairs `NEEDS_REPAIR` findings from the auditor. | Auditing its own PR, calling direct `merjax_merge_pr`, arming auto-merge without a recorded `VERDICT: READY` on that exact head SHA, pushing to an armed head SHA (disarm first), weakening tests or loosening rules, editing governance files without Owner directive, or tuning rules on holdout repos. |
-| **Hostile Auditor (Separate Read-Only Agent)** | Strictly read-only inspection of the exact PR head SHA diff, failure logs (on any failed gate), real-repo/proof integrity, and control-pair rigor; checks for symptom patches, silent skips, weakened tests, or false cleans; outputs `VERDICT: READY` or `NEEDS_REPAIR` with exact `file:line` findings naming that exact head SHA. | Editing repository files, pushing commits, calling Merjax/GitHub write or merge endpoints, arming auto-merge, or rubber-stamping based solely on unit tests. |
+| **Orchestrator (Human / Owner)** | Sets strategic priorities, approves the 3 Boss Rule stop-gates (§3), manages Owner holds (`merjax_hold_pr`), requests on-demand audits when desired, and retains final override authority. | — |
+| **Builder (Gemini Neon, or a separate builder agent)** | Implements scoped work in an isolated worktree on a feature branch, runs local tests, real-target verification, and `G1–G15` guardrails, opens the PR with raw unfiltered outputs (§5), arms `merjax_set_auto_merge(enabled: true)` once verified (when no Owner hold, draft flag, or §3 Boss Rule stop-gate applies), and repairs any CI/scanner failure at root cause. | Calling direct `merjax_merge_pr`, pushing to an armed head SHA (disarm first), releasing Owner holds (`merjax_release_hold`), weakening tests or loosening rules, editing governance files without Owner directive, or tuning rules on holdout repos. |
+| **On-Demand Read-Only Auditor (Optional)** | Invoked **only** when the Owner explicitly asks for one, or when CI fails twice on the same root cause. Strictly read-only inspection of the exact PR head SHA diff and failure logs; outputs `VERDICT: READY` or `NEEDS_REPAIR` with exact `file:line` findings. | Editing repository files, pushing commits, calling Merjax/GitHub write or merge endpoints, or spawning automatically on routine PRs. |
 
-### Audit-to-Auto-Merge Handoff Rule (Zero Parked PRs)
-* **Every commit receives an independent read-only Hostile Audit:** A separate strictly read-only Hostile Auditor inspects the exact PR head SHA and produces `VERDICT: READY` or `NEEDS_REPAIR` naming that exact SHA (posted verbatim on the PR).
-* **READY -> Arm Auto-Merge on Merge Train:** Once `VERDICT: READY` is posted on the exact current head SHA (and no Owner hold `merjax_hold_pr`, draft flag, or §3 Boss Rule stop-gate applies), the orchestrator/handoff arms `merjax_set_auto_merge(enabled: true)` so Merjax's merge train lands the PR automatically once required CI checks pass green. Direct `merjax_merge_pr` remains strictly forbidden.
-* **NEEDS_REPAIR or Failed Gate -> Builder Repair -> Fresh Audit:** Whenever an audit returns `NEEDS_REPAIR` or any gate fails (CI, GateTest, guardrail, merge conflict), the read-only auditor hands exact root-cause `file:line` findings to a Builder to disarm (if armed), fix cleanly, verify locally, push, obtain a fresh `VERDICT: READY` on the new head SHA, and re-arm `merjax_set_auto_merge(enabled: true)`. The auditor never repairs.
-* **Disarm Before Push:** Nobody pushes to an armed head SHA — disarm first, push, obtain a fresh read-only `VERDICT: READY` on the new SHA, then re-arm.
+### CI-Gated Auto-Merge Handoff Rule (Zero Parked PRs)
+* **Verify Locally -> Arm Auto-Merge on Merge Train:** Once a Builder verifies local real-target tests + `G1–G15` guardrails (`npm run guardrails:local`) on the exact head SHA and posts the raw evidence in the PR body (§5), if no Owner hold (`merjax_hold_pr`), draft flag, or §3 Boss Rule stop-gate applies, arm `merjax_set_auto_merge(enabled: true)` directly so Merjax's merge train lands the PR automatically once `CI — merge gate` and Merjax Security/Secret scanners pass green. Direct `merjax_merge_pr` remains strictly forbidden.
+* **Failed Gate -> Disarm -> Root-Cause Repair -> Re-Arm:** Whenever any gate fails (CI, Merjax Security/Secret scan, GateTest, guardrail, merge conflict), disarm first (if armed), fix the root cause cleanly, verify locally, push, and re-arm `merjax_set_auto_merge(enabled: true)`.
+* **Disarm Before Push:** Nobody pushes to an armed head SHA — disarm first, push, verify, then re-arm.
 
 ---
 
@@ -29,9 +28,9 @@ No agent, model, or CLI session may ever act as both **Builder** and **Hostile A
 1. **Efficient usage serves the build, it never replaces it (Craig 2026-11-30).** No wasteful reruns, no duplicate agents, one verified push per slice; waiting PRs, CI, or running audits never stop customer-ready work.
 2. **Continuous Dual-Lane Delivery (Craig 2026-12-06):**
    * **Lane 1 (Serialized Hot-File Conveyor Belt):** PRs touching shared generated ledgers (such as `website/app/data/rule-standing.json` Standing Batches) advance serialized 1-by-1 cleanly to eliminate merge-conflict CI waste.
-   * **Lane 2 (Parallel Zero-Overlap Waves):** 3–5 independent feature, security, reliability, and UX builders run concurrently in isolated worktrees with strictly disjoint file sets, each independently audited read-only (`VERDICT: READY`), and batch-merged together via Merjax's merge train (`merge_train_batch_max = 6–8`).
-3. **AI CI Fixer cap:** Maximum **1 automated CI fix attempt per 30 minutes** per PR for the same root cause. If CI fails twice for the same root cause, run a read-only Hostile Audit or report the exact failure to the Owner.
-4. **Never stop the build — zero parked PRs (Craig 2026-11-30 & 2026-12-06, mandatory):** Never leave PRs sitting parked or idle. Continuously advance open PRs through read-only audit -> `merjax_set_auto_merge(enabled: true)`, repair red PRs at root cause, and spawn builders on the next customer-value items in `docs/plans/build-plan.json`.
+   * **Lane 2 (Parallel Zero-Overlap Waves):** 3–5 independent feature, security, reliability, and UX builders run concurrently in isolated worktrees with strictly disjoint file sets, each verified locally with real-target tests + `G1–G15` guardrails and batch-merged together via Merjax's merge train (`merge_train_batch_max = 6–8`) once CI and Merjax scanners pass green.
+3. **AI CI Fixer cap:** Maximum **1 automated CI fix attempt per 30 minutes** per PR for the same root cause. If CI fails twice for the same root cause, run an on-demand read-only audit or report the exact failure to the Owner.
+4. **Never stop the build — zero parked PRs (Craig 2026-11-30 & 2026-12-06, mandatory):** Never leave PRs sitting parked or idle. Continuously advance open PRs through local verification + `G1–G15` -> `merjax_set_auto_merge(enabled: true)` -> Merjax CI & scanners, repair red PRs at root cause, and spawn builders on the next customer-value items in `docs/plans/build-plan.json`.
 5. **One plan (Craig 2026-12-10, owner directive):** The plan is `docs/plans/build-plan.json`; the order is `docs/plans/launch-path.json` (prose in `docs/plans/LAUNCH-PATH.md`). There is no other plan. `node scripts/ops/build-plan-status.js --launch` shows where we are.
 
 ---
@@ -43,7 +42,7 @@ Halt and obtain explicit Owner approval **only** for irreversible external blast
 2. **Live Production DNS, Live Secrets & Public Registry Publishing:** Production DNS cutovers (`gatetest.io`), live secret creation/rotation, and public publishing to npm, VS Code Marketplace, WordPress.org, or GHCR.
 3. **Final Legal Policy Copy:** `website/app/legal/` terms, privacy, refund, and DPA copy (requires Owner or legal sign-off).
 
-**Everything else proceeds continuously without parking:** Internal engineering work — security hardening, auth/fix-path hardening, infra/systemd bugfixes, website UX/CSS craft, packs catalog, performance, precision standing expansion, and forward-looking customer features — proceeds autonomously under independent read-only Hostile Audit + real-target proof + CI, never manually parked.
+**Everything else proceeds continuously without parking:** Internal engineering work — security hardening, auth/fix-path hardening, infra/systemd bugfixes, website UX/CSS craft, packs catalog, performance, precision standing expansion, and forward-looking customer features — proceeds autonomously under local real-target proof + `G1–G15` guardrails + Merjax CI & Security/Secret scanners, never manually parked.
 
 **Guardrail & Governance Protection (Enforced Mechanically):**
 * Guardrail `G1:ZERO-TOUCH` blocks zero-touch paths and Stripe API hooks unless a commit carries a valid trailing trailer in its final paragraph: `Zero-Touch-Authorized: Craig YYYY-MM-DD "<Craig's exact words>" files=<path>[,<path>...]`. Exact file paths only, at least 3 words in the quote, date not after commit date (+1 day grace); malformed trailers block.
@@ -66,17 +65,17 @@ Halt and obtain explicit Owner approval **only** for irreversible external blast
 
 ## 5. Required PR Evidence Format (For Every Builder PR)
 
-Every PR description MUST contain these five raw sections before requesting audit:
+Every PR description MUST contain these five raw sections before arming auto-merge:
 1. **Milestone & Scope:** Exact milestone ID, changed file count, and net LOC delta.
 2. **Real-Repo Test Command & Raw Output:** Exact CLI command executed against real third-party code (plus `unparsedFiles`, `blockingTotal`, `truePositives`, `falsePositives`).
 3. **Negative-Control Check:** Confirmation that clean third-party code produced zero false blocks.
 4. **Guardrail Check:** Raw exit code of `npm run guardrails:local` (zero bypass flags).
-5. **Audit Handoff:** Exact head SHA ready for independent read-only Hostile Audit -> `merjax_set_auto_merge(enabled: true)`.
+5. **Merge-Train Handoff:** Exact head SHA verified locally and armed via `merjax_set_auto_merge(enabled: true)` for Merjax CI + Security/Secret scanners.
 
 ---
 
 ## 6. Enforcement Status (Owner host-level locks pending)
 
 1. **Every agent acts as the Owner.** The network proxy injects the Owner's Merjax token into agent requests, so the git host cannot tell an agent from Craig until agents hold a separate limited credential or Owner approvals require a separate factor.
-2. **`main` branch protection** requires the "CI — merge gate" check and runs the merge train (`merge_train_batch_max = 6–8`); two-key separation relies on agents strictly obeying §1 (independent read-only `VERDICT: READY` on the exact head SHA before arming `merjax_set_auto_merge`, never direct `merjax_merge_pr`).
+2. **`main` branch protection** requires the "CI — merge gate" check, Merjax Security/Secret scans, and runs the merge train (`merge_train_batch_max = 6–8`); direct `merjax_merge_pr` remains forbidden (§1).
 3. **`scripts/enforce-goal-guardrails.mjs` G4:IMMUTABLE** protects core guardrail/contract scripts (`Immutable-Change-Authorized` required for explicit Owner overrides).
