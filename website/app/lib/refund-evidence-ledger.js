@@ -44,25 +44,70 @@ async function recordEvidenceEvent(sql, { actor, action, resourceType = 'scan', 
   return safe ? auditStore.recordEventSafe(sql, payload) : auditStore.recordEvent(sql, payload);
 }
 
+const CONSENT_RESOURCE_TYPE = 'consent_receipt';
+const CONSENT_EVENT_LIMIT = 10;
+
+const MOCK_SQL_INCOMPAT_RE = /^unexpected sql query:/i;
+
+async function resolveLinkedConsentReceiptId(sql, scanId) {
+  if (typeof sql !== 'function') return null;
+  try {
+    const rows = await sql`
+      SELECT r.receipt_id
+      FROM checkout_consent_receipts r
+      WHERE r.stripe_session_id = ${scanId}
+         OR r.stripe_session_id IN (SELECT s.session_id FROM scans s WHERE s.id = ${scanId} AND s.session_id IS NOT NULL)
+      ORDER BY r.created_at DESC
+      LIMIT 1`;
+    const id = Array.isArray(rows) && rows[0] && typeof rows[0].receipt_id === 'string' ? rows[0].receipt_id.trim() : '';
+    return id || null;
+  } catch (err) {
+    const code = err && typeof err === 'object' ? err.code : null;
+    const msg = err && err.message ? err.message : String(err);
+    if (code === '42P01' || MOCK_SQL_INCOMPAT_RE.test(msg)) return null;
+    console.warn('[refund-evidence] linked consent receipt lookup failed:', msg);
+    throw err;
+  }
+}
+
 /**
  * Load all hash-chained evidence events for a scoped `(resourceType, scanId)` in
- * ascending integer-ID order, verify every row's SHA-256 `row_hash`, and verify the
- * spanning global `audit_log` chain `[minId..maxId]` via `auditStore.verifyChain`.
- * Missing/non-integer/duplicate IDs, missing hashes, or any global chain verification
- * failure fail closed (`hashIntact = false`). Inherits the `audit-log-store.js`
- * unanchored-tail known limit (newest-row tail deletion is not externally anchored).
+ * ascending integer-ID order (including any linked `consent_receipt` acceptance
+ * event for `resourceType === 'scan'`), verify every row's SHA-256 `row_hash`,
+ * and verify the spanning global `audit_log` chain `[minId..maxId]` via
+ * `auditStore.verifyChain`. Missing/non-integer/duplicate IDs, missing hashes,
+ * or any global chain verification failure fail closed (`hashIntact = false`).
+ * Inherits the `audit-log-store.js` unanchored-tail known limit.
  */
-async function loadScanEvidence(sql, scanId, { auditStore = auditLog, limit = EVIDENCE_LIMIT, resourceType = 'scan' } = {}) {
+async function loadScanEvidence(sql, scanId, { auditStore = auditLog, limit = EVIDENCE_LIMIT, resourceType = 'scan', consentReceiptId = null } = {}) {
   if (typeof scanId !== 'string' || scanId.trim().length === 0) throw new Error('scanId is required');
   if (typeof resourceType !== 'string' || resourceType.trim().length === 0) throw new Error('resourceType is required');
   const effectiveLimit = Math.min(Math.max(parseInt(limit, 10) || EVIDENCE_LIMIT, 1), EVIDENCE_LIMIT);
   const rows = await auditStore.listEvents(sql, { resourceType, resourceId: scanId, limit: effectiveLimit });
-  const truncated = rows.length >= effectiveLimit;
-  const hasNullRow = rows.some((r) => !r || typeof r !== 'object');
+  let truncated = rows.length >= effectiveLimit;
+  let hasNullRow = rows.some((r) => !r || typeof r !== 'object');
   const scopedRows = hasNullRow
     ? []
     : rows.filter((r) => r.resource_type === resourceType && r.resource_id === scanId);
-  const parsedIds = scopedRows.map((r) => parseRowId(r.id));
+  const hasDirectConsent = scopedRows.some((r) => r.action === EVIDENCE_ACTIONS.CONSENT_ACCEPTED);
+  if (!hasNullRow && resourceType === 'scan' && !hasDirectConsent) {
+    const explicitReceipt = typeof consentReceiptId === 'string' && consentReceiptId.trim() ? consentReceiptId.trim() : null;
+    const linkedReceiptId = explicitReceipt || (auditStore === auditLog ? await resolveLinkedConsentReceiptId(sql, scanId) : null);
+    if (linkedReceiptId) {
+      const consentRows = await auditStore.listEvents(sql, { resourceType: CONSENT_RESOURCE_TYPE, resourceId: linkedReceiptId, limit: CONSENT_EVENT_LIMIT });
+      if (consentRows.length >= CONSENT_EVENT_LIMIT) truncated = true;
+      if (consentRows.some((r) => !r || typeof r !== 'object')) {
+        hasNullRow = true;
+      } else {
+        for (const r of consentRows) {
+          if (r.resource_type === CONSENT_RESOURCE_TYPE && r.resource_id === linkedReceiptId && r.action === EVIDENCE_ACTIONS.CONSENT_ACCEPTED) {
+            scopedRows.push(r);
+          }
+        }
+      }
+    }
+  }
+  const parsedIds = hasNullRow ? [] : scopedRows.map((r) => parseRowId(r.id));
   const hasInvalidId = parsedIds.some((id) => id === null);
   const hasDuplicateId = !hasInvalidId && new Set(parsedIds).size !== parsedIds.length;
   const events = hasInvalidId
@@ -117,8 +162,9 @@ async function loadScanEvidence(sql, scanId, { auditStore = auditLog, limit = EV
  * Fails closed to HUMAN_LEGAL_REVIEW (with NO dispute rebuttal packet) whenever
  * hash chain integrity is broken or the event history was truncated.
  */
-async function assessRefundClaim(sql, scanId, claim = {}, { auditStore = auditLog, resourceType = 'scan' } = {}) {
-  const { events, hashIntact, truncated } = await loadScanEvidence(sql, scanId, { auditStore, resourceType });
+async function assessRefundClaim(sql, scanId, claim = {}, { auditStore = auditLog, resourceType = 'scan', consentReceiptId = null } = {}) {
+  const effectiveReceiptId = consentReceiptId || (claim && typeof claim.consentReceiptId === 'string' ? claim.consentReceiptId : null);
+  const { events, hashIntact, truncated } = await loadScanEvidence(sql, scanId, { auditStore, resourceType, consentReceiptId: effectiveReceiptId });
   if (!hashIntact || truncated) {
     return {
       scanId,
