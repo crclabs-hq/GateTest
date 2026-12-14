@@ -298,4 +298,25 @@ describe('three-state honesty & audit regressions (GT-C.28)', () => {
     assert.doesNotMatch(helpersSrc, /sql\.query\s*\(\s*`[^`]*\$\{/);
     assert.doesNotMatch(helpersSrc, /sql`[^`]*\$\{/);
   });
+
+  it('consentSessionParams keeps Stripe ToS required on live/unset keys and allows test-key-only Sandbox opt-in', () => {
+    const { consentSessionParams } = require('../website/app/lib/consent-receipt');
+    const receipt = { business_in_trade: 'business', terms_version: '2026-12-10' };
+    const defaultParams = consentSessionParams('cr_1', receipt, { STRIPE_SECRET_KEY: 'sk_test_abc' });
+    assert.equal(defaultParams['consent_collection[terms_of_service]'], 'required');
+    assert.equal(defaultParams['metadata[consent_receipt_id]'], 'cr_1');
+
+    const testOptIn = consentSessionParams('cr_2', receipt, { STRIPE_SECRET_KEY: 'sk_test_abc', GATETEST_SANDBOX_SKIP_STRIPE_TOS: '1' });
+    assert.equal(testOptIn['consent_collection[terms_of_service]'], undefined);
+    assert.equal(testOptIn['tax_id_collection[enabled]'], 'true');
+    assert.equal(testOptIn['metadata[consent_receipt_id]'], 'cr_2');
+
+    const rkTestOptIn = consentSessionParams('cr_3', receipt, { STRIPE_SECRET_KEY: 'rk_test_abc', GATETEST_SANDBOX_SKIP_STRIPE_TOS: '1' });
+    assert.equal(rkTestOptIn['consent_collection[terms_of_service]'], undefined);
+
+    for (const liveKey of ['sk_live_abc', 'rk_live_abc', '']) {
+      const locked = consentSessionParams('cr_live', receipt, { STRIPE_SECRET_KEY: liveKey, GATETEST_SANDBOX_SKIP_STRIPE_TOS: '1' });
+      assert.equal(locked['consent_collection[terms_of_service]'], 'required', `must never skip Stripe ToS for key="${liveKey}"`);
+    }
+  });
 });

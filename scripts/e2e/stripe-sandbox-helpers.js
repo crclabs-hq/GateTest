@@ -286,7 +286,14 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
 
     const evidence = {};
     if (p.fulfilment === 'credit') {
-      await page.goto('/account');
+      await page.waitForLoadState('domcontentloaded').catch(() => {});
+      try {
+        await page.goto('/account');
+      } catch (navErr) {
+        if (!/ERR_ABORTED/i.test(String(navErr && navErr.message))) throw navErr;
+        await page.waitForLoadState('domcontentloaded').catch(() => {});
+        await page.goto('/account');
+      }
       await expect(page.locator(`[data-credit="${sku.id}"]`)).toBeVisible();
       evidence.accountShowsCredit = true;
       const red = await page.request.post('/api/account/audits/redeem', { data: { sku: sku.id, target: plan.TEST_REPO }, headers: { origin: baseURL } });

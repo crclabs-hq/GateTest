@@ -30,9 +30,13 @@ class ConsentRequiredError extends Error {
 }
 
 /** Stripe Checkout Session params every session must carry (consent_collection + tax ids). */
-function consentSessionParams(receiptId, receipt) {
+function consentSessionParams(receiptId, receipt, env = process.env) {
+  const key = String((env && env.STRIPE_SECRET_KEY) || '');
+  // Unactivated Stripe Sandboxes lock Public Details (ToS URL) until incorporation KYC;
+  // allow skipping Stripe's hosted ToS checkbox ONLY for explicit test-key Sandbox runs (never live keys).
+  const skipSandboxTos = Boolean(env && env.GATETEST_SANDBOX_SKIP_STRIPE_TOS === '1' && /^(?:sk|rk)_test_/.test(key));
   const params = {
-    'consent_collection[terms_of_service]': 'required',
+    ...(skipSandboxTos ? {} : { 'consent_collection[terms_of_service]': 'required' }),
     'tax_id_collection[enabled]': 'true',
     'metadata[consent_receipt_id]': receiptId,
   };
