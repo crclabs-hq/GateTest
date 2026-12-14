@@ -28,6 +28,9 @@ export { APPLIANCE_PREDICATE_TYPE };
 
 const STATIC_FILES = Object.freeze(['package.json', 'bin/gatetest-sovereign.js', 'benchmarks/sovereign-suite-benchmark.mjs']);
 const RULE_STANDING_LEDGER = 'website/app/data/rule-standing.json';
+const CORE_LIB_DEPS = Object.freeze([
+  { when: 'src/core/pr-comment-renderer.js', file: 'lib/pr-comment-budget.js' },
+]);
 const CLI_FILE_RE = /^gatetest-.+\.js$/;
 const EXCLUDED_NON_AIRGAP_CLIS = new Set([
   'bin/gatetest-baseline.js',
@@ -157,6 +160,20 @@ function collectRuleStandingLedger(sourceReal, standingBundled) {
   return [RULE_STANDING_LEDGER];
 }
 
+function collectCoreLibDeps(sourceReal, relSet) {
+  const out = [];
+  for (const dep of CORE_LIB_DEPS) {
+    if (!relSet.has(dep.when)) continue;
+    const abs = path.join(sourceReal, ...dep.file.split('/'));
+    try { readFileNoFollow(abs, sourceReal); } catch (err) {
+      if (err && err.code === 'ENOENT') throw taggedError(`Required core helper "${dep.file}" (needed by ${dep.when}) is missing in ${sourceReal}`, { exitCode: 2 });
+      throw err;
+    }
+    out.push(dep.file);
+  }
+  return out;
+}
+
 function prepareOutputDir(rawOutDir) {
   const outAbs = path.resolve(rawOutDir);
   try {
@@ -190,6 +207,7 @@ export function packageSovereignAppliance(options = {}) {
     ...collectTreeFiles(sourceReal, 'integrations/ci', null, false),
   ]);
   for (const rel of collectRuleStandingLedger(sourceReal, relSet.has('src/core/rule-standing.js'))) relSet.add(rel);
+  for (const rel of collectCoreLibDeps(sourceReal, relSet)) relSet.add(rel);
   const vendored = collectVendoredParsers(sourceReal, relSet.has('src/core/parse-index.js'));
   for (const rel of vendored.entries.keys()) relSet.add(rel);
   const outReal = prepareOutputDir(options.outDir);
