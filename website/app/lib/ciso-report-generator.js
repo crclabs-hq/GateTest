@@ -92,16 +92,16 @@ Do not use bullet points. Write in professional executive prose. Do not mention 
 }
 
 function buildRoadmap(findings) {
-  const bySev = (sev) => findings.filter((f) => classifySeverity(f) === sev);
-  const toItems = (list, start, end, sev) => list.slice(start, end).map((f) => ({
-    finding: f.detail || f.message || `${sev} finding`, severity: sev, module: f.module || '',
-  }));
-  const [critical, high, medium, low] = ['Critical', 'High', 'Medium', 'Low'].map(bySev);
-  return {
-    thirtyDays: [...toItems(critical, 0, 5, 'Critical'), ...toItems(high, 0, 3, 'High')],
-    sixtyDays: [...toItems(high, 3, 8, 'High'), ...toItems(medium, 0, 5, 'Medium')],
-    ninetyDays: [...toItems(medium, 5, 10, 'Medium'), ...toItems(low, 0, 5, 'Low')],
+  const bySev = { Critical: [], High: [], Medium: [], Low: [] };
+  for (const f of findings) bySev[classifySeverity(f)].push(f);
+  const windows = {
+    thirtyDays: [['Critical', 0, 5], ['High', 0, 3]],
+    sixtyDays: [['High', 3, 8], ['Medium', 0, 5]],
+    ninetyDays: [['Medium', 5, 10], ['Low', 0, 5]],
   };
+  return Object.fromEntries(Object.entries(windows).map(([k, slices]) => [k, slices.flatMap(([sev, a, b]) =>
+    bySev[sev].slice(a, b).map((f) => ({ finding: f.detail || f.message || `${sev} finding`, severity: sev, module: f.module || '' })),
+  )]));
 }
 
 function renderComplianceTable(heading, intro, colLabel, entries, prefix = '') {
