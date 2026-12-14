@@ -13,6 +13,7 @@ const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-
 const { honoured } = require('./inline-markers');
 const { buildIdentifierShapeFinder, extractQuotedSlot, quotedLiteralContinues } = require('./ast-secrets-shapes');
 const { walkAst } = require('./ast-walk');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
@@ -20,18 +21,6 @@ const RECONSTRUCTION_RE = /(?:\+|\$\{|\.join\s*\(|Buffer\.from\s*\(|\batob\s*\()
 const BASE64_BODY_RE = /^[A-Za-z0-9+/=\s]{16,1024}$/;
 const PEM_WITH_BODY_RE = /-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?PRIVATE KEY(?: BLOCK)?-----[\s\r\n]*[A-Za-z0-9+/]{32,}/;
 const WRAP_NODE_TYPES = new Set(['ParenthesizedExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression']);
-
-const _modCache = new Map();
-function loadOptional(name) {
-  if (_modCache.has(name)) return _modCache.get(name);
-  let loaded = null;
-  try {
-    if (name === 'typescript') loaded = require('typescript');
-    else if (name === 'acorn') loaded = require('acorn');
-  } catch { loaded = null; }
-  _modCache.set(name, loaded);
-  return loaded;
-}
 
 function tryAcornParse(acorn, source, opts) {
   for (const sourceType of ['module', 'script']) {
@@ -48,12 +37,12 @@ function parseToEstree(filePath, content, parseIndex) {
     if (parsed && parsed.ok && parsed.ast) {
       if (parsed.dialect === 'estree') return parsed.ast;
       if (parsed.dialect === 'typescript') {
-        const ts = parseIndex._ts || loadOptional('typescript');
+        const ts = parseIndex._ts || loadTypeScript();
         if (ts) return tsToEstree(parsed.ast, parsed.ast, ts);
       }
     }
   }
-  const acorn = loadOptional('acorn');
+  const acorn = loadAcorn();
   if (!acorn) return null;
   const baseOpts = {
     ecmaVersion: 'latest', locations: true, ranges: true,
