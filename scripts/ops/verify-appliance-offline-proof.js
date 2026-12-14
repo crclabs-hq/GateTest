@@ -88,12 +88,12 @@ function buildPlantedDefectFiles() {
   return {
     'package.json': JSON.stringify({ name: 'appliance-defect-fixture', version: '1.0.0', private: true }, null, 2) + '\n',
     'package-lock.json': JSON.stringify({ name: 'appliance-defect-fixture', version: '1.0.0', lockfileVersion: 3, packages: {} }, null, 2) + '\n',
+    'migrations/001_drop.sql': 'DROP TABLE legacy_sessions;\n',
     'src/planted-defects.js': [
       "'use strict';",
-      'const https = require("node:https");',
-      'const agent = new https.Agent({ rejectUnauthorized: false });',
+      'function saveAll(items, persist) { items.forEach(async (item) => { await persist(item); }); }',
       'async function fetchTarget(req) { const url = req.query.webhook; return fetch(url); }',
-      'module.exports = { agent, fetchTarget };',
+      'module.exports = { saveAll, fetchTarget };',
       '',
     ].join('\n'),
     'src/unparseable.js': 'function broken( { return ;;;\n',

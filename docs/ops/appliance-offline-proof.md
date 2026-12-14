@@ -9,7 +9,7 @@ This document records the reproducible offline boot, zero-egress, and scan verif
 2. **Local Node Zero-Egress Preload Control Pair (`--skip-docker` safe in CI)**
    - Enforces `enforceAirgapPolicy()` and injects a `--require` preload trapping `net.Socket.prototype.connect`, `tls.connect`, `http.request`, `https.request`, `dns.lookup`, `dns.resolve*`, and `globalThis.fetch`.
    - **Negative control (trap check):** proves attempted outbound `fetch`, TCP `net.connect`, and `dns.lookup` fail closed with `ERR_AIRGAP_EGRESS_BLOCKED` (`3/3` blocked).
-   - **Positive offline scan:** runs `bin/gatetest.js --suite quick --offline --format json` on a planted defect fixture (`ssrf`, `tlsSecurity`, `unparseable.js`) with `0` outbound egress attempts.
+   - **Positive offline scan:** runs `bin/gatetest.js --suite quick --offline --format json` on a planted defect fixture (`ssrf`, `sqlMigrations`, `asyncIteration`, `unparseable.js`) with `0` outbound egress attempts.
    - **Clean negative-control scan:** scans real third-party code (`minimatch`) offline with `0` false blocking errors and explicit `notChecked` disclosures.
 3. **Real Container `--network=none` Hardened Boot & Scan Proof**
    - Launches `node:22-slim` with `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --user 1001:1001 --tmpfs /tmp:rw,nosuid,nodev,size=256m` (no image pull; if Docker or a local Node 22 image is unavailable, or `--skip-docker` is passed, the verifier always reports honest top-level `NOT CHECKED` with exit `2` — never `PASSED`).
@@ -21,7 +21,7 @@ This document records the reproducible offline boot, zero-egress, and scan verif
 node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
 ```
 
-## Recorded Raw Transcript (2026-12-13)
+## Recorded Raw Transcript (2026-12-14)
 
 - **Manifest Audit:** `PASSED` (`0` findings)
 - **Local Air-Gap Proof:** `PASSED` (`0` egress attempts, `3/3` trap probes blocked)
@@ -30,7 +30,7 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
 ```json
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-12-13T12:55:22.834Z",
+  "verifiedAt": "2026-12-14T07:22:48.847Z",
   "verdict": "PASSED",
   "exitCode": 0,
   "manifestAudit": {
@@ -56,12 +56,12 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
       "gateStatus": "BLOCKED",
       "counts": {
         "errors": 2,
-        "warnings": 5,
-        "notes": 1,
+        "warnings": 6,
+        "notes": 2,
         "blocking": 2,
         "fixable": 1,
         "overridden": 0,
-        "total": 8,
+        "total": 10,
         "duplicatesCollapsed": 0
       },
       "notChecked": [
@@ -75,10 +75,10 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
           "file": "src/planted-defects.js"
         },
         {
-          "module": "tlsSecurity",
-          "ruleId": "tls-security:js-reject-unauthorized",
+          "module": "sqlMigrations",
+          "ruleId": "sql:drop-table",
           "severity": "error",
-          "file": "src/planted-defects.js"
+          "file": "migrations/001_drop.sql"
         },
         {
           "module": "secrets",
@@ -87,8 +87,8 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
           "file": null
         },
         {
-          "module": "deadCode",
-          "ruleId": "dead-code:unused-export",
+          "module": "asyncIteration",
+          "ruleId": "async-iteration:async-foreach",
           "severity": "warning",
           "file": "src/planted-defects.js"
         },
@@ -100,7 +100,7 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
         },
         {
           "module": "deadCode",
-          "ruleId": "dead-code:orphan-file",
+          "ruleId": "dead-code:unused-export",
           "severity": "warning",
           "file": "src/planted-defects.js"
         }
@@ -155,12 +155,12 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
       "gateStatus": "BLOCKED",
       "counts": {
         "errors": 2,
-        "warnings": 5,
-        "notes": 1,
+        "warnings": 6,
+        "notes": 2,
         "blocking": 2,
         "fixable": 1,
         "overridden": 0,
-        "total": 8,
+        "total": 10,
         "duplicatesCollapsed": 0
       },
       "notChecked": [
@@ -174,10 +174,10 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
           "file": "src/planted-defects.js"
         },
         {
-          "module": "tlsSecurity",
-          "ruleId": "tls-security:js-reject-unauthorized",
+          "module": "sqlMigrations",
+          "ruleId": "sql:drop-table",
           "severity": "error",
-          "file": "src/planted-defects.js"
+          "file": "migrations/001_drop.sql"
         },
         {
           "module": "secrets",
@@ -186,8 +186,8 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
           "file": null
         },
         {
-          "module": "deadCode",
-          "ruleId": "dead-code:unused-export",
+          "module": "asyncIteration",
+          "ruleId": "async-iteration:async-foreach",
           "severity": "warning",
           "file": "src/planted-defects.js"
         },
@@ -199,7 +199,7 @@ node scripts/ops/verify-appliance-offline-proof.js --require-docker --json
         },
         {
           "module": "deadCode",
-          "ruleId": "dead-code:orphan-file",
+          "ruleId": "dead-code:unused-export",
           "severity": "warning",
           "file": "src/planted-defects.js"
         }

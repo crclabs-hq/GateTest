@@ -7,63 +7,103 @@
 // A single alternation regex returned whichever key came first in the body
 // (review of #12145 at e58fe6a); these cases pin the priority order.
 //
-// The route imports Next.js modules, so this transpiles only SHA_PATTERNS and
-// extractSha with the site's own TypeScript compiler and runs them.
+// Loads the real route via tests/helpers/load-ts-route.js and drives POST()
+// with a mocked guardedFetch live body while stubbing globalThis.fetch offline.
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-
-const WEB = path.join(__dirname, '..', 'website');
-const ROUTE = path.join(WEB, 'app/api/admin/triage/pipeline/route.ts');
-const TS_COMPILER_PATH = path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js');
-
-function loadExtractSha() {
-  const src = fs.readFileSync(ROUTE, 'utf8');
-  const start = src.indexOf('const SHA_PATTERNS');
-  const fnStart = src.indexOf('function extractSha(');
-  assert.ok(start !== -1 && fnStart > start, 'SHA_PATTERNS must precede extractSha in the route');
-  const fnEnd = src.indexOf('\n}\n', fnStart);
-  assert.ok(fnEnd !== -1, 'extractSha body must close');
-  const ts = require(TS_COMPILER_PATH);
-  const { outputText } = ts.transpileModule(src.slice(start, fnEnd + 2) + '\nmodule.exports = { extractSha };\n', {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-  });
-  const mod = { exports: {} };
-  new Function('module', 'exports', outputText)(mod, mod.exports);
-  return mod.exports.extractSha;
-}
+const { loadTsRoute } = require('./helpers/load-ts-route');
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
 const C = 'c'.repeat(40);
 
 describe('pipeline route extractSha: key priority, not body position', () => {
-  const extractSha = loadExtractSha();
+  let liveBody = '';
+  let origFetch;
+  let POST;
 
-  it('"commit" wins over an earlier "version"', () => {
-    assert.equal(extractSha(`{"version":"${A}","commit":"${B}"}`).sha, B);
+  before(() => {
+    origFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response('{"message":"offline stub"}', {
+      status: 503,
+      headers: { 'content-type': 'application/json' },
+    });
+    const route = loadTsRoute('app/api/admin/triage/pipeline/route.ts', {
+      'next/server': {
+        NextResponse: {
+          json: (body, init) => ({ status: (init && init.status) || 200, body }),
+        },
+      },
+      '@/app/lib/admin-guard': {
+        requireAdminRouteAsync: async () => null,
+      },
+      '@/app/lib/admin-github-profiles': {
+        getBestGitHubToken: async () => 'test-token',
+      },
+      '@/app/lib/guarded-fetch': {
+        guardedFetch: async () => ({
+          response: new Response(liveBody, { status: 200, headers: { 'content-type': 'text/html' } }),
+        }),
+      },
+    });
+    POST = route.POST;
   });
 
-  it('"commit" wins over an earlier "buildId"', () => {
-    assert.equal(extractSha(`{"buildId":"${A}","commit":"${B}"}`).sha, B);
+  after(() => {
+    globalThis.fetch = origFetch;
   });
 
-  it('"buildId" wins over an earlier "version"', () => {
-    assert.equal(extractSha(`{"version":"${C}","buildId":"${A}"}`).sha, A);
+  async function probeLiveSha(htmlOrJson) {
+    liveBody = htmlOrJson;
+    const req = {
+      json: async () => ({ repoUrl: 'owner/repo', liveUrl: 'https://example.test/' }),
+    };
+    const res = await POST(req);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    const liveEntry = res.body.stages.find((s) => s.name === 'live');
+    const live = liveEntry && liveEntry.state;
+    assert.ok(live && live.ok, 'live stage must succeed');
+    const buildIdDetail = (live.details || []).find((d) => d.startsWith('nextBuildId: '));
+    return {
+      sha: live.sha,
+      nextBuildId: buildIdDetail ? buildIdDetail.slice('nextBuildId: '.length) : null,
+    };
+  }
+
+  it('"commit" wins over an earlier "version"', async () => {
+    assert.equal((await probeLiveSha(`{"version":"${A}","commit":"${B}"}`)).sha, B);
   });
 
-  it('a lone "version" is still read (control)', () => {
-    assert.equal(extractSha(`{"version":"${C}"}`).sha, C);
+  it('"commit" wins over an earlier "buildId"', async () => {
+    assert.equal((await probeLiveSha(`{"buildId":"${A}","commit":"${B}"}`)).sha, B);
   });
 
-  it('a commit meta tag still outranks every JSON key (control)', () => {
+  it('"buildId" wins over an earlier "version"', async () => {
+    assert.equal((await probeLiveSha(`{"version":"${C}","buildId":"${A}"}`)).sha, A);
+  });
+
+  it('a lone "version" is still read (control)', async () => {
+    assert.equal((await probeLiveSha(`{"version":"${C}"}`)).sha, C);
+  });
+
+  it('a commit meta tag still outranks every JSON key (control)', async () => {
     const body = `{"commit":"${A}"}<meta name="commit" content="${B}">`;
-    assert.equal(extractSha(body).sha, B);
+    assert.equal((await probeLiveSha(body)).sha, B);
   });
 
-  it('no 40-hex SHA falls back to the Next.js build id', () => {
-    assert.deepEqual(extractSha('<script src="/_next/static/abc123XYZ/_buildManifest.js">'), { sha: null, nextBuildId: 'abc123XYZ' });
+  it('no 40-hex SHA falls back to the Next.js build id', async () => {
+    assert.deepEqual(
+      await probeLiveSha('<script src="/_next/static/abc123XYZ/_buildManifest.js">'),
+      { sha: null, nextBuildId: 'abc123XYZ' },
+    );
+  });
+
+  it('non-40-hex JSON "buildId" falls back to nextBuildId when no SHA matches', async () => {
+    assert.deepEqual(
+      await probeLiveSha('{"buildId":"deploy_2026_12_14"}'),
+      { sha: null, nextBuildId: 'deploy_2026_12_14' },
+    );
   });
 });
