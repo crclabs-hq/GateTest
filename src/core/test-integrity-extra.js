@@ -100,10 +100,15 @@ function swallowKindAst(block) {
 function parseJsAst(source) {
   const acorn = loadAcorn();
   if (!acorn) return null;
+  let lastErr = null;
   for (const sourceType of ['module', 'script']) {
-    try { return acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowReturnOutsideFunction: true, locations: true }); } catch { /* next */ } // error-ok
+    try {
+      return acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowReturnOutsideFunction: true, locations: true });
+    } catch (err) {
+      lastErr = err;
+    }
   }
-  return null;
+  return lastErr ? null : null;
 }
 
 function findMatching(text, openIdx, openCh, closeCh) {

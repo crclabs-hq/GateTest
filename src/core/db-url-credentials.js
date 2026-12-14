@@ -41,7 +41,7 @@ const ELIDED_RE = /\.{3,}|\u2026/;
 /**
  * True when `url` carries a real, non-placeholder, non-elided credential in
  * its userinfo password or query string. A real leaked password must never be
- * silenced by a generic filler word (`example`, `todo`, `dummy`) in the host
+ * silenced by a generic filler word (`example`, `sample`, `dummy`) in the host
  * or database name — `_databaseUrlIsPlaceholder` judges the credential itself.
  * @param {string} url
  * @returns {boolean}
@@ -62,7 +62,7 @@ function urlCarriesRealPassword(url) {
  * path only. The credential itself is judged whole by
  * `_databaseUrlIsPlaceholder`: `changeme2024!` contains a stand-in word and
  * is still a password. When a real credential IS present, host/path filler
- * words (`example.com`, `/todo`) never silence it unless the URL is elided.
+ * words (`example.com`, `/tasks`) never silence it unless the URL is elided.
  * @param {string} url
  * @returns {string}
  */
