@@ -246,4 +246,56 @@ describe('three-state honesty & audit regressions (GT-C.28)', () => {
     const infraSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'e2e', 'stripe-sandbox-infra.js'), 'utf8');
     assert.match(infraSrc, /stopAll\(\)\.finally\(\(\) => process\.exit\(130\)\)/);
   });
+
+  it('subscriptionStatus uses fixed parameterized queries for every subscription SKU table and rejects injected tables', async () => {
+    const skus = plan.selfServeSkus(catalog).map((s) => plan.planFor(s)).filter((p) => p.fulfilment === 'subscription-row');
+    assert.ok(skus.length >= 3);
+    const seen = [];
+    const fakeSql = {
+      query: async (text, params) => {
+        seen.push({ text, params });
+        return [{ status: 'active' }];
+      },
+    };
+    for (const p of skus) {
+      const st = await helpers.subscriptionStatus(fakeSql, p.table, 'sub_test_123');
+      assert.equal(st, 'active');
+    }
+    const expectedQuery = {
+      continuous_subscriptions: 'SELECT status FROM continuous_subscriptions WHERE stripe_subscription_id = $1',
+      mcp_subscriptions: 'SELECT status FROM mcp_subscriptions WHERE stripe_subscription_id = $1',
+      no_slop_gate_subscriptions: 'SELECT status FROM no_slop_gate_subscriptions WHERE stripe_subscription_id = $1',
+    };
+    assert.equal(seen.length, skus.length);
+    for (let i = 0; i < skus.length; i++) {
+      assert.equal(seen[i].text, expectedQuery[skus[i].table]);
+      assert.deepEqual(seen[i].params, ['sub_test_123']);
+    }
+
+    const beforeInvalid = seen.length;
+    for (const badTable of ['mcp_subscriptions; DROP TABLE stripe_events;--', 'users', '', null, undefined]) {
+      await assert.rejects(() => helpers.subscriptionStatus(fakeSql, badTable, 'sub_test_123'), /unsupported subscription table/);
+    }
+    assert.equal(seen.length, beforeInvalid, 'unknown/injected table names must never execute a SQL query');
+
+    const emptySql = { query: async () => [] };
+    assert.equal(await helpers.subscriptionStatus(emptySql, 'mcp_subscriptions', 'sub_missing'), undefined);
+
+    let pollCount = 0;
+    const cancelSql = {
+      query: async (text, params) => {
+        pollCount++;
+        assert.equal(text, 'SELECT status FROM continuous_subscriptions WHERE stripe_subscription_id = $1');
+        assert.deepEqual(params, ['sub_cancel_1']);
+        return [{ status: pollCount >= 2 ? 'canceled' : 'active' }];
+      },
+    };
+    assert.equal(await helpers.waitSubscriptionCanceled(cancelSql, 'continuous_subscriptions', 'sub_cancel_1', 0), 'canceled');
+    assert.equal(pollCount, 2);
+    await assert.rejects(() => helpers.waitSubscriptionCanceled(fakeSql, 'bad_table', 'sub_cancel_1', 0), /unsupported subscription table/);
+
+    const helpersSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'e2e', 'stripe-sandbox-helpers.js'), 'utf8');
+    assert.doesNotMatch(helpersSrc, /sql\.query\s*\(\s*`[^`]*\$\{/);
+    assert.doesNotMatch(helpersSrc, /sql`[^`]*\$\{/);
+  });
 });

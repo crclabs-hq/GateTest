@@ -127,12 +127,30 @@ function recordRow(resultsFile, row) {
   fs.writeFileSync(resultsFile, JSON.stringify([...all.filter((r) => r.sku !== row.sku), row]));
 }
 
-async function waitSubscriptionCanceled(sql, table, subscriptionId) {
+/** Look up a subscription row's status using a fixed parameterized query per known subscription table. */
+async function subscriptionStatus(sql, table, subscriptionId) {
+  let rows;
+  switch (table) {
+    case 'continuous_subscriptions':
+      rows = await sql.query('SELECT status FROM continuous_subscriptions WHERE stripe_subscription_id = $1', [subscriptionId]);
+      break;
+    case 'mcp_subscriptions':
+      rows = await sql.query('SELECT status FROM mcp_subscriptions WHERE stripe_subscription_id = $1', [subscriptionId]);
+      break;
+    case 'no_slop_gate_subscriptions':
+      rows = await sql.query('SELECT status FROM no_slop_gate_subscriptions WHERE stripe_subscription_id = $1', [subscriptionId]);
+      break;
+    default:
+      throw new Error(`unsupported subscription table "${String(table)}"`);
+  }
+  return rows[0] && rows[0].status;
+}
+
+async function waitSubscriptionCanceled(sql, table, subscriptionId, delayMs = 1500) {
   let status = '';
   for (let i = 0; i < 20 && status !== 'canceled'; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    const r = await sql.query(`SELECT status FROM ${table} WHERE stripe_subscription_id = $1`, [subscriptionId]);
-    status = (r[0] && r[0].status) || '';
+    if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+    status = (await subscriptionStatus(sql, table, subscriptionId)) || '';
   }
   return status;
 }
@@ -257,8 +275,8 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
     let mailGap = false;
     const keyKind = KEY_KIND[sku.id];
     if (canFallbackMailGap({ delivered, keyKind, fulfilment: p.fulfilment })) {
-      const early = await sql.query(`SELECT status FROM ${p.table} WHERE stripe_subscription_id = $1`, [session.subscription]);
-      if (early[0] && early[0].status === 'active') { delivered = true; mailGap = true; }
+      const earlyStatus = await subscriptionStatus(sql, p.table, session.subscription);
+      if (earlyStatus === 'active') { delivered = true; mailGap = true; }
     }
     if (!delivered) {
       const led = await sql.query('SELECT event_type, status, attempts FROM stripe_events ORDER BY claimed_at DESC LIMIT 4');
@@ -273,12 +291,11 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
       evidence.accountShowsCredit = true;
       const red = await page.request.post('/api/account/audits/redeem', { data: { sku: sku.id, target: plan.TEST_REPO }, headers: { origin: baseURL } });
       expect(red.status()).toBe(200);
-      const queued = await sql`SELECT metadata->>'tier' AS tier FROM scan_queue WHERE metadata->>'account' = ${login} AND metadata->>'source' = 'audit_credit'`;
+      const queued = await sql.query("SELECT metadata->>'tier' AS tier FROM scan_queue WHERE metadata->>'account' = $1 AND metadata->>'source' = 'audit_credit'", [login]);
       evidence.queuedTiers = queued.map((r) => r.tier);
       expect(evidence.queuedTiers, 'scan queued at the purchased tier').toContain(p.redeemTier);
     } else if (p.fulfilment === 'subscription-row') {
-      const found = await sql.query(`SELECT status FROM ${p.table} WHERE stripe_subscription_id = $1`, [session.subscription]);
-      evidence.rowStatus = found[0] && found[0].status;
+      evidence.rowStatus = await subscriptionStatus(sql, p.table, session.subscription);
       expect(evidence.rowStatus, `${p.table} row`).toBe('active');
     } else if (p.fulfilment === 'paid-session') {
       const anon = await page.request.post(p.deliveryRoute, { data: { url: plan.TEST_SITE }, headers: { origin: baseURL }, timeout: 200_000 });
@@ -338,4 +355,4 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
   }
 }
 
-module.exports = { KEY_PATTERN, KEY_PREFIX, captureGap, capturedKey, consentBodyFor, stripeApi, payHostedCheckout, doneCount, webhookDelivered, recordRow, waitSubscriptionCanceled, selectedSkus, titleFor, formatFailureReason, verifyNoAutomaticRefund, finalizeSkuState, canFallbackMailGap, runSkuTest };
+module.exports = { KEY_PATTERN, KEY_PREFIX, captureGap, capturedKey, consentBodyFor, stripeApi, payHostedCheckout, doneCount, webhookDelivered, recordRow, subscriptionStatus, waitSubscriptionCanceled, selectedSkus, titleFor, formatFailureReason, verifyNoAutomaticRefund, finalizeSkuState, canFallbackMailGap, runSkuTest };
