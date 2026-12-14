@@ -9,9 +9,9 @@
  *
  *   node scripts/db-migrate.js --plan     read-only: print current / latest / pending
  *   node scripts/db-migrate.js --console [--plan]
- *                                         the same for the admin console's own files
- *                                         (website/migrations/*.sql, ledger control_migrations,
- *                                         ADR-015 section 8.4): plan, or apply what is pending
+ *                                         the admin console entry point over the unified
+ *                                         schema_migrations ledger (website/migrations/schema/*.sql,
+ *                                         GT-4.3 / ADR-003 stage 4): plan, or apply what is pending
  *   node scripts/db-migrate.js --snapshot DIR --from N --to M [--keep 5]
  *                                         pg_dump -Fc into DIR, verified, newest 5 kept
  *
@@ -33,7 +33,7 @@ const { takeSnapshot } = require('../website/app/lib/migrate/snapshot');
 const consoleCore = require('../website/app/lib/control/migrate-core');
 
 const DEFAULT_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
-const CONSOLE_DIR = path.join(__dirname, '..', 'website', 'migrations');
+const CONSOLE_DIR = DEFAULT_DIR;
 
 /** Run and return { code, lines } so a test can check the output without a process. */
 async function main(env = process.env, dir = DEFAULT_DIR, makeAdapter = fromUrl) {
@@ -41,7 +41,7 @@ async function main(env = process.env, dir = DEFAULT_DIR, makeAdapter = fromUrl)
   if (!url) return { code: 2, lines: ['db:migrate NOT CHECKED: DATABASE_URL is not set'] };
   let r;
   try {
-    r = await runMigrations(makeAdapter(url, env), dir);
+    r = await runMigrations(consoleCore.withBounds(makeAdapter(url, env)), dir);
   } catch (err) {
     return { code: 1, lines: [`db:migrate NOT CHECKED: ${err.message}`] };
   }
@@ -81,7 +81,7 @@ async function consolePlan(env = process.env, dir = CONSOLE_DIR, makeAdapter = f
     return { code: 1, lines: [`db:migrate console plan NOT CHECKED: ${err.message}`] };
   }
   if (p.status === 'not_checked') return { code: 1, lines: [`db:migrate console plan NOT CHECKED (${p.code}):`, ...p.notChecked.map((n) => `  - ${n}`)] };
-  const note = p.ledger === 'missing' ? ['  ledger control_migrations is missing: every file is pending'] : [];
+  const note = p.ledger === 'missing' ? ['  ledger schema_migrations is missing: every file is pending'] : [];
   return { code: 0, lines: [`db:migrate console plan ${p.status.toUpperCase()}: current=${p.current} latest=${p.latest} pending=${p.pending.length}${p.pending.length ? ` (${p.pending.join(', ')})` : ''}`, ...note] };
 }
 
