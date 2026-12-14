@@ -28,7 +28,7 @@ export interface ChooserPack {
   reports: string[];
   specimens: Specimen[];
   /** Price and how it is sold, from lib/product-catalog.ts. */
-  offer?: { price: string; line: string; cta: string; subject: string; checkoutTier?: string };
+  offer?: { price: string; line: string; cta: string; subject: string; checkoutTier?: string; href?: string };
 }
 
 /** Four answers, told by shape as well as colour (DESIGN.md section 4). */
@@ -54,6 +54,7 @@ function detail(s: Specimen): string {
 const H3 = "mb-2 mt-6 text-[15px] font-semibold text-[var(--ink)]";
 const NOTE = "mt-2.5 text-[13px] leading-normal text-[var(--ink-2)]";
 const CODE = "m-0 overflow-x-auto rounded-xl border border-white/15 bg-[var(--ground-deep)]/60 px-4 py-3.5 font-mono text-[13px] leading-[1.55] text-[var(--ink)] shadow-[inset_0_2px_6px_color-mix(in_srgb,black_45%,transparent)]";
+const BTN = "btn-primary inline-flex h-[46px] items-center px-6 text-base no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]";
 const TH = "py-2.5 text-left align-baseline";
 
 function Chips({ items }: { items: string[] }) {
@@ -90,6 +91,7 @@ export default function PackPlate({ pack, idPrefix, measuredAt, contactEmail }: 
   const row = pack.specimens.find((r) => Array.isArray(r.sample) && r.sample.length > 0);
   const x = row?.sample?.[0];
   const heading = `${idPrefix}-${pack.id}`;
+  const mailto = `mailto:${contactEmail}?subject=${encodeURIComponent(pack.offer?.subject ?? pack.name)}`;
   return (
     <article aria-labelledby={heading} className="glass relative min-w-0 overflow-hidden rounded-3xl px-5 pb-[22px] pt-6 min-[901px]:px-[34px] min-[901px]:pb-[30px] min-[901px]:pt-[34px]">
       <h2 id={heading} className="m-0 bg-[image:var(--g-text)] bg-clip-text pb-[.06em] text-[23px] font-semibold leading-[1.15] tracking-tight text-transparent min-[901px]:text-[27px]">{pack.name}</h2>
@@ -177,32 +179,18 @@ export default function PackPlate({ pack, idPrefix, measuredAt, contactEmail }: 
           {pack.offer.line}
         </p>
       ) : null}
-      {pack.offer?.checkoutTier ? (
-        <SalesGate
-          closed={
-            <a
-              className="btn-primary inline-flex h-[46px] items-center px-6 text-base no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]"
-              href={`mailto:${contactEmail}?subject=${encodeURIComponent(pack.offer.subject)}`}
-            >
-              Talk to us
-            </a>
-          }
-        >
-          <a
-            className="btn-primary inline-flex h-[46px] items-center px-6 text-base no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]"
-            href={`/checkout?tier=${encodeURIComponent(pack.offer.checkoutTier)}`}
-          >
-            {pack.offer.cta}
-          </a>
-        </SalesGate>
-      ) : (
-        <a
-          className="btn-primary inline-flex h-[46px] items-center px-6 text-base no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sky)]"
-          href={`mailto:${contactEmail}?subject=${encodeURIComponent(pack.offer?.subject ?? pack.name)}`}
-        >
-          {pack.offer?.cta ?? "Ask about this audit"}
-        </a>
-      )}
+      <div className="flex flex-wrap items-center gap-4">
+        {pack.offer?.checkoutTier ? (
+          <SalesGate closed={<a className={BTN} href={mailto}>Talk to us</a>}>
+            <a className={BTN} href={`/checkout?tier=${encodeURIComponent(pack.offer.checkoutTier)}`}>{pack.offer.cta}</a>
+          </SalesGate>
+        ) : pack.offer?.href ? (
+          <a className={BTN} href={pack.offer.href}>{pack.offer.cta}</a>
+        ) : (
+          <a className={BTN} href={mailto}>{pack.offer?.cta ?? "Ask about this audit"}</a>
+        )}
+        <a className="text-sm text-[var(--ink-2)] underline-offset-4 hover:text-[var(--ink)] hover:underline" href="/account">Manage active packs in your account</a>
+      </div>
     </article>
   );
 }

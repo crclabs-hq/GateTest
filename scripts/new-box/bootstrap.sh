@@ -319,7 +319,7 @@ install -m 0755 "$APP_DIR/scripts/new-box/offbox-enroll.sh" /usr/local/sbin/gate
 serving_state_save   # before any installer touches caddy or the timers (lib-serving.sh)
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-pull-deploy.sh"
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-secrets.sh"
-for u in tick watches estate-sweep self-scan patch-floors; do
+for u in tick watches estate-sweep self-scan patch-floors retention; do
   cp "$APP_DIR/scripts/deploy/systemd/gatetest-$u.service" "$APP_DIR/scripts/deploy/systemd/gatetest-$u.timer" "$SD/"
 done
 # The queue drain (GT-F.120) is a long-lived service, not a timer: installed here,
@@ -357,7 +357,7 @@ if [ "$nft_files" -gt 0 ]; then
   systemctl enable gatetest-nftables.service >/dev/null
   systemctl restart gatetest-nftables.service
 fi
-systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer gatetest-audit.timer >/dev/null
+systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer gatetest-audit.timer gatetest-retention.timer >/dev/null
 # The tick timers and the pull-deploy timer start only after the app is
 # serving (ADR-009 stage 3); install-pull-deploy.sh enabled the deploy timer, so
 # put it back to what it was before this run (off on a first install, on if it was).

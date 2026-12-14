@@ -24,9 +24,8 @@
  * never below `warning` for a protected family.
  */
 
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const { PACKAGE_ROOT } = require('./package-root');
 const {
   MAX_PER_REPO, MIN_DISTINCT_REPOS, CLOPPER_PEARSON_ALPHA, minDistinctRepos, clopperPearsonLowerBound,
   verdictKeys, bySourceOrder, VERDICT_CLASS, clusterRows, resolveRows,
@@ -57,8 +56,8 @@ const PROTECTED_FAMILIES = Object.freeze({
 const STABLE_RULE_ID = /^[a-z][a-z0-9-]*(:[a-z0-9._-]+){0,2}$/;
 const PLAUSIBLE_RULE_ID = /^[A-Za-z][A-Za-z0-9:_.-]*$/;
 
-const DEFAULT_LEDGER_PATH = path.join(__dirname, '..', '..', 'website', 'app', 'data', 'rule-standing.json');
-const SHIPPED_LEDGER_PATH = path.join(__dirname, '..', '..', 'lib', 'rule-standing.json');
+const DEFAULT_LEDGER_PATH = path.join(PACKAGE_ROOT, 'website', 'app', 'data', 'rule-standing.json');
+const SHIPPED_LEDGER_PATH = path.join(PACKAGE_ROOT, 'lib', 'rule-standing.json');
 
 // A finding is in a protected family by WHAT IT IS, whichever module emits it
 // (`security:secret`, `dataIntegrity:sql-injection` ...), not only by module name:

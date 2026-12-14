@@ -238,7 +238,7 @@ test('the unit files: loads the vault, carries the limits, hardened, timer self-
   assert.match(hard, /^User=gatetest$/m);
   assert.match(hard, /^IPAddressAllow=127\.0\.0\.0\/8$/m);
   const boot = fs.readFileSync(path.join(ROOT, 'scripts/new-box/bootstrap.sh'), 'utf8');
-  assert.match(boot, /for u in tick watches estate-sweep self-scan patch-floors; do/);
+  assert.match(boot, /for u in tick watches estate-sweep self-scan patch-floors retention; do/);
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'scripts/deploy/deploy-on-box.sh'), 'utf8'), /self-scan/);
   const { STEPS } = require('../scripts/deploy/deploy-log-tail');
   assert.ok(!STEPS.includes('self-scan'));

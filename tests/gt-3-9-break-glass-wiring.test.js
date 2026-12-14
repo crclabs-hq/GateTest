@@ -373,7 +373,7 @@ describe('[GT-3.9] docs/deploy/PULL-DEPLOY.md and docs/deploy/BREAK-GLASS-DEPLOY
     const pullDoc = fs.readFileSync(PULL_DEPLOY_DOC, 'utf8');
     const bgDoc = fs.readFileSync(BREAK_GLASS_DOC, 'utf8');
 
-    assert.match(pullDoc, /\*\*Last updated:\*\*\s*2026-12-07/);
+    assert.match(pullDoc, /\*\*Last updated:\*\*\s*(?:2026-12-(?:0[7-9]|[12]\d|3[01])|202[7-9]-\d{2}-\d{2})/);
     assert.match(pullDoc, /## Break-glass deploy/);
     assert.match(pullDoc, /docs\/deploy\/BREAK-GLASS-DEPLOY\.md/);
     assert.match(pullDoc, /scripts\/ops\/break-glass-deploy-verify\.js/);

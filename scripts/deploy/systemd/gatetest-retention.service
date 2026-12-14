@@ -1,0 +1,48 @@
+[Unit]
+Description=GateTest retention purge (GT-4.1: bounded deletes from the one retention policy)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+# website/app/lib/retention-policy.js is the one window definition; --live runs the bounded purge,
+# support-message purge and hot-row slim (exit 0 PASSED, 1 BLOCKED, 2 NOT CHECKED: a failing unit is visible).
+# Invoked through env/node, not an executable bit that `git reset --hard` could drop.
+# The web unit's bootstrap env file carries DATABASE_URL; the admin secrets vault is deliberately not read.
+WorkingDirectory=/opt/gatetest
+EnvironmentFile=/opt/gatetest/website/.env.local
+ExecStart=/usr/bin/env node /opt/gatetest/scripts/ops/run-retention-purge.js --live
+TimeoutStartSec=600
+Nice=15
+User=gatetest
+Group=gatetest
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gatetest
+InaccessiblePaths=-/var/lib/gatetest/unit-env
+InaccessiblePaths=-/etc/gatetest
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+MemoryMax=512M
+TasksMax=64
+StandardOutput=journal
+StandardError=journal

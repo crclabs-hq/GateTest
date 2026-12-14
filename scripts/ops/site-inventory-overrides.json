@@ -246,6 +246,7 @@
   "/api/web/scan/runtime-status": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/web/scan/stream": {"probe":"mount","expect":[405]},
   "/api/webhook": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
+  "/api/wp/presubmit": {"probe":"mount","expect":[405]},
   "/api/wp/scan": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/wp/scan/stream": {"probe":"mount","expect":[405]},
   "/badge/[owner]/[repo]": {"probe":"declared","reason":"state-changing or flow-starting GET: never requested"},

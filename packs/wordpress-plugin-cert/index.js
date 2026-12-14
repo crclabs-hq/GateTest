@@ -7,7 +7,6 @@
 
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
-const { buildRollup, excludeSoc2 } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'wordpress-plugin-cert';
 const PACK_VERSION = '1.0.0';
@@ -186,6 +185,10 @@ function runComplianceCorrelation(ctx, pluginName, findings, states, timestamp, 
   const correlated = correlatorMod.correlateComplianceFindings({ gatetestFindings }, { subject: pluginName, generatedAt: timestamp || undefined });
   const correlatedMarkdown = typeof correlatorMod.renderCorrelatedMarkdown === 'function' ? correlatorMod.renderCorrelatedMarkdown(correlated) : '';
 
+  const excludeSoc2 = typeof ctx.excludeSoc2 === 'function'
+    ? ctx.excludeSoc2
+    : (list) => (Array.isArray(list) ? list : []);
+  const buildRollup = typeof ctx.buildRollup === 'function' ? ctx.buildRollup : null;
   const engagementMod = loadCore(ctx, 'compliance-engagement');
   const frameworks = [];
   const frameworkFindings = [];
@@ -200,7 +203,7 @@ function runComplianceCorrelation(ctx, pluginName, findings, states, timestamp, 
       const advisoryControls = fw.controls.filter((c) => c.status === 'ADVISORY').map((c) => c.controlId);
       frameworks.push({ id: fw.id, name: fw.name, status: fw.status, blockedControls, advisoryControls, summary: fw.summary });
       const impacted = [...blockedControls, ...advisoryControls];
-      const rollup = impacted.length > 0 ? buildRollup({
+      const rollup = impacted.length > 0 && buildRollup ? buildRollup({
         ruleId: 'wp-cert-compliance-gap', prover: 'compliance-correlator', basis: 'compliance-framework-mapping',
         message: `${fw.id} (${fw.name}) impacted controls: ${impacted.join(', ')}`,
         suggestion: `Resolve underlying PHP security, release readiness, or license findings mapped to ${fw.id}.`,

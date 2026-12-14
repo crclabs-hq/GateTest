@@ -19,6 +19,7 @@ or installs into a temp dir. None needs a secret.
 | `close-retired-code-scanning-categories.sh` | KI #105 — delete stale Code Scanning categories | run by hand with `gh` |
 | `skills-eval-check.js` | Do `.claude/skills/README.md` check states honestly match `evals/RESULTS.json` (GT-F.159)? `0` passed, `1` blocked (untruthful claim, failed verdict, or `--strict` with unverified skills), `2` not checked. | run locally / CI |
 | `verify-appliance-offline-proof.js` | Does the Sovereign Appliance boot and scan with zero egress locally and inside a hardened `--network=none --read-only --cap-drop=ALL` container (GT-S.33)? `0` passed (all pillars passed), `1` blocked (any pillar blocked), `2` not checked (any pillar not checked, e.g. Docker unavailable or `--skip-docker`). | run locally / release proof (`docs/ops/appliance-offline-proof.md`) |
+| `verify-live-flip-readiness.js` | Strictly read-only Incorporation-Day live-flip preflight verifier across legal entity/NZBN, catalog live Stripe price IDs, optional `--live-stripe` read-only API GETs, compiled proprietary packaging, and optional `--prod-url` `/api/status` + `/legal/terms` probes (`0` ALL PASSED, `1` any BLOCKED, `2` none BLOCKED & any NOT CHECKED). | run by hand before cutover (`docs/ops/live-flip-runbook.md`) |
 
 ## Post-publish smoke — `smoke-published.js`
 

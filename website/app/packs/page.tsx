@@ -15,12 +15,16 @@ function offerFor(packId: string): ChooserPack["offer"] {
       const line = `Part of the ${suite.name} suite: one monthly price covers every pack in it.`;
       return { price: priceLine(suite), line, cta: "Subscribe", subject: `${suite.name} suite`, checkoutTier: suite.checkoutTier };
     }
+    if (suite.sale === "checkout") {
+      return { price: priceLine(suite), line: `Part of the ${suite.name} suite: one monthly price covers every pack in it.`, cta: "Add in your account", subject: suite.name, href: "/account" };
+    }
     const line = `Part of the ${suite.name} suite: one monthly price covers every pack in it. Not on sale yet.`;
     return { price: priceLine(suite), line, cta: "Join the list", subject: `${suite.name} suite waitlist` };
   }
   const ma = maPack(packId);
   if (!ma) return undefined;
   const line = `Per engagement, quoted. Both M&A packs together are ${usd(sku("ma-bundle").priceCents)}.`;
+  if (ma.sale === "checkout") return { price: usd(ma.priceCents), line, cta: "Add in your account", subject: ma.name, href: "/account" };
   return { price: usd(ma.priceCents), line, cta: "Talk to us", subject: ma.name };
 }
 

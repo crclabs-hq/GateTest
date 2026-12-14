@@ -14,7 +14,6 @@ const path = require('path');
 const { PR_COMMENT_MARKER } = require('../../lib/pr-comment');
 const { defaultReportPath } = require('../core/report-paths');
 
-const ROOT = path.join(__dirname, '..', '..');
 const MAX_PAGES = 5;
 
 function notPosted(out, reason) {
@@ -23,8 +22,7 @@ function notPosted(out, reason) {
 }
 
 function buildBody(report, env) {
-  // Computed path on purpose: src/ does not import scripts/ statically.
-  const { buildSummaryBody } = require(path.join(ROOT, 'scripts', 'post-scan-summary-comment.js'));
+  const { buildSummaryBody } = require('../../scripts/post-scan-summary-comment.js');
   const slug = String(env.CI_PROJECT_PATH || '');
   const at = slug.lastIndexOf('/');
   const base = buildSummaryBody(report, {
