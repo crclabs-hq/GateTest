@@ -1,0 +1,131 @@
+{
+  "generatedAt": "2026-12-05T11:34:36.038Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 7,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 7,
+      "SonarQube": 0,
+      "Semgrep": 0,
+      "CodeQL": 0,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 0
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50771187",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "You don't use github over ssh?Go to: https:&#x2F;&#x2F;github.com&#x2F;USERNAME.keys",
+        "url": "https://news.ycombinator.com/item?id=50771187",
+        "points": null,
+        "numComments": null,
+        "storyId": 50767789,
+        "createdAt": "2026-12-05T07:35:38Z",
+        "createdAtUnix": 1796456138,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50771131",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "Git over HTTPS, so regular TLS.",
+        "url": "https://news.ycombinator.com/item?id=50771131",
+        "points": null,
+        "numComments": null,
+        "storyId": 50770294,
+        "createdAt": "2026-12-05T07:22:00Z",
+        "createdAtUnix": 1796455320,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50765225",
+        "author": "ElFoozlero",
+        "type": "story",
+        "title": "Snake in the Tunnel",
+        "text": "Snake in the Tunnel",
+        "url": "https://en.wikipedia.org/wiki/Snake_in_the_tunnel",
+        "points": 2,
+        "numComments": 1,
+        "storyId": 50765225,
+        "createdAt": "2026-12-04T18:58:30Z",
+        "createdAtUnix": 1796410710,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50764044",
+        "author": "lbeurerkellner",
+        "type": "story",
+        "title": "Crypto Analysis Toolkit – So which crypto algorithms are you using?",
+        "text": "Crypto Analysis Toolkit – So which crypto algorithms are you using?",
+        "url": "https://github.com/snyk/agentic-cbom-toolkit/tree/main",
+        "points": 2,
+        "numComments": 0,
+        "storyId": 50764044,
+        "createdAt": "2026-12-04T17:36:35Z",
+        "createdAtUnix": 1796405795,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50762743",
+        "author": "metalman",
+        "type": "comment",
+        "title": null,
+        "text": "it's going to get much worse as the US goes through a profound identity crisis where the political class has all the money and power and zero ideas of anything, other than getting more, and has decended into putting on a theatrical production where they 'take sides' debating on the actions and virtues of floosy video card guy who dresses in snake skin, because thats what they have agreed to disagree about, while they scream(panic soto)at there portfolio managers to DO SOMETHING damit, turn,flash smile, turn rave, turn, flash smile.",
+        "url": "https://news.ycombinator.com/item?id=50762743",
+        "points": null,
+        "numComments": null,
+        "storyId": 50761865,
+        "createdAt": "2026-12-04T16:11:40Z",
+        "createdAtUnix": 1796400700,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50760750",
+        "author": "snek_case",
+        "type": "comment",
+        "title": null,
+        "text": "Typically when I'm designing something, I'll put together a short design doc and iterate on it with an LLM. It's more of a discussion rather than me ordering them around. Sometimes I'll even have them build little prototypes and get numbers to make specific decisions.FWIW: I worked as a technical lead and this is also how to effectively lead good engineers. You discuss decisions with them rather than ordering them around. You listen when they voice concerns. That's how teams do their best work. A good leader doesn't walk into the room assuming they know everything and have everything figured out.",
+        "url": "https://news.ycombinator.com/item?id=50760750",
+        "points": null,
+        "numComments": null,
+        "storyId": 50757517,
+        "createdAt": "2026-12-04T13:54:10Z",
+        "createdAtUnix": 1796392450,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50759822",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "So just like today? If you have some highly advanced and valuable proprietary algorithm then you already run it in your cloud (e.g. frontier LLMs). Alternatively you can try to patent it.If you make something like Photoshop then what's stopping an army of agents from reverse engineering it and recreating purely based on the inputs and outputs? Many projects approach clean room design this way anyway.I think that the overlap between \"things that would gain significant protection from running in the cloud\", \"things that don't run in the cloud yet\" and \"things that you would accept running in the cloud\" is very, very tiny.",
+        "url": "https://news.ycombinator.com/item?id=50759822",
+        "points": null,
+        "numComments": null,
+        "storyId": 50757204,
+        "createdAt": "2026-12-04T12:22:11Z",
+        "createdAtUnix": 1796386931,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [],
+    "CodeQL": [],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": []
+  },
+  "painPoints": [],
+  "actionItems": []
+}

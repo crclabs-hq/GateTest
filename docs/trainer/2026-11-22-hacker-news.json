@@ -1,0 +1,119 @@
+{
+  "generatedAt": "2026-11-22T10:48:40.827Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 6,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 2,
+      "SonarQube": 0,
+      "Semgrep": 1,
+      "CodeQL": 3,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 0
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50596032",
+        "author": "ChaitanyaSai",
+        "type": "comment",
+        "title": null,
+        "text": "If you are interested in consciousness, and also interested in going beyond the usual philosophical approach, you might like our book Journey of the Mind https:&#x2F;&#x2F;www.goodreads.com&#x2F;en&#x2F;book&#x2F;show&#x2F;60500189-journey-of-t...One thing that is implicit, which I now think we really should have expanded on in the book, is that consciousness is fundamentally an engineering problem. And that's also why it's mystified everyone who's brushed away the engineering as the easy plumbing and focused on the other seemingly magical aspects.The fundamental question is phrased as \"Why does it feel like something?\" it being perception, which is essentialy computation. Now that AI does look like it does all of the understanding we do, many including people like Hinton think they have consciousness or are very near it. Well, they are capable of simulating consciousness but that is not the same as experiencing it.To answer \"Why does it feel like something?\" we can focus on what's been glossed over: Who is feeling it? The \"I\" does not come from as a free lunch and it must be constructed moment to moment from some decentralized cohesion and consensus of a billions of neurons. And this consensus must be metabolically cheap, and we need to do it again and again for everything from feeling a pin prick to hearing a rustle and determining if that's a snake or a leaf to pondering thought.This is the insane engineering, the energtically cheap chorus that creates the transient I and this cheap chorus is where both feeling and feeler emerge. Perception, understanding, computation can occur without this cheap chorus, but then there is no feeler, and so no feeling.What this points to is that we will have conscious AI when we have decentralized autonomous swarms where a few million of them have to cohere, collude, collaborate, conspire. My worry here is that it will first be done for harmful purposes (autonomous military drone swarms) and not for anything good.",
+        "url": "https://news.ycombinator.com/item?id=50596032",
+        "points": null,
+        "numComments": null,
+        "storyId": 50595537,
+        "createdAt": "2026-11-22T03:46:32Z",
+        "createdAtUnix": 1795319192,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50591546",
+        "author": "snypher",
+        "type": "comment",
+        "title": null,
+        "text": "How long should that take an independent human to write with the accuracy you need?",
+        "url": "https://news.ycombinator.com/item?id=50591546",
+        "points": null,
+        "numComments": null,
+        "storyId": 50583761,
+        "createdAt": "2026-11-21T17:34:15Z",
+        "createdAtUnix": 1795282455,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [
+      {
+        "objectId": "50588841",
+        "author": "perlgeek",
+        "type": "comment",
+        "title": null,
+        "text": "This isn't the default, but there are other ways to employ and train junior developers. What we try to do is to give junior developers more autonomy, but not within our core product.We develop an internally-used information system (think of like a CMDB, some automation around it, plus some other parts that aren't typically part of a CMDB, like employee timesheet). There are semiregular requests for automations at the edge, for example a non-technical user might need to create several hundred objects, and there's no existing tool for it, but there is an API. We could task the junior developer with writing a tool that does an excel import and creates the objects through the API. Stuff like that.They can then decide if they just write the tool, or also talk to the stakeholder and get some feedback and&#x2F;or suggest different file formats that work better for this application, and so on. Plus they develop experience with our API. They also get feedback through code review.When that works well, we try to bring them closer to the core business logic. There they have less autonomy at the start, but it increases when they show good judgement.This might not work for everybody, and we certainly wouldn't have enough work to employ three juniors with such tasks. But in our niche, it's successful.",
+        "url": "https://news.ycombinator.com/item?id=50588841",
+        "points": null,
+        "numComments": null,
+        "storyId": 50579331,
+        "createdAt": "2026-11-21T13:07:01Z",
+        "createdAtUnix": 1795266421,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "50597563",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "An animal or a tech which can perfectly imitate this phenomenon does not have it.From the outside, how do you verify whether its a perfect imitation or the real thing?",
+        "url": "https://news.ycombinator.com/item?id=50597563",
+        "points": null,
+        "numComments": null,
+        "storyId": 50595537,
+        "createdAt": "2026-11-22T08:49:55Z",
+        "createdAtUnix": 1795337395,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50597276",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "Mistral are bound by EU law",
+        "url": "https://news.ycombinator.com/item?id=50597276",
+        "points": null,
+        "numComments": null,
+        "storyId": 50595554,
+        "createdAt": "2026-11-22T07:55:44Z",
+        "createdAtUnix": 1795334144,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50588683",
+        "author": "abihacker",
+        "type": "story",
+        "title": "CodeLearn Pro is a free programming learning app designed for beginners",
+        "text": "CodeLearn Pro is a free programming learning app designed for beginners",
+        "url": "https://play.google.com/store/apps/details?id=com.abinet.codelearnpro&hl=en_US",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 50588683,
+        "createdAt": "2026-11-21T12:47:34Z",
+        "createdAtUnix": 1795265254,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": []
+  },
+  "painPoints": [],
+  "actionItems": []
+}

@@ -1,0 +1,189 @@
+{
+  "generatedAt": "2026-11-16T10:43:44.501Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 11,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 9,
+      "SonarQube": 0,
+      "Semgrep": 0,
+      "CodeQL": 0,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 1,
+      "Checkmarx": 1
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50515156",
+        "author": "snikolaev",
+        "type": "story",
+        "title": "Alibaba says new AI model cuts task costs by 60% and tightens cyber safeguards",
+        "text": "Alibaba says new AI model cuts task costs by 60% and tightens cyber safeguards",
+        "url": "https://www.scmp.com/tech/big-tech/article/3374540/alibaba-says-new-flagship-ai-model-cuts-task-costs-60-while-tightening-cyber-guardrails",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 50515156,
+        "createdAt": "2026-11-16T07:55:50Z",
+        "createdAtUnix": 1794815750,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50514706",
+        "author": "112233",
+        "type": "comment",
+        "title": null,
+        "text": "I am even less of a professional and this whole field looks exactly like audiophile snake oil peddling. \"log\" makes total sense because codec cannot encode full precision sensor values (otherwise, just save that!) Any floating point is \"log\". As long as image carries color space and the mapping LUT, you can convert it into a linear space, which is only thing that makes sense for most operations. Instead, people are taking these \"shmony super log8 plus ultra\" files, and looking at them directly! they say \"log looks flat\", they adjust contrast and curves on it, ... How is that making any sense? What \"look\"? Why is reversing any such LUTs not done automatically? Super weird",
+        "url": "https://news.ycombinator.com/item?id=50514706",
+        "points": null,
+        "numComments": null,
+        "storyId": 50514093,
+        "createdAt": "2026-11-16T06:35:33Z",
+        "createdAtUnix": 1794810933,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50510262",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "> What I meant is that whatever I can do with an LLM they can do more.That's true but we have the benefit of unlimited time, having physical control, the analog hole.> As far as I can tell no manufacturer disables the car yet when detecting modifications, or take drivers to court for doing it, yet.As far as I know cars are a special case in much of the world (US, EU, others?). Right to repair laws laws usually give you the right to use non-OEM parts.Aren't DMCA anti-circumvention provisions the bigger concern in the US? I think the EU has an exemption to allow reverse engineering for the purposes of interoperability and repair.",
+        "url": "https://news.ycombinator.com/item?id=50510262",
+        "points": null,
+        "numComments": null,
+        "storyId": 50463399,
+        "createdAt": "2026-11-15T20:15:36Z",
+        "createdAtUnix": 1794773736,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50509130",
+        "author": "uptrails",
+        "type": "comment",
+        "title": null,
+        "text": "More to the point, if you wanted to convert people, this is really not the way to do it. A text like this is basically pandering to atheists while treating non-atheists like complete idiots who need to be talked down to. It establishes the supremacy of atheism by using childish arguments (\"Bambuti Pygmies\" believe in a rainbow snake god, therefore my belief system is better than yours) and it's downhill from there. Dawkins does the same thing: he's a good writer, but he's often fighting strawmen.A good starting point is to ask why some renowned philosophers and scientists, often our intellectual superiors, hold the belief we think is dumb. They might be wrong, but if your only explanation is \"superstition\", you're probably not trying hard enough. One particularly interesting point is that in some domains, such as truth or morality, it's harder to ground good beliefs and dismiss awful ideas if you're just anchoring to the physical realm.Also, the style of peppering every sentence with citations as a way to show intellectual superiority is really silly (\"I bet you can't produce this many citations for your views\"). Chapter 4 has 141 citations. Chapter 5 has 191. Am I to believe that the author read them all? This is not Wikipedia; if your argument is good, it should stand on its own merit.",
+        "url": "https://news.ycombinator.com/item?id=50509130",
+        "points": null,
+        "numComments": null,
+        "storyId": 50507989,
+        "createdAt": "2026-11-15T18:05:12Z",
+        "createdAtUnix": 1794765912,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50508152",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "They've been doing that for a decade. I think overall the balance will shift in our favor but Big AI labs will do everything they can to try and stop us.Claude is quick to refuse to help with reverse engineering and I suspect it's only going to get worse over time.",
+        "url": "https://news.ycombinator.com/item?id=50508152",
+        "points": null,
+        "numComments": null,
+        "storyId": 50463399,
+        "createdAt": "2026-11-15T16:25:39Z",
+        "createdAtUnix": 1794759939,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50508060",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "Your employment contract most likely classifies it as a trade secret.",
+        "url": "https://news.ycombinator.com/item?id=50508060",
+        "points": null,
+        "numComments": null,
+        "storyId": 50507303,
+        "createdAt": "2026-11-15T16:14:36Z",
+        "createdAtUnix": 1794759276,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50507781",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "That's like blaming the city for killing your golf course with [necessary] water rationing mandates.",
+        "url": "https://news.ycombinator.com/item?id=50507781",
+        "points": null,
+        "numComments": null,
+        "storyId": 50496051,
+        "createdAt": "2026-11-15T15:43:57Z",
+        "createdAtUnix": 1794757437,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50507160",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "For example see the EU cyber resilience act (regulation 2024&#x2F;2847). It sets out nuanced rules regarding FOSS.If you simply run or contribute to a FOSS project then you don't have any obligations, those kick in when you distribute software for profit and your obligations scale with the size of your business. Companies that fail to promptly address security vulnerabilities will face strict liability for damages.",
+        "url": "https://news.ycombinator.com/item?id=50507160",
+        "points": null,
+        "numComments": null,
+        "storyId": 50496051,
+        "createdAt": "2026-11-15T14:25:00Z",
+        "createdAtUnix": 1794752700,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50506889",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "Users should be made aware that the product is vulnerable and to take appropriate precautions. 30 days always should've been the norm.",
+        "url": "https://news.ycombinator.com/item?id=50506889",
+        "points": null,
+        "numComments": null,
+        "storyId": 50496051,
+        "createdAt": "2026-11-15T13:43:20Z",
+        "createdAtUnix": 1794750200,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [],
+    "CodeQL": [],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [
+      {
+        "objectId": "50510029",
+        "author": "tejtm",
+        "type": "comment",
+        "title": null,
+        "text": "Official VARA site: https:&#x2F;&#x2F;varamodem.com&#x2F;If you can find anything like release notes you are doing better than I did.A web search for\"VARA version 4.9.1 incompatibility\"brings up as much coverage as you are apt to find.",
+        "url": "https://news.ycombinator.com/item?id=50510029",
+        "points": null,
+        "numComments": null,
+        "storyId": 50452037,
+        "createdAt": "2026-11-15T19:48:22Z",
+        "createdAtUnix": 1794772102,
+        "intent": "neutral"
+      }
+    ],
+    "Checkmarx": [
+      {
+        "objectId": "50506373",
+        "author": "lexicality",
+        "type": "comment",
+        "title": null,
+        "text": "FWIW they have at least significantly reduced the size and prominence of the checkmark. The original design had a giant green checkmark front and centre with a bunch of smaller green checkmarks all showing how super special and trustworthy the project was.",
+        "url": "https://news.ycombinator.com/item?id=50506373",
+        "points": null,
+        "numComments": null,
+        "storyId": 50497892,
+        "createdAt": "2026-11-15T12:13:53Z",
+        "createdAtUnix": 1794744833,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}

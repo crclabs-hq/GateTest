@@ -1,0 +1,233 @@
+{
+  "generatedAt": "2026-11-12T10:43:07.353Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 14,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 8,
+      "SonarQube": 1,
+      "Semgrep": 2,
+      "CodeQL": 2,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 1
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50464747",
+        "author": "nyktas",
+        "type": "comment",
+        "title": null,
+        "text": "To be \"fair\" (if a victim \"failing\" to recognize a dark pattern should be counted on the victim), I wasn't exactly familiar with dark patterns, back when I cancelled the plan.Interestingly, they didn't seem to set up much dark pattern for the cancellation of it - I recorded the automatically reinstated payment in a private rant post, but not a dark pattern in cancellation. To this point I don't really care to conspiracy this into the theory that they knew users who were angry enough to cancel couldn't be stopped, and&#x2F;or the law might be against a dark cancellation pattern, but no so much as to a pause.",
+        "url": "https://news.ycombinator.com/item?id=50464747",
+        "points": null,
+        "numComments": null,
+        "storyId": 50463899,
+        "createdAt": "2026-11-12T09:01:56Z",
+        "createdAtUnix": 1794474116,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50464656",
+        "author": "nyktas",
+        "type": "comment",
+        "title": null,
+        "text": "After they repeatedly reinstated, without consent, recurring payment for their subscription plan Humble Choice, which I repeatedly chose to pause (yes, they offered it as a first-party option), I had to cancel the plan entirely, as an early subscriber back when it's called Monthly.It showed me that they just don't care anymore.But it still baffles me as to how an LLM could make it this worse, when they already had decent security measures. No top-of-the-line model should've done this. I guess it can only be concluded that they didn't even care to spend some money on SOTA models, even DeepSeek 4.1 Flash, instead turning to the cheaper but also much less capable models to save a few pennies.",
+        "url": "https://news.ycombinator.com/item?id=50464656",
+        "points": null,
+        "numComments": null,
+        "storyId": 50463899,
+        "createdAt": "2026-11-12T08:50:45Z",
+        "createdAtUnix": 1794473445,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50464147",
+        "author": "noufalibrahim",
+        "type": "comment",
+        "title": null,
+        "text": "There was a \"discussion\" about some terminology in Python that was considered offensive going on and I remember a tweet from someone (I think it was Guido but I'm likely wrong) saying that many people who argue about these things (referring to politically correct terminology) seem to forget what Python was named after.The language was named after the British comedy troupe rather than the snake.",
+        "url": "https://news.ycombinator.com/item?id=50464147",
+        "points": null,
+        "numComments": null,
+        "storyId": 50450488,
+        "createdAt": "2026-11-12T07:36:09Z",
+        "createdAtUnix": 1794468969,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50463379",
+        "author": "xyst",
+        "type": "comment",
+        "title": null,
+        "text": "not really interesting, clearly china. Kill their competition by chopping off the head of the snake. Continue to gain massive lead and solidify their dominate position.",
+        "url": "https://news.ycombinator.com/item?id=50463379",
+        "points": null,
+        "numComments": null,
+        "storyId": 50459321,
+        "createdAt": "2026-11-12T05:26:47Z",
+        "createdAtUnix": 1794461207,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50462403",
+        "author": "vunderba",
+        "type": "comment",
+        "title": null,
+        "text": "KQ 5&#x2F;6 are two of my favorite games of all time. To this day, whenever I come across a snake while hiking, I immediately channel my inner Cedric to the annoyance of every other person in my group.",
+        "url": "https://news.ycombinator.com/item?id=50462403",
+        "points": null,
+        "numComments": null,
+        "storyId": 50435240,
+        "createdAt": "2026-11-12T02:41:29Z",
+        "createdAtUnix": 1794451289,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50453690",
+        "author": "szykbi",
+        "type": "comment",
+        "title": null,
+        "text": "that is until inference starts happening on iPhone",
+        "url": "https://news.ycombinator.com/item?id=50453690",
+        "points": null,
+        "numComments": null,
+        "storyId": 50446520,
+        "createdAt": "2026-11-11T14:15:01Z",
+        "createdAtUnix": 1794406501,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50453016",
+        "author": "YashOnYC",
+        "type": "story",
+        "title": "Show HN: I Rebuilt iCloud's Apps in Rust for Linux, Windows and Android",
+        "text": "Show HN: I Rebuilt iCloud's Apps in Rust for Linux, Windows and Android",
+        "url": "https://github.com/YashwanthKamireddi/Skykeep",
+        "points": 3,
+        "numComments": 3,
+        "storyId": 50453016,
+        "createdAt": "2026-11-11T13:13:33Z",
+        "createdAtUnix": 1794402813,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50452586",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "The article calls it a problem. It's not - it's an important, positive, and unique characteristic.I don't necessarily agree with everything, but I appreciate that there's a strong vision.",
+        "url": "https://news.ycombinator.com/item?id=50452586",
+        "points": null,
+        "numComments": null,
+        "storyId": 50452074,
+        "createdAt": "2026-11-11T12:21:28Z",
+        "createdAtUnix": 1794399688,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [
+      {
+        "objectId": "50452776",
+        "author": "klaussilveira",
+        "type": "comment",
+        "title": null,
+        "text": "Most points outlined in this article already have plenty of solutions available. Shallow tests: mutation testing, BVA, fuzz testing. Overly complex code: Cyclomatic complexity, halstead, npath complexity (all automated with SonarQube&#x2F;Lizard&#x2F;NDepend and similar).All these issues were already an issue with humans. No one did TDD \"the right way\". No one did BDD \"the right way\".I find it amazing that fancy markov chain machines had to start generating code for us to even consider caring about automated testing and automated code quality analysis using proper code metrics.",
+        "url": "https://news.ycombinator.com/item?id=50452776",
+        "points": null,
+        "numComments": null,
+        "storyId": 50438318,
+        "createdAt": "2026-11-11T12:48:05Z",
+        "createdAtUnix": 1794401285,
+        "intent": "neutral"
+      }
+    ],
+    "Semgrep": [
+      {
+        "objectId": "50464727",
+        "author": "stevefan1999",
+        "type": "comment",
+        "title": null,
+        "text": "> historic prejudice against Microsoft and by extension dotnetThis. A lot of segregation is very much due to this.> I think the fact that most coding agent images don’t include dotnet support by defaultAnd it gets worse that that:https:&#x2F;&#x2F;github.com&#x2F;openai&#x2F;codex-universal&#x2F;issues&#x2F;13https:&#x2F;&#x2F;github.com&#x2F;openai&#x2F;codex&#x2F;issues&#x2F;1276https:&#x2F;&#x2F;github.com&#x2F;openai&#x2F;codex-universal&#x2F;pull&#x2F;120And you see that the community members are doing the work for them, yet they would still refuse using the stiffiest corpo lingo in the most passive aggressive way\"Sorry, we're not accepting PRs in this repo. If you'd like to see a change to the codex universal docker image, please file a feature request in the main codex issue tracker.\"Okay, so what the fuck is this:https:&#x2F;&#x2F;github.com&#x2F;openai&#x2F;codex-universal&#x2F;pull&#x2F;131https:&#x2F;&#x2F;github.com&#x2F;openai&#x2F;codex-universal&#x2F;pull&#x2F;90I know, but the fact that it is not included by default, then someone made a PR to hopefully get it in, but got refused, tell him to turn around to another issue, and then idling that issue for a long time now, it really pisses me off because there is no communication whatsoever, just like how I have this recent situation with LayerStack fucking up their control panel, and stripped some features, not ever telling me, just avoided me. And it is not that they have a shitty firewall that can do jack shit, and fucking up the control panel with no recovery onset for a month now.Again, it is all about the lack of communication to not give me a heads up, leaving things on an ambiguous state until I found it out. This is the part that pisses me off and I have to go on a furious exchange in the tickets to them.\"come on, it is just a matter of adding the fucking dotnet SDK by yourself\". You know, the problem is not that simple anymore, there is a little hidden agenda which turned into a stance problem, or, oh, well, I hate to say it, \"technological politics\".Yeah, I know, \"tech is just a tool\", then where are all the criticisms when the punks are boasting how \"Rust or Golang is so fast, Python and Node is dead\" blah blah blah.Anyway, if you are just trying to hide the vendetta against dotnet, then just say it. Say it out loud and stop fucking around. Make an assertion and stand on your fucking ground.So simple, \"We don't want to add dotnet because it is fucking trash\". Now that we know how, so case closed, things can move on now without enduring the radio silence.",
+        "url": "https://news.ycombinator.com/item?id=50464727",
+        "points": null,
+        "numComments": null,
+        "storyId": 50442225,
+        "createdAt": "2026-11-12T08:58:56Z",
+        "createdAtUnix": 1794473936,
+        "intent": "criticism"
+      },
+      {
+        "objectId": "50453345",
+        "author": "belorn",
+        "type": "comment",
+        "title": null,
+        "text": "Choosing which initiatives to apply in DEI depend on what costs society is willing to pay. Affirmative action plan for example has indeed the cost that it would be an hiring freeze for male applicants in male dominated professions and hiring freeze for female applicants in female dominated professions. Both sounds pretty bad, and so we should definitively ask if affirmative action plans are sensible strategies to address gender segregation. I would argue it is not, but then I live in a democracy and such choices should be done in a democratic process. A common criticism of affirmative action is that it is discriminatory in its application, do not scale, and has limited to no effect on gender segregation.An initiative that is know to scale, is not discriminatory in its application, and is known to have a good effect in addressing gender segregation would be a mentor program. Be that an engineering office, nurses in an hospital, construction workers, garbage collectors or a research department. It is an DEI program that is know to work and generally cost effective since it increase employment retention.",
+        "url": "https://news.ycombinator.com/item?id=50453345",
+        "points": null,
+        "numComments": null,
+        "storyId": 50429475,
+        "createdAt": "2026-11-11T13:44:48Z",
+        "createdAtUnix": 1794404688,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "50454314",
+        "author": "ghempton",
+        "type": "comment",
+        "title": null,
+        "text": "Built this for same purpose: https:&#x2F;&#x2F;github.com&#x2F;codealong&#x2F;codealongMore of a desktop flavor though",
+        "url": "https://news.ycombinator.com/item?id=50454314",
+        "points": null,
+        "numComments": null,
+        "storyId": 50453637,
+        "createdAt": "2026-11-11T15:05:40Z",
+        "createdAtUnix": 1794409540,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50453940",
+        "author": "throw0101c",
+        "type": "comment",
+        "title": null,
+        "text": "> Group messages are also important as they allow simultaneous control of several Matter Nodes through Multicast. In order to route this traffic into the Thread network, both Matter and Thread implement the Unicast Prefix-based IPv6 Multicast Addressing Scheme defined by RFC 3306.* https:&#x2F;&#x2F;handbook.buildwithmatter.com&#x2F;how-it-works&#x2F;thread&#x2F;#ip...> Thread defines a series of features to support multicast across a heterogeneous network (Thread and Wi-Fi&#x2F;Ethernet Network segments) for multicast addresses with scope larger than realm local.* https:&#x2F;&#x2F;openthread.io&#x2F;codelabs&#x2F;openthread-border-router-ipv6...?",
+        "url": "https://news.ycombinator.com/item?id=50453940",
+        "points": null,
+        "numComments": null,
+        "storyId": 50441707,
+        "createdAt": "2026-11-11T14:34:26Z",
+        "createdAtUnix": 1794407666,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "50461255",
+        "author": "exabrial",
+        "type": "comment",
+        "title": null,
+        "text": "You also wouldn't need your entire retirement sum.Checkmate.",
+        "url": "https://news.ycombinator.com/item?id=50461255",
+        "points": null,
+        "numComments": null,
+        "storyId": 50457164,
+        "createdAt": "2026-11-12T00:37:54Z",
+        "createdAtUnix": 1794443874,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}

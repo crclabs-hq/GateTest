@@ -1,0 +1,232 @@
+{
+  "generatedAt": "2026-11-21T10:43:09.379Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 14,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 9,
+      "SonarQube": 0,
+      "Semgrep": 3,
+      "CodeQL": 1,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 1
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50587582",
+        "author": "Madmallard",
+        "type": "comment",
+        "title": null,
+        "text": "Get screwed I guess?Idk we let this happen. We let the snakes creating AI start to destroy the world.We didn't hold them accountable for stealing literally all IP from everyone in the world they possibly can.We let them pay people off so they can continue their death run instead of ANYTHING forward thinking.",
+        "url": "https://news.ycombinator.com/item?id=50587582",
+        "points": null,
+        "numComments": null,
+        "storyId": 50583761,
+        "createdAt": "2026-11-21T09:41:46Z",
+        "createdAtUnix": 1795254106,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50582919",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "If you're so good at Monopoly, how come you can't win when someone else starts by controlling 90% of the board? A good player ought to win even when they start with nothing and someone else owning everything.This is exactly what I was talking about. If your argument boils down to \"capitalism is better because capitalism is dominant right now\" then your argument is unconvincing.Here's an exercise: If we started over with Soviets influencing 90% of the world, how well do you think the \"capitalism experiment\" would fare when you weren't allowed to trade with anyone, didn't have imperialism in your toolbox, when all of your capitalist leaders either got assassinated or replaced with more commie-friendly leadership?",
+        "url": "https://news.ycombinator.com/item?id=50582919",
+        "points": null,
+        "numComments": null,
+        "storyId": 50571189,
+        "createdAt": "2026-11-20T22:02:47Z",
+        "createdAtUnix": 1795212167,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50580039",
+        "author": "ifwinterco",
+        "type": "comment",
+        "title": null,
+        "text": "A foreign intelligence service and the “official” military are basically just two heads of the same snake if you’re on the receiving end.When you’re not technically at war with someone, foreign intelligence takes the lead, the classic current example being Ukraine where the CIA, MI6 et al are clearly very active.You can’t say NATO and the CIA&#x2F;MI6 aren’t closely related just because we haven’t declared war so technically the regular military isn’t involved (yet).Of course Russia is exactly the same, the SVR and the regular military both have roles when it comes to something like Ukraine",
+        "url": "https://news.ycombinator.com/item?id=50580039",
+        "points": null,
+        "numComments": null,
+        "storyId": 50524165,
+        "createdAt": "2026-11-20T19:01:59Z",
+        "createdAtUnix": 1795201319,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50579413",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "> And why would that be different than, say, asserting \"You can't have debian&#x2F;Linux exposed to the internet\"I would assert that if you exposed any services directly to the internet without a justifiable reason. I don't think exposing a NAS management interface to the public internet is justifiable.Most non-security&#x2F;networking appliances don't take security seriously enough to even contemplate it.Most NAS protocols and their implementations have an awful track record and assume to be operating on a secure local network, e.g. SMB and NFS.My rule is that appliances should never be accessible from untrusted networks and regular server systems (e.g. debian) only expose the minimum set of services that must be publicly accessible, like a public website.Everything else, all management web uis and other non-public services are only accessible via Wireguard or mTLS as a fallback option when supported by client software.",
+        "url": "https://news.ycombinator.com/item?id=50579413",
+        "points": null,
+        "numComments": null,
+        "storyId": 50567209,
+        "createdAt": "2026-11-20T18:23:08Z",
+        "createdAtUnix": 1795198988,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50578102",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "Security is a prerequisite for privacy. Claiming to care about privacy implies that you also care about security.",
+        "url": "https://news.ycombinator.com/item?id=50578102",
+        "points": null,
+        "numComments": null,
+        "storyId": 50572348,
+        "createdAt": "2026-11-20T17:08:37Z",
+        "createdAtUnix": 1795194517,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50577009",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "> Where is the successful alternatives?Ruthlessly overthrown, murdered, or otherwise destroyed through meddling, slave labor, colonies, embargoes and sanctions by western colonialism and imperialism?Even if someone discovered a perfect system we would never know because capitalism would destroy it first.These discussions always devolve into \"Economic system X is bad because country Y suffered Z\" with a billion confounding variables affecting Z. Sometimes Z is a consequence of X, sometimes Z is caused by poor leadership of Y, sometimes it's caused by external natural disasters&#x2F;resources, sometimes it's caused by direct meddling of hostile third parties who were ahead at that point in history for about a million different reasons.What can we claim about the success of capitalism or failure of other economic systems that can't possibly be explained by \"that's because capitalism was already dominant and hostile?\"",
+        "url": "https://news.ycombinator.com/item?id=50577009",
+        "points": null,
+        "numComments": null,
+        "storyId": 50571189,
+        "createdAt": "2026-11-20T16:15:09Z",
+        "createdAtUnix": 1795191309,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50575902",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "> But risk or severity is not what CVSS measuresRisk is not what the CVSS score measures, correct. However the CVSS base score is first and foremost a measure of severity (of the vulnerability). I think they were being loose with their terminology when they wrote \"severity is low\" and probably meant to say \"risk\".The spec talks about this in depth. Paraphrasing: The base score captures intrinsic characteristics of the vulnerability assuming a (reasonable) worst-case configuration.It's a measure of \"How screwed am I if I'm using this software in this specific-but-reasonable manner?\", it's not a measure of \"How screwed is everyone using this software?\".P.S. I broadly agree, just adding a minor correction on the terminology.",
+        "url": "https://news.ycombinator.com/item?id=50575902",
+        "points": null,
+        "numComments": null,
+        "storyId": 50569226,
+        "createdAt": "2026-11-20T15:19:04Z",
+        "createdAtUnix": 1795187944,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50575582",
+        "author": "popkkksidhd",
+        "type": "comment",
+        "title": null,
+        "text": "Even with developing, I’ve noticed understanding “beneath” where you’re working greatly accelerates LLM assisted and non LLM assisted work. I think that’s the true way to get good at using LLMs - any other “prompt engineering” kinda stuff is snake oil.And yeah, I’m not sure how that goes away either - life is full of tradeoffs, how do you RL things with no objective truth?",
+        "url": "https://news.ycombinator.com/item?id=50575582",
+        "points": null,
+        "numComments": null,
+        "storyId": 50573886,
+        "createdAt": "2026-11-20T14:59:04Z",
+        "createdAtUnix": 1795186744,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50575222",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "inlen isn't an untrusted input and it's not this calculation that's overflowing (integer overflow). It's the buffer that oveflows when you allow the operation to proceed based on faulty validation.The caller shouldn't be responsible for enforcing preconditions of your function. They should just provide the input buffer, output buffer, their sizes and your implementation should verify whether it's safe to proceed.",
+        "url": "https://news.ycombinator.com/item?id=50575222",
+        "points": null,
+        "numComments": null,
+        "storyId": 50569226,
+        "createdAt": "2026-11-20T14:36:58Z",
+        "createdAtUnix": 1795185418,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [
+      {
+        "objectId": "50586960",
+        "author": "thephyber",
+        "type": "comment",
+        "title": null,
+        "text": "The parent is likely referring to the fact that Von Neumann architecture computers use one fungible bank of memory for both data and instructions, while prime Harvard Architecture computers use segregated memory for instructions.",
+        "url": "https://news.ycombinator.com/item?id=50586960",
+        "points": null,
+        "numComments": null,
+        "storyId": 50567209,
+        "createdAt": "2026-11-21T07:44:58Z",
+        "createdAtUnix": 1795247098,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50586800",
+        "author": "jimnotgym",
+        "type": "comment",
+        "title": null,
+        "text": "Interestingly...I have a team of people who deal with processing a document that is shared between companies. Purchase Invoices. They have had automation for years. It is offshored to make it cheaper again. But they are still there...at most companies.I think the reason is that we can automate what is correct, the invoice matches the PO, the goods are receipted etc.But most of their time is now spent on exceptions. The company didn't charge what the po said, there is no po, the supplier is not set up, the payment got returned from the bank, some goods are missing.Now they can't fix any of those things themselves by design, because of segregation of duty controls, and specific humans holding Delegation of Authority for changes. You see if you can order things and pay for them yourself (with the companies money), fraud is inevitable. Giving this to an LLM makes fraud inevitable.Then we say lawyers and auditors... the personal liability for signing key documents in those industries lies with licensed people. An LLM could prepare files, but that licensed person still has to review them, and employ other reviewers to ensure that the file is correct.",
+        "url": "https://news.ycombinator.com/item?id=50586800",
+        "points": null,
+        "numComments": null,
+        "storyId": 50574383,
+        "createdAt": "2026-11-21T07:11:45Z",
+        "createdAtUnix": 1795245105,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50579111",
+        "author": "roryirvine",
+        "type": "comment",
+        "title": null,
+        "text": "Honestly, that's overkill for this sort of application.It'd be enough to have a bog standard segregated network with a basic security elevation mechanism, together with some reasonable amount of logging and monitoring. The sort of configuration that tech companies use to protect their database server.Data diodes make sense in situations where you need security clearance to even be in the same room as someone who's accessing the high side - they're expensive and painful to use, and nothing a supermarket does is ever likely to justify it.",
+        "url": "https://news.ycombinator.com/item?id=50579111",
+        "points": null,
+        "numComments": null,
+        "storyId": 50572430,
+        "createdAt": "2026-11-20T18:03:42Z",
+        "createdAtUnix": 1795197822,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "50583072",
+        "author": "codeclimber",
+        "type": "story",
+        "title": "Coding agents made tests, code review and CI matter more",
+        "text": "Coding agents made tests, code review and CI matter more",
+        "url": "https://inmve.github.io/agentic-coding-practices/",
+        "points": 2,
+        "numComments": 0,
+        "storyId": 50583072,
+        "createdAt": "2026-11-20T22:14:21Z",
+        "createdAtUnix": 1795212861,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "50584149",
+        "author": "newsy-combi",
+        "type": "comment",
+        "title": null,
+        "text": "You know, people might scream \"categorically different!\" at this, but you have a point. These chatbots are fundamentally blackboxes running on unvettable servers. What they find important enough to report despite your little opt-out checkmark is wholly up to them and their company. If the risk of legal consequences is negligibly small, the incentives are obviously to keep track of anything interesting you say, regardless of your approval.",
+        "url": "https://news.ycombinator.com/item?id=50584149",
+        "points": null,
+        "numComments": null,
+        "storyId": 50579568,
+        "createdAt": "2026-11-20T23:58:55Z",
+        "createdAtUnix": 1795219135,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}

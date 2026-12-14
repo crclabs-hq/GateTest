@@ -1,0 +1,10 @@
+{
+  "generatedAt": "2026-11-23T11:55:27.984Z",
+  "sourceRepoHash": "ee63efee5b68c868",
+  "corpusDir": "/home/runner/.gatetest/cross-repo-corpus",
+  "proposalsConsidered": 0,
+  "promoted": 0,
+  "skippedLowQuality": 0,
+  "skippedWriteFailed": 0,
+  "vectors": []
+}

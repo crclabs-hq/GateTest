@@ -1,0 +1,233 @@
+{
+  "generatedAt": "2026-11-04T10:33:41.779Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 14,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 7,
+      "SonarQube": 1,
+      "Semgrep": 2,
+      "CodeQL": 1,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 3
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "50362002",
+        "author": "snikolaev",
+        "type": "story",
+        "title": "Oracle cancels $7B Tencent AI deal under Trump pressure",
+        "text": "Oracle cancels $7B Tencent AI deal under Trump pressure",
+        "url": "https://www.ft.com/content/c5a6a738-cd78-4a8e-a814-57a7473ebb9c",
+        "points": 5,
+        "numComments": 1,
+        "storyId": 50362002,
+        "createdAt": "2026-11-04T06:14:13Z",
+        "createdAtUnix": 1793772853,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50360404",
+        "author": "solyin",
+        "type": "comment",
+        "title": null,
+        "text": "Ish. Millions of years of evolution and other than snakes and their ilk, land-faring animals have legs. So bipedal with wheels on the feet is maybe optimal. The optimal number of arms I think is three. No \"head\" is strictly necessary. The interesting question is how do you train a three armed robot when there are few three armed people?",
+        "url": "https://news.ycombinator.com/item?id=50360404",
+        "points": null,
+        "numComments": null,
+        "storyId": 50354358,
+        "createdAt": "2026-11-04T01:13:43Z",
+        "createdAtUnix": 1793754823,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50358445",
+        "author": "ThrowawayR2",
+        "type": "comment",
+        "title": null,
+        "text": "The public chattered about the \"electronic brains\" of the 1950s-1960s, there were profound, sweeping changes that were impossible to ignore, and many professions were obsoleted. However, the profound, sweeping changes weren't where and how the futurists and influencers proclaimed they were going to be and those specialists doing work not amenable to mainframe-ization were still busily employed.So the thoroughly obnoxious insistence by the current AI snake oil salesmen that [EDIT] that they know the where the future lies and that we must follow their guidance (calculated to benefit themselves and likely wrong anyway) or be \"left behind\" wears thin. Go follow your own path and leave others to follow theirs in peace.",
+        "url": "https://news.ycombinator.com/item?id=50358445",
+        "points": null,
+        "numComments": null,
+        "storyId": 50355504,
+        "createdAt": "2026-11-03T21:28:49Z",
+        "createdAtUnix": 1793741329,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50357336",
+        "author": "preommr",
+        "type": "comment",
+        "title": null,
+        "text": "Bitter lesson learned in 3... 2..I know Dylan Field recently posted they made the Llama's 70B model do amazing things but the AI training field is an absolute snake pit.But then again they have money to burn ig.",
+        "url": "https://news.ycombinator.com/item?id=50357336",
+        "points": null,
+        "numComments": null,
+        "storyId": 50322603,
+        "createdAt": "2026-11-03T19:59:21Z",
+        "createdAtUnix": 1793735961,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50353440",
+        "author": "snek_case",
+        "type": "comment",
+        "title": null,
+        "text": "You could have used one or more Deep Blue computers as the teacher model, or just a cluster of regular PCs doing very deep searches.",
+        "url": "https://news.ycombinator.com/item?id=50353440",
+        "points": null,
+        "numComments": null,
+        "storyId": 50349276,
+        "createdAt": "2026-11-03T15:46:03Z",
+        "createdAtUnix": 1793720763,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50352377",
+        "author": "RicoElectrico",
+        "type": "comment",
+        "title": null,
+        "text": "Polish folk of my vintage probably remember Snikers, a somewhat amusing if not dumb rules based chatbot from 2000s. I wonder what chatbot one could devise that could run comfortably on the hardware of the period, given our advances in NLP.",
+        "url": "https://news.ycombinator.com/item?id=50352377",
+        "points": null,
+        "numComments": null,
+        "storyId": 50349276,
+        "createdAt": "2026-11-03T14:25:06Z",
+        "createdAtUnix": 1793715906,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50350610",
+        "author": "snyderino",
+        "type": "comment",
+        "title": null,
+        "text": "working on talk deep https:&#x2F;&#x2F;talkdeep.me, a little app for keeping in touch with friends after i moved countries. you pair with a friend and get one question a day, or go through decks of deeper questions together. i've never done an app before so building something from scratch has been a really fun creative outlet",
+        "url": "https://news.ycombinator.com/item?id=50350610",
+        "points": null,
+        "numComments": null,
+        "storyId": 50328340,
+        "createdAt": "2026-11-03T11:21:54Z",
+        "createdAtUnix": 1793704914,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [
+      {
+        "objectId": "50350438",
+        "author": "perend",
+        "type": "comment",
+        "title": null,
+        "text": "Senior DevOps &#x2F; DevSecOps Engineer (8 YoE, full-stack background) - AWS, Terraform, CI&#x2F;CD, Python, PostgresLocation: France (CET)Remote: Yes (worked async with scale-ups for 5 years)Willing to relocate: NoTechnologies: AWS (ECS Fargate, RDS), Terraform, Docker, Kubernetes&#x2F;Helm, CI&#x2F;CD (GitHub Actions, GitLab CI), Python (FastAPI, Flask, aiohttp), PostgreSQL&#x2F;PostGIS, Redis, React, security tooling (SAST&#x2F;DAST, Wiz, Nuclei, SonarQube), Grafana&#x2F;Prometheus&#x2F;LokiRésumé&#x2F;CV: https:&#x2F;&#x2F;cldn.fr&#x2F; - https:&#x2F;&#x2F;linkedin.com&#x2F;in&#x2F;clement-de-naillyEmail: contact@cldn.frI started as a full-stack developer (Python, React, Postgres) and moved to infrastructure, security and developer experience, so I'm comfortable on both sides of the pipeline. 8 years of experience, 5 as a freelancer.Recent work:- Cut a 2-week release process down to a 40-minute CI&#x2F;CD pipeline- Ran AWS infrastructure (ECS Fargate, Terraform) and built critical integrations, including LLM-based features, for a US scale-up- Secured delivery pipelines: SAST&#x2F;DAST in CI, vulnerability remediation with Wiz, OWASP-based risk analysisAvailable now for project&#x2F;contract work with EU or US companies. Best fit: DevOps, DevSecOps, platform engineer, product engineer, cloud architect. Also open to discuss backend-heavy roles (Python only).",
+        "url": "https://news.ycombinator.com/item?id=50350438",
+        "points": null,
+        "numComments": null,
+        "storyId": 50338726,
+        "createdAt": "2026-11-03T11:01:47Z",
+        "createdAtUnix": 1793703707,
+        "intent": "neutral"
+      }
+    ],
+    "Semgrep": [
+      {
+        "objectId": "50358654",
+        "author": "embedding-shape",
+        "type": "comment",
+        "title": null,
+        "text": "I think most people don't realize that the internet is effectively partitioned already, on multiple levels, some intentional, some unintentional. Language being the biggest one, anglosaxon internet is just one of many, probably the one we're the most familiar with, but there are 4-5 others out there, that are as big and bigger than the one we're all used to.Secondly, depending on what continent and country you use the internet from, you get a vastly different experience. If you're unlucky enough to live in Brazil, Peru, Algeria, Cambodia or hundreds of other countries, you'll be served challenge after challenge, regardless of how many times you continue to pass them. Cloudflare will in some cases just straight up reject traffic from you, and many times just the fact that websites set too short timesouts to HTTP requests, means you effectively can't browse their websites, even if you'd be ready to wait 2 seconds for each request to be done.So you end up segregating internet users per country, because of gatekeepers like Cloudflare and others, who've somehow made people feel much more comfortable with just blocking all traffic from a whole country because of some attack they sustained in the past originating from that country.Not sure what the solution is, but I've definitely felt the effects of these things too, making the internet I'm used to borderline impossible to use because of the country I was in. I'm not sure most people realize how fragmented it all already is, and been for decades already, not least because of language.",
+        "url": "https://news.ycombinator.com/item?id=50358654",
+        "points": null,
+        "numComments": null,
+        "storyId": 50355959,
+        "createdAt": "2026-11-03T21:47:25Z",
+        "createdAtUnix": 1793742445,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50353540",
+        "author": "EvanAnderson",
+        "type": "comment",
+        "title": null,
+        "text": "Absolutely! There would inevitably be a CoCo on display and that's the machine I'd play with.A common BASIC program I'd write on new-to-me computers was a FOR&#x2F;NEXT loop to print all the characters in the character set. I remember discovering the color semigraphics characters in the CoCo character set and being weirded-out. I'd never seen anything like that on any of the other machines I'd ever used.I snared a CoCo2 a few years ago so I could re-live a few of those memories (and explore the machine with actual documentation).",
+        "url": "https://news.ycombinator.com/item?id=50353540",
+        "points": null,
+        "numComments": null,
+        "storyId": 50351319,
+        "createdAt": "2026-11-03T15:53:43Z",
+        "createdAtUnix": 1793721223,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "50355111",
+        "author": "ghempton",
+        "type": "comment",
+        "title": null,
+        "text": "We've noticed this occasionally and its a pretty serious issue since we tell our customers that none of their data is being trained on. It caused us to build this to track all of our agent accounts&#x2F;subscriptions being used and flag any that have training turned on: https:&#x2F;&#x2F;github.com&#x2F;codealong&#x2F;codealong",
+        "url": "https://news.ycombinator.com/item?id=50355111",
+        "points": null,
+        "numComments": null,
+        "storyId": 50352757,
+        "createdAt": "2026-11-03T17:31:15Z",
+        "createdAtUnix": 1793727075,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "50358411",
+        "author": "lrvick",
+        "type": "comment",
+        "title": null,
+        "text": "Anything posted on X already should be assumed low credibility by anyone, but someone willing to actually pay Elon a subscription for a blue checkmark I immediately assume is an idiot.",
+        "url": "https://news.ycombinator.com/item?id=50358411",
+        "points": null,
+        "numComments": null,
+        "storyId": 50352758,
+        "createdAt": "2026-11-03T21:25:28Z",
+        "createdAtUnix": 1793741128,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50352988",
+        "author": "AimHere",
+        "type": "comment",
+        "title": null,
+        "text": "Much of what's happening is less like 'calculations in the back of their head' and more like 'pattern recognition'. Chess masters are recalling ideas and motifs (not necessarily actual positions) from earlier games or practice or study, and this recall is allowing them to either prune the decision tree or prioritize investigating more fruitful branches faster than amateur players, who have to actually calculate things that are instantly 'seen' by the better players.This is a known thing among chess players, and even low-skilled players do it to some extent. A newbie to chess can (and almost every teacher will say 'should') work their pattern recognition by just solving tactical chess puzzles and very quickly improve at spotting things like one or two move checkmate patterns or forks or pins or whatever.It's more of a memory thing than subconscious calculation.",
+        "url": "https://news.ycombinator.com/item?id=50352988",
+        "points": null,
+        "numComments": null,
+        "storyId": 50349276,
+        "createdAt": "2026-11-03T15:11:14Z",
+        "createdAtUnix": 1793718674,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "50352038",
+        "author": "FartyMcFarter",
+        "type": "comment",
+        "title": null,
+        "text": "> where does the pattern matching stop and strategy starts or it's one and the same?It's not one and the same, but strategy patterns are definitely a thing too.There are:- tactical patterns (e.g. \"back rank checkmate\", or \"pair of pieces that can be forked by a pawn\");- strategy patterns (e.g. \"knights are good in closed positions\", or \"in a same-colour bishop endgame, put your pawns on the colour opposite to the bishops\").There's also calculation ability which also partly relies on patterns one has seen before.",
+        "url": "https://news.ycombinator.com/item?id=50352038",
+        "points": null,
+        "numComments": null,
+        "storyId": 50349276,
+        "createdAt": "2026-11-03T13:57:15Z",
+        "createdAtUnix": 1793714235,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}
