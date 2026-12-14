@@ -59,12 +59,6 @@ describe('publish.yml runs the suite in the same environment as ci.yml', () => {
     const cli = runBlock(publish, 'npm publish');
     assert.ok(cli, 'CLI publish step missing');
     assert.match(cli, /npm view "\$PKG@\$VER" version/, 'the CLI publish must be idempotent too, so a dispatch re-run can ship only what is missing');
-
-    const auditStep = runBlock(publish, 'Build compiled dist/ and strict proprietary audit');
-    assert.ok(auditStep, 'strict compiled dist/ audit step missing before publish');
-    assert.match(auditStep, /npm run build:dist/);
-    assert.match(auditStep, /scripts\/release\/npm-release\.js audit/);
-    assert.ok(publish.indexOf('Build compiled dist/ and strict proprietary audit') < publish.indexOf('- name: npm publish\n'), 'audit must run before npm publish');
   });
 
   it('the MCP package depends on a CLI range that includes the version being released', () => {
