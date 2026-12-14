@@ -80,13 +80,14 @@ async function slimHotRows(opts = {}) {
   if (!sql || (typeof sql !== 'function' && typeof sql.query !== 'function')) return { status: 'NOT CHECKED', reason: 'sql-unavailable' };
 
   let hasError = false;
+  const nowIso = nowDate.toISOString();
   const slimCutoffIso = new Date(nowDate.getTime() - ageDays * DAY_MS).toISOString();
   const rollupCutoffIso = new Date(nowDate.getTime() - DAY_MS).toISOString();
   let scanQueue = { status: 'PASSED', checked: 0, slimmed: 0, skipped: 0, rawBytes: 0, slimBytes: 0, savedBytes: 0, cutoffIso: slimCutoffIso };
   try {
     const picked = rowsOf(await execParamSql(
       sql,
-      "SELECT id, result_json FROM scan_queue WHERE completed_at IS NOT NULL AND completed_at < $1 AND result_json IS NOT NULL AND (result_json->>'slimVersion') IS NULL ORDER BY completed_at ASC LIMIT $2",
+      "SELECT id, sha, result_json FROM scan_queue WHERE completed_at IS NOT NULL AND completed_at < $1 AND result_json IS NOT NULL AND (result_json->>'slimVersion') IS NULL ORDER BY completed_at ASC LIMIT $2",
       [slimCutoffIso, batchSize],
     ));
     if (!picked) { hasError = true; scanQueue = { ...scanQueue, status: 'NOT CHECKED', reason: 'unreadable-scan-queue-rows' }; }
@@ -95,6 +96,7 @@ async function slimHotRows(opts = {}) {
       for (const row of picked) {
         const slim = compressScanResultSummary(row.result_json);
         if (slim.status === 'not_checked') { scanQueue.skipped += 1; continue; }
+        if (!slim.commitSha && row.sha) slim.commitSha = row.sha;
         const rawBytes = Buffer.byteLength(typeof row.result_json === 'string' ? row.result_json : JSON.stringify(row.result_json), 'utf8');
         const slimJson = JSON.stringify(slim);
         if (!dryRun) await execParamSql(sql, "UPDATE scan_queue SET result_json = $1::jsonb WHERE id = $2 AND (result_json->>'slimVersion') IS NULL", [slimJson, row.id]);
@@ -111,8 +113,8 @@ async function slimHotRows(opts = {}) {
 
   let dailyRollup = { status: 'PASSED', bucketCount: 0, skippedRows: 0, buckets: [] };
   try {
-    const usageRows = rowsOf(await execParamSql(sql, 'SELECT occurred_at, surface, tier, model_tier, tokens_in, tokens_out, usd_estimated, wall_ms, bytes_read FROM usage_events WHERE occurred_at >= $1 ORDER BY occurred_at ASC LIMIT $2', [rollupCutoffIso, batchSize]));
-    const apiRows = rowsOf(await execParamSql(sql, 'SELECT created_at, tier, duration_ms FROM api_calls WHERE created_at >= $1 ORDER BY created_at ASC LIMIT $2', [rollupCutoffIso, batchSize]));
+    const usageRows = rowsOf(await execParamSql(sql, "SELECT to_char((occurred_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS utc_day, COALESCE(NULLIF(BTRIM(surface), ''), 'api') AS surface, COALESCE(NULLIF(BTRIM(tier), ''), NULLIF(BTRIM(model_tier), ''), 'unknown') AS tier, COUNT(*)::int AS event_count, COALESCE(SUM(GREATEST(COALESCE(tokens_in, 0), 0) + GREATEST(COALESCE(tokens_out, 0), 0)), 0)::bigint AS total_tokens, COALESCE(SUM(GREATEST(COALESCE(usd_estimated, 0), 0)), 0)::double precision AS total_cost_usd, COALESCE(SUM(GREATEST(COALESCE(wall_ms, 0), 0)), 0)::double precision AS total_wall_ms, COALESCE(SUM(GREATEST(COALESCE(bytes_read, 0), 0)), 0)::bigint AS total_bytes_read FROM usage_events WHERE occurred_at >= $1 AND occurred_at <= $2 GROUP BY 1, 2, 3", [rollupCutoffIso, nowIso]));
+    const apiRows = rowsOf(await execParamSql(sql, "SELECT to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS utc_day, 'api'::text AS surface, COALESCE(NULLIF(BTRIM(tier), ''), 'unknown') AS tier, COUNT(*)::int AS event_count, 0::bigint AS total_tokens, 0::double precision AS total_cost_usd, COALESCE(SUM(GREATEST(COALESCE(duration_ms, 0), 0)), 0)::double precision AS total_wall_ms, 0::bigint AS total_bytes_read FROM api_calls WHERE created_at >= $1 AND created_at <= $2 GROUP BY 1, 2, 3", [rollupCutoffIso, nowIso]));
     if (!usageRows || !apiRows) {
       hasError = true;
       dailyRollup = { status: 'NOT CHECKED', bucketCount: 0, skippedRows: 0, buckets: [], reason: 'unreadable-usage-rows' };
@@ -171,7 +173,7 @@ async function runMaintenanceTick(opts = {}) {
     const supportBad = support.state === 'not_checked' || support.state === 'misconfigured';
     const anyFailed = retention.status !== 'PASSED' || hotRowSlim.status !== 'PASSED' || supportBad;
     const anyCapped = (retentionRaw.results || []).some((r) => r.deletedRows >= maxRowsPerTable)
-      || Boolean(hotRowSlim.scanQueue && hotRowSlim.scanQueue.checked >= effectiveBatch);
+      || Boolean(hotRowSlim.scanQueue && hotRowSlim.scanQueue.slimmed > 0 && hotRowSlim.scanQueue.checked >= effectiveBatch);
     const summary = { ran: true, status: retention.status === 'BLOCKED' ? 'BLOCKED' : (anyFailed ? 'NOT CHECKED' : 'PASSED'), retention, support, hotRowSlim };
     if (!dryRun) {
       try { await finishRun(sql, MAINTENANCE_JOB, { status: anyFailed ? 'error' : (anyCapped ? 'partial' : 'ok'), detail: summary, now: nowDate }); }
