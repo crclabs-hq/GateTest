@@ -4,7 +4,7 @@
 // installed.php, bundled node_modules), the file cap is a stated coverage number, CycloneDX is an output
 // format, and the remediation hours are a labelled estimate. Every rule has its control beside it.
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,6 +15,10 @@ const { collectRepoFiles } = require('../src/core/pack-context');
 const { estimateRemediation, HOURS_BY_CLASS } = require('../packs/tech-dd-license/remediation-estimate');
 const { splitCycloneDx, resolveOut, prepareCycloneDx } = require('../src/core/cyclonedx-output');
 const { runPackAudit } = require('../bin/gatetest-audit');
+const { grantFirstParty, _revokeFirstParty } = require('../src/core/licensed-modules');
+
+before(() => grantFirstParty());
+after(() => _revokeFirstParty());
 
 const write = (root, rel, content) => {
   const full = path.join(root, rel);

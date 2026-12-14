@@ -128,7 +128,7 @@ secrets:generic-api-key@tests/fixtures/**
 vendor/**
 ```
 
-Write a rule exactly as the report prints it: `taint:sink:dom-inject` or `crossFileTaint:taint:sink:dom-inject` (a rule id may hold colons of its own), with an optional `@glob` after it. A bare module line (`secrets`) is the only whole-module form: `secrets:secrets` names a check called `secrets`, not the module. A two-part line whose first word is no module (`taint:sink`) names exactly that rule id, never the longer ids that start with it. To silence one finding only, give the whole check name with its file and line, for example `crossFileTaint:taint:sink:dom-inject:src/routes/deploy.tsx:1290`: a neighbouring line, another rule in that file and the same rule in another file stay reported. A line that cannot be read, names a module that does not exist, or matched no finding in the run is never silent: it is printed in the console and listed in the JSON report under `ignoreFile.notApplied` with its line number and the reason it had no effect.
+Write a rule exactly as the report prints it: `taint:sink:dom-inject` or `crossFileTaint:taint:sink:dom-inject` (a rule id may hold colons of its own), with an optional `@glob` after it. A bare module line (`secrets`) is the only whole-module form: `secrets:secrets` names a check called `secrets`, not the module. A two-part line whose first word is no module (`taint:sink`) names exactly that rule id, never the longer ids that start with it. To silence one finding only, give the whole check name with its file and line, for example `crossFileTaint:taint:sink:dom-inject:src/routes/deploy.tsx:1290`: a neighbouring line, another rule in that file and the same rule in another file stay reported. A line that cannot be read, names a module that does not exist, or matched no finding in the run is never silent: it is printed in the console and listed in the JSON report under `ignoreFile.notApplied` with its line number and the reason it had no effect. A mute can expire: end a line with `until=YYYY-MM-DD` (inclusive, UTC) and an optional `reason="..."`; after that day it stops muting and the report says it expired. Moving from Snyk, Semgrep or Sonar: `gatetest import-suppressions` writes their suppressions as expiring mutes.
 
 Suppressed findings are excluded from the gate decision and every failure count, but stay visible in a `suppressedChecks` list — nothing is silently hidden. Two more controls:
 
@@ -375,8 +375,7 @@ under `on:` in your workflow and nothing else changes.
 { "paths": { "include": ["packages/api", "packages/shared/**"], "exclude": ["**/fixtures/**"] } }
 ```
 
-A bare directory means everything under it; `*` is one segment, `**` any depth;
-exclude wins. The filter applies at the one file walk every module shares, findings
+A bare directory means everything under it; `*` is one segment, `**` any depth (a `**/` segment also matches zero directories, as in gitignore); exclude wins. The filter applies at the one file walk every module shares, findings
 from modules with their own lookups are dropped at the runner, and every report says
 so — `Scope: .gatetest.json paths — include packages/api (3 finding(s) outside it
 not shown)` — and carries it in the signed provenance. No `paths` key, no filter.

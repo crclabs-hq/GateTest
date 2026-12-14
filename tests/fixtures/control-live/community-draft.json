@@ -1,0 +1,15 @@
+{
+  "owner": "community draft (GT-C.39)",
+  "actions": [
+    {
+      "name": "community.draft",
+      "test": "tests/gt-c39-community-draft.test.js"
+    }
+  ],
+  "jobs": [
+    {
+      "kind": "community_draft",
+      "test": "tests/gt-c39-community-draft.test.js"
+    }
+  ]
+}

@@ -14,6 +14,8 @@
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const { allowServerSpend } = require('./helpers/server-ceiling');
+let restoreCeiling;
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
@@ -52,6 +54,7 @@ describe('ci-fix route: operator token only', () => {
   beforeEach(() => {
     for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
     process.env.CRON_SECRET = 'cron-secret';
+    restoreCeiling = allowServerSpend();
     realFetch = global.fetch;
     calls = [];
     global.fetch = async (url, init) => { calls.push({ url: String(url), init }); return { status: 204, text: async () => '' }; };
@@ -59,6 +62,7 @@ describe('ci-fix route: operator token only', () => {
   afterEach(() => {
     global.fetch = realFetch;
     for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    restoreCeiling();
   });
 
   it('no operator token: 503 not_checked and no GitHub call, even with the App credentials set', async () => {

@@ -30,6 +30,7 @@ const { withPaidRun } = require("../../lib/server-spend-guard") as {
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
 };
 import { getDb } from "../../lib/db";
+import { TIERS } from "../../lib/checkout-tiers.ts";
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 // Signature check: the one home is lib/stripe-signature.js (timestamp tolerance, rotation, fail closed).
@@ -41,6 +42,7 @@ const { verifyStripeSignature } = require("@/app/lib/stripe-signature") as {
 const billingEvents = require("@/app/lib/stripe-webhook-events") as {
   handleBillingEvent: (event: unknown, deps: unknown) => Promise<{ handled: boolean; status: number; body: Record<string, unknown> }>;
 };
+const packs = require("@/app/lib/account-entitlements-fulfilment"); // eslint-disable-line @typescript-eslint/no-require-imports
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const eventLedger = require("@/app/lib/stripe-event-ledger") as {
   claimEvent: (sql: unknown, e: { eventId: string; type: string }) => Promise<"claimed" | "duplicate" | "in_progress">;
@@ -212,11 +214,7 @@ async function supersededAfterWrite(
 async function processEvent(event: StripeEvent) {
   // Subscription lifecycle, payment failures and disputes: website/app/lib/stripe-webhook-events.js
   // (GT-C.5). `handled: false` falls through to the checkout handling below.
-  const billing = await billingEvents.handleBillingEvent(event, {
-    ledger: eventLedger,
-    sql: getDb(),
-    log: console,
-  });
+  const billing = await billingEvents.handleBillingEvent(event, { ledger: eventLedger, sql: getDb(), log: console });
   if (billing.handled) return NextResponse.json(billing.body, { status: billing.status });
 
   const isAsyncResult =
@@ -242,6 +240,8 @@ async function processEvent(event: StripeEvent) {
   const sessionMetadata =
     (session.metadata as Record<string, string> | undefined) || {};
 
+  const packed = await packs.fulfilSession(session, getDb()); // GT-C.6/C.8: packs, bundles and carts (audit credits), granted once paid
+  if (packed) return NextResponse.json(packed.body, { status: packed.status });
   // Subscription session — two shapes:
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)
   //   tier=continuous → Continuous ($49/mo, repo-based push gating)
@@ -484,11 +484,10 @@ async function processEvent(event: StripeEvent) {
             ? (session.customer_details as Record<string, unknown>).email as string
             : "");
 
-  // Tier price mapping (cents to USD)
-  const tierPrices: Record<string, number> = {
-    quick: 29, full: 99, scan_fix: 199, nuclear: 399,
-    web_scan: 29, wp_health: 19,
-  };
+  // Whole USD for the one-time tiers, from the one tier table (lib/checkout-tiers.ts); recurring tiers log 0.
+  const tierPrices: Record<string, number> = Object.fromEntries(
+    Object.entries(TIERS).filter(([, t]) => !t.recurring).map(([key, t]) => [key, Math.trunc(t.priceInCents / 100)]),
+  );
   const tierPriceUsd = tierPrices[tier] || 0;
 
   // Write scan + customer records to the database

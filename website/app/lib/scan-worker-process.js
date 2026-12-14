@@ -27,6 +27,7 @@ const { SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 const { workerWallClockMs, normalizeExecutorTier } = require('./hosted-budget');
 const { egressCanary } = require('./scan-egress-canary');
 const { validateScanResult } = require('./scan-result-schema');
+const { FREE_SUITE_KINDS, doorReadOf } = require('./scan-enqueue-poll');
 
 // off-by-default: 2026-11-19 ADR-010 stage 2: the hosted scan runner and the box wiring are not built (class c, d); docs/ops/FEATURE-SWITCHES.md
 const FLAG = 'GATETEST_SCAN_WORKER';
@@ -45,11 +46,11 @@ const ALLOWED_ENV = Object.freeze(new Set([
   'PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'NODE_ENV', 'NEXT_PUBLIC_BASE_URL',
   'USER', 'LOGNAME', 'SHELL', 'PWD', 'INVOCATION_ID', 'JOURNAL_STREAM', 'SYSTEMD_EXEC_PID',
   'NOTIFY_SOCKET', 'MAINPID', 'STATE_DIRECTORY', 'RUNTIME_DIRECTORY', 'LOGS_DIRECTORY',
-  'GATETEST_NO_TELEMETRY', 'GATETEST_PUBLIC_BASE_URL', 'GATETEST_SCAN_CONCURRENCY', 'GATETEST_SCAN_QUEUE_SHARD_COUNT',
+  'GATETEST_NO_TELEMETRY', 'GATETEST_PUBLIC_BASE_URL', 'GATETEST_SCAN_CONCURRENCY', 'GATETEST_SCAN_QUEUE_SHARD_COUNT', 'GATETEST_SCAN_QUEUE_NOTIFY',
   '__CF_USER_TEXT_ENCODING', // macOS adds it to every process; a developer machine is labelled NOT ISOLATED anyway
 ]));
 const ALLOWED_PREFIX = 'GATETEST_SCAN_';
-const ALLOWED_CATALOGUE_NAMES = Object.freeze(['NEXT_PUBLIC_BASE_URL', 'NODE_ENV', 'PATH', 'HOME', 'GATETEST_SCAN_CONCURRENCY', 'GATETEST_SCAN_QUEUE_SHARD_COUNT']);
+const ALLOWED_CATALOGUE_NAMES = Object.freeze(['NEXT_PUBLIC_BASE_URL', 'NODE_ENV', 'PATH', 'HOME', 'GATETEST_SCAN_CONCURRENCY', 'GATETEST_SCAN_QUEUE_SHARD_COUNT', 'GATETEST_SCAN_QUEUE_NOTIFY']);
 
 const DEFAULT_LIMITS = Object.freeze({
   wallClockMs: workerWallClockMs('quick'), // the load allowance, the engine's own budget, plus one in-flight module's margin
@@ -160,16 +161,31 @@ async function loadCredential(api, job, now = Date.now(), margin = DEFAULT_LIMIT
   return { state: 'ok', token: c.token };
 }
 
+function parseJobMeta(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  if (typeof raw === 'string' && raw.trim()) { try { return JSON.parse(raw); } catch { return null; } }
+  return null;
+}
+
 /** Run one job in a fresh child over `transport`. Resolves { ok, result } | { ok:false, error, terminal }. */
 async function runJobInChild({ job, token, runnerPath, transport, requireWall, limits = DEFAULT_LIMITS }) {
-  const meta = job && typeof job.metadata === 'object' && job.metadata ? job.metadata : null;
+  const meta = parseJobMeta(job && job.metadata);
   const rawTier = [job && job.tier, meta && meta.tier, meta && meta.suite]
     .find((v) => typeof v === 'string' && v.trim() !== '');
   const jobTier = normalizeExecutorTier(rawTier, 'deterministic');
   const effectiveLimits = limits === DEFAULT_LIMITS ? limitsForTier(jobTier, DEFAULT_LIMITS) : limits;
+  const doorUrl = (meta && typeof meta.url === 'string' ? meta.url : null) || (job && job.repo_url) || '';
+  const door = doorReadOf(meta, doorUrl);
+  const forceUntrusted = Boolean(
+    (meta && FREE_SUITE_KINDS.includes(meta.requestKind))
+    || (typeof (job && job.event_id) === 'string' && /^req:(?:playground|preview):/.test(job.event_id))
+    || door.merjax
+    || door.opts.trust === 'untrusted'
+  );
   const doc = {
     repoUrl: repoUrlFor(hostDomainOf(job.host), job.repository), tier: jobTier, ref: job.sha || null,
     baseRef: job.base_sha || null, token: token || null, runnerPath, requireWall, wallClockMs: effectiveLimits.wallClockMs,
+    ...(forceUntrusted ? { trust: 'untrusted' } : {}),
   };
   const ex = await transport.exchange(doc, effectiveLimits);
   if (ex.error) return { ok: false, error: ex.error, terminal: ex.terminal };

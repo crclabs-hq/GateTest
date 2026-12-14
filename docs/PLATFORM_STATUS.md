@@ -1,6 +1,6 @@
 # Platform Status — cross-repo contract
 
-> **Updated 2026-10-08.** The platform is **Tallrig** (tallrig.com — formerly Vapron; vapron.ai /
+> **Updated 2026-12-12** (measured; see "Measured 2026-12-12" below). Prior update 2026-10-08. The platform is **Tallrig** (tallrig.com — formerly Vapron; vapron.ai /
 > api.vapron.ai are a legacy alias, still served from box B). Its retired names are listed in Tallrig's
 > `docs/CURRENT.md` and vendored here as `config/retired-names.json`.
 > The sibling URLs GateTest publishes come from
@@ -45,6 +45,15 @@ This is the first step of the three-repo platform wiring. It is intentionally sm
   app.route("/api/platform-status", platformStatus);
   ```
 - **GateTest** (`website/app/api/platform-status/route.ts`) — auto-picked by Next.js App Router, zero wiring.
+
+## Measured 2026-12-12 (read-only GETs, 2026-12-11T18:17Z)
+
+| Platform | Command | Result |
+|---|---|---|
+| GateTest | `curl -s https://gatetest.io/api/platform-status` | `product:"gatetest"`, `version:"1.64.1"`, `commit:"6f76847f9211824cebe29700d613934ea372c830"` (equal to `lastPullDeploy.servingCommit`), `healthy:false`, `healthReasons:["deep_queue_not_ok"]`; `siblings.gluecron` = `https://merjax.com/api/platform-status`; `estate.status:"red"` (0 of 12 platforms fresh) | <!-- retired-ok: dated measurement, compatibility key name -->
+| Merjax | `curl -s https://merjax.com/api/platform-status` | `product:"gluecron"`, `version:"self-hosted"`, `commit:"bd251a548778af29b98726c39e483d37470a81a0"`, `healthy:true`; `siblings` = `{crontech: https://crontech.ai/..., gluecron: https://gluecron.com/..., gatetest: https://gatetest.io/api/platform-status}` | <!-- retired-ok: dated measurement of the retired name in Merjax output -->
+
+Verdict for GT-F.71: Merjax now shows a real commit (it was `unknown`), and its `gatetest` sibling points at gatetest.io. It still does NOT meet the contract: `version` is the literal `self-hosted`, not a release or build version; its siblings map names the retired `crontech` product (host does not resolve) and has no `tallrig` entry; the `gluecron` entry still points at the old host name, not merjax.com. Those values are set in Merjax's own repo, not this one (platforms are kept separate), so GT-F.71 stays open. GateTest's side is current. Tallrig was not re-measured on this pass. <!-- retired-ok: dated measurement of the retired name in Merjax output -->
 
 ## One health verdict, three questions (GateTest, 2026-11-22)
 

@@ -34,8 +34,9 @@ describe('/pricing renders v2/Pricing, which carries a No-Slop Gate row', () => 
 
   it('control: the tier rows and Enterprise are still rendered beside it', () => {
     assert.match(table, /Object\.entries\(TIERS\)/);
-    assert.match(table, /Enterprise/);
-    assert.ok(table.indexOf('data-no-slop-gate') < table.indexOf('Enterprise</td>'));
+    // Enterprise moved to the org-plan ladder above this table (GT-C.9), rendered from the product catalog.
+    assert.match(read('website/app/components/v2/CatalogPricing.tsx'), /ORG_PLANS/);
+    assert.doesNotMatch(table, /Enterprise<\/td>/);
   });
 });
 

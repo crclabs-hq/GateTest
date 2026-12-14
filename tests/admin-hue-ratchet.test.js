@@ -54,7 +54,7 @@ const RATCHET = Object.freeze({
   'tabs/PlatformSiblings.tsx': 10,
   'tabs/PlatformsTab.tsx': 4,
   'tabs/ScansTab.tsx': 4,
-  'tabs/ServerScanTab.tsx': 13,
+  'tabs/ServerScanTab.tsx': 10,
   'tabs/WatchdogBriefing.tsx': 7,
   'tabs/WatchdogTab.tsx': 11,
   'ui.tsx': 3,
@@ -648,9 +648,9 @@ describe('source ratchet over website/app/admin', () => {
     assert.deepEqual(found, [], 'use a design-law mark (■ ◆ ◐ ○ ● ◌) or a word, never an emoji');
   });
 
-  it('hn-launch (the orange page) is token-native and stays at zero', () => {
-    assert.equal(counts['hn-launch/page.tsx'] || 0, 0);
-    assert.doesNotMatch(read(ADMIN, 'hn-launch', 'page.tsx'), /background:\s*"#/);
+  it('the launch page (it replaced the orange hn-launch page) is token-native and stays at zero', () => {
+    assert.equal(counts['(console)/launch/LaunchView.tsx'] || 0, 0);
+    assert.doesNotMatch(read(ADMIN, '(console)', 'launch', 'LaunchView.tsx'), /background:\s*"#/);
   });
 });
 

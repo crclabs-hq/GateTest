@@ -17,7 +17,7 @@ const { validateSarif210 } = require('../src/core/sarif-validator');
 const { renderReport, buildRollup, excludeSoc2, isSoc2Framework, splitRollups } = require('../src/core/report-renderer');
 
 const ROOT = path.resolve(__dirname, '..');
-const AUDIT_BIN = path.join(ROOT, 'bin', 'gatetest-audit.js');
+const AUDIT_BIN = path.join(ROOT, 'scripts', 'lib', 'first-party-audit-cli.js');
 const advisory = { decision: { effect: 'warn' }, standing: 'advisory' };
 const blocking = { decision: { effect: 'block' }, standing: 'blocking' };
 

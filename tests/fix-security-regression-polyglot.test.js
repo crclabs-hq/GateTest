@@ -197,8 +197,8 @@ describe('polyglot fix security-regression screen (KI 243)', () => {
   describe('three-state honesty & label hygiene', () => {
     it('returns not_checked (ok: false) for unscreened source-code extensions, never silent ok', async () => {
       for (const file of [
-        'src/native.c', 'src/engine.cpp', 'include/api.hpp', 'src/Service.cs',
-        'app/Main.kt', 'app/Main.swift', 'src/App.scala', 'lib/app.ex',
+        'src/native.c', 'src/engine.cpp', 'include/api.hpp', 'src/Contract.sol',
+        'src/main.zig', 'lib/app.dart', 'src/App.scala', 'lib/app.ex',
         'scripts/run.pl', 'scripts/hook.lua', 'stats/calc.r',
         'scripts/build.ps1', 'scripts/run.bat', 'db/migrate.sql',
       ]) {

@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { sessionAccount } from "@/app/lib/verified-account";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { siteUrl } from "@/app/lib/site-url";
 import ClientsSection from "./ClientsSection";
-import { PanelHead, PanelShell } from "@/app/components/panel/PanelParts";
-import { panelRows } from "../../../src/core/eu-readiness";
+import { PanelHead, PanelShell, SkeletonRows, StateCard } from "@/app/components/panel/PanelParts";
+import EuReadinessPanel from "./EuReadinessPanel";
+import { AccountCatalog } from "@/app/components/AccountCatalog";
+import { loadAccountCatalog } from "@/app/lib/account-catalog-load";
 import { AccountDataActions } from "./data/AccountDataActions";
 import { AccountCancelAction } from "./data/AccountCancelAction";
 
@@ -46,6 +49,8 @@ export default async function AccountIndexPage() {
     { href: "/dashboard/usage", title: "Usage", body: "What your account has used, by day." },
   ];
 
+  const catalog = await loadAccountCatalog(account.login);
+
   return (
     <PanelShell width="narrow">
       <PanelHead
@@ -70,11 +75,19 @@ export default async function AccountIndexPage() {
           ))}
         </ul>
       </div>
-      <div className="glass-card rp-card cp-card">
-        <ul className="cp-links" aria-label="EU CRA and EU AI Act readiness">
-          {panelRows().map((r: { id: string; group: string; title: string; cite: string; state: string }) => (<li key={r.id}><b>{r.title}</b><span className="d">{r.group}, {r.cite}: {r.state === "NOT CHECKED" ? "Not checked (run gatetest eu-readiness)" : r.state}</span></li>))}
-        </ul>
-      </div>
+      <PanelHead title="Catalog" size="md" as="h2" sub="Products and packs you can add to your account. Prices come from the live catalog." />
+      {catalog.state === "error" ? (
+        <StateCard kind="error" title="The catalog did not load">
+          <p>Your active packs could not be read, so the cart is off. Reload to try again.</p>
+        </StateCard>
+      ) : catalog.groups.length === 0 ? (
+        <StateCard kind="empty" title="No products listed yet" />
+      ) : (
+        <AccountCatalog groups={catalog.groups} salesPaused={catalog.salesPaused} hasSubscription={catalog.hasSubscription} supportEmail={catalog.supportEmail} credits={catalog.credits} />
+      )}
+      <Suspense fallback={<SkeletonRows rows={5} label="Loading EU readiness" />}>
+        <EuReadinessPanel email={account.state === "verified" ? account.email : null} />
+      </Suspense>
       <AccountDataActions />
       <AccountCancelAction />
       <ClientsSection />

@@ -199,10 +199,10 @@ class DependenciesModule extends BaseModule {
   // -------------------------------------------------------------------------
 
   _checkPip(manifest, result) {
+    const ecosystem = 'pypi';
     const lines = manifest.content.split(/\r?\n/);
     let lineNo = 0;
     let hasAnyPin = false;
-
     for (const rawLine of lines) {
       lineNo += 1;
       const line = rawLine.trim();
@@ -230,7 +230,7 @@ class DependenciesModule extends BaseModule {
         hasAnyPin = true;
       }
 
-      this._flagTyposquat('pypi', name, spec, manifest, 'requirements', result, lineNo);
+      this._flagTyposquat(ecosystem, name, spec, manifest, 'requirements', result, lineNo);
 
       if (DEPRECATED_PACKAGES[name.toLowerCase()]) {
         result.addCheck(`dependencies:deprecated:pip:${name}`, false, {

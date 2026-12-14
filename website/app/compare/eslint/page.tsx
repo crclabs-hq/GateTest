@@ -1,19 +1,12 @@
 import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "GateTest vs ESLint: where each one fits",
   description: "ESLint is a pluggable JavaScript linter. GateTest is a merge gate of maintained checks across security, supply chain and quality. They work together; here is how.",
-  alternates: { canonical: "/compare/eslint" },
-  openGraph: {
-    title: "GateTest vs ESLint: where each one fits",
-    description: "ESLint is a pluggable JavaScript linter. GateTest is a merge gate of maintained checks across security, supply chain and quality. They work together; here is how.",
-    url: "/compare/eslint",
-    siteName: "GateTest",
-    type: "website",
-  },
+  path: "/compare/eslint",
 });
 
 // Every statement about ESLint below carries the vendor documentation URL it was read from

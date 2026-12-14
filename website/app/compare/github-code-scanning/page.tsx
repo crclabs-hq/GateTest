@@ -1,19 +1,12 @@
 import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "GateTest vs GitHub code scanning: where each one fits",
   description: "GitHub code scanning analyses a repository for vulnerabilities and accepts SARIF from other tools. GateTest is one gate of maintained checks that can feed it. Sourced and fair.",
-  alternates: { canonical: "/compare/github-code-scanning" },
-  openGraph: {
-    title: "GateTest vs GitHub code scanning: where each one fits",
-    description: "GitHub code scanning analyses a repository for vulnerabilities and accepts SARIF from other tools. GateTest is one gate of maintained checks that can feed it. Sourced and fair.",
-    url: "/compare/github-code-scanning",
-    siteName: "GateTest",
-    type: "website",
-  },
+  path: "/compare/github-code-scanning",
 });
 
 // Every statement about GitHub code scanning below carries the vendor documentation URL it was read from

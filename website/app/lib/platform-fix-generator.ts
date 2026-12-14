@@ -79,155 +79,63 @@ function getMissingHeaders(findings: WebFinding[]): string[] {
     .filter((h): h is string => h !== null);
 }
 
-// ── Vercel ────────────────────────────────────────────────────────────────
-function generateVercelFix(findings: WebFinding[]): PlatformFixResult {
-  const missing = getMissingHeaders(findings);
-  if (missing.length === 0) {
-    return { platform: "vercel", files: [], manualSteps: [] };
-  }
-
-  const headerEntries = missing
-    .map((name) => `      { "key": "${name}", "value": "${DEFAULT_HEADER_VALUES[name] ?? ""}" }`)
-    .join(",\n");
-
-  const content = `{
-  "headers": [
-    {
-      "source": "/(.*)",
-      "headers": [
-${headerEntries}
-      ]
-    }
-  ]
-}`;
-
-  return {
-    platform: "vercel",
-    files: [
-      {
-        filename: "vercel.json",
-        language: "json",
-        content,
-        instructions: withCspCaveat(
-          'Save this as vercel.json in the root of your repository. If you already have a vercel.json, add the "headers" array into your existing file. Commit and push — Vercel will pick it up automatically.',
-          missing
-        ),
-      },
-    ],
-  };
+interface HeaderFileSpec {
+  filename: string;
+  language: string;
+  instructions: string;
+  render: (missing: string[]) => string;
+  manualSteps?: string[];
 }
 
-// ── Netlify ───────────────────────────────────────────────────────────────
-function generateNetlifyFix(findings: WebFinding[]): PlatformFixResult {
-  const missing = getMissingHeaders(findings);
-  if (missing.length === 0) {
-    return { platform: "netlify", files: [], manualSteps: [] };
-  }
-
-  const headerLines = missing
-    .map((name) => `  ${name}: ${DEFAULT_HEADER_VALUES[name] ?? ""}`)
-    .join("\n");
-
-  const content = `/*\n${headerLines}\n`;
-
-  return {
-    platform: "netlify",
-    files: [
-      {
-        filename: "_headers",
-        language: "text",
-        content,
-        instructions: withCspCaveat(
-          'Save this as _headers in your website\'s publish directory (the folder Netlify deploys — usually "public", "dist", or "out"). Commit and push — Netlify applies it on the next deploy.',
-          missing
-        ),
-      },
+const HEADER_FILE_SPECS: Partial<Record<Platform, HeaderFileSpec>> = {
+  vercel: {
+    filename: "vercel.json",
+    language: "json",
+    instructions: 'Save this as vercel.json in the root of your repository. If you already have a vercel.json, add the "headers" array into your existing file. Commit and push — Vercel will pick it up automatically.',
+    render: (missing) => `{\n  "headers": [\n    {\n      "source": "/(.*)",\n      "headers": [\n${missing.map((name) => `      { "key": "${name}", "value": "${DEFAULT_HEADER_VALUES[name] ?? ""}" }`).join(",\n")}\n      ]\n    }\n  ]\n}`,
+  },
+  netlify: {
+    filename: "_headers",
+    language: "text",
+    instructions: 'Save this as _headers in your website\'s publish directory (the folder Netlify deploys — usually "public", "dist", or "out"). Commit and push — Netlify applies it on the next deploy.',
+    render: (missing) => `/*\n${missing.map((name) => `  ${name}: ${DEFAULT_HEADER_VALUES[name] ?? ""}`).join("\n")}\n`,
+  },
+  wordpress: {
+    filename: "functions.php snippet",
+    language: "php",
+    instructions: "Copy this snippet and add it to your WordPress theme's functions.php file, or use the 'Code Snippets' plugin to paste it without editing core files.",
+    render: (missing) => `<?php\n// Add this to your theme's functions.php file\n// or install the "Code Snippets" plugin and paste it there.\nadd_action('send_headers', function() {\n${missing.map((name) => `  header('${name}: ${DEFAULT_HEADER_VALUES[name] ?? ""}');`).join("\n")}\n});\n?>`,
+    manualSteps: [
+      "Option A (Recommended — no code needed): Install the free 'HTTP Headers' plugin from wordpress.org/plugins/http-headers, activate it, and add each header through its settings panel.",
+      "Option B (Code): Go to Appearance → Theme Editor → functions.php and paste the PHP snippet above before the closing ?>. Or use the 'Code Snippets' plugin to add it safely.",
+      "Option C (Server access): Add the headers to your .htaccess file (Apache) or nginx site config.",
     ],
-  };
-}
-
-// ── WordPress ─────────────────────────────────────────────────────────────
-function generateWordPressFix(findings: WebFinding[]): PlatformFixResult {
-  const missing = getMissingHeaders(findings);
-  if (missing.length === 0) {
-    return { platform: "wordpress", files: [], manualSteps: [] };
-  }
-
-  const phpLines = missing
-    .map((name) => `  header('${name}: ${DEFAULT_HEADER_VALUES[name] ?? ""}');`)
-    .join("\n");
-
-  const content = `<?php
-// Add this to your theme's functions.php file
-// or install the "Code Snippets" plugin and paste it there.
-add_action('send_headers', function() {
-${phpLines}
-});
-?>`;
-
-  const steps = [
-    "Option A (Recommended — no code needed): Install the free 'HTTP Headers' plugin from wordpress.org/plugins/http-headers, activate it, and add each header through its settings panel.",
-    "Option B (Code): Go to Appearance → Theme Editor → functions.php and paste the PHP snippet above before the closing ?>. Or use the 'Code Snippets' plugin to add it safely.",
-    "Option C (Server access): Add the headers to your .htaccess file (Apache) or nginx site config.",
-  ];
-
-  return {
-    platform: "wordpress",
-    files: [
-      {
-        filename: "functions.php snippet",
-        language: "php",
-        content,
-        instructions: withCspCaveat(
-          "Copy this snippet and add it to your WordPress theme's functions.php file, or use the 'Code Snippets' plugin to paste it without editing core files.",
-          missing
-        ),
-      },
-    ],
-    manualSteps: steps,
-  };
-}
-
-// ── Generic nginx ─────────────────────────────────────────────────────────
-function generateNginxFix(findings: WebFinding[]): PlatformFixResult {
-  const missing = getMissingHeaders(findings);
-  if (missing.length === 0) {
-    return { platform: "unknown", files: [], manualSteps: [] };
-  }
-
-  const addHeaders = missing
-    .map((name) => `    add_header ${name} "${DEFAULT_HEADER_VALUES[name] ?? ""}";`)
-    .join("\n");
-
-  const content = `# Add these lines inside your server { } block in nginx.conf
-# or in /etc/nginx/sites-available/yourdomain.conf
-
-server {
-    # ... your existing config ...
-
-${addHeaders}
-
-    # ... rest of your config ...
-}`;
-
-  return {
-    platform: "unknown",
-    files: [
-      {
-        filename: "nginx.conf snippet",
-        language: "nginx",
-        content,
-        instructions: withCspCaveat(
-          "Copy these add_header lines into your nginx server block, then run 'sudo nginx -t' to verify syntax and 'sudo systemctl reload nginx' to apply.",
-          missing
-        ),
-      },
-    ],
+  },
+  unknown: {
+    filename: "nginx.conf snippet",
+    language: "nginx",
+    instructions: "Copy these add_header lines into your nginx server block, then run 'sudo nginx -t' to verify syntax and 'sudo systemctl reload nginx' to apply.",
+    render: (missing) => `# Add these lines inside your server { } block in nginx.conf\n# or in /etc/nginx/sites-available/yourdomain.conf\n\nserver {\n    # ... your existing config ...\n\n${missing.map((name) => `    add_header ${name} "${DEFAULT_HEADER_VALUES[name] ?? ""}";`).join("\n")}\n\n    # ... rest of your config ...\n}`,
     manualSteps: [
       "For Apache: add Header set directives to your .htaccess or VirtualHost config.",
       "For Cloudflare: use Cloudflare's 'Transform Rules' to add response headers without touching your server.",
       "For Wix / Squarespace: these platforms do not support custom security headers yet. Migrating to Vercel, Netlify, or a self-hosted solution is the only way to fully control headers.",
     ],
+  },
+};
+
+function generateHeaderFileFix(platform: Platform, spec: HeaderFileSpec, findings: WebFinding[]): PlatformFixResult {
+  const missing = getMissingHeaders(findings);
+  if (missing.length === 0) return { platform, files: [], manualSteps: [] };
+  return {
+    platform,
+    files: [{
+      filename: spec.filename,
+      language: spec.language,
+      content: spec.render(missing),
+      instructions: withCspCaveat(spec.instructions, missing),
+    }],
+    ...(spec.manualSteps ? { manualSteps: spec.manualSteps } : {}),
   };
 }
 
@@ -290,11 +198,6 @@ function generateManualSteps(platform: Platform, findings: WebFinding[]): Platfo
 
 // ── Main entry point ───────────────────────────────────────────────────────
 export function generatePlatformFix(platform: Platform, findings: WebFinding[]): PlatformFixResult {
-  switch (platform) {
-    case "vercel":          return generateVercelFix(findings);
-    case "netlify":         return generateNetlifyFix(findings);
-    case "wordpress":       return generateWordPressFix(findings);
-    case "unknown":         return generateNginxFix(findings);
-    default:                return generateManualSteps(platform, findings);
-  }
+  const spec = HEADER_FILE_SPECS[platform];
+  return spec ? generateHeaderFileFix(platform, spec, findings) : generateManualSteps(platform, findings);
 }

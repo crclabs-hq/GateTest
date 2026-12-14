@@ -65,14 +65,12 @@ const { analyzeAuthBypassAst, localGuardProtects } = require('../core/ast-auth-b
 const { collectRouterAuthRules, isRouterAuthGuarded, isMountedSubAppSelfGuarded } = require('../core/hono-auth-guard');
 const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-idor-params');
 const { braceKind } = require('../core/js-brace-kind');
-const {
-  findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes,
-} = require('../core/session-auth-rules');
-
-const JS_EXT_RE = /\.(?:js|ts|jsx|tsx|mjs|cjs)$/;
+const { findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes } = require('../core/session-auth-rules');
+const { JS_SOURCE_EXTS } = require('../core/source-extensions');
+const JS_EXT_RE = new RegExp(`(?:${JS_SOURCE_EXTS.map((e) => e.replace('.', '\\.')).join('|')})$`);
 const EXPRESS_SESSION_RE = /require\s*\(\s*['"]express-session['"]\s*\)|from\s+['"]express-session['"]/g;
 
-const { AUTH_MIDDLEWARE, AUTH_READS, AUTH_HEURISTIC_RE } = require('../core/auth-signal-vocabulary');
+const { AUTH_MIDDLEWARE, AUTH_READS, AUTH_HEURISTIC_RE, withoutNoopNamedGuards } = require('../core/auth-signal-vocabulary');
 
 const AUTH_SIGNAL_RE = new RegExp(
   [
@@ -791,7 +789,8 @@ function resultEnforced(tail, v) {
  * The success form without an else (`if (await isAdmin(req)) { work() }`) and
  * a failure branch with an else are left alone.
  */
-function withoutInertGuards(text, guardKind = () => 'unresolved') {
+function withoutInertGuards(rawText, guardKind = () => 'unresolved') {
+  const text = withoutNoopNamedGuards(rawText, guardKind, AUTH_SIGNAL_RE);
   const FAILURE_COND_RE = /(?:^|[^=!<>&|])!(?!=)|!==?|===?\s*(?:false|null|undefined)\b|\binstanceof\s+(?:Next)?Response\b/;
   const RESPONSE_RE = /\bres\.|\.status\s*\(|\.end\s*\(|\.send\w*\s*\(|\.json\s*\(|\bredirect\s*\(|\bthrow\b|\bc\.(?:text|json|body)\s*\(/;
   const isGuardName = (n) => AUTH_SIGNAL_RE.test(n) || LOOPBACK_GUARD_RE.test(n) || COMPARE_FN_RE.test(n);
@@ -1579,8 +1578,7 @@ function leadingDeclaredGate(code, from, params, declared, kindOf) {
 }
 /** The classifier as the shape rules see it: a rewritten gate name is looked up by its real name. */
 function unwrapGateKind(kindOf) {
-  const f = (name) => kindOf(name.startsWith(PROVEN_GATE_PREFIX) ? name.slice(PROVEN_GATE_PREFIX.length) : name);
-  return f;
+  return Object.assign((name) => kindOf(name.startsWith(PROVEN_GATE_PREFIX) ? name.slice(PROVEN_GATE_PREFIX.length) : name), { definitionOf: kindOf.definitionOf });
 }
 
 let namedFnContent = null;
@@ -1728,7 +1726,7 @@ class AuthBypassDetector extends BaseModule {
     // check is a dependency (`Depends(get_current_user)`), a router-level
     // `dependencies=[...]`, or an `app.include_router(..., dependencies=)`
     // in another file. src/core/python-routes.js is the one grammar.
-    const extensions  = ['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs', '.py'];
+    const extensions  = [...JS_SOURCE_EXTS, '.py'];
     const files = this._collectFiles(projectRoot, extensions);
 
     let routeFiles = 0, unprotected = 0, declaredPublic = 0, trustedByDeclaration = 0, notChecked = 0;

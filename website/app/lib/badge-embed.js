@@ -17,32 +17,34 @@
 const { siteUrl, badgeUrl } = require('./site-url');
 const { withRef } = require('./attribution');
 
-/** Where a click on the badge goes: that repository's score page (the free-scan result already linked there). */
 const BADGE_LINK_PATH = '/score';
+const GRADE_PAGE_LINK_PATH = '/r';
+const GRADE_PAGES_FLAG = 'GATETEST_GRADE_PAGES_ENABLED';
+// off-by-default: 2026-11-22 GT-D.8 dark grade pages; see docs/ops/FEATURE-SWITCHES.md (class c)
+const isGradePagesEnabled = (env) => (env && typeof env === 'object' ? env : (typeof process !== 'undefined' && process.env ? process.env : {}))[GRADE_PAGES_FLAG] === '1';
 
 /** The image URL for `owner/repo`. */
-function badgeImageUrl(ownerRepo) {
-  return badgeUrl(`/badge/${ownerRepo}.svg`);
-}
+function badgeImageUrl(ownerRepo) { return badgeUrl(`/badge/${ownerRepo}.svg`); }
 
 /** The link target for `owner/repo`, attributed to the badge channel. */
-function badgeLinkTarget(ownerRepo) {
+function badgeLinkTarget(ownerRepo, env) {
+  if (isGradePagesEnabled(env)) return withRef(siteUrl(`${GRADE_PAGE_LINK_PATH}/${ownerRepo}`), 'badge');
   return withRef(siteUrl(`${BADGE_LINK_PATH}/${ownerRepo}`), 'badge');
 }
 
 /** Markdown embed. `alt` defaults to the product name. */
-function badgeMarkdown(ownerRepo, alt = 'GateTest') {
-  return `[![${alt}](${badgeImageUrl(ownerRepo)})](${badgeLinkTarget(ownerRepo)})`;
+function badgeMarkdown(ownerRepo, alt = 'GateTest', env) {
+  return `[![${alt}](${badgeImageUrl(ownerRepo)})](${badgeLinkTarget(ownerRepo, env)})`;
 }
 
 /** HTML embed. */
-function badgeHtml(ownerRepo) {
-  return `<a href="${badgeLinkTarget(ownerRepo)}"><img src="${badgeImageUrl(ownerRepo)}" alt="GateTest"></a>`;
+function badgeHtml(ownerRepo, env) {
+  return `<a href="${badgeLinkTarget(ownerRepo, env)}"><img src="${badgeImageUrl(ownerRepo)}" alt="GateTest"></a>`;
 }
 
 /** reStructuredText embed. */
-function badgeRst(ownerRepo) {
-  return `.. image:: ${badgeImageUrl(ownerRepo)}\n   :target: ${badgeLinkTarget(ownerRepo)}\n   :alt: GateTest`;
+function badgeRst(ownerRepo, env) {
+  return `.. image:: ${badgeImageUrl(ownerRepo)}\n   :target: ${badgeLinkTarget(ownerRepo, env)}\n   :alt: GateTest`;
 }
 
-module.exports = { BADGE_LINK_PATH, badgeImageUrl, badgeLinkTarget, badgeMarkdown, badgeHtml, badgeRst };
+module.exports = { BADGE_LINK_PATH, GRADE_PAGE_LINK_PATH, isGradePagesEnabled, badgeImageUrl, badgeLinkTarget, badgeMarkdown, badgeHtml, badgeRst };

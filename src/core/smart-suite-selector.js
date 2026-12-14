@@ -15,7 +15,7 @@
  * We run exactly what matters.
  */
 
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { isSafeRevision } = require('./diff-base');
 
 // ── Affinity rules ────────────────────────────────────────────────────────────
@@ -229,9 +229,8 @@ function getChangedFiles(projectRoot, base, hosted = false) {
 
   for (const args of strategies) {
     try {
-      const out = gitSync(args, {
+      const out = safeGitSync(args, projectRoot, {
         hosted,
-        cwd: projectRoot,
         timeout: 10_000,
         stdio: ['pipe', 'pipe', 'pipe'],
       }).toString().trim();

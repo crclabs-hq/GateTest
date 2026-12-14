@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -19,6 +19,11 @@ const {
 } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { runPackAudit, parseCliArgs } = require(AUDIT_BIN);
+const { grantFirstParty, _revokeFirstParty } = require('../src/core/licensed-modules');
+const FIRST_PARTY_BIN = path.join(REPO_ROOT, 'scripts', 'lib', 'first-party-audit-cli.js');
+
+before(() => grantFirstParty());
+after(() => _revokeFirstParty());
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-wp-agency-'));
@@ -207,7 +212,7 @@ describe('packs/wordpress-agency — N-1 vs N update-diff positive, advisory, an
 
       // Subprocess CLI proof
       const cli = spawnSync(process.execPath, [
-        AUDIT_BIN, nextDir, '--profile=wordpress-agency', `--prev-dir=${prevDir}`, '--format=json,sarif',
+        FIRST_PARTY_BIN, nextDir, '--profile=wordpress-agency', `--prev-dir=${prevDir}`, '--format=json,sarif',
       ], { encoding: 'utf8' });
       assert.equal(cli.status, 0);
       const cliJson = JSON.parse(cli.stdout);

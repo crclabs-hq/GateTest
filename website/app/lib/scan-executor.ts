@@ -385,11 +385,8 @@ const GITLAB_URL_RE = /^https?:\/\/(?:www\.)?gitlab\.com\/([^?#]+)/i;
  * retry/terminal classification any other host's scan does.
  */
 async function runGitlabScan(
-  projectPath: string,
-  ref: string,
-  tier: string,
-  startTime: number,
-  scopedModules?: string[]
+  projectPath: string, ref: string, tier: string, startTime: number,
+  scopedModules?: string[], trust?: "trusted" | "untrusted",
 ): Promise<ScanResult> {
   const normalisedTier = resolveExecutorTier(tier);
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
@@ -420,7 +417,6 @@ async function runGitlabScan(
     return emptyResult(startTime, `Cannot access gitlab.com/${projectPath} — empty tree returned`, "gitlab");
   }
   if (loaded.warning) {
-    // eslint-disable-next-line no-console
     console.warn(`[scan-executor] gitlab.com/${projectPath}: ${loaded.warning}`);
   }
 
@@ -431,6 +427,7 @@ async function runGitlabScan(
   const owner = segments[0];
   const repo = segments.slice(1).join("/") || segments[0];
 
+  const bytesAnalysed = bytesOf(fileContents); // before the engine: runEngineForTier disposes the spool
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
@@ -439,6 +436,7 @@ async function runGitlabScan(
     fileContents,
     deadlineMs,
     coverage: { truncated: loaded.truncated, unreadWhy: loaded.unreadWhy },
+    trust,
     ...(scopedModules ? { modules: scopedModules } : {}),
   });
   const engineStopped = engineNotCheckedResult(startTime, engineMeta, "gitlab");
@@ -456,7 +454,7 @@ async function runGitlabScan(
     duration: Date.now() - startTime,
     authSource: "gitlab",
     filesAnalysed: fileContents.length,
-    bytesAnalysed: bytesOf(fileContents),
+    bytesAnalysed,
     filesInRepo: files.length,
     ...coverageFieldsOf(loaded, { filesAnalysed: fileContents.length, filesInRepo: files.length, cap: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES }),
     engine: engineUsed,
@@ -493,7 +491,7 @@ export async function runScan(
     if (!projectPath || !projectPath.includes("/")) {
       return emptyResult(startTime, "Invalid gitlab.com repository URL (expected gitlab.com/<group>[/<subgroup>...]/<project>)");
     }
-    return runGitlabScan(projectPath, ref, tier, startTime, opts.modules);
+    return runGitlabScan(projectPath, ref, tier, startTime, opts.modules, opts.trust);
   }
 
   // The URL's PARSED host decides the platform (repo-url.js); anything unrecognised is invalid, never a guess.
@@ -596,7 +594,6 @@ export async function runScan(
     );
   }
   if (loaded.warning) {
-    // eslint-disable-next-line no-console
     console.warn(`[scan-executor] ${owner}/${repo}: ${loaded.warning}`);
   }
 
@@ -831,6 +828,7 @@ export async function runScan(
   });
   // The engine's budget starts now, not at the scan's start: the load above had its own allowance.
   const budgetPlan = hostedEngineBudget({ startTime, now: Date.now(), engineBudgetMs: getHostedScanBudgetMs(normalisedTier), loadAllowanceMs: HOSTED_LOAD_ALLOWANCE_MS });
+  const bytesAnalysed = bytesOf(fileContents); // before the engine: runEngineForTier disposes the spool
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
@@ -866,7 +864,6 @@ export async function runScan(
   const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, auth.source), engineMeta };
   if (engineTier && engineUsed !== "cli") {
-    // eslint-disable-next-line no-console
     console.warn(`[scan-executor] ${owner}/${repo} (${normalisedTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
   }
 
@@ -901,7 +898,7 @@ export async function runScan(
     duration: Date.now() - startTime,
     authSource: auth.source,
     filesAnalysed: filesAnalysedCount,
-    bytesAnalysed: bytesOf(fileContents),
+    bytesAnalysed,
     filesInRepo: files.length,
     // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
     ...coverageFieldsOf(loaded, { workspaceTruncated, workspaceDroppedCount, resultTruncated: engineMeta?.resultTruncated,
@@ -963,6 +960,16 @@ export async function runScanJob(params: {
   if (claimed.state !== "won") {
     return { skipped: true, reason: `${claimed.state === "refused" ? "already_claimed" : "claim_not_checked"}:${claimed.reason ?? ""}` };
   }
+  const evidenceScanId = scanId || sessionId || jobId;
+  const emitEvidence = async (fn: "recordScanStarted" | "recordScanOutcome", o: Record<string, unknown>) => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      await (require("./scan-evidence-hooks") as Record<string, (s: unknown, a: Record<string, unknown>) => Promise<unknown>>)[fn]({ getDb }, o);
+    } catch (evErr) { // error-ok — evidence logging must never abort a scan or claim settlement
+      console.warn("[GateTest] evidence write failed:", evErr instanceof Error ? evErr.message : String(evErr));
+    }
+  };
+  await emitEvidence("recordScanStarted", { scanId: evidenceScanId, tier, target: repoUrl, email: customerEmail });
 
   // Stamp the job id (support / dispute defence); the claim above is the lock.
   try {
@@ -984,17 +991,11 @@ export async function runScanJob(params: {
     // checkout e-mail is not a verified identity), so it reads ANONYMOUSLY, always: never the App
     // installation (that would read a private repository for whoever named it, and say whether
     // the App is installed there) and never the server token.
-    result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" } });
+    result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" }, trust: "untrusted" });
   } catch (err) {
+    // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
     result = {
-      status: "failed",
-      modules: [],
-      totalModules: 0,
-      completedModules: 0,
-      totalIssues: 0,
-      totalFixed: 0,
-      duration: 0,
-      // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
+      status: "failed", modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0,
       error: loggedFailure("scan-executor", err, "The scan crashed before it could finish."),
     };
   }
@@ -1113,6 +1114,7 @@ export async function runScanJob(params: {
 
   // Settle the claim: a delivered scan spends the purchase, a recorded failure frees it for a retry.
   const delivered = result.status === "complete" && !result.error;
+  await emitEvidence("recordScanOutcome", { scanId: evidenceScanId, tier, result, notReadable, target: repoUrl, email: customerEmail });
   try {
     const sql = getDb();
     if (delivered) await paidClaims.complete(sql, { sessionId, kind: "scan" });
@@ -1138,20 +1140,11 @@ export async function runScanJob(params: {
       const ai = ledger.aiTotalsFromModules(result.modules);
       await ledger.recordUsageIfConfigured({
         accountKey: ledger.resolveAccountKey({ email: customerEmail, fallback: `payment:${paymentIntentId}` }),
-        surface: "web",
-        repo: repoUrl,
-        suite: tier,
-        tier,
-        scanId: scanId || jobId,
-        modulesRun: result.modules.length,
-        findingsTotal: result.totalIssues,
+        surface: "web", repo: repoUrl, suite: tier, tier, scanId: scanId || jobId,
+        modulesRun: result.modules.length, findingsTotal: result.totalIssues,
         findingsBlocking: ledger.countBlockingFindings(result),
-        aiCalls: ai.aiCalls,
-        tokensIn: ai.tokensIn,
-        tokensOut: ai.tokensOut,
-        usdEstimated: ai.usd,
-        keyOwner: "gatetest",
-        ...meterFieldsOf(result),
+        aiCalls: ai.aiCalls, tokensIn: ai.tokensIn, tokensOut: ai.tokensOut,
+        usdEstimated: ai.usd, keyOwner: "gatetest", ...meterFieldsOf(result),
       });
     } catch (ledgerErr) { // error-ok — the ledger is observability; the scan result above is already final
       console.warn("[GateTest] usage ledger write failed (scan-executor, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));

@@ -14,7 +14,7 @@
  *   - under the ceiling: the AI step runs and a ledger row is written;
  *   - at the ceiling: NO model call, the outcome is "not checked: daily AI
  *     budget reached", it is recorded, and the deterministic part still ran;
- *   - ceiling unset: today's behaviour (no ceiling, the call goes through);
+ *   - ceiling unset: NOT CHECKED, no model call (D-C: blank is never unlimited);
  *   - ceiling "0": fails closed, no model call.
  */
 
@@ -22,9 +22,7 @@ const { describe, it, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const https = require('node:https');
 const Module = require('node:module');
-const { EventEmitter } = require('node:events');
 // Pre-load guarded-fetch before mocking globalThis.fetch so NATIVE_FETCH captures real fetch.
 require('../src/core/guarded-fetch');
 
@@ -270,12 +268,12 @@ describe('/api/scan/ci-fix under the daily ceiling', () => {
     assert.ok(JSON.stringify(audit[0].values).includes('daily_budget_reached'));
   });
 
-  it('ceiling unset: no ceiling, dispatches as today', async () => {
-    const sql = withLedger({ spentUsd: 9999 });
+  it('ceiling unset: not checked, nothing dispatched, nothing booked', async () => {
+    const sql = withLedger({});
     const res = await POST(req());
-    assert.equal(res.status, 200);
-    assert.equal(dispatches.length, 1);
-    assert.equal(sql.usageInserts().length, 1);
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).reason, 'budget_ceiling_unset');
+    assert.equal(dispatches.length, 0); assert.equal(sql.usageInserts().length, 0);
   });
 
   it('ceiling "0" fails closed: not dispatched, reason says misconfigured not reached', async () => {
@@ -330,11 +328,11 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     assert.equal(sql.usageInserts().length, 0);
   });
 
-  it('ceiling unset: no ceiling, reviews as today', async () => {
-    withLedger({ spentUsd: 9999 });
+  it('ceiling unset: no model call, skipped as not checked', async () => {
+    withLedger({});
     const out = await aiReview(ctx);
-    assert.equal(modelCalls, 1);
-    assert.equal(out.skipped, undefined);
+    assert.equal(modelCalls, 0);
+    assert.match(out.skipped, /not checked: daily AI budget ceiling is not set/);
   });
 
   it('ceiling "0" fails closed', async () => {
@@ -497,9 +495,9 @@ describe('HN reply drafter under the daily ceiling', () => {
     assert.equal(modelCalls, 0);
     assert.equal(sql.usageInserts().length, 0);
   });
-  it('ceiling unset: drafts as today', async () => {
-    withLedger({ spentUsd: 9999 });
-    assert.equal((await call()).text, 'thanks');
+  it('ceiling unset: no draft, not checked', async () => {
+    withLedger({});
+    await assert.rejects(call(), /not checked: daily AI budget ceiling is not set/); assert.equal(modelCalls, 0);
   });
   it('ceiling "0" fails closed', async () => {
     process.env.GATETEST_DAILY_API_BUDGET_USD = '0';
@@ -574,11 +572,11 @@ describe('watch auto-fix under the daily ceiling', () => {
     assert.ok(watchUpdate, 'the watch is still marked checked');
   });
 
-  it('ceiling unset: no ceiling, the fix is requested as today', async () => {
-    const sql = withLedger({ spentUsd: 9999, watches: [WATCH] });
+  it('ceiling unset: no fix call, the not-checked reason is recorded', async () => {
+    const sql = withLedger({ watches: [WATCH] });
     await tick();
-    assert.equal(fixCalls().length, 1);
-    assert.ok(autoFixRows(sql).some((q) => q.values.includes('success')));
+    assert.equal(fixCalls().length, 0);
+    assert.equal(JSON.parse(autoFixRows(sql)[0].values.find((v) => typeof v === 'string' && v.startsWith('{'))).reason, 'budget_ceiling_unset');
   });
 
   it('ceiling "0" fails closed: no fix call, misconfigured recorded', async () => {
@@ -598,19 +596,14 @@ describe('admin health AI probe under the daily ceiling', () => {
   beforeEach(() => {
     process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-' + 'a1B2c3D4e5'.repeat(8);
     probes = 0;
-    mock.method(https, 'request', (opts, cb) => {
+    // The probe goes through the one gateway (guardedFetch), so the network edge is global fetch.
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    mock.method(globalThis, 'fetch', async () => {
       probes += 1;
-      const req = new EventEmitter();
-      req.setTimeout = () => {};
-      req.write = () => {};
-      req.end = () => {
-        const res = new EventEmitter();
-        res.statusCode = 200;
-        cb(res);
-        res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 8, output_tokens: 1 }, content: [] })));
-        res.emit('end');
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ usage: { input_tokens: 8, output_tokens: 1 }, content: [] }),
       };
-      return req;
     });
     ({ GET } = loadRoute('website/app/api/admin/health/route.ts', {
       '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
@@ -642,10 +635,10 @@ describe('admin health AI probe under the daily ceiling', () => {
     assert.equal(probes, 0);
     assert.equal(sql.usageInserts().length, 0);
   });
-  it('ceiling unset: probes as today', async () => {
-    withLedger({ spentUsd: 9999 });
-    assert.equal((await aiCheck()).status, 'ok');
-    assert.equal(probes, 1);
+  it('ceiling unset: not probed', async () => {
+    withLedger({});
+    assert.equal((await aiCheck()).status, 'warn');
+    assert.equal(probes, 0);
   });
   it('ceiling "0" fails closed: not probed', async () => {
     process.env.GATETEST_DAILY_API_BUDGET_USD = '0';

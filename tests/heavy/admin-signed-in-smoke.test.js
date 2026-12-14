@@ -64,7 +64,6 @@ const PAGES = [
   '/admin/pipeline-trace',
   '/admin/integrations/tallrig',
   '/admin/secrets',
-  '/admin/hn-launch',
   // Admin PR #3: the Overview's links — a secret by console id, a tab by query.
   '/admin/secrets/AI_API_KEY',
   '/admin/secrets/DATABASE_URL',
@@ -74,8 +73,7 @@ const PAGES = [
 
 // GET-capable, no-required-query "index" routes for each admin API area.
 // Excluded deliberately: POST-only mutation routes (auth, triage,
-// hn-launch/draft, seo/submit, triage/pipeline); hn-launch/poll (400s
-// without a real HN storyId — not an index route); learning/cron
+// triage/pipeline); learning/cron
 // (CRON_SECRET-bearer gated, not admin-cookie gated — a different contract).
 const API_ROUTES = [
   '/api/admin/audit-log',
@@ -93,7 +91,6 @@ const API_ROUTES = [
   '/api/admin/repos',
   '/api/admin/stats',
   '/api/admin/integrations/tallrig',
-  '/api/admin/metrics/launch',
   '/api/admin/watchdog/briefing',
   '/api/admin/build-status',
   '/api/admin/overview',

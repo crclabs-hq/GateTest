@@ -23,7 +23,9 @@ export function Pricing({ state }: { state: ServerSalesState }) {
   }));
 
   return (
-    <div className="overflow-x-auto">
+    <div className="overflow-x-auto" data-audit-table>
+      <h2 className="v2-h2 mb-2">One-time audits and add-ons</h2>
+      <p className="text-sm text-[var(--v2-muted)] mb-4">Pay per audit, charged upfront at checkout. The org plans above are flat and cover every repo.</p>
       <SalesLine state={state} className="mb-4 rounded-lg border border-[var(--v2-border,var(--border))] px-4 py-3 !text-foreground" />
       <table className="v2-table v2-table-stack">
         <thead>
@@ -55,13 +57,6 @@ export function Pricing({ state }: { state: ServerSalesState }) {
               One key for every repo in your org. Checks: {NO_SLOP_GATE_CHECKS.join("; ").toLowerCase()}. Included in Full, Scan + Fix, Forensic and Continuous.{" "}
               <Link href="/no-slop" className="inline-flex items-center min-h-6 text-accent hover:underline">Details</Link>
             </td>
-          </tr>
-          <tr>
-            <td data-label="Tier" className="font-medium">Enterprise</td>
-            <td data-label="Price" className="v2-mono">contact</td>
-            <td data-label="Billing" className="text-[var(--v2-muted)]">invoiced</td>
-            <td data-label="Scope" className="text-[var(--v2-muted)]">same engine</td>
-            <td data-label="What you get" className="text-[var(--v2-muted)]">custom scan volume, raised AI-review budget, priority support, invoicing on your terms</td>
           </tr>
         </tbody>
       </table>

@@ -11,8 +11,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { consolePlan, consoleApply, CONSOLE_DIR } = require('../scripts/db-migrate');
+const { consolePlan, consoleApply, CONSOLE_DIR, DEFAULT_DIR } = require('../scripts/db-migrate');
 const core = require('../website/app/lib/control/migrate-core');
+const { checksumOf } = require('../website/app/lib/migrate/runner');
 const { sha256Hex } = require('../website/app/lib/control/hash');
 
 const ENV = { DATABASE_URL: 'postgresql://gt:SECRETPW@db.example/app' };
@@ -25,8 +26,8 @@ function dirWith(files) {
   return dir;
 }
 
-/** An adapter over an in-memory ledger. `present` false = no control_migrations table. */
-function fakeAdapter({ present = true, rows = [], failRegclass = false, failRead = false, failFile } = {}) {
+/** An adapter over an in-memory unified schema_migrations ledger. `present` false = no table. */
+function fakeAdapter({ present = true, rows = [], failRead = false, failFile } = {}) {
   const calls = { queries: [], transactions: [] };
   const state = { present, rows: rows.map((r) => ({ ...r })) };
   return {
@@ -35,13 +36,9 @@ function fakeAdapter({ present = true, rows = [], failRegclass = false, failRead
     adapter: {
       async query(text) {
         calls.queries.push(text);
-        if (/to_regclass/.test(text)) {
-          if (failRegclass) throw new Error('connect ECONNREFUSED 10.9.9.9:5432');
-          return [{ present: state.present }];
-        }
-        if (/FROM control_migrations/.test(text)) {
-          if (failRead) throw new Error('permission denied for table control_migrations');
-          if (!state.present) { const e = new Error('relation "control_migrations" does not exist'); e.code = '42P01'; throw e; }
+        if (/FROM schema_migrations/.test(text)) {
+          if (failRead) throw new Error('permission denied for table schema_migrations');
+          if (!state.present) { const e = new Error('relation "schema_migrations" does not exist'); e.code = '42P01'; throw e; }
           return state.rows.map((r) => ({ ...r }));
         }
         return [];
@@ -49,9 +46,9 @@ function fakeAdapter({ present = true, rows = [], failRegclass = false, failRead
       async transaction(statements) {
         calls.transactions.push(statements);
         if (failFile && statements.some((s) => s.text.includes(failFile))) throw new Error('syntax error at or near "BOOM"');
-        if (statements.some((s) => /CREATE TABLE IF NOT EXISTS control_migrations/.test(s.text))) state.present = true;
-        const ins = statements.find((s) => /^INSERT INTO control_migrations/.test(s.text));
-        if (ins) state.rows.push({ name: ins.params[0], sha256: ins.params[1] });
+        if (statements.some((s) => /CREATE TABLE IF NOT EXISTS schema_migrations/.test(s.text))) state.present = true;
+        const ins = statements.find((s) => /^INSERT INTO schema_migrations/.test(s.text));
+        if (ins) state.rows.push({ version: Number(ins.params[0]), name: String(ins.params[1]), checksum: String(ins.params[2]) });
       },
     },
   };
@@ -66,12 +63,15 @@ describe('--console --plan', () => {
     const r = await consolePlan(ENV, dir, make(f));
     assert.equal(r.code, 0);
     assert.equal(r.lines[0], 'db:migrate console plan PENDING: current=none latest=0002_b.sql pending=2 (0001_a.sql, 0002_b.sql)');
-    assert.match(r.lines[1], /control_migrations is missing/);
+    assert.match(r.lines[1], /schema_migrations is missing/);
     assert.equal(f.calls.transactions.length, 0, 'read-only');
   });
 
   it('CONTROL: the ledger present and equal is CURRENT; one file behind is PENDING=1', async () => {
-    const rows = [{ name: '0001_a.sql', sha256: sha256Hex(A) }, { name: '0002_b.sql', sha256: sha256Hex(B) }];
+    const rows = [
+      { version: 1, name: '0001_a', checksum: checksumOf(A) },
+      { version: 2, name: '0002_b', checksum: checksumOf(B) },
+    ];
     const cur = await consolePlan(ENV, dir, make(fakeAdapter({ rows })));
     assert.deepEqual(cur, { code: 0, lines: ['db:migrate console plan CURRENT: current=0002_b.sql latest=0002_b.sql pending=0'] });
     const behind = await consolePlan(ENV, dir, make(fakeAdapter({ rows: rows.slice(0, 1) })));
@@ -83,19 +83,55 @@ describe('--console --plan', () => {
     for (const re of [/current=\S+/, /latest=\S+/, /pending=\d+/]) assert.match(r.lines[0], re);
   });
 
-  it('an unreadable ledger (the check throws, or the read is denied) exits non-zero: it is NOT a missing ledger', async () => {
-    for (const opt of [{ failRegclass: true }, { failRead: true }]) {
-      const r = await consolePlan(ENV, dir, make(fakeAdapter(opt)));
-      assert.equal(r.code, 1, JSON.stringify(opt));
-      assert.match(r.lines.join('\n'), /NOT CHECKED \(ledger_unreadable\)/);
+  it('an unreadable ledger (read is denied) exits non-zero: it is NOT a missing ledger', async () => {
+    const r = await consolePlan(ENV, dir, make(fakeAdapter({ failRead: true })));
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join('\n'), /NOT CHECKED \(ledger_unreadable\)/);
+  });
+
+  it('negative controls: non-table "does not exist" errors (database/role/schema/column) fail closed as ledger_unreadable, never ledger missing', async () => {
+    const cases = [
+      Object.assign(new Error('database "app" does not exist'), { code: '3D000' }),
+      Object.assign(new Error('role "gt" does not exist'), { code: '28000' }),
+      Object.assign(new Error('schema "public" does not exist'), { code: '3F000' }),
+      Object.assign(new Error('column "checksum" does not exist'), { code: '42703' }),
+      new Error('database "app" does not exist'),
+      new Error('role "gt" does not exist'),
+      new Error('column "checksum" does not exist'),
+    ];
+    for (const err of cases) {
+      const adapter = { async query() { throw err; } };
+      const planned = await consolePlan(ENV, dir, () => adapter);
+      assert.equal(planned.code, 1, `plan must exit 1 for ${err.message}`);
+      assert.match(planned.lines.join('\n'), /NOT CHECKED \(ledger_unreadable\)/, err.message);
+      const checked = await core.checkState(adapter, dir);
+      assert.deepEqual(checked, { state: 'not_checked', reason: 'ledger unreadable' }, err.message);
     }
+    // Positive control: uncoded relation "schema_migrations" does not exist is recognized as missing without mutating the original error.
+    const rawMissing = new Error('relation "schema_migrations" does not exist');
+    const missingAdapter = { async query() { throw rawMissing; } };
+    const missingPlan = await consolePlan(ENV, dir, () => missingAdapter);
+    assert.equal(missingPlan.code, 0);
+    assert.match(missingPlan.lines[1], /schema_migrations is missing/);
+    assert.equal(rawMissing.code, undefined, 'original error object must not be mutated in place');
+    assert.deepEqual(await core.checkState(missingAdapter, dir), { state: 'not_checked', reason: 'ledger missing' });
+  });
+
+  it('rollback / ahead-of-build DB ledger (p.current > latest) reports current as the highest applied local file, never none', async () => {
+    const rows = [
+      { version: 1, name: '0001_a', checksum: checksumOf(A) },
+      { version: 2, name: '0002_b', checksum: checksumOf(B) },
+      { version: 3, name: '0003_future_release', checksum: 'a'.repeat(64) },
+    ];
+    const r = await consolePlan(ENV, dir, make(fakeAdapter({ rows })));
+    assert.deepEqual(r, { code: 0, lines: ['db:migrate console plan CURRENT: current=0002_b.sql latest=0002_b.sql pending=0'] });
   });
 
   it('a changed applied file exits non-zero and names the file', async () => {
-    const rows = [{ name: '0001_a.sql', sha256: 'f'.repeat(64) }];
+    const rows = [{ version: 1, name: '0001_a', checksum: 'f'.repeat(64) }];
     const r = await consolePlan(ENV, dir, make(fakeAdapter({ rows })));
     assert.equal(r.code, 1);
-    assert.match(r.lines.join('\n'), /NOT CHECKED \(checksum_changed\)[\s\S]*0001_a\.sql changed after it was applied/);
+    assert.match(r.lines.join('\n'), /NOT CHECKED \(checksum_changed\)[\s\S]*0001_a changed after it was applied/);
   });
 
   it('no DATABASE_URL is exit 2; an empty directory is NOT CHECKED, not "current"', async () => {
@@ -108,25 +144,25 @@ describe('--console --plan', () => {
 
 describe('--console (apply)', () => {
   it('applies the pending files in order; each file is one transaction: bounds, then the lock, then its statements, then its ledger row', async () => {
-    const dir = dirWith({ '0002_b.sql': B, '0001_a.sql': `${A}\n--;;\nCREATE INDEX IF NOT EXISTS a_x ON a (x)` });
+    const dir = dirWith({ '0002_b.sql': B, '0001_a.sql': `${A}\n--#\nCREATE INDEX IF NOT EXISTS a_x ON a (x)` });
     const f = fakeAdapter({ present: false });
     const r = await consoleApply(ENV, dir, make(f));
     assert.deepEqual(r, { code: 0, lines: ['db:migrate console APPLIED 2: 0001_a.sql, 0002_b.sql'] });
-    const files = f.calls.transactions.slice(1); // the first transaction creates the ledger
+    const files = f.calls.transactions.slice(1); // the first transaction ensures schema_migrations via runner.js
     assert.equal(files.length, 2);
     const first = files[0].map((s) => s.text);
     assert.match(first[0], /set_config\(\$1, \$2, true\), set_config\(\$3, \$4, true\)/);
     assert.deepEqual(files[0][0].params, ['lock_timeout', '10s', 'statement_timeout', '60s']);
     assert.match(first[1], /pg_advisory_xact_lock/);
     assert.deepEqual(first.slice(2, 4), [A, 'CREATE INDEX IF NOT EXISTS a_x ON a (x)']);
-    assert.match(first[4], /^INSERT INTO control_migrations/);
+    assert.match(first[4], /^INSERT INTO schema_migrations/);
     assert.equal(core.LOCK_TIMEOUT, '10s');
     assert.equal(core.STATEMENT_TIMEOUT, '60s');
   });
 
   it('applying again with everything recorded changes nothing (CURRENT, no file transaction)', async () => {
     const dir = dirWith({ '0001_a.sql': A });
-    const f = fakeAdapter({ rows: [{ name: '0001_a.sql', sha256: sha256Hex(A) }] });
+    const f = fakeAdapter({ rows: [{ version: 1, name: '0001_a', checksum: checksumOf(A) }] });
     const r = await consoleApply(ENV, dir, make(f));
     assert.deepEqual(r, { code: 0, lines: ['db:migrate console CURRENT: nothing pending'] });
     assert.equal(f.calls.transactions.some((t) => t.some((s) => s.text === A)), false);
@@ -134,33 +170,38 @@ describe('--console (apply)', () => {
 
   it('a changed applied file stops everything: nothing is applied, not even the new file (control: unchanged applies it)', async () => {
     const dir = dirWith({ '0001_a.sql': A, '0002_b.sql': B });
-    const bad = fakeAdapter({ rows: [{ name: '0001_a.sql', sha256: 'e'.repeat(64) }] });
+    const bad = fakeAdapter({ rows: [{ version: 1, name: '0001_a', checksum: 'e'.repeat(64) }] });
     const r = await consoleApply(ENV, dir, make(bad));
     assert.equal(r.code, 1);
-    assert.match(r.lines.join('\n'), /0001_a\.sql changed after it was applied/);
+    assert.match(r.lines.join('\n'), /0001_a changed after it was applied/);
     assert.equal(bad.calls.transactions.some((t) => t.some((s) => s.text === B)), false, 'nothing later ran');
-    const ok = fakeAdapter({ rows: [{ name: '0001_a.sql', sha256: sha256Hex(A) }] });
+    const ok = fakeAdapter({ rows: [{ version: 1, name: '0001_a', checksum: checksumOf(A) }] });
     assert.match((await consoleApply(ENV, dir, make(ok))).lines[0], /APPLIED 1: 0002_b\.sql/);
   });
 
-  it('a failing file names itself, applies nothing after it, and keeps what committed before it', async () => {
+  it('a failing file names itself, applies nothing after it, passes the cause Error to log, and keeps what committed before it', async () => {
     const dir = dirWith({ '0001_a.sql': A, '0002_boom.sql': 'BOOM', '0003_c.sql': 'CREATE TABLE IF NOT EXISTS c (x int)' });
     const f = fakeAdapter({ failFile: 'BOOM' });
-    const r = await consoleApply(ENV, dir, make(f));
+    const logged = [];
+    const r = await consoleApply(ENV, dir, make(f), (code, err) => { logged.push({ code, err }); return code; });
     assert.equal(r.code, 1);
     const text = r.lines.join('\n');
-    assert.match(text, /migration 0002_boom\.sql failed and was rolled back: syntax error/);
+    assert.match(text, /migration 0002_boom failed and was rolled back: syntax error/);
     assert.match(text, /applied before the stop: 0001_a\.sql/);
-    assert.equal(f.state.rows.some((x) => x.name === '0003_c.sql'), false);
+    assert.equal(f.state.rows.some((x) => x.name === '0003_c'), false);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].code, 'migration_failed');
+    assert.ok(logged[0].err instanceof Error, 'log receives an Error instance describing the cause');
+    assert.match(logged[0].err.message, /0002_boom.*syntax error/);
   });
 
-  it('the ledger hash is of the RAW bytes: a CRLF file is not normalised (control: it differs from the LF text)', async () => {
+  it('the canonical runner checksum normalises CRLF to LF across checkouts (control: changed SQL differs)', async () => {
     const crlf = `${A}\r\n`;
     const dir = dirWith({ '0001_a.sql': crlf });
     const f = fakeAdapter({ present: false });
     await consoleApply(ENV, dir, make(f));
-    assert.equal(f.state.rows[0].sha256, sha256Hex(Buffer.from(crlf)));
-    assert.notEqual(f.state.rows[0].sha256, sha256Hex(`${A}\n`));
+    assert.equal(f.state.rows[0].checksum, checksumOf(`${A}\n`));
+    assert.notEqual(f.state.rows[0].checksum, checksumOf(`${A} -- modified\n`));
   });
 
   it('no DATABASE_URL is exit 2 and applies nothing', async () => {
@@ -170,13 +211,15 @@ describe('--console (apply)', () => {
   });
 });
 
-describe('the shipped files and the one hash', () => {
+describe('the shipped files and the one schema home', () => {
   const files = fs.readdirSync(CONSOLE_DIR).filter((n) => /^\d{4}_.*\.sql$/.test(n));
-  it('the plan sees every top-level console file and none of the schema runner\'s', () => {
+  it('CONSOLE_DIR is unified with DEFAULT_DIR (website/migrations/schema) and sees every migration', () => {
+    assert.equal(CONSOLE_DIR, DEFAULT_DIR);
     const listed = core.listFiles(CONSOLE_DIR);
     assert.equal(listed.ok, true);
     assert.deepEqual(listed.files.map((x) => x.name), files.sort());
-    assert.ok(listed.files.length >= 18);
+    assert.ok(listed.files.length >= 29);
+    assert.ok(listed.files.some((x) => /_control_schema_unified\.sql$/.test(x.name)));
   });
   it('the raw-bytes hash equals the string hash of every shipped file (existing ledger rows still match)', () => {
     for (const f of files) {
@@ -184,10 +227,11 @@ describe('the shipped files and the one hash', () => {
       assert.equal(sha256Hex(bytes), sha256Hex(bytes.toString('utf8')), f);
     }
   });
-  it('contracts.ts re-exports the one definition; no other sha256 of migration files exists', () => {
+  it('contracts.ts re-exports the one hash definition; migrate.ts/migrate-core.js delegate checksums to runner.js', () => {
     const { loadControl } = require('./control-harness');
     assert.equal(loadControl('app/lib/control/contracts.ts').sha256Hex, sha256Hex);
-    const src = fs.readFileSync(path.join(CONSOLE_DIR, '..', 'app/lib/control/migrate.ts'), 'utf8') + fs.readFileSync(path.join(CONSOLE_DIR, '..', 'app/lib/control/migrate-core.js'), 'utf8');
+    const webRoot = path.join(__dirname, '..', 'website');
+    const src = fs.readFileSync(path.join(webRoot, 'app/lib/control/migrate.ts'), 'utf8') + fs.readFileSync(path.join(webRoot, 'app/lib/control/migrate-core.js'), 'utf8');
     assert.doesNotMatch(src, /createHash/);
   });
 });

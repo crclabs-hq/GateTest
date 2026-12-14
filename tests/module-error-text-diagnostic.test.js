@@ -180,13 +180,8 @@ const WALKED = [
   ...['src/core/reliability/url-prober.js', 'src/core/fix-proof.js', 'src/core/test-impact.js'].map((f) => path.join(ROOT, f)),
 ];
 
-const OWNED = 'owned by an open branch';
 /** Whole files another open branch owns. The list shrinks as those branches merge. */
-const ALLOWED_FILES = new Map([
-  ['src/modules/live-crawler-http-engine.js', OWNED],
-  ['src/modules/live-crawler-http-helpers.js', OWNED],
-  ['src/modules/secrets.js', OWNED],
-]);
+const ALLOWED_FILES = new Map([]);
 /** Single lines that are not a caught exception's text: [file, substring of the line, reason]. */
 const ALLOWED_LINES = [
   ['src/modules/cron-expression.js', 'has invalid value', 'err is the validator\'s own authored string, not a caught exception'],

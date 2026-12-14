@@ -107,7 +107,7 @@ const CWE_SLUGS = [
 ];
 
 /**
- * Convert camelCase to kebab-case — must match website/app/components/howitworks/module-slugs.ts
+ * Convert camelCase to kebab-case — must match moduleNameToSlug in website/app/regulation/catalog.ts
  */
 function moduleNameToSlug(name) {
   return name

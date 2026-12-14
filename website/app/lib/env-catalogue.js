@@ -53,7 +53,7 @@ const IMPORTANT = [
   { name: "GOOGLE_CLIENT_SECRET", why: "pairs with GOOGLE_CLIENT_ID — needed for the Google token exchange", function: "sign-in with Google" },
   { name: "GATETEST_ADMIN_PASSWORD", why: "admin console password login disabled ('Admin access is not configured')", function: "operator sign-in" },
   { name: "CRON_SECRET", why: "background cron jobs (watch tick, scan worker) exit early in prod", function: "scheduled jobs" },
-  { name: "RESEND_API_KEY", why: "MCP $29/mo API-key emails can't send — subscriber pays, key never arrives (webhook 500s until set)", function: "e-mail delivery" },
+  { name: "RESEND_API_KEY", why: "MCP API-key emails can't send — subscriber pays, key never arrives (webhook 500s until set)", function: "e-mail delivery" },
   { name: "TALLRIG_BASE_URL", why: "runtime-scan dispatch to the Tallrig worker tier disabled — /web and /wp scans ship static probes only", function: "live-site scan worker" },
   { name: "TALLRIG_API_TOKEN", why: "pairs with TALLRIG_BASE_URL — Tallrig rejects unauthenticated dispatch", function: "live-site scan worker" },
   { name: "TALLRIG_DISPATCH_SECRET", why: "pairs with TALLRIG_BASE_URL — signs outbound jobs and verifies Tallrig's result callbacks", function: "live-site scan worker" },
@@ -99,7 +99,7 @@ const OPTIONAL = [
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
   "GATETEST_HOSTED_PARALLEL", "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
-  "GATETEST_SCAN_CONCURRENCY", "GATETEST_QUEUE_PAUSED", "GATETEST_TENANT_DAILY_SCAN_QUOTA", "GATETEST_WORKER_SHARDS", "GATETEST_SCAN_QUEUE_SHARD_COUNT", "GATETEST_ENGINE_WORKER_HEAP_MB",
+  "GATETEST_SCAN_CONCURRENCY", "GATETEST_QUEUE_PAUSED", "GATETEST_TENANT_DAILY_SCAN_QUOTA", "GATETEST_WORKER_SHARDS", "GATETEST_SCAN_QUEUE_SHARD_COUNT", "GATETEST_SCAN_QUEUE_NOTIFY", "GATETEST_ENGINE_WORKER_HEAP_MB",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
@@ -242,6 +242,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_TENANT_DAILY_SCAN_QUOTA", why: "per-tenant UTC daily scan admission quota enforced in scan-queue-store.js enqueueScan (GT-S.22) — unset/blank leaves daily quota unconfigured; non-negative integer caps per-owner daily scans (429 not_checked when exceeded); invalid values fail closed (503 not_checked)" },
   { name: "GATETEST_WORKER_SHARDS", why: "opt-in comma-separated shard ids (0..1023, max 1024 entries) scoping /api/scan/worker/tick claims via claimNextJobInShards (GT-S.23) — unset keeps unscoped claiming; malformed values fail closed (503 not_checked)" },
   { name: "GATETEST_SCAN_QUEUE_SHARD_COUNT", why: "opt-in shard count (1..1024) for scan-queue-store.js enqueueScan to populate scan_queue.shard_key and metadata.shardKey (GT-S.23) — unset leaves rows unsharded; malformed values fail closed" },
+  { name: "GATETEST_SCAN_QUEUE_NOTIFY", why: "opt-in PG LISTEN/NOTIFY wake-up switch for scan-queue-store.js enqueueScan (GT-F.120) — unset keeps single-statement enqueue; =1 emits standalone post-commit SELECT pg_notify after INSERT unless notify:false is passed" },
   { name: "GATETEST_ESTATE_INTAKE_TOKENS", why: "ADR-027 daily estate full-scan intake: JSON list/map of per-repo bearer tokens, bound repos, and HMAC signing keys for POST /api/estate/intake; unset fails closed (503 not_checked) unless GATETEST_ESTATE_SUBMIT_TOKEN is set" },
   { name: "GATETEST_ESTATE_SUBMIT_TOKEN", why: "ADR-027 single-repo fallback bearer token for POST /api/estate/intake paired with GATETEST_ESTATE_SUBMIT_REPO and GATETEST_REPORT_SIGNING_KEY; unset leaves intake disabled unless GATETEST_ESTATE_INTAKE_TOKENS is set" },
   { name: "GATETEST_ESTATE_SUBMIT_REPO", why: "bound owner/repo (or comma-separated list) for GATETEST_ESTATE_SUBMIT_TOKEN on POST /api/estate/intake; unset rejects all single-token submissions as repo-not-in-scope" },
@@ -284,6 +285,10 @@ const ALIASES = {
  */
 const IGNORED = [
   {
+    reason: 'git hardening variables WE SET on a child git process for untrusted repositories (src/core/untrusted-git.js); never read from the operator environment and never secrets',
+    names: ['GIT_ALLOW_PROTOCOL', 'GIT_NO_LAZY_FETCH'],
+  },
+  {
     reason: 'injected by the runtime / build / CI, never set by an operator in the app env file',
     names: ['NODE_ENV', 'PORT', 'HOME', 'VERCEL_ENV', 'APP_VERSION', 'GIT_COMMIT', 'GITHUB_ACTIONS',
       'GITHUB_REPOSITORY', 'GITHUB_WORKSPACE', 'GITHUB_SHA', 'PULL_DEPLOY_STATUS_FILE', 'GATETEST_BACKUP_DIR', 'GATETEST_MIGRATE_DUMP_TIMEOUT_S',
@@ -302,7 +307,10 @@ const IGNORED = [
       // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
       'GATETEST_E2E_FAKE_UPSTREAMS',
       // The CI runner's temp dir and the nightly mutation workflow's journal file (src/core/suite-sandbox.js).
-      'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL'],
+      'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL',
+      // Handed to one CI-fixer run by its dispatcher (src/core/ci-fix-spend.js): the failed run's id and head commit, and the
+      // run-scoped address and one-time token that run reports its AI spend to. Set per job, never by an operator.
+      'WORKFLOW_RUN_ID', 'CI_FIX_HEAD_SHA', 'CI_FIX_RECONCILE_URL', 'CI_FIX_RECONCILE_TOKEN'],
   },
   {
     reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",

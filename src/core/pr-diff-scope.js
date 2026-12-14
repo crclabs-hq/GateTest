@@ -10,14 +10,10 @@
  *   3. Refuse silent two-dot or whole-repo fallback: report `not_checked`.
  */
 
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { isSafeRevision } = require('./diff-base');
 
 const HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
-const SAFE_GIT_FLAGS = Object.freeze([
-  '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-  '-c', 'core.untrackedCache=false', '-c', 'core.quotepath=false',
-]);
 
 function normalizeRepoPath(raw) {
   if (typeof raw !== 'string') return '';
@@ -155,8 +151,8 @@ function buildSafeGitEnv() {
 
 function runGit(repoDir, args) {
   try {
-    const out = gitSync([...SAFE_GIT_FLAGS, ...args], {
-      hosted: false, cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    const out = safeGitSync(['-c', 'core.quotepath=false', ...args], repoDir, {
+      hosted: false, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 10000, maxBuffer: 32 * 1024 * 1024, env: buildSafeGitEnv(),
     });
     return { ok: true, out };

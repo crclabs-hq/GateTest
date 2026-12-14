@@ -38,6 +38,7 @@ const { MUTATIONS, shouldSkipLine, classifyScore, mutantOutcome, applyMutation }
 // ─────────────────────────────────────────────────────────────────────────────
 const { copyTreeForSandbox, initSandboxIndex } = require('../core/tree-copy');
 const { assertHostedExec } = require('../core/hosted-mode');
+const { failureDetails } = require('../core/diagnostic');
 const {
   copyDependencies, createSuiteRuntime, containedSuiteEnv, runContained, killContained,
   registerSandbox, cleanupSandbox, installSandboxCleanup, isInterrupted, journal,
@@ -125,7 +126,7 @@ class MutationModule extends BaseModule {
     });
     if (sandbox.error) {
       cleanupSandbox(createdDir);
-      this._notChecked(result, `Not run — could not copy the tree into a sandbox (${sandbox.error}). Your working tree was not touched. Exclude build output from the tree, or run mutation testing in CI where the checkout is smaller`);
+      this._notChecked(result, 'Not run — could not copy the tree into a sandbox. Your working tree was not touched. Exclude build output from the tree, or run mutation testing in CI where the checkout is smaller', sandbox.error);
       return;
     }
     let runtimeDir = null;
@@ -141,7 +142,7 @@ class MutationModule extends BaseModule {
       const runtime = createSuiteRuntime({ onCreated: (dir) => { runtimeDir = dir; registerSandbox(dir); } });
       const deps = await copyDependencies(projectRoot, sandbox.dir, sandbox.dependencies, { stopped });
       if (deps.error) {
-        this._notChecked(result, `Not run — could not copy the installed dependencies into the sandbox (${deps.error}). Your working tree was not touched`);
+        this._notChecked(result, 'Not run — could not copy the installed dependencies into the sandbox. Your working tree was not touched', deps.error);
         return;
       }
       await this._runInSandbox(result, { projectRoot, sandbox, deps, runtime, testCmd, sourceFiles, mutationConfig, threshold, maxMutants, stopped });
@@ -177,10 +178,11 @@ class MutationModule extends BaseModule {
       const idx = initSandboxIndex(cwd);
       if (stopped()) return this._notChecked(result, 'Interrupted while preparing the sandbox — nothing was mutated');
       if (!idx.ok) {
-        result.addCheck('mutation:sandbox-index', true, {
-          severity: 'info',
-          message: `Not checked — the sandbox copy has no git index (${idx.reason}), so tests that ask git about the tree may fail the baseline`,
-        });
+        result.addCheck('mutation:sandbox-index', true, failureDetails(
+          'Not checked — the sandbox copy has no git index, so tests that ask git about the tree may fail the baseline',
+          idx.reason,
+          { severity: 'info' },
+        ));
       }
     }
 
