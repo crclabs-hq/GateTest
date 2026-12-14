@@ -57,7 +57,7 @@
  */
 
 const { classify } = require('./intent');
-const { retrieve, runtimeFacts, factMap } = require('./facts');
+const { retrieve, compareHits, runtimeFacts, factMap } = require('./facts');
 const { automationVerdict, retrievalQuestions, forcedFacts, touchesMoney } = require('./default-deny');
 const budget = require('./budget');
 const model = require('./model');
@@ -150,7 +150,7 @@ function retrieveAll(message, extra) {
   for (const q of retrievalQuestions(message)) {
     for (const hit of retrieve(q, { extra })) if (!seen.has(hit.fact.id) || seen.get(hit.fact.id).score < hit.score) seen.set(hit.fact.id, hit);
   }
-  return [...seen.values()].sort((a, b) => b.score - a.score || a.fact.id.localeCompare(b.fact.id));
+  return [...seen.values()].sort(compareHits);
 }
 
 function citationOf(f) {

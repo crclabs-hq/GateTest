@@ -153,7 +153,7 @@ function CheckoutOpen() {
       setPhase("error");
       return;
     }
-    if (repo || REPO_FREE_TIERS.has(t)) {
+    if (repo || REPO_FREE_TIERS.has(t) || TIERS[t].target === "account") {
       setPhase("consent");
     } else {
       // Scan tiers need a repo URL — ask for it instead of erroring.

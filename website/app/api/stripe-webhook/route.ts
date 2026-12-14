@@ -240,7 +240,7 @@ async function processEvent(event: StripeEvent) {
   const sessionMetadata =
     (session.metadata as Record<string, string> | undefined) || {};
 
-  const packed = await packs.fulfilSession(session, getDb()); // GT-C.6/C.8: packs, bundles and carts (audit credits), granted once paid
+  const packed = await packs.fulfilSession(session, getDb(), { eventType: event.type, eventCreated: event.created, ledger: eventLedger }); // GT-C.6/C.8: packs, suites, org plans and carts
   if (packed) return NextResponse.json(packed.body, { status: packed.status });
   // Subscription session — two shapes:
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)

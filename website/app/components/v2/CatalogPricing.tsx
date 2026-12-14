@@ -1,17 +1,26 @@
 import Link from "next/link";
 import packCatalog from "@/app/data/pack-catalog.json";
+import { PaidOnly } from "@/app/components/ScanCta";
 import {
   ORG_PLANS, APPLIANCE, PACK_SUITES, MA_PACKS, PACK_SUITE_OF, priceLine, usd,
   type Sku,
 } from "../../lib/product-catalog.ts";
 import { SUPPORT_EMAIL } from "../../lib/site-url";
 
-/** Org ladder, appliance, pack suites and M&A packs from lib/product-catalog.ts (GT-C.3). None is buyable by card today: waitlist or contact. */
+/** Org ladder, appliance, pack suites and M&A packs from lib/product-catalog.ts (GT-C.3/C.6). */
 const BTN = "inline-flex items-center justify-center min-h-10 px-4 rounded-lg border border-[var(--v2-border,var(--border))] text-sm font-semibold hover:border-accent hover:text-accent transition-colors";
 
 const mail = (subject: string): string => `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}`;
 
 function Cta({ s }: { s: Sku }) {
+  if (s.sale === "checkout" && s.checkoutTier) {
+    const paused = <a className={BTN} href={mail(`GateTest ${s.name}`)} data-paused-cta={s.id}>Notify me</a>;
+    return (
+      <PaidOnly closed={paused}>
+        <Link className={BTN} href={`/checkout?tier=${encodeURIComponent(s.checkoutTier)}`} data-checkout={s.id}>Subscribe</Link>
+      </PaidOnly>
+    );
+  }
   const contact = s.sale === "contact";
   return <a className={BTN} href={mail(`GateTest ${s.name}${contact ? "" : " waitlist"}`)} data-waitlist={contact ? undefined : s.id}>{contact ? "Talk to us" : "Join the list"}</a>;
 }
@@ -22,7 +31,7 @@ export function OrgLadder() {
   return (
     <div data-org-ladder>
       <h2 className="v2-h2 mb-2">Per organisation, flat</h2>
-      <p className="text-sm text-[var(--v2-muted)] mb-6 max-w-3xl">One price for the whole organisation, capped by active committers. No per-seat charge. Prices in USD, excluding tax. These plans are not on sale yet: join the list and we will write when your plan opens.</p>
+      <p className="text-sm text-[var(--v2-muted)] mb-6 max-w-3xl">One price for the whole organisation, capped by active committers. No per-seat charge. Prices in USD, excluding tax.</p>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {ORG_PLANS.map((p) => (
           <article key={p.id} className="v2-card flex flex-col" data-plan={p.id}>
@@ -54,7 +63,7 @@ export function PackSuites() {
       <h2 className="v2-h2 mb-2">Audit packs, by suite</h2>
       <p className="text-sm text-[var(--v2-muted)] mb-6 max-w-3xl">
         Each suite is one monthly price for every pack in it. Packs run offline inside your own infrastructure.{" "}
-        <Link href="/packs" className="text-accent hover:underline">See each pack and what it found on public code</Link>. Pack subscriptions are not on sale yet: join the list.
+        <Link href="/packs" className="text-accent hover:underline">See each pack and what it found on public code</Link>.
       </p>
       <div className="grid gap-4 md:grid-cols-3">
         {PACK_SUITES.map((s) => {

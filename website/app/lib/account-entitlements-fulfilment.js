@@ -10,7 +10,7 @@ const creditStore = require('./account-audit-credits-store');
 const { REPO_AUDIT_TIERS } = require('./audit-credit-tier');
 const { issuePackLicence } = require('../../../src/core/pack-licence');
 
-const { PACK_PRODUCT, SIGNING_ENV, isPackSession, revokeOnCancel } = core;
+const { PACK_PRODUCT, ORG_PLAN_PRODUCT, SIGNING_ENV, isPackSession, isOrgPlanSession, revokeOnCancel, getActiveOrgPlan, checkCommitterCap } = core;
 const store = core;
 
 function loadCatalog() { return require('./product-catalog.ts'); }
@@ -84,15 +84,43 @@ async function handlePackCheckout(session, sql) {
 }
 
 /**
- * Webhook entry for a checkout session: null when it is not a pack session; otherwise { status, body }.
+ * Webhook entry for a checkout session: null when it is neither a pack nor an org-plan session; otherwise { status, body }.
  * Fulfilment waits for the money: a delayed debit completes the session unpaid, and a one-time
- * (mode=payment) session needs payment_status "paid".
+ * (mode=payment) session needs payment_status "paid". Subscription sessions also check the lifecycle
+ * ledger before and after write so an out-of-order or concurrent cancellation supersedes fulfilment.
  */
-async function fulfilSession(session, sql) {
-  if (!isPackSession(session)) return null;
+async function fulfilSession(session, sql, opts = {}) {
+  const isOrg = isOrgPlanSession(session);
+  if (!isOrg && !isPackSession(session)) return null;
+  if (opts.eventType === 'checkout.session.async_payment_failed') {
+    return { status: 200, body: { received: true, paymentFailed: true } };
+  }
+  const subId = session.mode === 'subscription' && typeof session.subscription === 'string' ? session.subscription : '';
+  const completedAt = typeof opts.eventCreated === 'number' ? opts.eventCreated : Math.floor(Date.now() / 1000);
+  const ledger = opts.ledger && typeof opts.ledger.lifecycleOf === 'function' ? opts.ledger : null;
+  if (subId && ledger) {
+    const known = await ledger.lifecycleOf(sql, subId);
+    if (known && known.status === 'canceled' && known.lastEventAt >= completedAt) {
+      return { status: 200, body: { received: true, note: 'superseded_by_cancellation' } };
+    }
+  }
   const settled = session.payment_status === 'paid' || (session.mode !== 'payment' && session.payment_status === 'no_payment_required');
   if (!settled) return { status: 200, body: { received: true, note: 'awaiting_payment' } };
-  return handlePackCheckout(session, sql);
+  const result = isOrg
+    ? await core.fulfilOrgPlanCheckout({ session, sql, catalog: loadCatalog })
+    : await handlePackCheckout(session, sql);
+  if (result && result.status === 200 && subId && ledger) {
+    const known = await ledger.lifecycleOf(sql, subId);
+    if (known && known.status === 'canceled' && known.lastEventAt >= completedAt) {
+      await revokeOnCancel(subId, sql);
+      return { status: 200, body: { received: true, note: 'superseded_by_cancellation' } };
+    }
+  }
+  return result;
 }
 
-module.exports = { fulfilSession, handlePackCheckout, PACK_PRODUCT, SIGNING_ENV, isPackSession, revokeOnCancel, packsForSku, skuIdsOf, fulfilPackCheckout };
+module.exports = {
+  fulfilSession, handlePackCheckout, PACK_PRODUCT, ORG_PLAN_PRODUCT, SIGNING_ENV,
+  isPackSession, isOrgPlanSession, revokeOnCancel, packsForSku, skuIdsOf,
+  fulfilPackCheckout, fulfilOrgPlanCheckout: core.fulfilOrgPlanCheckout, getActiveOrgPlan, checkCommitterCap,
+};

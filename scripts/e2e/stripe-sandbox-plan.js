@@ -64,10 +64,13 @@ function planFor(sku) {
     return { ...base, route: '/api/checkout', body: { tier: sku.checkoutTier, url: TEST_SITE }, mode: 'payment', fulfilment: 'paid-session', deliveryRoute: sku.checkoutTier === 'wp_health' ? '/api/wp/scan' : '/api/web/scan', signedIn: false };
   }
   if (sku.id === 'no-slop-gate') {
-    return { ...base, route: '/api/no-slop-gate/checkout', body: { owner: 'gatetest-sandbox', email: 'sandbox-proof@example.com' }, mode: 'subscription', fulfilment: 'subscription-row', table: 'no_slop_gate_subscriptions', signedIn: false };
+    return { ...base, route: '/api/no-slop-gate/checkout', body: { owner: 'gatetest-sandbox', email: 'sandbox-proof@example.com' }, mode: 'subscription', fulfilment: 'subscription-row', table: 'no_slop_gate_subscriptions', cancelStatus: 'canceled', signedIn: false };
   }
   if (sku.kind === 'addon-subscription') {
-    return { ...base, route: '/api/checkout', body: { tier: sku.checkoutTier, repoUrl: TEST_REPO }, mode: 'subscription', fulfilment: 'subscription-row', table: `${sku.checkoutTier}_subscriptions`, signedIn: false };
+    return { ...base, route: '/api/checkout', body: { tier: sku.checkoutTier, repoUrl: TEST_REPO }, mode: 'subscription', fulfilment: 'subscription-row', table: `${sku.checkoutTier}_subscriptions`, cancelStatus: 'canceled', signedIn: false };
+  }
+  if ((sku.kind === 'org-subscription' || sku.kind === 'pack-suite') && subscription) {
+    return { ...base, route: '/api/checkout', body: { sku: sku.id }, mode: 'subscription', fulfilment: 'subscription-row', table: 'account_entitlements', cancelStatus: 'revoked', signedIn: true };
   }
   // No silent fallthrough: a SKU with no delivery plan cannot be proven, so it is a hard error (never a pass).
   throw new Error(`no Sandbox delivery plan for SKU "${sku.id}" (kind ${sku.kind}): add one to planFor before it can be proven`);

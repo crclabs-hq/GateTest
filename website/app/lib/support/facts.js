@@ -17,6 +17,10 @@
  */
 
 const SHEET = require('../../data/support-facts.json');
+const PRICE_ORDER = new Map(SHEET.facts.filter((f) => f.id.startsWith('price.')).map((f, i) => [f.id, i]));
+const compareHits = (a, b) => b.score - a.score
+  || (PRICE_ORDER.has(a.fact.id) && PRICE_ORDER.has(b.fact.id) ? PRICE_ORDER.get(a.fact.id) - PRICE_ORDER.get(b.fact.id) : 0)
+  || a.fact.id.localeCompare(b.fact.id);
 const { factClaims } = require('./numbers');
 const { salesPaused, SALES_PAUSED_MESSAGE, SALES_OPEN_LINE } = require('../sales-pause');
 const { payQuestionKind } = require('./intent');
@@ -301,7 +305,7 @@ function retrieve(question, { limit = 4, extra = [] } = {}) {
   }
   return picked
     .map(({ entry, score }) => ({ fact: entry.fact, score }))
-    .sort((a, b) => b.score - a.score || a.fact.id.localeCompare(b.fact.id))
+    .sort(compareHits)
     .slice(0, limit);
 }
 
@@ -396,6 +400,7 @@ module.exports = {
   GENERIC,
   terms,
   retrieve,
+  compareHits,
   factVocabulary,
   compoundWords,
   moneyQuestionTerms,

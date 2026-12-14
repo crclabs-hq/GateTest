@@ -82,6 +82,15 @@ describe('preflight and plan', () => {
   it('every SKU has a plan; subscriptions are exactly the interval SKUs', () => {
     for (const s of skus) { const p = plan.planFor(s); assert.equal(p.sku, s.id); assert.equal(p.subscription, Boolean(s.interval)); assert.ok(p.route.startsWith('/api/')); }
     assert.equal(plan.planFor(skus.find((s) => s.id === 'quick')).fulfilment, 'credit');
+    for (const id of ['starter', 'growth', 'scale', 'agency-wp', 'appsec-cloud', 'sovereign-compliance']) {
+      const p = plan.planFor(skus.find((s) => s.id === id));
+      assert.equal(p.route, '/api/checkout', id);
+      assert.deepEqual(p.body, { sku: id }, id);
+      assert.equal(p.fulfilment, 'subscription-row', id);
+      assert.equal(p.table, 'account_entitlements', id);
+      assert.equal(p.cancelStatus, 'revoked', id);
+      assert.equal(p.signedIn, true, id);
+    }
   });
   it('exit codes: FAILED 1, all PASSED 0', () => {
     assert.equal(plan.exitCodeOf([{ state: 'PASSED' }, { state: 'FAILED' }]), 1);
@@ -127,6 +136,10 @@ describe('delivery verdict (no PASSED without evidence)', () => {
   it('subscription-row and credit need positive evidence too', () => {
     assert.equal(plan.deliveryVerdict(byId('mcp'), { rowStatus: 'active' }).state, 'PASSED');
     assert.equal(plan.deliveryVerdict(byId('mcp'), { rowStatus: 'canceled' }).state, 'NOT CHECKED');
+    assert.equal(plan.deliveryVerdict(byId('starter'), { rowStatus: 'active' }).state, 'PASSED');
+    assert.equal(plan.deliveryVerdict(byId('starter'), { rowStatus: 'revoked' }).state, 'NOT CHECKED');
+    assert.equal(plan.deliveryVerdict(byId('agency-wp'), { rowStatus: 'active' }).state, 'PASSED');
+    assert.equal(plan.deliveryVerdict(byId('agency-wp'), { rowStatus: 'mixed' }).state, 'NOT CHECKED');
     assert.equal(plan.deliveryVerdict(byId('quick'), { accountShowsCredit: true, queuedTiers: ['quick'] }).state, 'PASSED');
     assert.equal(plan.deliveryVerdict(byId('quick'), { accountShowsCredit: true, queuedTiers: ['full'] }).state, 'NOT CHECKED');
     assert.equal(plan.deliveryVerdict(byId('quick'), {}).state, 'NOT CHECKED');
@@ -140,12 +153,16 @@ describe('delivery verdict (no PASSED without evidence)', () => {
     assert.match(runner, /PLAYWRIGHT_HTML_OPEN:\s*'never'/);
     assert.match(runner, /'--reporter=list'/);
   });
-  it('consentBodyFor shapes GT-C.7 consent payloads for direct tiers, no-slop-gate, and cart SKUs', () => {
+  it('consentBodyFor shapes GT-C.7 consent payloads for direct tiers, no-slop-gate, account SKUs, and cart SKUs', () => {
     const helpers = require('../scripts/e2e/stripe-sandbox-helpers');
     const web = helpers.consentBodyFor(byId('web_scan'));
     assert.equal(web.tier, 'web_scan'); assert.equal(web.termsAccepted, true); assert.equal(web.immediateDeliveryWaiver, true);
     const ns = helpers.consentBodyFor(byId('no-slop-gate'));
     assert.equal(ns.tier, 'no_slop_gate'); assert.equal(ns.owner, 'gatetest-sandbox');
+    const org = helpers.consentBodyFor(byId('starter'));
+    assert.equal(org.sku, 'starter'); assert.equal(org.termsAccepted, true);
+    const suite = helpers.consentBodyFor(byId('agency-wp'));
+    assert.equal(suite.sku, 'agency-wp'); assert.equal(suite.termsAccepted, true);
     const cart = helpers.consentBodyFor(byId('quick'));
     assert.equal(cart.tier, 'cart'); assert.deepEqual(cart.skus, ['quick']);
   });
@@ -249,7 +266,7 @@ describe('three-state honesty & audit regressions (GT-C.28)', () => {
 
   it('subscriptionStatus uses fixed parameterized queries for every subscription SKU table and rejects injected tables', async () => {
     const skus = plan.selfServeSkus(catalog).map((s) => plan.planFor(s)).filter((p) => p.fulfilment === 'subscription-row');
-    assert.ok(skus.length >= 3);
+    assert.ok(skus.length >= 9);
     const seen = [];
     const fakeSql = {
       query: async (text, params) => {
@@ -265,6 +282,7 @@ describe('three-state honesty & audit regressions (GT-C.28)', () => {
       continuous_subscriptions: 'SELECT status FROM continuous_subscriptions WHERE stripe_subscription_id = $1',
       mcp_subscriptions: 'SELECT status FROM mcp_subscriptions WHERE stripe_subscription_id = $1',
       no_slop_gate_subscriptions: 'SELECT status FROM no_slop_gate_subscriptions WHERE stripe_subscription_id = $1',
+      account_entitlements: 'SELECT status FROM account_entitlements WHERE stripe_subscription_id = $1',
     };
     assert.equal(seen.length, skus.length);
     for (let i = 0; i < skus.length; i++) {
@@ -280,6 +298,10 @@ describe('three-state honesty & audit regressions (GT-C.28)', () => {
 
     const emptySql = { query: async () => [] };
     assert.equal(await helpers.subscriptionStatus(emptySql, 'mcp_subscriptions', 'sub_missing'), undefined);
+    assert.equal(await helpers.subscriptionStatus(emptySql, 'account_entitlements', 'sub_missing'), undefined);
+    assert.equal(await helpers.subscriptionStatus({ query: async () => [{ status: 'active' }, { status: 'active' }] }, 'account_entitlements', 'sub_suite'), 'active');
+    assert.equal(await helpers.subscriptionStatus({ query: async () => [{ status: 'revoked' }, { status: 'revoked' }] }, 'account_entitlements', 'sub_suite'), 'revoked');
+    assert.equal(await helpers.subscriptionStatus({ query: async () => [{ status: 'active' }, { status: 'revoked' }] }, 'account_entitlements', 'sub_suite'), 'mixed');
 
     let pollCount = 0;
     const cancelSql = {
@@ -292,6 +314,18 @@ describe('three-state honesty & audit regressions (GT-C.28)', () => {
     };
     assert.equal(await helpers.waitSubscriptionCanceled(cancelSql, 'continuous_subscriptions', 'sub_cancel_1', 0), 'canceled');
     assert.equal(pollCount, 2);
+
+    let entPolls = 0;
+    const revokeSql = {
+      query: async (text, params) => {
+        entPolls++;
+        assert.equal(text, 'SELECT status FROM account_entitlements WHERE stripe_subscription_id = $1');
+        assert.deepEqual(params, ['sub_ent_1']);
+        return entPolls >= 2 ? [{ status: 'revoked' }, { status: 'revoked' }] : [{ status: 'active' }, { status: 'active' }];
+      },
+    };
+    assert.equal(await helpers.waitSubscriptionCanceled(revokeSql, 'account_entitlements', 'sub_ent_1', 0), 'revoked');
+    assert.equal(entPolls, 2);
     await assert.rejects(() => helpers.waitSubscriptionCanceled(fakeSql, 'bad_table', 'sub_cancel_1', 0), /unsupported subscription table/);
 
     const helpersSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'e2e', 'stripe-sandbox-helpers.js'), 'utf8');
