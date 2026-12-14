@@ -314,6 +314,8 @@
 {"id":"unit:gatetest-pull-deploy.service","kind":"unit","path":"gatetest-pull-deploy.service","source":"scripts/deploy/systemd/gatetest-pull-deploy.service","probe":"unit","expected":"working","dependsOn":[],"repairs":[]},
 {"id":"unit:gatetest-pull-deploy.timer","kind":"timer","path":"gatetest-pull-deploy.timer","source":"scripts/deploy/systemd/gatetest-pull-deploy.timer","probe":"unit","expected":"working","dependsOn":[],"repairs":[]},
 {"id":"unit:gatetest-queue-drain.service","kind":"unit","path":"gatetest-queue-drain.service","source":"scripts/deploy/systemd/gatetest-queue-drain.service","probe":"unit","expected":"working","dependsOn":[],"repairs":[]},
+{"id":"unit:gatetest-retention.service","kind":"unit","path":"gatetest-retention.service","source":"scripts/deploy/systemd/gatetest-retention.service","probe":"unit","expected":"working","dependsOn":[],"repairs":[]},
+{"id":"unit:gatetest-retention.timer","kind":"timer","path":"gatetest-retention.timer","source":"scripts/deploy/systemd/gatetest-retention.timer","probe":"unit","expected":"working","dependsOn":[],"repairs":[]},
 {"id":"unit:gatetest-secrets-apply.service","kind":"unit","path":"gatetest-secrets-apply.service","source":"scripts/deploy/systemd/gatetest-secrets-apply.service","probe":"unit","expected":"working","dependsOn":[],"repairs":[]},
 {"id":"unit:gatetest-self-scan.service","kind":"unit","path":"gatetest-self-scan.service","source":"scripts/deploy/systemd/gatetest-self-scan.service","probe":"unit","expected":"working","dependsOn":[],"repairs":[]},
 {"id":"unit:gatetest-self-scan.timer","kind":"timer","path":"gatetest-self-scan.timer","source":"scripts/deploy/systemd/gatetest-self-scan.timer","probe":"unit","expected":"working","dependsOn":[],"repairs":[]},
