@@ -36,7 +36,7 @@ const RETENTION_POLICY = deepFreeze({
 
 // Load-time guard: fail loudly if any scan_queue window drops below Merjax lookback + margin.
 for (const [dataClass, rule] of Object.entries(RETENTION_POLICY)) {
-  if (rule.table === 'scan_queue' && (rule.days < SCAN_QUEUE_MIN_DAYS || rule.minDays < SCAN_QUEUE_MIN_DAYS)) {
+  if (rule.table === 'scan_queue' && (!Number.isInteger(rule.days) || rule.days < SCAN_QUEUE_MIN_DAYS || !Number.isInteger(rule.minDays) || rule.minDays < SCAN_QUEUE_MIN_DAYS)) {
     throw new Error(`retention-policy: ${dataClass} window ${rule.days}d/${rule.minDays}d is under the ${SCAN_QUEUE_MIN_DAYS}d scan_queue floor`);
   }
 }

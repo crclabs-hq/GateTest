@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { RETENTION_POLICY, SCAN_QUEUE_MIN_DAYS, DEFAULT_MAX_ROWS, planRetentionPurge, executeRetentionPurge } = require('./retention-policy');
+const { RETENTION_POLICY, MERJAX_SUPERSEDE_LOOKBACK_DAYS, SCAN_QUEUE_MIN_DAYS, DEFAULT_MAX_ROWS, planRetentionPurge, executeRetentionPurge } = require('./retention-policy');
 const { ensureMaintenanceTable, claimRun, finishRun, DAY_MS, HOUR_MS } = require('./maintenance-runs');
 const { purgeExpiredConversations } = require('./support/store');
 const { loggedFailure } = require('./api-error');
@@ -16,7 +16,6 @@ const { compressScanResultSummary, rollupDailyUsageRows, sweepExpiredTempEntries
 const { telemetryDir } = require('../../../src/core/telemetry-home');
 
 const MAINTENANCE_JOB = 'retention_and_hot_row_maintenance';
-const MERJAX_SUPERSEDE_LOOKBACK_DAYS = 7;
 // Slim scan_queue.result_json at 8d (>= 8d supersede floor, < 14d scan_queue purge window).
 const SCAN_QUEUE_SLIM_AGE_DAYS = SCAN_QUEUE_MIN_DAYS;
 const DEFAULT_SLIM_AGE_DAYS = 30;

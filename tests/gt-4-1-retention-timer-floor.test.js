@@ -21,6 +21,9 @@ describe('GT-4.1 scan_queue floor pinned to the Merjax lookback', () => {
   it('the lookback constant is 7 days and the floor is lookback + 1', () => {
     assert.equal(MERJAX_SUPERSEDE_LOOKBACK_DAYS, 7);
     assert.equal(SCAN_QUEUE_MIN_DAYS, MERJAX_SUPERSEDE_LOOKBACK_DAYS + 1);
+    const tickSrc = read('website/app/lib/maintenance-tick.js');
+    assert.doesNotMatch(tickSrc, /const MERJAX_SUPERSEDE_LOOKBACK_DAYS\s*=/, 'maintenance-tick must import MERJAX_SUPERSEDE_LOOKBACK_DAYS from retention-policy');
+    assert.equal(require('../website/app/lib/maintenance-tick').MERJAX_SUPERSEDE_LOOKBACK_DAYS, MERJAX_SUPERSEDE_LOOKBACK_DAYS);
   });
 
   it('every scan_queue window is at or above the floor', () => {
@@ -41,13 +44,16 @@ describe('GT-4.1 scan_queue floor pinned to the Merjax lookback', () => {
 
   it('control: loading the module with a short scan_queue window throws', () => {
     const file = require.resolve('../website/app/lib/retention-policy');
-    const src = fs.readFileSync(file, 'utf8').replace('days: 14, minDays: SCAN_QUEUE_MIN_DAYS', 'days: 7, minDays: 1');
-    assert.notEqual(src, fs.readFileSync(file, 'utf8'));
+    const orig = fs.readFileSync(file, 'utf8');
     const Module = require('node:module');
-    const m = new Module(file, module);
-    m.filename = file;
-    m.paths = Module._nodeModulePaths(path.dirname(file));
-    assert.throws(() => m._compile(src, file), /scan_queue floor/);
+    for (const bad of ['days: 7, minDays: 1', 'days: NaN, minDays: SCAN_QUEUE_MIN_DAYS', 'days: undefined, minDays: SCAN_QUEUE_MIN_DAYS', 'days: 14, minDays: NaN', 'days: 14, minDays: undefined']) {
+      const src = orig.replace('days: 14, minDays: SCAN_QUEUE_MIN_DAYS', bad);
+      assert.notEqual(src, orig);
+      const m = new Module(file, module);
+      m.filename = file;
+      m.paths = Module._nodeModulePaths(path.dirname(file));
+      assert.throws(() => m._compile(src, file), /scan_queue floor/, `expected load-time throw for ${bad}`);
+    }
   });
 });
 
@@ -69,6 +75,11 @@ describe('GT-4.1 systemd timer is installed and wired', () => {
     assert.match(svc, /Type=oneshot/);
     assert.match(svc, /scripts\/ops\/run-retention-purge\.js --live/);
     assert.match(svc, /InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env/);
+    assert.match(svc, /InaccessiblePaths=-\/etc\/gatetest/);
+    assert.match(svc, /^CapabilityBoundingSet=$/m);
+    assert.match(svc, /^AmbientCapabilities=$/m);
+    assert.match(svc, /SystemCallFilter=@system-service/);
+    assert.match(svc, /SystemCallFilter=~@privileged/);
     assert.ok(fs.existsSync(path.join(root, 'scripts/ops/run-retention-purge.js')));
   });
 
