@@ -8,7 +8,7 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 const UnitTestsModule = require('../src/modules/unit-tests');
 const LintModule = require('../src/modules/lint');
 const { dependenciesMissing, offlineEnv, environmentFailureLine } = require('../src/modules/unit-tests-env');
@@ -146,8 +146,8 @@ describe('unitTests — environment failure is NOT CHECKED, a real failure still
 describe('lint — ESLint that never ran is NOT CHECKED, ESLint that ran and found errors FAILS', () => {
   const ESLINT_CONFIG = "module.exports = [\n  { languageOptions: { ecmaVersion: 2022, sourceType: 'script' }, rules: { 'no-unused-vars': 'error' } },\n];\n";
   let tmp;
-  beforeEach(() => { tmp = fs.mkdtempSync(path.join(__dirname, '..', '.gt-lint-nc-')); });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  beforeEach(() => { tmp = makeTempDir('gt-lint-nc-'); });
+  afterEach(() => { removeTempDir(tmp); });
 
   it('exit 127 "eslint: command not found" is notChecked with the reason, never a pass', async () => {
     write(tmp, 'eslint.config.js', ESLINT_CONFIG);
