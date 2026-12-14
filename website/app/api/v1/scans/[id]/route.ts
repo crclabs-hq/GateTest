@@ -186,10 +186,30 @@ export async function GET(req: NextRequest, ctx: Ctx) {
     response.error = storedError ? customerFailure(storedError) : "Scan failed";
   }
 
+  const reqFormat = (req?.nextUrl?.searchParams?.get?.("format") || "").toLowerCase();
+  if (reqFormat && reqFormat !== "json" && reqFormat !== "sarif") {
+    return NextResponse.json({ error: "format must be json or sarif", code: "BAD_REQUEST" }, { status: 400 });
+  }
+  const reqDownload = (req?.nextUrl?.searchParams?.get?.("download") || "").toLowerCase();
+  const isSarif = reqFormat === "sarif";
+  const isDownload = isSarif || reqDownload === "1" || reqDownload === "true";
+
+  if (isSarif && (publicStatus !== "completed" || response.checked === "not_checked")) {
+    return NextResponse.json(
+      { error: "SARIF report is only available for completed, checked scans", code: "REPORT_NOT_READY" },
+      { status: 409, headers: { "X-GateTest-API-Version": "v1", "Cache-Control": "no-store" } }
+    );
+  }
+
   if (publicStatus === "completed" && response.checked !== "not_checked") {
     try {
-      await (require("@/app/lib/scan-evidence-hooks") as { recordReportViewed: (s: unknown, o: Record<string, unknown>) => Promise<unknown> })
-        .recordReportViewed({ getDb }, { actor: `api_key:${auth.key.id}`, scanId: id, channel: "api_v1", target: typeof metadata.url === "string" ? metadata.url : undefined });
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const hooks = require("@/app/lib/scan-evidence-hooks") as {
+        recordReportViewed: (s: unknown, o: Record<string, unknown>) => Promise<unknown>;
+        recordReportDownloaded: (s: unknown, o: Record<string, unknown>) => Promise<unknown>;
+      };
+      const baseEv = { actor: `api_key:${auth.key.id}`, scanId: id, channel: "api_v1", target: typeof metadata.url === "string" ? metadata.url : undefined };
+      await (isDownload ? hooks.recordReportDownloaded({ getDb }, { ...baseEv, format: isSarif ? "sarif" : "json" }) : hooks.recordReportViewed({ getDb }, baseEv));
     } catch (evErr) { // error-ok — evidence logging must never fail a completed scan response
       console.warn("[api/v1/scans/:id] evidence write failed:", evErr instanceof Error ? evErr.message : String(evErr));
     }
@@ -207,11 +227,23 @@ export async function GET(req: NextRequest, ctx: Ctx) {
     console.error(`[api/v1/scans/:id] recordApiCall failed for key ${auth.key.id}:`, err instanceof Error ? err.message : String(err));
   }
 
-  return NextResponse.json(response, {
-    status: 200,
-    headers: {
-      "X-GateTest-API-Version": "v1",
-      "Cache-Control": publicStatus === "completed" ? "private, max-age=60" : "no-store",
-    },
-  });
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "");
+  const headers: Record<string, string> = {
+    "X-GateTest-API-Version": "v1",
+    "Cache-Control": publicStatus === "completed" ? "private, max-age=60" : "no-store",
+  };
+  if (isSarif) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { buildV1ScanSarif } = require("../../../../../../src/core/scan-evidence-payloads") as {
+      buildV1ScanSarif: (scanId: string, res: Record<string, unknown>) => Record<string, unknown>;
+    };
+    return NextResponse.json(buildV1ScanSarif(id, response), {
+      status: 200,
+      headers: { ...headers, "Content-Type": "application/sarif+json; charset=utf-8", "Content-Disposition": `attachment; filename="gatetest-${safeId}.sarif.json"` },
+    });
+  }
+  if (isDownload && publicStatus === "completed" && response.checked !== "not_checked") {
+    headers["Content-Disposition"] = `attachment; filename="gatetest-${safeId}.json"`;
+  }
+  return NextResponse.json(response, { status: 200, headers });
 }

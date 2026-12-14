@@ -1,37 +1,17 @@
-/**
- * GET /api/admin/learning/cron
- *
- * Phase 5.2.2 — Vercel cron entry-point for the weekly per-module FP
- * scorer refresh. Same auth pattern as /api/watches/tick and
- * /api/scan/worker/tick.
- *
- * Vercel cron schedules a GET; this route auths the cron secret and
- * runs refreshModuleConfidence over the last 30 days of dissent.
- */
+/** GET /api/admin/learning/cron — scheduled CRON_SECRET-gated module-confidence refresh. */
 
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import { getDb } from "@/app/lib/db";
- 
-const moduleConfidence = require("@/app/lib/module-confidence.js") as {
-  ensureModuleConfidenceTable: (sql: unknown) => Promise<void>;
-  refreshModuleConfidence: (opts: { sql: unknown; daysBack?: number }) => Promise<{
-    updated: number;
-    scanned: number;
-  }>;
-};
- 
-const dissentStore = require("@/app/lib/dissent-store.js") as {
-  ensureDissentTable: (sql: unknown) => Promise<void>;
+const { tryOpenDb, runConfidenceRefresh } = require("@/app/lib/admin-db-http") as {
+  tryOpenDb: <T>(fn: () => T) => T | null;
+  runConfidenceRefresh: (sql: unknown, daysBack?: number) => Promise<{ updated: number; scanned: number }>;
 };
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function authorizedCron(req: NextRequest): boolean {
-  // Production is the box, not Vercel: `x-vercel-cron: 1` is a header any
-  // client can set, so it authorised nobody in particular (2026-08-18
-  // audit). Only the shared CRON_SECRET counts, compared in constant time.
   const cronSecret = process.env.CRON_SECRET || "";
   const authHeader = req.headers.get("authorization") || "";
   if (cronSecret && authHeader.startsWith("Bearer ")) {
@@ -39,46 +19,20 @@ function authorizedCron(req: NextRequest): boolean {
     const expected = Buffer.from(cronSecret);
     if (presented.length === expected.length && timingSafeEqual(presented, expected)) return true;
   }
-  if (process.env.NODE_ENV !== "production") return true;
-  return false;
+  return process.env.NODE_ENV !== "production";
 }
 
 export async function GET(req: NextRequest) {
-  if (!authorizedCron(req)) {
-    return NextResponse.json({ ok: false, error: "unauthorised" }, { status: 401 });
-  }
-
-  let sql;
+  if (!authorizedCron(req)) return NextResponse.json({ ok: false, error: "unauthorised" }, { status: 401 });
+  const sql = tryOpenDb(getDb);
+  if (!sql) return NextResponse.json({ ok: false, error: "database not configured" }, { status: 503 });
   try {
-    sql = getDb();
-  } catch {
-    return NextResponse.json(
-      { ok: false, error: "database not configured" },
-      { status: 503 }
-    );
-  }
-
-  try {
-    await dissentStore.ensureDissentTable(sql);
-    await moduleConfidence.ensureModuleConfidenceTable(sql);
-    const result = await moduleConfidence.refreshModuleConfidence({
-      sql,
-      daysBack: 30,
-    });
+    const result = await runConfidenceRefresh(sql, 30);
     return NextResponse.json({
-      ok: true,
-      cron: "module-confidence-refresh",
-      updated: result.updated,
-      scanned: result.scanned,
-      ranAt: new Date().toISOString(),
+      ok: true, cron: "module-confidence-refresh",
+      updated: result.updated, scanned: result.scanned, ranAt: new Date().toISOString(),
     });
   } catch (err) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: `cron refresh failed: ${err instanceof Error ? err.message : "unknown"}`,
-      },
-      { status: 500 }
-    );
+    return NextResponse.json({ ok: false, error: `cron refresh failed: ${err instanceof Error ? err.message : "unknown"}` }, { status: 500 });
   }
 }

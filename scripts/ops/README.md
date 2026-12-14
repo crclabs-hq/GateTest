@@ -18,6 +18,7 @@ or installs into a temp dir. None needs a secret.
 | `vapron-link-check.js`, `run-vapron-repair.js` | Platform link / repair checks (pre-rename filenames) | run by hand |
 | `close-retired-code-scanning-categories.sh` | KI #105 — delete stale Code Scanning categories | run by hand with `gh` |
 | `skills-eval-check.js` | Do `.claude/skills/README.md` check states honestly match `evals/RESULTS.json` (GT-F.159)? `0` passed, `1` blocked (untruthful claim, failed verdict, or `--strict` with unverified skills), `2` not checked. | run locally / CI |
+| `verify-appliance-offline-proof.js` | Does the Sovereign Appliance boot and scan with zero egress locally and inside a hardened `--network=none --read-only --cap-drop=ALL` container (GT-S.33)? `0` passed (all pillars passed), `1` blocked (any pillar blocked), `2` not checked (any pillar not checked, e.g. Docker unavailable or `--skip-docker`). | run locally / release proof (`docs/ops/appliance-offline-proof.md`) |
 
 ## Post-publish smoke — `smoke-published.js`
 

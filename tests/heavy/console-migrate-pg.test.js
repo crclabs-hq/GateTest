@@ -29,8 +29,10 @@ const { spawn, spawnSync } = require('node:child_process');
 const { startLocalPg } = require('../helpers/pg-local');
 const { makeTempDir } = require('../helpers/tmp-dir');
 const { fromUrl } = require('../../website/app/lib/migrate/adapter');
-const { closePools } = require('../../website/app/lib/db-driver');
-const { sha256Hex } = require('../../website/app/lib/control/hash');
+const { createSql, closePools } = require('../../website/app/lib/db-driver');
+const { runMigrations, listMigrations, parseBlocks, LOCK_KEY } = require('../../website/app/lib/migrate/runner');
+const { DDL_ALLOW_LIST, filesWithDdl } = require('../helpers/ddl-extract');
+const { loadControl } = require('../control-harness');
 const { consolePlan, consoleApply, CONSOLE_DIR } = require('../../scripts/db-migrate');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -51,12 +53,12 @@ const suite = !skip
 
 after(() => { if (!skip) pg.stop(); });
 
-/** A session that holds the console advisory lock on database `d` until closed (locks are per database). */
+/** A session that holds the unified migration advisory lock on database `d` until closed (locks are per database). */
 async function holdLock(d) {
   const { Client } = require(require.resolve('pg', { paths: [path.join(ROOT, 'website')] }));
   const c = new Client({ connectionString: d.url });
   await c.connect();
-  await c.query('SELECT pg_advisory_lock(80008001)');
+  await c.query(`SELECT pg_advisory_lock(${LOCK_KEY})`);
   return { close: () => c.end() };
 }
 
@@ -78,8 +80,9 @@ function cli(d, args, extraEnv = {}) {
   const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, DATABASE_URL: d.url, GATETEST_DB_DRIVER: 'pg', ...extraEnv }, timeout: 90000 });
   return { code: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - t0 };
 }
-const ledger = async (d) => (await q(d, 'SELECT name, sha256 FROM control_migrations ORDER BY name')).map((r) => [r.name, r.sha256]);
-const rawHashes = (dir = CONSOLE_DIR) => FILES.map((f) => [f, sha256Hex(fs.readFileSync(path.join(dir, f)))]);
+const ledger = async (d) => (await q(d, 'SELECT version, name, checksum FROM schema_migrations ORDER BY version')).map((r) => [Number(r.version), r.name, r.checksum]);
+const expectedLedger = (dir = CONSOLE_DIR) => listMigrations(dir).map((m) => [m.version, m.name, m.checksum]);
+const nextVersionPrefix = (offset = 1) => String(FILES.length + offset).padStart(4, '0');
 
 /** A copy of the console files plus extra ones, in a temp dir. */
 function dirWith(extra = {}, edit = {}) {
@@ -95,26 +98,26 @@ function dirWith(extra = {}, edit = {}) {
 suite('console migrations on a real PostgreSQL', () => {
   after(async () => { await closePools(); });
 
-  it('case 2, neither ledger nor tables: the plan says every file is pending; apply ends current with raw-bytes hashes; a second apply is a no-op', async () => {
+  it('case 2, neither ledger nor tables: the plan says every file is pending; apply ends current with canonical checksums; a second apply is a no-op', async () => {
     const d = await freshDb();
     const plan = cli(d, ['--console', '--plan']);
     assert.equal(plan.code, 0, plan.out + plan.err);
     assert.match(plan.out, new RegExp(`console plan PENDING: current=none latest=${FILES[FILES.length - 1]} pending=${FILES.length} `));
-    assert.match(plan.out, /control_migrations is missing/);
-    assert.equal((await q(d, "SELECT to_regclass('public.control_migrations') IS NULL AS gone"))[0].gone, true, 'the plan created nothing');
+    assert.match(plan.out, /schema_migrations is missing/);
+    assert.equal((await q(d, "SELECT to_regclass('public.schema_migrations') IS NULL AS gone"))[0].gone, true, 'the plan created nothing');
     const apply = cli(d, ['--console']);
     assert.equal(apply.code, 0, apply.out + apply.err);
     assert.match(apply.out, new RegExp(`console APPLIED ${FILES.length}:`));
-    assert.deepEqual(await ledger(d), rawHashes());
-    const when = await q(d, 'SELECT name, applied_at FROM control_migrations ORDER BY name');
+    assert.deepEqual(await ledger(d), expectedLedger());
+    const when = await q(d, 'SELECT version, name, applied_at FROM schema_migrations ORDER BY version');
     const again = cli(d, ['--console']);
     assert.equal(again.code, 0);
     assert.match(again.out, /console CURRENT: nothing pending/);
-    assert.deepEqual(await q(d, 'SELECT name, applied_at FROM control_migrations ORDER BY name'), when, 'case 1, ledger and tables present: no row was touched');
+    assert.deepEqual(await q(d, 'SELECT version, name, applied_at FROM schema_migrations ORDER BY version'), when, 'case 1, ledger and tables present: no row was touched');
     assert.match(cli(d, ['--console', '--plan']).out, /console plan CURRENT: .* pending=0$/m);
   });
 
-  it('case 3, tables present with an empty or a short ledger: every file re-applies as a no-op, no data changes, one audit trigger', async () => {
+  it('case 3, tables present with an empty or a short ledger: re-applying control schema is a no-op, no data changes, one audit trigger', async () => {
     const d = await freshDb();
     assert.equal(cli(d, ['--console']).code, 0);
     const seed = async () => {
@@ -134,7 +137,7 @@ suite('console migrations on a real PostgreSQL', () => {
     const before = await snapshot();
     assert.deepEqual(await triggers(), ['control_audit_no_change']);
 
-    await q(d, 'TRUNCATE control_migrations'); // the empty ledger the product baseline leaves
+    await q(d, 'TRUNCATE schema_migrations');
     assert.match(cli(d, ['--console', '--plan']).out, new RegExp(`current=none .* pending=${FILES.length} `));
     const empty = cli(d, ['--console']);
     assert.equal(empty.code, 0, empty.out + empty.err);
@@ -142,11 +145,11 @@ suite('console migrations on a real PostgreSQL', () => {
     assert.equal(await snapshot(), before, 'no data changed');
     assert.deepEqual(await triggers(), ['control_audit_no_change'], 'exactly one trigger, not two');
     assert.equal(await fns(), 1);
-    assert.deepEqual(await ledger(d), rawHashes());
+    assert.deepEqual(await ledger(d), expectedLedger());
 
-    await q(d, 'DELETE FROM control_migrations WHERE name > $1', [FILES[4]]); // a short ledger
+    await q(d, 'DELETE FROM schema_migrations WHERE version > $1', [FILES.length - 2]); // a short ledger
     const short = cli(d, ['--console']);
-    assert.match(short.out, new RegExp(`console APPLIED ${FILES.length - 5}:`));
+    assert.match(short.out, /console APPLIED 2:/);
     assert.equal(await snapshot(), before);
     assert.deepEqual(await triggers(), ['control_audit_no_change']);
     // the trigger still fires, once per attempted change
@@ -158,11 +161,11 @@ suite('console migrations on a real PostgreSQL', () => {
   it('a missing ledger is every file pending; an unreadable one (denied read) is NOT CHECKED, exit 1', async () => {
     const d = await freshDb();
     assert.equal(cli(d, ['--console']).code, 0);
-    await q(d, 'DROP TABLE control_migrations');
+    await q(d, 'DROP TABLE schema_migrations');
     const missing = cli(d, ['--console', '--plan']);
     assert.equal(missing.code, 0);
     assert.match(missing.out, /PENDING: current=none/);
-    await q(d, 'CREATE TABLE control_migrations (name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');
+    await q(d, 'CREATE TABLE schema_migrations (version INT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');
     const role = `ro_${process.pid}_${n}`;
     assert.equal((await pg.runScript(`CREATE ROLE ${role} LOGIN; GRANT CONNECT ON DATABASE ${d.name} TO ${role};`)).code, 0);
     const denied = cli({ url: pg.urlFor(d.name).replace('gt@', `${role}@`) }, ['--console', '--plan']);
@@ -177,46 +180,51 @@ suite('console migrations on a real PostgreSQL', () => {
   it('a changed applied file: the plan and the apply stop, name it, and apply nothing (control: unchanged applies the new file)', async () => {
     const d = await freshDb();
     assert.equal(cli(d, ['--console']).code, 0);
-    const edited = dirWith({ '0090_new.sql': 'CREATE TABLE IF NOT EXISTS new_table_90 (x int)' }, { [FILES[2]]: (b) => `${b}\n-- edited after it was applied\n` });
+    const nextFile = `${nextVersionPrefix(1)}_new.sql`;
+    const edited = dirWith({ [nextFile]: 'CREATE TABLE IF NOT EXISTS new_table_next (x int)' }, { [FILES[2]]: (b) => `${b}\n-- edited after it was applied\n` });
     const before = await ledger(d);
+    const baseName = FILES[2].replace(/\.sql$/, '');
     const plan = await consolePlan(ENV_WITH(d), edited, fromUrl);
     assert.equal(plan.code, 1);
-    assert.match(plan.lines.join('\n'), new RegExp(`${FILES[2]} changed after it was applied`));
+    assert.match(plan.lines.join('\n'), new RegExp(`${baseName} changed after it was applied`));
     const apply = await consoleApply(ENV_WITH(d), edited, fromUrl);
     assert.equal(apply.code, 1);
-    assert.match(apply.lines.join('\n'), new RegExp(`${FILES[2]} changed`));
-    assert.equal((await q(d, "SELECT to_regclass('public.new_table_90') IS NULL AS gone"))[0].gone, true, 'the new file was not applied');
+    assert.match(apply.lines.join('\n'), new RegExp(`${baseName} changed`));
+    assert.equal((await q(d, "SELECT to_regclass('public.new_table_next') IS NULL AS gone"))[0].gone, true, 'the new file was not applied');
     assert.deepEqual(await ledger(d), before);
-    const fine = dirWith({ '0090_new.sql': 'CREATE TABLE IF NOT EXISTS new_table_90 (x int)' });
-    assert.match((await consoleApply(ENV_WITH(d), fine, fromUrl)).lines[0], /APPLIED 1: 0090_new\.sql/);
+    const fine = dirWith({ [nextFile]: 'CREATE TABLE IF NOT EXISTS new_table_next (x int)' });
+    assert.match((await consoleApply(ENV_WITH(d), fine, fromUrl)).lines[0], new RegExp(`APPLIED 1: ${nextFile.replace('.', '\\.')}`));
   });
 
   it('a failing file rolls back whole, names itself, stops the rest, keeps earlier files, and leaves no advisory lock', async () => {
     const d = await freshDb();
     assert.equal(cli(d, ['--console']).code, 0);
+    const f1 = `${nextVersionPrefix(1)}_good.sql`;
+    const f2 = `${nextVersionPrefix(2)}_boom.sql`;
+    const f3 = `${nextVersionPrefix(3)}_after.sql`;
     const dir = dirWith({
-      '0090_good.sql': 'CREATE TABLE IF NOT EXISTS good_90 (x int)',
-      '0091_boom.sql': 'CREATE TABLE IF NOT EXISTS half_91 (x int)\n--;;\nSELECT * FROM table_that_is_not_there_zz',
-      '0092_after.sql': 'CREATE TABLE IF NOT EXISTS after_92 (x int)',
+      [f1]: 'CREATE TABLE IF NOT EXISTS good_90 (x int)',
+      [f2]: 'CREATE TABLE IF NOT EXISTS half_91 (x int)\n--#\nSELECT * FROM table_that_is_not_there_zz',
+      [f3]: 'CREATE TABLE IF NOT EXISTS after_92 (x int)',
     });
     const r = await consoleApply(ENV_WITH(d), dir, fromUrl);
     assert.equal(r.code, 1);
     const text = r.lines.join('\n');
-    assert.match(text, /migration 0091_boom\.sql failed and was rolled back: .*table_that_is_not_there_zz/);
-    assert.match(text, /applied before the stop: 0090_good\.sql/);
+    assert.match(text, new RegExp(`migration ${f2.replace(/\.sql$/, '')} failed and was rolled back: .*table_that_is_not_there_zz`));
+    assert.match(text, new RegExp(`applied before the stop: ${f1.replace('.', '\\.')}`));
     const gone = async (t) => (await q(d, 'SELECT to_regclass($1) IS NULL AS gone', [`public.${t}`]))[0].gone;
     assert.equal(await gone('good_90'), false, 'the earlier file committed');
     assert.equal(await gone('half_91'), true, 'the failing file left no half-applied DDL');
     assert.equal(await gone('after_92'), true, 'nothing after it ran');
-    const names = (await ledger(d)).map((x) => x[0]);
-    assert.ok(names.includes('0090_good.sql') && !names.includes('0091_boom.sql') && !names.includes('0092_after.sql'));
-    assert.equal(Number((await q(d, "SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND objid = 80008001"))[0].c), 0, 'the lock is released on error');
+    const names = (await ledger(d)).map((x) => x[1]);
+    assert.ok(names.includes(f1.replace(/\.sql$/, '')) && !names.includes(f2.replace(/\.sql$/, '')) && !names.includes(f3.replace(/\.sql$/, '')));
+    assert.equal(Number((await q(d, `SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND objid = ${LOCK_KEY}`))[0].c), 0, 'the lock is released on error');
   });
 
   it('every file runs with lock_timeout 10 s and statement_timeout 60 s set inside its own transaction', async () => {
     const d = await freshDb();
     const dir = dirWith({}, {});
-    fs.writeFileSync(path.join(dir, '0090_probe.sql'), "CREATE TABLE IF NOT EXISTS probe_90 AS SELECT current_setting('lock_timeout') AS lock_t, current_setting('statement_timeout') AS stmt_t");
+    fs.writeFileSync(path.join(dir, `${nextVersionPrefix(1)}_probe.sql`), "CREATE TABLE IF NOT EXISTS probe_90 AS SELECT current_setting('lock_timeout') AS lock_t, current_setting('statement_timeout') AS stmt_t");
     assert.match((await consoleApply(ENV_WITH(d), dir, fromUrl)).lines[0], /APPLIED/);
     assert.deepEqual((await q(d, 'SELECT lock_t, stmt_t FROM probe_90'))[0], { lock_t: '10s', stmt_t: '1min' });
     assert.equal((await q(d, "SELECT current_setting('lock_timeout') AS t"))[0].t, '0', 'CONTROL: the setting is local to the transaction, a fresh session has none');
@@ -229,7 +237,7 @@ suite('console migrations on a real PostgreSQL', () => {
     assert.equal(stuck.code, 1, stuck.out + stuck.err);
     assert.match(stuck.out, /lock timeout/);
     assert.ok(stuck.ms >= 9000 && stuck.ms < 60000, `ended after ${stuck.ms} ms (lock_timeout is 10 s)`);
-    assert.equal((await q(d, "SELECT to_regclass('public.control_migrations') IS NULL AS gone"))[0].gone, true, 'nothing was created while blocked');
+    assert.equal((await q(d, "SELECT to_regclass('public.schema_migrations') IS NULL AS gone"))[0].gone, true, 'nothing was created while blocked');
     await holder.close();
     assert.equal(cli(d, ['--console']).code, 0, 'CONTROL: released, the same command applies');
   });
@@ -246,7 +254,7 @@ suite('console migrations on a real PostgreSQL', () => {
     const [a, b] = await Promise.all([run(), run()]);
     assert.equal(a.code, 0, a.out);
     assert.equal(b.code, 0, b.out);
-    assert.deepEqual(await ledger(d), rawHashes());
+    assert.deepEqual(await ledger(d), expectedLedger());
   });
 });
 
@@ -273,7 +281,7 @@ suite('the deploy script\'s migrate block against the throwaway database (real d
     return { code: r.status, out: r.stdout, err: r.stderr, all: r.stdout + r.stderr, restart: r.stdout.includes('RESTART_REACHED'), dir, ms: Date.now() - t0 };
   }
 
-  it('fresh database: both plans, ONE snapshot, schema apply, console apply, then the restart is reached; run again: both current', async () => {
+  it('fresh database: both plans, ONE snapshot, schema apply, console confirms current, then the restart is reached; run again: both current', async () => {
     const d = await freshDb({ withTable: true });
     const first = deploy(d);
     assert.equal(first.code, 0, first.all);
@@ -283,7 +291,7 @@ suite('the deploy script\'s migrate block against the throwaway database (real d
     assert.match(first.out, /migrate: applied, schema now at/);
     assert.match(first.out, /migrate\(console\): applied, console now at/);
     assert.ok(first.restart);
-    assert.deepEqual(await ledger(d), rawHashes());
+    assert.deepEqual(await ledger(d), expectedLedger());
     const second = deploy(d);
     assert.equal(second.code, 0, second.all);
     assert.match(second.out, /migrate: current at \d+/);
@@ -292,29 +300,30 @@ suite('the deploy script\'s migrate block against the throwaway database (real d
     assert.ok(second.restart);
   });
 
-  it('some console files pending: snapshot, console apply only, then current', async () => {
+  it('some unified migrations pending: snapshot, apply once cleanly, then current', async () => {
     const d = await freshDb({ withTable: true });
     assert.equal(deploy(d).code, 0);
-    await q(d, 'DELETE FROM control_migrations WHERE name >= $1', [FILES[FILES.length - 2]]);
+    await q(d, 'DELETE FROM schema_migrations WHERE version >= $1', [FILES.length - 1]);
     const r = deploy(d);
     assert.equal(r.code, 0, r.all);
     assert.match(r.out, /migrate\(console\): 2 pending/);
+    assert.match(r.out, /migrate: applied, schema now at/);
     assert.match(r.out, /console now at/);
-    assert.doesNotMatch(r.out, /migrate: applied, schema/, 'the schema had nothing pending');
-    assert.deepEqual(await ledger(d), rawHashes());
+    assert.equal((r.out.match(/db:migrate snapshot OK|snapshot = Neon/g) || []).length, 1, 'one snapshot for unified migrate');
+    assert.deepEqual(await ledger(d), expectedLedger());
   });
 
   it('a changed applied file: exit 19, nothing applied, no restart (the pending file stays pending)', async () => {
     const d = await freshDb({ withTable: true });
     assert.equal(deploy(d).code, 0);
-    await q(d, 'UPDATE control_migrations SET sha256 = $1 WHERE name = $2', ['c'.repeat(64), FILES[3]]);
-    await q(d, 'DELETE FROM control_migrations WHERE name = $1', [FILES[FILES.length - 1]]);
+    await q(d, 'UPDATE schema_migrations SET checksum = $1 WHERE version = $2', ['c'.repeat(64), 4]);
+    await q(d, 'DELETE FROM schema_migrations WHERE version = $1', [FILES.length]);
     const r = deploy(d);
     assert.equal(r.code, 19, r.all);
-    assert.match(r.all, new RegExp(`${FILES[3]} changed after it was applied`));
-    assert.match(r.err, /console plan could not compare/);
+    assert.match(r.all, new RegExp(`${FILES[3].replace(/\.sql$/, '')} changed after it was applied`));
+    assert.match(r.err, /migrate NOT CHECKED - the plan could not read the migration ledger/);
     assert.ok(!r.restart);
-    assert.equal((await ledger(d)).some((x) => x[0] === FILES[FILES.length - 1]), false, 'nothing was applied');
+    assert.equal((await ledger(d)).some((x) => x[0] === FILES.length), false, 'nothing was applied');
   });
 
   it('an unreachable database: exit 19, no restart', () => {
@@ -323,17 +332,134 @@ suite('the deploy script\'s migrate block against the throwaway database (real d
     assert.ok(!r.restart);
   });
 
-  it('a console apply that cannot finish (lock held) is exit 21, the old build keeps serving (no restart), then the same deploy succeeds once released', async () => {
+  it('an apply that cannot finish (lock held) is exit 21, the old build keeps serving (no restart), then the same deploy succeeds once released', async () => {
     const d = await freshDb({ withTable: true });
     const holder = await holdLock(d);
     const r = deploy(d);
     assert.equal(r.code, 21, r.all);
-    assert.match(r.err, /migrate\(console\) apply failed \(exit 1\)/);
-    assert.match(r.err, /old build keeps serving and scanning/);
+    assert.match(r.err, /migrate(?:\(console\))? apply failed \(exit 1\)/);
+    assert.match(r.err, /old build keeps serving/);
     assert.ok(!r.restart);
     await holder.close();
     const again = deploy(d);
     assert.equal(again.code, 0, again.all);
     assert.ok(again.restart);
+  });
+});
+
+suite('GT-4.3 unified migrations (control_migrations -> schema_migrations) on real PostgreSQL 16', () => {
+  const CONTROL_TABLES = [
+    'control_audit', 'control_sessions', 'control_roles', 'control_events', 'control_heartbeats',
+    'control_severity_overrides', 'control_tenant_controls', 'control_passkeys', 'control_totp',
+    'control_recovery_codes', 'control_stepup_challenges', 'control_stepup_grants',
+    'control_stepup_attempts', 'control_stepup_lockouts', 'estate_scan_runs', 'estate_findings',
+    'module_stats', 'self_scan_runs', 'control_jobs',
+    'community_mentions', 'community_drafts', 'community_queries', 'community_collector_state',
+  ];
+  const migrate = loadControl('app/lib/control/migrate.ts');
+  const allMigrations = listMigrations(CONSOLE_DIR);
+  const unified = allMigrations.find((m) => /_control_schema_unified$/.test(m.name));
+  const extraDirs = [];
+
+  after(async () => {
+    for (const d of extraDirs) fs.rmSync(d, { recursive: true, force: true });
+    migrate.resetConsoleSchemaCache();
+    await closePools();
+  });
+
+  it('static ratchet: DDL_ALLOW_LIST is empty (0 files) and zero runtime files carry DDL', () => {
+    assert.equal(DDL_ALLOW_LIST.length, 0);
+    assert.deepEqual(filesWithDdl(), []);
+    assert.ok(unified, 'unified Mission Control migration exists in website/migrations/schema/');
+  });
+
+  it('fresh DB: runMigrations creates all product + Mission Control tables in schema_migrations and re-run applies 0', async () => {
+    const d = await freshDb();
+    const sql = createSql(d.url, {}, ENV);
+    const first = await runMigrations(d.db, CONSOLE_DIR);
+    assert.equal(first.status, 'applied', JSON.stringify(first));
+    assert.equal(first.applied.length, allMigrations.length);
+    assert.ok(first.applied.includes(unified.name));
+
+    const rows = await q(d, "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'");
+    const tables = new Set(rows.map((r) => r.table_name));
+    assert.deepEqual(CONTROL_TABLES.filter((t) => !tables.has(t)), [], 'every Mission Control table created by schema_migrations');
+
+    const second = await runMigrations(d.db, CONSOLE_DIR);
+    assert.equal(second.status, 'current');
+    assert.deepEqual(second.applied, []);
+
+    migrate.resetConsoleSchemaCache();
+    assert.deepEqual(await migrate.consoleSchemaState(sql, { dir: CONSOLE_DIR }), { state: 'ok' });
+    const status = await migrate.readConsoleSchemaStatus(() => sql, { dir: CONSOLE_DIR, force: true });
+    assert.equal(status.status, 'current');
+    assert.equal(status.applied, allMigrations.length);
+    assert.equal(status.latest, allMigrations[allMigrations.length - 1].file);
+  });
+
+  it('legacy prod upgrade path: existing Mission Control tables + control_migrations rows upgrade via schema_migrations with zero data loss', async () => {
+    const d = await freshDb();
+    const sql = createSql(d.url, {}, ENV);
+
+    // Step A: simulate existing prod DB prior to unification (migrations 1 .. unified.version - 1).
+    const preDir = makeTempDir('gt43-pre-');
+    extraDirs.push(preDir);
+    for (const m of allMigrations.filter((x) => x.version < unified.version)) {
+      fs.copyFileSync(path.join(CONSOLE_DIR, m.file), path.join(preDir, m.file));
+    }
+    const pre = await runMigrations(d.db, preDir);
+    assert.equal(pre.status, 'applied', JSON.stringify(pre));
+    assert.equal(pre.applied.length, unified.version - 1);
+
+    // Step B: simulate legacy Mission Control tables + legacy control_migrations ledger rows populated with live data.
+    const unifiedBlocks = parseBlocks(fs.readFileSync(path.join(CONSOLE_DIR, unified.file), 'utf8')).blocks;
+    for (const block of unifiedBlocks) await q(d, block);
+    await q(d, "INSERT INTO control_migrations (name, sha256) VALUES ('0001_control_audit.sql', $1), ('0034_control_jobs.sql', $2), ('0035_community_mentions.sql', $3)", ['a'.repeat(64), 'b'.repeat(64), 'f'.repeat(64)]);
+    await q(d, `INSERT INTO control_audit (seq, at, actor, role, ip, ua, action, input_sha256, before_state, after_state, prev_hash, entry_hash)
+      VALUES (1, '2026-12-12T00:00:00Z', 'craig', 'owner', '203.0.113.0', 'UA', 'session.login', $1, '{"ok":true}'::jsonb, NULL, $2, $3)`, ['c'.repeat(64), '0'.repeat(64), 'd'.repeat(64)]);
+    await q(d, "INSERT INTO control_roles (login, role, granted_by) VALUES ('craig', 'owner', 'bootstrap')");
+    await q(d, "INSERT INTO control_heartbeats (source, beat_at, state, detail) VALUES ('worker_tick', NOW(), 'ok', '{\"v\":1}'::jsonb)");
+    await q(d, "INSERT INTO control_jobs (kind, dedupe_key, actor, state) VALUES ('events_purge', 'legacy-key-1', 'system', 'done')");
+    await q(d, "INSERT INTO estate_scan_runs (source, platform, repo, sha, state, complete, findings_total) VALUES ('daily-intake', 'merjax', 'ccantynz/gatetest', $1, 'ok', true, 0)", ['e'.repeat(40)]);
+    await q(d, "INSERT INTO community_mentions (source, item_id, kind, author, body_text) VALUES ('hn', '42901234', 'story', 'founder_bob', 'GateTest zero-noise check')");
+
+    const snap = async () => JSON.stringify([
+      await q(d, 'SELECT * FROM control_migrations ORDER BY name'),
+      await q(d, 'SELECT * FROM control_audit ORDER BY seq'),
+      await q(d, 'SELECT * FROM control_roles ORDER BY login'),
+      await q(d, 'SELECT * FROM control_heartbeats ORDER BY source'),
+      await q(d, 'SELECT kind, dedupe_key, actor, state FROM control_jobs ORDER BY id'),
+      await q(d, 'SELECT source, platform, repo, sha, state, complete, findings_total FROM estate_scan_runs ORDER BY id'),
+      await q(d, 'SELECT source, item_id, kind, author, body_text FROM community_mentions ORDER BY id'),
+    ]);
+    const before = await snap();
+
+    migrate.resetConsoleSchemaCache();
+    const behind = await migrate.consoleSchemaState(sql, { dir: CONSOLE_DIR });
+    assert.equal(behind.state, 'not_checked');
+    assert.match(behind.reason, new RegExp(`1 pending \\(first ${unified.file.replace('.', '\\.')}\\)`));
+
+    // Step C: apply unified migration via canonical schema_migrations runner.
+    const upgraded = await runMigrations(d.db, CONSOLE_DIR);
+    assert.equal(upgraded.status, 'applied', JSON.stringify(upgraded));
+    assert.deepEqual(upgraded.applied, [unified.name]);
+
+    // Step D: verify ZERO data loss across every Mission Control table AND legacy control_migrations ledger.
+    assert.equal(await snap(), before, 'upgrade preserved every existing Mission Control and control_migrations row');
+    const triggers = (await q(d, "SELECT tgname FROM pg_trigger WHERE tgrelid = 'control_audit'::regclass AND NOT tgisinternal")).map((r) => r.tgname);
+    assert.deepEqual(triggers, ['control_audit_no_change'], 'exactly one append-only trigger after upgrade');
+    await assert.rejects(() => q(d, "UPDATE control_audit SET actor = 'mallory'"), /append-only/);
+    await assert.rejects(() => q(d, 'DELETE FROM control_audit'), /append-only/);
+    assert.equal((await runMigrations(d.db, CONSOLE_DIR)).status, 'current');
+    migrate.resetConsoleSchemaCache();
+    assert.deepEqual(await migrate.consoleSchemaState(sql, { dir: CONSOLE_DIR }), { state: 'ok' });
+  });
+
+  it('negative control: empty DB reports ledger missing with zero tables created', async () => {
+    const d = await freshDb();
+    const sql = createSql(d.url, {}, ENV);
+    migrate.resetConsoleSchemaCache();
+    assert.deepEqual(await migrate.consoleSchemaState(sql, { dir: CONSOLE_DIR }), { state: 'not_checked', reason: 'ledger missing' });
+    assert.deepEqual(await q(d, "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"), [], 'read-only check created zero tables');
   });
 });

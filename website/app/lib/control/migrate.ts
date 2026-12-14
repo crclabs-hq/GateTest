@@ -1,23 +1,13 @@
 /**
- * Numbered SQL migrations (the ADR-003 subset, ADR-008 section 2.1).
+ * Typed Mission Control wrapper over the unified schema migration runner (GT-4.3 / ADR-003 stage 4).
  *
- * website/migrations/NNNN_name.sql run in order, once each, recorded in
- * control_migrations (name, sha256). A file whose sha256 changed after it was
- * applied is REFUSED, and nothing later runs: a migration is edited by adding
- * a new file, never by rewriting history.
+ * All product and Mission Control migrations live in website/migrations/schema/NNNN_name.sql
+ * and are tracked in the single canonical schema_migrations ledger (website/app/lib/migrate/runner.js).
+ * A file whose checksum changed after it was applied is REFUSED, and nothing later runs.
  *
- * The logic is ONE plain-JavaScript core (migrate-core.js) that the deploy script
- * also runs (`scripts/db-migrate.js --console`); this file only adapts the app's
- * client to it. A request never calls the runner (ADR-015 section 8.4): requests
- * ask consoleSchemaState, which is read-only; the deploy applies.
- *
- * Neon's HTTP driver has no sessions, so a session-level pg_advisory_lock
- * would lock nothing. Each file instead runs as ONE non-interactive
- * transaction that starts with pg_advisory_xact_lock: concurrent runners
- * queue behind it, and a failed file leaves no half-applied DDL.
- *
- * File format: statements are separated by a line holding only "--;;" so a
- * dollar-quoted function body stays in one piece.
+ * The logic delegates through one plain-JavaScript bridge (migrate-core.js -> migrate/runner.js)
+ * that `scripts/db-migrate.js --console` also runs. A request never calls the runner
+ * (ADR-015 section 8.4): requests ask consoleSchemaState, which is read-only; the deploy applies.
  */
 
 import { logFailure, type Query, type Sql } from "./contracts";

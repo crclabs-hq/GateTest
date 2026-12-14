@@ -73,6 +73,7 @@ const COVERED_ELSEWHERE = {
   'lib/rate-limit.js': 'tests/heavy/limiter-namespaces-real-postgres.test.js (a repo-root lib, not under website/app/lib)',
   'website/app/api/web/scan/runtime-callback/route.ts': 'a route, not a store: it shaped scan_queue (scan-queue-store.js entry below); tests/scan-queue-routes-schema.test.js',
   'website/app/api/db/init/route.ts': 'a route, not a store: delegates schema init to runMigrations (ADR-003 stage 4, PR #11539); proven below and in tests/bundle-w2-estate-dbinit-forensic.test.js',
+  'website/app/lib/control/migrate-core.js': 'migration bridge, not a store: delegates to website/app/lib/migrate/runner.js (GT-4.3 unified schema_migrations); proven in tests/heavy/console-migrate-pg.test.js',
 };
 
 /** Each converted store (keyed by its path under website/app/lib): a core write, then a read that must see it. */

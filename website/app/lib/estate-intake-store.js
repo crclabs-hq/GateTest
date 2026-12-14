@@ -155,6 +155,13 @@ async function recordAcceptedEstateReport(sql, record) {
   }
 }
 
+function nonNegFinite(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v !== 'number' && (typeof v !== 'string' || !v.trim())) return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 async function readLatestEstateReports(sql) {
   if (typeof sql !== 'function') {
     return { ok: false, reason: 'intake_store_unreadable', latestByRepo: null };
@@ -180,8 +187,8 @@ async function readLatestEstateReports(sql) {
           commitSha: r.sha || null,
           acceptedAt: detail.acceptedAt || createdIso,
           gateStatus: detail.gateStatus || null,
-          findingsCount: Number(r.findings_total) || 0,
-          blockingCount: Number(detail.blockingCount) || 0,
+          findingsCount: nonNegFinite(r.findings_total),
+          blockingCount: nonNegFinite(detail.blockingCount),
           engineVersion: detail.engineVersion || null,
           digest: detail.digest || null,
         });
@@ -206,7 +213,11 @@ async function readEstateFreshness({ sql, expectedRepos, now, maxAgeMs = ESTATE_
     now,
     maxAgeMs,
   });
-  return { ...verdict, freshHours: ESTATE_FRESH_HOURS };
+  const latest = read.ok && read.latestByRepo ? read.latestByRepo : null;
+  const platforms = Array.isArray(verdict.platforms)
+    ? verdict.platforms.map((p) => { const r = latest && p.acceptedAt !== null ? latest.get(normalizeRepo(p.repo)) : null; return { ...p, blockingCount: r ? r.blockingCount : null, findingsCount: r ? r.findingsCount : null, gateStatus: r ? r.gateStatus : null }; })
+    : [];
+  return { ...verdict, platforms, freshHours: ESTATE_FRESH_HOURS };
 }
 
 module.exports = {
