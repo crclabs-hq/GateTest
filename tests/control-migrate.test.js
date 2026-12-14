@@ -19,15 +19,15 @@ function dirWith(files) {
 }
 
 describe('ensureMigrated', () => {
-  it('applies files in numeric order, once each, and records name + sha256', async () => {
-    const dir = dirWith({ '0002_b.sql': 'CREATE TABLE b (x int)', '0001_a.sql': 'CREATE TABLE a (x int)\n--;;\nCREATE INDEX a_x ON a (x)' });
+  it('applies files in numeric order, once each, and records version + name + checksum in schema_migrations', async () => {
+    const dir = dirWith({ '0002_b.sql': 'CREATE TABLE b (x int)', '0001_a.sql': 'CREATE TABLE a (x int)\n--#\nCREATE INDEX a_x ON a (x)' });
     const { sql, db } = makeFakeSql();
     const first = await migrate.ensureMigrated(sql, { dir });
     assert.equal(first.state, 'ok');
     assert.deepEqual(first.applied, ['0001_a.sql', '0002_b.sql']);
-    const ran = () => db.statements.filter((t) => !/^CREATE TABLE IF NOT EXISTS control_migrations/.test(t));
+    const ran = () => db.statements.filter((t) => !/^CREATE TABLE IF NOT EXISTS schema_migrations|^SELECT pg_advisory_xact_lock/.test(t));
     assert.deepEqual(ran(), ['CREATE TABLE a (x int)', 'CREATE INDEX a_x ON a (x)', 'CREATE TABLE b (x int)']);
-    assert.match(db.ledger.get('0001_a.sql'), /^[0-9a-f]{64}$/);
+    assert.match(db.ledger.get('0001_a.sql').checksum, /^[0-9a-f]{64}$/);
     const again = await migrate.ensureMigrated(sql, { dir });
     assert.deepEqual([again.state, again.applied], ['ok', []]);
     assert.equal(ran().length, 3, 'nothing ran twice');
@@ -41,7 +41,7 @@ describe('ensureMigrated', () => {
     fs.writeFileSync(path.join(dir, '0002_b.sql'), 'CREATE TABLE b (x int)');
     const r = await migrate.ensureMigrated(sql, { dir });
     assert.equal(r.state, 'not_checked');
-    assert.match(r.reason, /0001_a\.sql changed after it was applied/);
+    assert.match(r.reason, /0001_a changed after it was applied/);
     assert.deepEqual(r.applied, []);
     assert.equal(db.ledger.has('0002_b.sql'), false);
   });
@@ -66,42 +66,49 @@ describe('ensureMigrated', () => {
   });
 });
 
-describe('the shipped migrations', () => {
-  const dir = path.join(WEB, 'migrations');
+describe('the shipped migrations (unified website/migrations/schema)', () => {
+  const dir = path.join(WEB, 'migrations', 'schema');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  const controlFile = files.find((f) => /_control_schema_unified\.sql$/.test(f));
 
-  // Each Mission Control stage owns a block: core 0001-0019, step-up 0020-0029,
-  // persistence 0030-0049. Every shipped file is checked; the core tables must
-  // sit in core's own block.
-  it('are uniquely numbered 0001-0049, idempotent, apply through the runner, and core holds 0001-0019', async () => {
-    assert.ok(files.length >= 7);
+  it('are strictly contiguous in website/migrations/schema, idempotent in control_schema_unified, and apply through ensureMigrated', async () => {
+    assert.ok(files.length >= 29);
     const seen = new Set();
+    let expectedVersion = 1;
     for (const f of files) {
       assert.match(f, /^\d{4}_[a-z0-9_]+\.sql$/, `${f}: name is not NNNN_name.sql`);
       const n = Number(f.slice(0, 4));
-      assert.ok(n >= 1 && n <= 49, `${f} is outside 0001-0049`);
-      assert.ok(!seen.has(n), `${f} reuses number ${n}`);
+      assert.equal(n, expectedVersion, `${f}: expected contiguous version ${expectedVersion}, got ${n}`);
+      assert.equal(seen.has(n), false, `${f} reuses number ${n}`);
       seen.add(n);
-      if (/^\d{4}_control_(audit|sessions|roles|events|heartbeats|severity_overrides|tenant_controls)\.sql$/.test(f)) {
-        assert.ok(n <= 19, `${f} is a core table outside core's block 0001-0019`);
-      }
-      const body = fs.readFileSync(path.join(dir, f), 'utf8');
-      for (const s of migrate.statementsOf(body)) {
-        assert.match(s, /IF NOT EXISTS|CREATE OR REPLACE|DROP TRIGGER IF EXISTS|CREATE TRIGGER/, `${f}: non-idempotent statement: ${s.slice(0, 60)}`);
-      }
+      expectedVersion += 1;
+    }
+    assert.ok(controlFile, 'unified Mission Control schema migration exists in website/migrations/schema/');
+    assert.equal(Number(controlFile.slice(0, 4)) >= 29, true, `${controlFile} sits at unified schema version >= 29`);
+    const body = fs.readFileSync(path.join(dir, controlFile), 'utf8');
+    for (const s of migrate.statementsOf(body)) {
+      assert.match(s, /IF NOT EXISTS|CREATE OR REPLACE|DROP TRIGGER IF EXISTS|CREATE TRIGGER/, `${controlFile}: non-idempotent statement: ${s.slice(0, 60)}`);
     }
     const { sql, db } = makeFakeSql();
     const r = await migrate.ensureMigrated(sql, { dir });
+    assert.equal(r.state, 'ok', r.reason);
     assert.deepEqual(r.applied, files);
     assert.equal(db.ledger.size, files.length);
   });
 
-  it('create every table ADR-008 section 2.3 assigns to this stage', () => {
-    const all = files.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
-    for (const t of ['control_audit', 'control_sessions', 'control_roles', 'control_events', 'control_heartbeats', 'control_severity_overrides', 'control_tenant_controls']) {
-      assert.match(all, new RegExp(`CREATE TABLE IF NOT EXISTS ${t}\\b`), t);
+  it('create every Mission Control & Community Monitor table ADR-008/ADR-015/ADR-038 requires inside the unified schema home', () => {
+    const body = fs.readFileSync(path.join(dir, controlFile), 'utf8');
+    for (const t of [
+      'control_audit', 'control_sessions', 'control_roles', 'control_events', 'control_heartbeats',
+      'control_severity_overrides', 'control_tenant_controls', 'control_passkeys', 'control_totp',
+      'control_recovery_codes', 'control_stepup_challenges', 'control_stepup_grants',
+      'control_stepup_attempts', 'control_stepup_lockouts', 'estate_scan_runs', 'estate_findings',
+      'module_stats', 'self_scan_runs', 'control_jobs',
+      'community_mentions', 'community_drafts', 'community_queries', 'community_collector_state',
+    ]) {
+      assert.match(body, new RegExp(`CREATE TABLE IF NOT EXISTS ${t}\\b`), t);
     }
-    assert.match(all, /source\s+TEXT PRIMARY KEY[\s\S]*beat_at[\s\S]*state[\s\S]*detail\s+JSONB/);
+    assert.match(body, /source\s+TEXT PRIMARY KEY[\s\S]*beat_at[\s\S]*state[\s\S]*detail\s+JSONB/);
   });
 });
 
@@ -117,17 +124,20 @@ describe('login bridge refuses what it should', () => {
 describe('the console schema section of /api/platform-status (readConsoleSchemaStatus)', () => {
   const sha = (t) => require('node:crypto').createHash('sha256').update(t).digest('hex');
   const dir = () => dirWith({ '0001_a.sql': 'A', '0002_b.sql': 'B' });
-  /** A tagged client answering the plan's two reads. */
+  /** A tagged client answering the unified schema_migrations read. */
   const client = ({ present = true, rows = [], boom, hang } = {}) => {
-    const sql = (strings) => {
+    const sql = () => {
       if (hang) return new Promise(() => {});
       if (boom) return Promise.reject(new Error(boom));
-      return Promise.resolve(/to_regclass/.test(strings.join('?')) ? [{ present }] : rows);
+      if (!present) return Promise.reject(Object.assign(new Error('relation "schema_migrations" does not exist'), { code: '42P01' }));
+      return Promise.resolve(rows);
     };
     sql.query = sql;
     return () => sql;
   };
-  const rows = (...pairs) => pairs.map(([name, t]) => ({ name, sha256: sha(t) }));
+  const rows = (...pairs) => pairs.map(([name, t]) => ({
+    version: Number(name.slice(0, 4)), name: name.replace(/\.sql$/, ''), checksum: sha(t),
+  }));
   const read = (get, d) => { migrate.resetConsoleSchemaCache(); return migrate.readConsoleSchemaStatus(get, { dir: d, force: true, timeoutMs: 80 }); };
 
   it('current: every file applied', async () => {
@@ -142,7 +152,7 @@ describe('the console schema section of /api/platform-status (readConsoleSchemaS
     const cases = [
       [client({ boom: 'connect ECONNREFUSED 10.9.9.9:5432 /var/secret/path' }), /ledger unreadable/],
       [client({ hang: true }), /timed out/],
-      [client({ rows: [{ name: '0001_a.sql', sha256: 'f'.repeat(64) }] }), /1 applied file\(s\) changed/],
+      [client({ rows: [{ version: 1, name: '0001_a', checksum: 'f'.repeat(64) }] }), /1 applied file\(s\) changed/],
       [() => { throw new Error('DATABASE_URL is not set postgres://u:pw@h/db'); }, /no database connection/],
     ];
     for (const [get, re] of cases) {
