@@ -6,7 +6,7 @@ const fs = require('node:fs'), http = require('node:http'), path = require('node
 const { renderUrlInWorker, WORKER_CONTEXT, WEB_REQUEST_CONTEXT } = require('../src/core/url-render-worker');
 const { WEBRTC_STRIP_SCRIPT, resolvePlaywright, installRenderRouteGuard, createPlaywrightUrlRenderer } = require('../src/core/url-render-playwright');
 const { renderUrlForWorkerScan, scanUrlInWorker } = require('../website/app/lib/worker-url-scan');
-const { browserRequired } = require('./helpers/browser');
+const { requiredFlag } = require('./helpers/required-in-ci');
 
 const SSR_HTML = '<!doctype html><html><head><title>Static SSR Guide</title></head><body><main><h1>Static SSR Guide</h1><p>This server-rendered document ships complete visible documentation directly in HTML without requiring headless browser JavaScript execution.</p></main></body></html>';
 const SPA_HTML = '<!doctype html><html><head><title>SPA Shell</title></head><body><div id="root"></div><script>document.getElementById("root").textContent="hydrated client application content rendered inside scan worker with WebRTC=" + typeof window.RTCPeerConnection;</script></body></html>';
@@ -15,7 +15,7 @@ const VICTIM_SECRET = 'TOP_SECRET_VICTIM_PAYLOAD_GT_F140';
 const PUBLIC_DNS = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
 const readBody = (req, cb) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => cb(Buffer.concat(c).toString('utf8'))); };
 const hasLocalChromium = () => {
-  if (browserRequired()) return true;
+  if (requiredFlag('GATETEST_REQUIRE_BROWSER', process.env, { required: 'browser tests must run', optional: 'they may skip' })) return true;
   const pw = resolvePlaywright();
   try {
     const exe = pw?.chromium?.executablePath && pw.chromium.executablePath();
