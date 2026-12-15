@@ -78,7 +78,7 @@ test('a sale that could not be delivered is refused; MCP needs no repository (co
 test('unsellable inputs are refused (control pair)', () => {
   assert.strictEqual(build({ skuId: 'nope' }).status, 400);
   assert.strictEqual(build({ skuId: 'quick', annual: true }).status, 400);
-  assert.strictEqual(build({ skuId: 'starter' }).status, 400, 'waitlist SKU');
+  assert.strictEqual(build({ skuId: 'enterprise' }).status, 400, 'contact-only SKU');
   for (const badInput of [null, undefined, [], 'continuous']) {
     const r = annual.buildTaxAwareCheckoutParams(badInput);
     assert.strictEqual(r.ok, false, String(badInput));
