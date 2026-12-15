@@ -113,6 +113,17 @@ jobs:
       - name: Build compiled dist/ bundle
         run: npm run build:dist
 
+      # Own-checkout depth-1 runners clone shallow history, which causes
+      # scripts/ops/stale-doc-check.js (GT-F.150) to report not_checked (exit 2)
+      # during the release test suite. Deepen when shallow (matching ci.yml).
+      - name: Unshallow git history for stale-doc-checker
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            if ! git fetch origin main --unshallow && ! git fetch origin --unshallow; then
+              echo "deepen from origin failed; stale-doc-checker may report not_checked" >&2
+            fi
+          fi
+
       # The suite's real-browser tests run here as on the merge gate: the
       # same Chromium install (scripts/ops/playwright-chromium.sh, one
       # definition) and GATETEST_REQUIRE_BROWSER=1, so a release cannot ship
