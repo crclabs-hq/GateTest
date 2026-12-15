@@ -64,7 +64,6 @@
 {"id":"page:/integrations","kind":"page","path":"/integrations","source":"website/app/integrations/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/integrations","expect":[200]},
 {"id":"page:/legal/acceptable-use","kind":"page","path":"/legal/acceptable-use","source":"website/app/legal/acceptable-use/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/legal/acceptable-use","expect":[200]},
 {"id":"page:/legal/ai-transparency","kind":"page","path":"/legal/ai-transparency","source":"website/app/legal/ai-transparency/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/legal/ai-transparency","expect":[200]},
-{"id":"page:/legal/children","kind":"page","path":"/legal/children","source":"website/app/legal/children/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/legal/children","expect":[200]},
 {"id":"page:/legal/cookies","kind":"page","path":"/legal/cookies","source":"website/app/legal/cookies/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/legal/cookies","expect":[200]},
 {"id":"page:/legal/dpa","kind":"page","path":"/legal/dpa","source":"website/app/legal/dpa/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/legal/dpa","expect":[200]},
 {"id":"page:/legal","kind":"page","path":"/legal","source":"website/app/legal/page.tsx","expected":"working","dependsOn":[],"repairs":[],"probe":"page","request":"/legal","expect":[200]},

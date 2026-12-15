@@ -33,8 +33,8 @@ const F = require(path.join(LEGAL, '_facts.js'));
 const P = require(path.join(LEGAL, '_pages.js'));
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-// Part 1 of 2 of GT-C.1: these six pages (four public + two gated) land in part 2 (stacked on this one), which restores the full list.
-const PART2_PAGES = ['dmca', 'do-not-sell', 'california-notice', 'accessibility', 'compliance', 'impressum'];
+// Part 1 of 2 of GT-C.1: these seven pages (five public + two gated) land in part 2 (stacked on this one), which restores the full list.
+const PART2_PAGES = ['dmca', 'do-not-sell', 'california-notice', 'children', 'accessibility', 'compliance', 'impressum'];
 const SEVENTEEN = [
   'terms', 'acceptable-use', 'sla', 'refunds', 'dmca',
   'privacy', 'cookies', 'dpa', 'sub-processors', 'do-not-sell', 'california-notice', 'children',

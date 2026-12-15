@@ -57,7 +57,7 @@ export const SECTIONS_3: LegalSection[] = [
     id: "children",
     heading: "Children",
     body: [
-      { p: `GateTest is a developer tool for adults and organisations. It is not directed at anyone under ${F.CHILD_AGE}, and we do not knowingly collect personal data from anyone under ${F.CHILD_AGE}. If you believe a child has created an account, e-mail us and we will delete it. More in [Children's Privacy](/legal/children).` },
+      { p: `GateTest is a developer tool for adults and organisations. It is not directed at anyone under ${F.CHILD_AGE}, and we do not knowingly collect personal data from anyone under ${F.CHILD_AGE}. If you believe a child has created an account, e-mail us and we will delete it.` },
     ],
   },
   {

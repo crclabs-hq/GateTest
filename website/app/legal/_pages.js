@@ -37,7 +37,6 @@ const LEGAL_PAGES = [
   { slug: 'cookies', label: 'Cookie Policy', group: 'Privacy' },
   { slug: 'dpa', label: 'Data Processing Addendum', group: 'Privacy' },
   { slug: 'sub-processors', label: 'Sub-processors', group: 'Privacy' },
-  { slug: 'children', label: "Children's Privacy", group: 'Privacy' },
 
   { slug: 'security', label: 'Security & Disclosure', group: 'Trust' },
   { slug: 'ai-transparency', label: 'AI Transparency', group: 'Trust' },
