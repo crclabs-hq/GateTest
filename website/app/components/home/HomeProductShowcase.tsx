@@ -4,7 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import precision from "../../data/precision.json";
 import fakeFix from "../HeroFakeFixSample.json";
-import { CHECKS, CORPUS_SIZE, MEASURED_ON, NOT_CHECKED, QUICK_CHECKS, REPRODUCE_ONE_LINE, SCAN_SECONDS, proof, ticked } from "./home-data";
+import { CLI_QUICK_COMMAND } from "../../lib/distribution";
+import { CHECKS, CORPUS_SIZE, MEASURED_ON, NOT_CHECKED, QUICK_CHECKS, SCAN_SECONDS, proof, ticked } from "./home-data";
 
 const VIEWS = [
   { id: "pr", label: "1. PR Gate & Code Proof", url: "gatetest.io/pr/gate-verdict" },
@@ -34,6 +35,8 @@ export function HomeProductShowcase() {
   const isFakeFix = findingIdx === proof.findings.length;
   const active = proof.findings[findingIdx] ?? proof.findings[0];
   const activeRepo = CORPUS_CARDS[repoIdx] ?? CORPUS_CARDS[0];
+  const activeRepoDir = activeRepo.url.replace(/\.git$/, "").split("/").pop() ?? activeRepo.name;
+  const activeRepoCmd = `git clone ${activeRepo.url} && cd ${activeRepoDir} && git checkout ${activeRepo.sha.slice(0, 7)} && ${CLI_QUICK_COMMAND} --offline`;
 
   return (
     <section id="product-ui" className="hm-section hfl-showcase" aria-labelledby="hfl-ui-h">
@@ -168,7 +171,7 @@ export function HomeProductShowcase() {
                             <code>{repo.sha.slice(0, 7)}</code>
                           </span>
                           <span className="hfl-oss-stat">{hasBlock ? `${repo.blocking} blocking` : "Clean pass"}</span>
-                          <span className="hfl-oss-note">{hasBlock ? "Real findings pinned" : "Zero blocking alarms"}</span>
+                          <span className="hfl-oss-note">{"floor" in repo ? "Recall floor verified" : hasBlock ? "Tracked blocking ceiling" : "Zero blocking alarms"}</span>
                         </button>
                       );
                     })}
@@ -178,7 +181,7 @@ export function HomeProductShowcase() {
                     <div>
                       <strong>{activeRepo.name} @ {activeRepo.sha.slice(0, 7)}</strong>
                       <p>{activeRepo.why}</p>
-                      <pre className="hfl-pre">{REPRODUCE_ONE_LINE}</pre>
+                      <pre className="hfl-pre">{activeRepoCmd}</pre>
                     </div>
                     <div className="hfl-actions">
                       <Link className="btn-cta hm-btn min-h-11" href="/precision">Inspect all {CORPUS_SIZE} repos</Link>

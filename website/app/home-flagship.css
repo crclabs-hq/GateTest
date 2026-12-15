@@ -74,11 +74,11 @@
 .hfl-panel-top h3 { margin: 0; font-size: clamp(20px, 2vw, 26px); font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
 .hfl-mono { margin: 5px 0 0; font: 13px var(--font-mono); color: var(--ink-2); }
 .hfl-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; font: 600 12px var(--font-mono); }
-.hfl-pill-found { background: var(--found-fill); border: 1px solid var(--found-line); color: var(--found-hot); }
+.hfl-pill-found[data-finding] { background: var(--found-fill); border: 1px solid var(--found-line); color: var(--found-hot); }
 .hfl-pill-pass { background: color-mix(in srgb, var(--blue-mark) 28%, transparent); border: 1px solid var(--sky); color: var(--ink); }
 .hfl-subtabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
 .hfl-subtab { border: 1px solid var(--line-2); background: color-mix(in srgb, var(--mist) 82%, transparent); color: var(--ink-2); font: 12.5px var(--font-mono); padding: 0 14px; border-radius: 10px; cursor: pointer; transition: border-color 0.16s ease, background 0.16s ease; }
-.hfl-subtab[aria-pressed="true"] { background: var(--found-fill); border-color: var(--found-line); color: var(--found-hot); }
+.hfl-subtab[data-finding][aria-pressed="true"] { background: var(--found-fill); border-color: var(--found-line); color: var(--found-hot); }
 .hfl-split { display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(0, 0.76fr); gap: 22px; }
 .hfl-codebox { border-radius: 18px; border: 1px solid var(--line-2); background: var(--ground-deep); padding: 20px 22px; }
 .hfl-codehead { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--line); font: 12.5px var(--font-mono); color: var(--sky); }
@@ -87,8 +87,8 @@
 .hfl-cl i { display: inline-block; width: 2.2em; font-style: normal; color: var(--sky); }
 .hfl-cl[data-finding] { background: color-mix(in srgb, var(--found) 24%, transparent); color: var(--ink); box-shadow: inset 3px 0 0 var(--found); }
 .hfl-code-lines { display: grid; gap: 10px; }
-.hfl-code-line { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--found-line); background: var(--found-fill); color: var(--ink); font: 13px/1.55 var(--font-mono); }
-.hfl-code-line b { color: var(--found-hot); }
+.hfl-code-line[data-finding] { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--found-line); background: var(--found-fill); color: var(--ink); font: 13px/1.55 var(--font-mono); }
+.hfl-code-line[data-finding] b { color: var(--found-hot); }
 .hfl-finding-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--ink); line-height: 1.4; }
 .hfl-finding-msg { margin: 10px 0 0; font-size: 15px; color: var(--ink-2); line-height: 1.56; }
 .hfl-fix-note { margin-top: 16px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line-2); background: color-mix(in srgb, var(--blue-mark) 14%, var(--ground)); }
