@@ -13,13 +13,13 @@ export const metadata: Metadata = contentMetadata({
   keywords: ["code quality blog", "application security blog", "sast", "ai code review"],
 });
 
-const TOPIC_CLUSTERS: { href: string; label: string; summary: string }[] = [
-  { href: "/precision", label: "Measured rule precision", summary: "Blocking standing comes from judged runs on pinned third-party repositories with published Wilson lower-bound precision evidence." },
-  { href: "/modules", label: "Deterministic scan modules", summary: "Inspect every static analysis check across security, supply chain, authentication, configuration, performance, and accessibility." },
-  { href: "/no-slop", label: "No-Slop & fake-fix defense", summary: "Catch empty catch blocks, skipped assertions, weakened tests, and placeholder stubs before AI-assisted pull requests merge." },
-  { href: "/packs", label: "Zero-egress audit packs", summary: "Run self-contained domain audit suites offline inside private CI runners with verifiable evidence outputs and explicit coverage." },
-  { href: "/enterprise", label: "Enterprise & sovereign deployment", summary: "Dedicated on-premises appliance options, commercial agreements, and zero-egress governance for regulated engineering teams." },
-  { href: "/wp", label: "WordPress security & health", summary: "Live URL hardening checks, plugin vulnerability inspection, and PHP AST validation built for WordPress teams and agencies." },
+const TOPIC_CLUSTERS: { href: string; label: string; blurb: string }[] = [
+  { href: "/precision", label: "Measured rule precision", blurb: "Blocking standing comes from judged runs on pinned third-party repositories with published Wilson lower-bound precision evidence." },
+  { href: "/modules", label: "Deterministic scan modules", blurb: "Inspect every static analysis check across security, supply chain, authentication, configuration, performance, and accessibility." },
+  { href: "/no-slop", label: "No-Slop & fake-fix defense", blurb: "Catch empty catch blocks, skipped assertions, weakened tests, and placeholder stubs before AI-assisted pull requests merge." },
+  { href: "/packs", label: "Zero-egress audit packs", blurb: "Run self-contained domain audit suites offline inside private CI runners with verifiable evidence outputs and explicit coverage." },
+  { href: "/enterprise", label: "Enterprise & sovereign deployment", blurb: "Dedicated on-premises appliance options, commercial agreements, and zero-egress governance for regulated engineering teams." },
+  { href: "/wp", label: "WordPress security & health", blurb: "Live URL hardening checks, plugin vulnerability inspection, and PHP AST validation built for WordPress teams and agencies." },
 ];
 
 export default function BlogIndexPage() {
@@ -71,7 +71,7 @@ export default function BlogIndexPage() {
             {TOPIC_CLUSTERS.map((topic) => (
               <Link key={topic.href} href={topic.href} className="card block p-5 min-h-11">
                 <h3 className="font-semibold text-foreground text-sm mb-1.5">{topic.label} &rarr;</h3>
-                <p className="text-xs text-muted leading-relaxed">{topic.summary}</p>
+                <p className="text-xs text-muted leading-relaxed">{topic.blurb}</p>
               </Link>
             ))}
           </div>
