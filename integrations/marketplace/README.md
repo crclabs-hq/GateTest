@@ -11,7 +11,7 @@ Complete every step in order. The listing will be reviewed by GitHub staff (typi
 
 ## Prerequisites (confirm before starting)
 
-- [ ] GitHub App **gatetest-hq** (App ID 3766251) is already created under the `crclabs-hq` organisation account
+- [ ] GitHub App **gatetest-app** (App ID 3766251) is already created under the `crclabs-hq` organisation account
 - [ ] The app is installed on at least one repository (required to publish)
 - [ ] You are signed in to GitHub as the account that owns the app
 - [ ] A 1544×500 px banner image is ready (PNG or JPEG — none is committed; compose one from the logo at `website/public/logo-512.png`)
@@ -24,7 +24,7 @@ Complete every step in order. The listing will be reviewed by GitHub staff (typi
 ## Step 1 — Open the GitHub App settings
 
 1. Go to **https://github.com/organizations/crclabs-hq/settings/apps** (the app is owned by the `crclabs-hq` org, not a personal account).
-2. Click **gatetest-hq**.
+2. Click **gatetest-app**.
 3. In the left sidebar, click **Marketplace listing**.
    - If you don't see this option, the app must first be installed on at least one repo. Install it on `crclabs-hq/gatetest` via the "Install App" tab.
 
@@ -138,12 +138,12 @@ This agreement covers revenue sharing (GitHub takes 0% as of 2024 for new listin
 
 Once approved:
 
-1. The listing goes live at `https://github.com/marketplace/gatetest-hq` (or similar slug). The composite Action is already live separately at `https://github.com/marketplace/actions/gatetest-quality-gate`.
+1. The listing goes live at `https://github.com/marketplace/gatetest-app` (or similar slug). The composite Action is already live separately at `https://github.com/marketplace/actions/gatetest-quality-gate`.
 2. GitHub sends you a confirmation email with the live URL.
 3. Update `CLAUDE.md` Known Issue #29 to DONE.
 4. Add the Marketplace badge to `website/app/page.tsx` and `README.md`:
    ```
-   [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-GateTest-blue?logo=github)](https://github.com/marketplace/gatetest-hq)
+   [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-GateTest-blue?logo=github)](https://github.com/marketplace/gatetest-app)
    ```
 5. Announce in any mailing list / social channels.
 

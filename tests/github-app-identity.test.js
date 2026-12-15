@@ -48,7 +48,7 @@ function sourceFiles(root, exts) {
 
 describe('github-app-identity — the declaration', () => {
   it('names the live App, not the stale one', () => {
-    assert.strictEqual(engine.APP_SLUG, 'gatetest-hq');
+    assert.strictEqual(engine.APP_SLUG, 'gatetest-app');
     assert.strictEqual(engine.APP_ID, 3766251);
   });
 

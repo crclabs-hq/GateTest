@@ -193,7 +193,7 @@ describe('private-repository links read distribution.actionPublic', () => {
     for (const name of CONSTANTS) assert.ok(isPrivateRef(value(name)), `${name} (${value(name)}) matches no known private route`);
     assert.ok(privateRoutesIn(value('SAMPLE_REPORT_URL')).includes('sample-report'), 'the sample report is a named route in the fixture');
     for (const r of PRIVATE_ROUTES) assert.ok(privateRoutesIn(r.example).includes(r.id), `${r.id} does not match its own example`);
-    assert.deepEqual(privateRoutesIn('https://github.com/apps/gatetest-hq/installations/new'), [], 'the public App is not a private route');
+    assert.deepEqual(privateRoutesIn('https://github.com/apps/gatetest-app/installations/new'), [], 'the public App is not a private route');
     assert.deepEqual(privateRoutesIn('https://github.com/crclabs-hq/gatetest-arena'), [], 'a public sibling repository is not a private route');
   });
 });

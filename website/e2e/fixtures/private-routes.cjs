@@ -7,7 +7,7 @@
  *
  * While `distribution.actionPublic` is false (website/app/lib/distribution.ts)
  * every one of these is a dead end for a visitor. Statuses measured signed
- * out on 2026-10-08 (01-measure.md); only github.com/apps/gatetest-hq, the
+ * out on 2026-10-08 (01-measure.md); only github.com/apps/gatetest-app, the
  * public GitHub App, answered 200, and it is deliberately NOT matched here.
  *
  * Read by:
