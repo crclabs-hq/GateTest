@@ -93,7 +93,13 @@ function requestUrl(targetUrl, { authHeader, timeoutMs }) {
     const headers = { 'user-agent': 'GateTest-Staging-Smoke-Gate/1.0', accept: 'text/html,application/json;q=0.9,*/*;q=0.8', connection: 'close' };
     if (authHeader) headers.authorization = authHeader;
     let settled = false;
-    const finish = (outcome) => { if (!settled) { settled = true; resolve(outcome); } };
+    let deadlineTimer = null;
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      resolve(outcome);
+    };
     const req = client.request(targetUrl, { method: 'GET', headers, timeout: timeoutMs }, (res) => {
       const chunks = [];
       let total = 0;
@@ -104,6 +110,10 @@ function requestUrl(targetUrl, { authHeader, timeoutMs }) {
       res.on('end', () => finish({ ok: true, statusCode: res.statusCode || 0, headers: res.headers || {}, body: Buffer.concat(chunks).toString('utf8') }));
       res.on('error', (err) => finish({ ok: false, reason: `response stream error: ${err.code || err.message}` }));
     });
+    deadlineTimer = setTimeout(() => {
+      req.destroy(new Error(`request deadline exceeded after ${timeoutMs}ms`));
+      finish({ ok: false, reason: `transport error: request deadline exceeded after ${timeoutMs}ms` });
+    }, timeoutMs);
     req.on('timeout', () => req.destroy(new Error(`request timed out after ${timeoutMs}ms`)));
     req.on('error', (err) => finish({ ok: false, reason: `transport error: ${err.code || err.message}` }));
     req.end();
@@ -170,7 +180,20 @@ export async function runStagingSmokeGate(options = {}) {
 
   const routeResults = [];
   for (const route of routes) {
-    const res = await requestUrl(new URL(route, baseUrl), { authHeader: auth.header, timeoutMs });
+    let resolved;
+    try { resolved = new URL(route, baseUrl); } catch (err) {
+      const issue = `invalid route "${route}": ${err.message}`;
+      failures.push(`${route}: ${issue}`);
+      routeResults.push({ path: route, statusCode: null, title: null, noindex: false, passed: false, notChecked: false, issues: [issue] });
+      continue;
+    }
+    if (resolved.origin !== baseUrl.origin) {
+      const issue = `cross-origin route refused (${resolved.origin} !== ${baseUrl.origin})`;
+      failures.push(`${route}: ${issue}`);
+      routeResults.push({ path: route, statusCode: null, title: null, noindex: false, passed: false, notChecked: false, issues: [issue] });
+      continue;
+    }
+    const res = await requestUrl(resolved, { authHeader: auth.header, timeoutMs });
     if (!res.ok) {
       notCheckedReasons.push(`${route}: ${res.reason}`);
       routeResults.push({ path: route, statusCode: null, title: null, noindex: false, passed: false, notChecked: true, issues: [res.reason] });

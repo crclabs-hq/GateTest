@@ -21,7 +21,7 @@ Staging is physically and logically isolated from production (`gatetest.io`) so 
 
 ### Staging Host Config Files
 - **Front door:** `infra/staging/Caddyfile.staging` — TLS 1.2/1.3, `admin off`, stripped `Server` / `X-Powered-By` / `Via` headers, 26 MB request cap, mandatory `X-Robots-Tag "noindex, nofollow, noarchive"`, fail-closed Basic Auth via env vars (zero hardcoded hashes), and loopback reverse proxy to `127.0.0.1:{$STAGING_ACTIVE_PORT:3001}` with `lb_try_duration 20s`.
-- **Dual-slot systemd template:** `infra/staging/gatetest-web@.service` — hardened ADR-009 sandbox (`User=gatetest`, `Group=gatetest`, `ProtectSystem=strict`, `NoNewPrivileges=yes`, `ProtectHome=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=`, `MemoryMax=2G`, `Restart=on-failure`) executing from `/opt/gatetest/releases/current/website` on `PORT=%i` (`3001` or `3002`).
+- **Dual-slot systemd template:** `infra/staging/gatetest-web@.service` — hardened ADR-009 sandbox (`User=gatetest`, `Group=gatetest`, `ProtectSystem=strict`, `NoNewPrivileges=yes`, `ProtectHome=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=`, `MemoryMax=2G`, `Restart=on-failure`) executing from `/opt/gatetest/releases/slot-%i/website` on `PORT=%i` (`3001` or `3002`), so each slot serves its own release symlink independently before cutover.
 - **Bootstrap env drop-ins:** Provide `ACME_EMAIL`, `STAGING_HOST`, `STAGING_AUTH_USER`, `STAGING_AUTH_BCRYPT`, and `STAGING_ACTIVE_PORT` in root-only `0600` systemd drop-ins; never commit credentials or hashes to git.
 
 ---
@@ -51,19 +51,20 @@ Every release promotes through three fail-closed gates:
 
 ## 3. Blue/Green Dual-Slot Cutover (`scripts/deploy/blue-green-slot.sh`)
 
-Immutable releases live under `<root>/releases/<sha>` with atomic `<root>/releases/current` and `<root>/releases/previous` symlinks plus `<root>/state/active-port` (`3001` <-> `3002`).
+Immutable releases live under `<root>/releases/<sha>` with atomic per-slot symlinks (`<root>/releases/slot-3001`, `<root>/releases/slot-3002`), `<root>/releases/current`, and `<root>/releases/previous` plus `<root>/state/active-port` (`3001` <-> `3002`).
 
 ```bash
 bash scripts/deploy/blue-green-slot.sh \
   --root /opt/gatetest \
   --sha "${RELEASE_SHA}" \
-  --health-cmd 'node scripts/deploy/staging-smoke-gate.mjs --url "http://127.0.0.1:${GATETEST_TARGET_PORT}" --commit "${GATETEST_RELEASE_SHA}"' \
-  --cutover-cmd 'printf "STAGING_ACTIVE_PORT=%s\n" "${GATETEST_TARGET_PORT}" > /etc/systemd/system/caddy.service.d/active-port.conf && systemctl daemon-reload && systemctl reload caddy'
+  --health-cmd 'systemctl restart "gatetest-web@${GATETEST_TARGET_PORT}.service" && node scripts/deploy/staging-smoke-gate.mjs --url "http://127.0.0.1:${GATETEST_TARGET_PORT}" --commit "${GATETEST_RELEASE_SHA}"' \
+  --cutover-cmd 'tmp=$(mktemp /etc/systemd/system/caddy.service.d/.active-port.XXXXXX) && printf "[Service]\nEnvironment=STAGING_ACTIVE_PORT=%s\n" "${GATETEST_TARGET_PORT}" > "$tmp" && mv -f -- "$tmp" /etc/systemd/system/caddy.service.d/active-port.conf && systemctl daemon-reload && systemctl restart caddy'
 ```
 
-- **Fail-closed pre-cutover verification:** `--health-cmd` executes against the standby port (`GATETEST_TARGET_PORT`) BEFORE `current`, `previous`, or `state/active-port` are mutated. If health fails, live traffic stays untouched on the existing slot and the script exits `1`.
-- **Automatic rollback on cutover error:** If `--cutover-cmd` fails, the script restores the previous symlinks and `state/active-port` and exits `1`.
-- **Retention pruning:** Keeps the last 5 verified release directories (plus active `current` and `previous`) and removes older directories automatically.
+- **Fail-closed pre-cutover verification:** `blue-green-slot.sh` atomically points `releases/slot-${GATETEST_TARGET_PORT}` -> `${RELEASE_SHA}` and runs `--health-cmd` BEFORE `current`, `previous`, or `state/active-port` are mutated. If health fails, the standby slot symlink is restored, live traffic stays untouched on the existing slot, and the script exits `1`.
+- **Caddy cutover note:** Because `infra/staging/Caddyfile.staging` sets `admin off` (disabling the admin API used by `caddy reload`) and systemd `reload` does not refresh `Environment=`, the cutover writes a valid `[Service]` drop-in atomically and runs `systemctl daemon-reload && systemctl restart caddy`.
+- **Automatic rollback on cutover error:** If `--cutover-cmd` fails, the script restores the previous `current`, `previous`, per-slot symlink, and `state/active-port` and exits `1`.
+- **Retention pruning:** Keeps the last 5 verified release directories (plus `current`, `previous`, `slot-3001`, and `slot-3002` targets) and removes older verified directories automatically.
 
 ---
 
@@ -74,12 +75,12 @@ To revert a bad release in under 5 seconds without rebuilding:
 ```bash
 bash scripts/deploy/gatetest-rollback.sh \
   --root /opt/gatetest \
-  --health-cmd 'node scripts/deploy/staging-smoke-gate.mjs --url "http://127.0.0.1:${GATETEST_TARGET_PORT}" --commit "${GATETEST_RELEASE_SHA}"' \
-  --cutover-cmd 'printf "STAGING_ACTIVE_PORT=%s\n" "${GATETEST_TARGET_PORT}" > /etc/systemd/system/caddy.service.d/active-port.conf && systemctl daemon-reload && systemctl reload caddy'
+  --health-cmd 'systemctl restart "gatetest-web@${GATETEST_TARGET_PORT}.service" && node scripts/deploy/staging-smoke-gate.mjs --url "http://127.0.0.1:${GATETEST_TARGET_PORT}" --commit "${GATETEST_RELEASE_SHA}"' \
+  --cutover-cmd 'tmp=$(mktemp /etc/systemd/system/caddy.service.d/.active-port.XXXXXX) && printf "[Service]\nEnvironment=STAGING_ACTIVE_PORT=%s\n" "${GATETEST_TARGET_PORT}" > "$tmp" && mv -f -- "$tmp" /etc/systemd/system/caddy.service.d/active-port.conf && systemctl daemon-reload && systemctl restart caddy'
 ```
 
 - Verifies `<root>/releases/previous` exists and points to a valid release directory (exits `1` cleanly if none exists).
-- Optionally verifies health on the standby port before swapping.
+- Points `releases/slot-${GATETEST_TARGET_PORT}` to the rollback target and verifies optional `--health-cmd` before swapping.
 - Atomically swaps `current` back to `previous`, flips `state/active-port` (`3001` <-> `3002`), and runs `--cutover-cmd` (restoring prior state if cutover fails).
 
 ---

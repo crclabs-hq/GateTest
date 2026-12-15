@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/gatetest/releases/current/website
+WorkingDirectory=/opt/gatetest/releases/slot-%i/website
 EnvironmentFile=/opt/gatetest/shared/.env.staging
 EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
 Environment=NODE_ENV=production
@@ -32,8 +32,8 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
 ReadWritePaths=/var/lib/gatetest
-ReadWritePaths=-/opt/gatetest/releases/current/website/.next/cache
-ReadWritePaths=-/opt/gatetest/releases/current/website/.next/server/app
+ReadWritePaths=-/opt/gatetest/releases/slot-%i/website/.next/cache
+ReadWritePaths=-/opt/gatetest/releases/slot-%i/website/.next/server/app
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
