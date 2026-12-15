@@ -60,7 +60,7 @@ const SCENE_BY_PRODUCT: Record<string, SceneKey> = {
   continuous: "platform",
 };
 
-const VIDEO_BY_PRODUCT: Partial<Record<string, { src: string; poster: string; caption: string; badge: string }>> = {
+const VIDEO_BY_PRODUCT: Partial<Record<string, { src: string; poster?: string; caption: string; badge: string }>> = {
   "scan-and-fix": {
     src: "/hero/microvm-chamber-loop.mp4",
     poster: "/hero/microvm-chamber-poster.jpg",
@@ -75,7 +75,6 @@ const VIDEO_BY_PRODUCT: Partial<Record<string, { src: string; poster: string; ca
   },
   continuous: {
     src: "/hero/gate-arch-loop.mp4",
-    poster: "/images/home/hero-1800.webp",
     caption: "Continuous org-flat pull request verification",
     badge: "Org-Flat",
   },
@@ -108,7 +107,7 @@ function Hero({ p }: { p: ProductDef }) {
           {film ? (
             <HardwareLoop
               src={film.src}
-              poster={film.poster}
+              poster={film.poster ?? p.art.src}
               caption={film.caption}
               badge={film.badge}
               priority
