@@ -3,6 +3,7 @@ import Link from "next/link";
 import { PaidOnly } from "../ScanCta";
 import { tierPrice } from "../../lib/format-price";
 import { CHECKS, SCAN_SECONDS, proof, ticked } from "./home-data";
+import { HomeHeroAudience } from "./HomeHeroAudience";
 
 /**
  * The hero (DESIGN.md section 7, option E): the gate-and-cubes picture whole
@@ -52,15 +53,10 @@ export function HomeHero({ scan, install }: { scan: ReactNode; install: ReactNod
         <div className="hm-in hm-hero-in">
           <h1 id="hm-h1">Did the fix fix it, or hide it?</h1>
           <div className="hm-hero-b">
-            <div className="hm-hero-l">
-              <p>
-                The fake-fix detector reads the diff and flags a skipped test, a weakened assertion or an empty catch standing in for a fix. It is one of {CHECKS} checks in the quality and security gate for teams shipping AI-written code, with one verdict and a plain list of anything it could not check.
-              </p>
-              <div className="hm-hero-ctas">
-                <a className="btn-secondary hm-btn" href="#held">See the NodeGoat scan</a>
-                <PaidOnly><Link className="btn-secondary hm-btn" href="/pricing">Plans from {tierPrice("quick")}</Link></PaidOnly>
-              </div>
-            </div>
+            <HomeHeroAudience
+              checks={CHECKS}
+              paidPlan={<PaidOnly><Link className="btn-secondary hm-btn" href="/pricing">Plans from {tierPrice("quick")}</Link></PaidOnly>}
+            />
             <div className="hm-hero-r">
               <a className="hm-plate hm-hero-proof" href="#held" data-finding>
                 <i className="hm-found-mark" aria-hidden="true" />
