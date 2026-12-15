@@ -12,8 +12,9 @@
 const fs = require('fs');
 const path = require('path');
 const { classRuleId, isPooledClass } = require('./rule-identity');
+const { PACKAGE_ROOT } = require('./package-root');
 
-const DEFAULT_DEMOTION_PATH = path.join(__dirname, '..', '..', 'data', 'rule-demotions.json');
+const DEFAULT_DEMOTION_PATH = path.join(PACKAGE_ROOT, 'data', 'rule-demotions.json');
 const MIN_DISTINCT_ORGS = 5;
 const MIN_SILENCED_RATE = 0.2;
 const MIN_FINDINGS_FLOOR = 50;

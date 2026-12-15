@@ -210,11 +210,15 @@ function extractAttestation(scan, opts) {
 function normalizeScanResult(scanResult, opts = {}) {
   const repository = sanitizePlainText((opts && opts.repository) || (scanResult && (scanResult.repository || scanResult.repo)) || '', 160) || null;
   const commitSha = sanitizePlainText((opts && opts.commitSha) || (scanResult && (scanResult.commitSha || scanResult.commit)) || '', 64) || null;
+  const rawNoCi = (opts && typeof opts.noCiTestRunSection === 'string' && opts.noCiTestRunSection.trim())
+    || (scanResult && typeof scanResult.noCiTestRunSection === 'string' && scanResult.noCiTestRunSection.trim())
+    || '';
+  const noCiTestRunSection = rawNoCi ? escapeAngles(neutralizeDangerousUris(stripControlChars(rawNoCi))).trim() : null;
   if (!scanResult || typeof scanResult !== 'object' || Array.isArray(scanResult)) {
     return {
       verdict: 'NOT CHECKED', findings: [], blocking: [], advisory: [],
       notCheckedModules: [{ module: 'scan', reason: 'scan result was missing or unreadable' }],
-      attestation: extractAttestation(null, opts), repository, commitSha,
+      attestation: extractAttestation(null, opts), repository, commitSha, noCiTestRunSection,
     };
   }
   const hasSignal = Array.isArray(scanResult.findings) || Array.isArray(scanResult.issues) || Array.isArray(scanResult.results) || Array.isArray(scanResult.failures)
@@ -235,7 +239,7 @@ function normalizeScanResult(scanResult, opts = {}) {
   else if (notCheckedModules.length > 0 || rawV === 'NOT CHECKED' || rawV === 'NOT_CHECKED' || rawV === 'PARTIAL' || rawV === 'INCOMPLETE' || rawV === 'ERROR') verdict = 'NOT CHECKED';
   else if (advisory.length > 0 || rawV === 'ADVISORY' || rawV === 'REPORT_ONLY' || rawV === 'WARNING') verdict = 'ADVISORY';
 
-  return { verdict, findings, blocking, advisory, notCheckedModules, attestation: extractAttestation(scanResult, opts), repository, commitSha };
+  return { verdict, findings, blocking, advisory, notCheckedModules, attestation: extractAttestation(scanResult, opts), repository, commitSha, noCiTestRunSection };
 }
 
 function renderFindingRows(items, cap, label, totalCount) {
@@ -286,6 +290,9 @@ function buildMarkdownBody(state, budget, maxBlockingRows, maxAdvisoryRows) {
     }
     lines.push('</details>', '');
   }
+  if (state.noCiTestRunSection) {
+    lines.push(state.noCiTestRunSection, '');
+  }
   const shown = Math.min(listedBlocking.length, maxBlockingRows) + Math.min(listedAdvisory.length, Math.max(0, maxAdvisoryRows));
   const omitted = Math.max(budget.omittedCount, budget.totalActionable - shown);
   const omittedLine = omitted === budget.omittedCount ? budget.omittedSummary : formatOmittedSummary(omitted, budget.cap);
@@ -296,7 +303,7 @@ function buildMarkdownBody(state, budget, maxBlockingRows, maxAdvisoryRows) {
 function shouldPostComment(scanResult, opts = {}) {
   const state = normalizeScanResult(scanResult, opts);
   const budget = applyCommentBudget(state.findings, { limit: opts.limit, newOnly: opts.newOnly });
-  const forcePost = opts.forcePost === true || state.verdict === 'NOT CHECKED' || state.notCheckedModules.length > 0;
+  const forcePost = opts.forcePost === true || state.verdict === 'NOT CHECKED' || state.notCheckedModules.length > 0 || Boolean(state.noCiTestRunSection);
   const decision = decideCommentAction({
     actionableCount: budget.totalActionable,
     hasExistingStickyComment: opts.hasExistingStickyComment === true,

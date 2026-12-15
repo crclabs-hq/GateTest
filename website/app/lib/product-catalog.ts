@@ -1,7 +1,7 @@
 /**
  * The ONE product catalog (GT-C.3; Craig D-C1 2026-12-09, D-C4 2026-12-10): every SKU's price (whole US cents, ex tax),
  * interval, committer cap, inclusions, sale mode, Stripe lookup key and tax code. Zero-dependency. Drift: tests/product-catalog-sync.test.js.
- * Sale: "checkout" fulfils today (never while sales are paused, Boss Rule 1); "waitlist" has no entitlement path yet (GT-C.6); "contact" is quoted.
+ * Sale: "checkout" fulfils today (never while sales are paused, Boss Rule 1); "waitlist" has no entitlement path yet; "contact" is quoted.
  */
 import noSlopProduct from "./no-slop-gate-product.js";
 
@@ -24,15 +24,15 @@ export const STRIPE_TAX_CODE = "txcd_10103001"; // the one tax code every catalo
 
 export const ORG_PLANS: Sku[] = [
   {
-    id: "starter", name: "Starter", kind: "org-subscription", priceCents: 14900, interval: "month", committerCap: 10, sale: "waitlist", stripeLookupKey: "gatetest_org_starter",
+    id: "starter", name: "Starter", kind: "org-subscription", priceCents: 14900, interval: "month", committerCap: 10, sale: "checkout", checkoutTier: "starter", stripeLookupKey: "gatetest_org_starter",
     includes: ["The full gate on every push and PR", "PR comments", "Hosted history"],
   },
   {
-    id: "growth", name: "Growth", kind: "org-subscription", priceCents: 39900, interval: "month", committerCap: 30, sale: "waitlist",
+    id: "growth", name: "Growth", kind: "org-subscription", priceCents: 39900, interval: "month", committerCap: 30, sale: "checkout", checkoutTier: "growth",
     includesPlan: "Starter", stripeLookupKey: "gatetest_org_growth", includes: ["Fix PRs with a monthly AI allowance", "The No-Slop gate", "SBOM"],
   },
   {
-    id: "scale", name: "Scale", kind: "org-subscription", priceCents: 89900, interval: "month", committerCap: 60, sale: "waitlist",
+    id: "scale", name: "Scale", kind: "org-subscription", priceCents: 89900, interval: "month", committerCap: 60, sale: "checkout", checkoutTier: "scale",
     includesPlan: "Growth", stripeLookupKey: "gatetest_org_scale", includes: ["Forensic analysis", "The CISO report", "Live-site probes", "Single sign-on", "Audit logs"],
   },
   {
@@ -62,11 +62,11 @@ export const ADDONS: Sku[] = [
   { id: "no-slop-gate", name: "No-Slop Gate", kind: "addon-subscription", priceCents: noSlopProduct.NO_SLOP_GATE_USD_PER_MONTH * 100, interval: "month", sale: "checkout", stripeLookupKey: "gatetest_no_slop", includes: ["The No-Slop module and pre-merge gate, per org"] },
 ];
 
-/** Monthly pack suites. A pack subscription needs pack licence keys (GT-C.6), so it is a waitlist today. */
+/** Monthly pack suites, fulfilled into account_entitlements (GT-C.6). */
 export const PACK_SUITES: Sku[] = [
-  { id: "agency-wp", name: "Agency / WP", kind: "pack-suite", priceCents: 9900, interval: "month", sale: "waitlist", suite: "agency-wp", stripeLookupKey: "gatetest_suite_agency_wp", includes: ["Every pack in the suite"] },
-  { id: "appsec-cloud", name: "AppSec & Cloud", kind: "pack-suite", priceCents: 19900, interval: "month", sale: "waitlist", suite: "appsec-cloud", stripeLookupKey: "gatetest_suite_appsec_cloud", includes: ["Every pack in the suite"] },
-  { id: "sovereign-compliance", name: "Sovereign & Compliance", kind: "pack-suite", priceCents: 29900, interval: "month", sale: "waitlist", suite: "sovereign-compliance", stripeLookupKey: "gatetest_suite_sovereign_compliance", includes: ["Every pack in the suite"] },
+  { id: "agency-wp", name: "Agency / WP", kind: "pack-suite", priceCents: 9900, interval: "month", sale: "checkout", checkoutTier: "agency_wp", suite: "agency-wp", stripeLookupKey: "gatetest_suite_agency_wp", includes: ["Every pack in the suite"] },
+  { id: "appsec-cloud", name: "AppSec & Cloud", kind: "pack-suite", priceCents: 19900, interval: "month", sale: "checkout", checkoutTier: "appsec_cloud", suite: "appsec-cloud", stripeLookupKey: "gatetest_suite_appsec_cloud", includes: ["Every pack in the suite"] },
+  { id: "sovereign-compliance", name: "Sovereign & Compliance", kind: "pack-suite", priceCents: 29900, interval: "month", sale: "checkout", checkoutTier: "sovereign_compliance", suite: "sovereign-compliance", stripeLookupKey: "gatetest_suite_sovereign_compliance", includes: ["Every pack in the suite"] },
 ];
 
 /** pack id (website/app/data/pack-catalog.json) -> suite, or "ma" for the episodic M&A packs. */

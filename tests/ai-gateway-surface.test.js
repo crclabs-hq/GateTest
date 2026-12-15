@@ -216,6 +216,24 @@ describe('ai-gateway helpers', () => {
     });
   });
 
+  it('usage meter shares one AsyncLocalStorage across separate module copies (dist/ vs src/)', () => {
+    const modPath = require.resolve('../src/core/ai-gateway');
+    const saved = require.cache[modPath];
+    delete require.cache[modPath];
+    let secondCopy;
+    try {
+      secondCopy = require('../src/core/ai-gateway');
+    } finally {
+      if (saved) require.cache[modPath] = saved;
+    }
+    assert.notEqual(secondCopy.recordAiUsage, recordAiUsage);
+    const snap = runWithAiUsageMeter((read) => {
+      secondCopy.recordAiUsage({ model: 'm', inputTokens: 10, outputTokens: 5, costUsd: 0.05 });
+      return read();
+    });
+    assert.deepEqual(snap, { costUsd: 0.05, inputTokens: 10, outputTokens: 5, calls: 1, models: ['m'] });
+  });
+
   it('providerProbeRequest builds a bodyless GET with the trimmed key', () => {
     const { url, init } = providerProbeRequest(`  ${API_KEY}  `);
     assert.ok(String(url).endsWith('/v1/models'));

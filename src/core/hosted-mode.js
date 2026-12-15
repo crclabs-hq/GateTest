@@ -31,8 +31,9 @@
 
 const os = require('node:os');
 const path = require('node:path');
+const { PACKAGE_ROOT } = require('./package-root');
 
-const ENGINE_ROOT = path.resolve(__dirname, '..', '..');
+const ENGINE_ROOT = PACKAGE_ROOT;
 
 /** Absolute paths of compilers WE resolved — the only non-git, non-`node --check` programs hosted mode lets a module run. */
 const OWN_TOOLS = new Set();

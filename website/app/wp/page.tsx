@@ -12,6 +12,7 @@ import { siteUrl } from "@/app/lib/site-url";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import siteStats from "../data/site-stats.json";
 import { price } from "../lib/product-catalog.ts";
+import { WpPresubmitForm } from "./WpPresubmitForm";
 
 // The wp suite size comes from the generated stats, never typed (Sync Rule).
 const WP_CHECKS = siteStats.suites.wp;
@@ -83,6 +84,12 @@ export default function WordPressLanding() {
         buy: { tier: "wp_health", label: "Unlock the full report" },
       }}
     >
+      <Block id="presubmit" title="WordPress.org plugin pre-submit check" lede="Upload a plugin .zip archive to run the WordPress.org pre-submit validator over your PHP files and readme.txt before submission. Archives are removed right after the check.">
+        <div className="mk-glass" style={{ padding: "clamp(16px, 2vw, 28px)" }}>
+          <WpPresubmitForm />
+        </div>
+      </Block>
+
       <Block id="looks" title="What we look for">
         <div className="mk-grid">
           {PAINKILLERS.map(({ title, pain, what }) => (

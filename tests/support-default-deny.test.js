@@ -196,8 +196,9 @@ describe('plain product questions stay answered when they confidently match a no
     }
   });
 
-  it('the amount template reads the amount as a tier\'s own price: $149 is the Full Scan, $39 is each tier priced $39', async () => {
-    assert.deepEqual(dd.retrievalQuestions('what is included in the $149 plan'), ['what is included in the Full Scan']);
+  it('the amount template reads the amount as a tier\'s own price: $149 is Full Scan and Starter, $599 is Forensic Scan, $39 is each tier priced $39', async () => {
+    assert.deepEqual(dd.retrievalQuestions('what is included in the $149 plan'), ['what is included in the Full Scan', 'what is included in the Starter']);
+    assert.deepEqual(dd.retrievalQuestions('what is included in the $599 plan'), ['what is included in the Forensic Scan']);
     assert.ok(dd.retrievalQuestions('what does the $39 scan do').length >= 2);
     const body = await stateless('what is included in the $149 plan');
     assert.ok(body.citations.some((c) => c.id === 'tier.full'));

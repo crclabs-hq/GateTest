@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the GateTest retention purge daily
+
+[Timer]
+# Daily; Persistent so a box that was down at 02:41 catches up on boot. Bounded per run (max rows per table),
+# so a backlog drains over successive days and never holds a long lock.
+OnCalendar=*-*-* 02:41:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=gatetest-retention.service
+
+[Install]
+WantedBy=timers.target

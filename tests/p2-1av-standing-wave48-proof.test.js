@@ -24,6 +24,8 @@ const HONESTLY_HELD_RULES = [
   'wp-php:unauth-state-mutation',
   'wp-php:wpdb-sqli',
 ];
+// php:eval earned proven standing in Wave 50 (P2.1ax, 163/165 across 101 repos, lb 0.9569).
+const GRADUATED_IN_LATER_WAVES = new Set(['php:eval']);
 
 function normSlug(s) {
   const m = String(s || '').match(/github\.com\/([^/\s]+\/[^/\s#?]+)/i);
@@ -65,10 +67,17 @@ describe('P2.1av Wave 48 standing proof — php:mysql-legacy strengthening & hon
 
     for (const ruleId of HONESTLY_HELD_RULES) {
       const entry = byId.get(ruleId);
-      assert.ok(
-        !entry || entry.standing !== 'proven',
-        `${ruleId} must stay honestly held (not proven): ${JSON.stringify(entry)}`,
-      );
+      if (GRADUATED_IN_LATER_WAVES.has(ruleId)) {
+        assert.ok(
+          entry && entry.standing === 'proven' && entry.lowerBound >= 0.95,
+          `${ruleId} graduated to proven in a later wave: ${JSON.stringify(entry)}`,
+        );
+      } else {
+        assert.ok(
+          !entry || entry.standing !== 'proven',
+          `${ruleId} must stay honestly held (not proven): ${JSON.stringify(entry)}`,
+        );
+      }
     }
   });
 

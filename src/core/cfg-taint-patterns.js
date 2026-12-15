@@ -372,17 +372,20 @@ function analyzeServerHrefXss(program, findings) {
   }
 }
 
-function analyzeJsStructuralPatterns(program, namedFns) {
+function analyzeJsStructuralPatterns(program, namedFns, code = null, opts = null) {
   const findings = [];
-  inspectBodyProtoPollution(program, null, namedFns, findings, program);
-  walkAst(program, (n) => {
-    if (FN_TYPES.has(n.type)) {
-      const fnName = (n.id && n.id.name) || null;
-      if (n.body && n.body.type === 'BlockStatement') inspectBodyProtoPollution(n.body, fnName, namedFns, findings, program);
-    }
-    return true;
-  }, false);
-  analyzeServerHrefXss(program, findings);
+  const webOnly = Boolean(opts && opts.webOnly);
+  if (!webOnly && (code === null || code.includes('['))) {
+    inspectBodyProtoPollution(program, null, namedFns, findings, program);
+    walkAst(program, (n) => {
+      if (FN_TYPES.has(n.type)) {
+        const fnName = (n.id && n.id.name) || null;
+        if (n.body && n.body.type === 'BlockStatement') inspectBodyProtoPollution(n.body, fnName, namedFns, findings, program);
+      }
+      return true;
+    }, false);
+  }
+  if (code === null || /href/i.test(code)) analyzeServerHrefXss(program, findings);
   return findings;
 }
 

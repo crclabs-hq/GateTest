@@ -4,7 +4,7 @@
  * Reads finding_dismissals through the canonical honest store loader
  * (`src/core/trainer-calibrator-loader.js` + `dismissals-reader.js`) and
  * recommends per-rule severity downgrades with calibrated weights when a rule
- * is consistently dismissed as noise. Missing, non-Neon, unreadable, corrupt,
+ * is consistently dismissed as noise. Missing, unreachable, unreadable, corrupt,
  * or fixture-polluted stores surface as NOT CHECKED with exact reasons — never
  * a silent clean zero.
  *

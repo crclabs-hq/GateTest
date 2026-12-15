@@ -61,7 +61,7 @@ function buildLlmsTxt(): string {
   lines.push("- Languages: JavaScript, TypeScript, Python, Go, Java, Ruby, PHP, plus infrastructure-as-code (Docker, Terraform, Kubernetes, CI workflows)");
   lines.push("- Output formats: Console, JSON, HTML, SARIF (for GitHub code scanning), JUnit");
   lines.push("- AI fix loop: each finding is fixed by the AI fix engine, validated through a syntax + re-scan gate, and shipped with a generated regression test in a reviewable pull request");
-  lines.push(`- Pricing: Quick Scan ${price("quick")}, Full Scan ${price("full")}, Scan + Fix ${price("scan_fix")}, Forensic ${price("nuclear")} (one-time, per scan) · Continuous ${price("continuous")} · MCP ${price("mcp")} · Org plans: Starter ${price("starter")}, Growth ${price("growth")}, Scale ${price("scale")}, Enterprise ${price("enterprise")} (annual prepay is two months free; org plans are waitlist while sales are paused)`);
+  lines.push(`- Pricing: Quick Scan ${price("quick")}, Full Scan ${price("full")}, Scan + Fix ${price("scan_fix")}, Forensic ${price("nuclear")} (one-time, per scan) · Continuous ${price("continuous")} · MCP ${price("mcp")} · Org plans: Starter ${price("starter")}, Growth ${price("growth")}, Scale ${price("scale")}, Enterprise ${price("enterprise")} (annual prepay is two months free; self-serve checkout stays closed while sales are paused)`);
   lines.push("- Replaces or complements: SonarQube, Snyk, ESLint, GitHub code scanning, DeepSource, Semgrep, CodeQL");
   lines.push("");
 

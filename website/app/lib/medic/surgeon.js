@@ -48,6 +48,7 @@
 
 const healStore = require('../heal/store');
 const { diagnoseWithClaude, sourceExcerpt } = require('../heal/diagnose');
+const { screenDiagnosisText, screenSecurityRegressions } = require('../fix-security-regression');
 const { checkServerSpend } = require('../server-spend-guard');
 const budget = require('./budget');
 const {
@@ -126,30 +127,42 @@ async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
     return { id: row.id, status: 'failed', reason, ...booking };
   }
 
+  let safeDiagnosis;
+  try {
+    const screenText = deps.screenDiagnosisText || screenDiagnosisText;
+    safeDiagnosis = await screenText(diag.diagnosis);
+  } catch (err) {
+    const reason = `security screen failed on diagnosis: ${err instanceof Error ? err.message : String(err)}`;
+    await healStore.markFailed(deps.sql, { id: row.id, reason, medicRunId: ctx.runId });
+    return { id: row.id, status: 'failed', reason, ...booking };
+  }
+  const screenedDiag = { ...diag, diagnosis: safeDiagnosis };
+
   await healStore.markDiagnosed(deps.sql, {
     id: row.id,
-    diagnosis: diag.diagnosis,
-    patch: diag.patch,
-    confidence: diag.confidence,
+    diagnosis: screenedDiag.diagnosis,
+    patch: screenedDiag.patch,
+    confidence: screenedDiag.confidence,
     medicRunId: ctx.runId,
     durationMs: Date.now() - t0,
   });
-  const summary = { id: row.id, confidence: diag.confidence, diagnosis: diag.diagnosis, ...booking };
+  const summary = { id: row.id, confidence: screenedDiag.confidence, diagnosis: screenedDiag.diagnosis, ...booking };
 
   let proposal;
   if (!source.ok) proposal = { ok: false, reason: source.reason };
-  else if (!diag.patch) proposal = { ok: false, reason: 'the diagnosis carries no patch' };
+  else if (!screenedDiag.patch) proposal = { ok: false, reason: 'the diagnosis carries no patch' };
   else {
     try {
       const title = `medic(surgeon): ${row.errorType} in ${repoPath}`;
       proposal = await proposeDraftPr(host, repoCfg, {
         repoPath,
         content: source.content,
-        patch: diag.patch,
+        patch: screenedDiag.patch,
         branch: `${SURGEON_BRANCH_PREFIX}${row.id}-${slugFor(row)}`,
         title,
         commitMessage: `${title}\n\nSentry issue ${row.sentryId}; heal_log row ${row.id}; medic run ${ctx.runId ?? 'n/a'}.`,
-        body: prBody({ row, target, diag, evidence: ctx.evidence, runId: ctx.runId, repoPath }),
+        body: prBody({ row, target, diag: screenedDiag, evidence: ctx.evidence, runId: ctx.runId, repoPath }),
+        screenPatch: deps.screenSecurityRegressions || screenSecurityRegressions,
       });
     } catch (err) {
       proposal = { ok: false, reason: `proposal threw: ${err instanceof Error ? err.message : String(err)}` };

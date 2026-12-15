@@ -468,13 +468,11 @@ async function runGitlabScan(
   };
 }
 
-/**
- * Execute the scan for a repo + tier. Returns a ScanResult (never throws).
- */
+/** Execute the scan for a repo + tier. Returns a ScanResult (never throws). */
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; gatePublicMerjax?: boolean; freeSuite?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; packEntitlements?: { status: string; entitlements: string[]; packIds?: string[]; reason?: string | null }; publicMerjax?: boolean; gatePublicMerjax?: boolean; freeSuite?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by then: a status on SHA X must describe SHA X.
@@ -840,6 +838,7 @@ export async function runScan(
     coverage: { truncated: loaded.truncated, unreadWhy: loaded.unreadWhy },
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
+    ...(opts.packEntitlements ? { packEntitlements: opts.packEntitlements } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),
     ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.oversized ? { oversized: true } : {}), ...(diffPlan.deleted ? { deleted: diffPlan.deleted } : {}), ...(diffPlan.deletedNotLookedFor ? { deletedNotLookedFor: diffPlan.deletedNotLookedFor } : {}), ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
   });

@@ -13,8 +13,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseWorkflowAst } = require('./ast-ci-yaml');
+const { PACKAGE_ROOT } = require('./package-root');
 
-const ROOT = path.resolve(__dirname, '..', '..');
+const ROOT = PACKAGE_ROOT;
 
 const TEMPLATE_CATALOG = Object.freeze({
   'github-actions': {

@@ -63,3 +63,6 @@ CLAUDE.local.md
 
 # Browser-automation screenshots and console logs (several sessions write here)
 .playwright-mcp/
+
+# GT-C.28 Stripe Sandbox proof evidence and recordings (docs/ops/stripe-sandbox-e2e.md)
+/artifacts/stripe-sandbox-proof/

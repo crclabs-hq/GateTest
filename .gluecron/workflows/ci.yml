@@ -233,10 +233,10 @@ jobs:
 
       # FAST-FAIL STATIC GATE (~20-35 s across 4 concurrent lanes). Runs right
       # after install and BEFORE the test/PG/browser lanes so a TypeScript,
-      # ESLint, module-load, committed-secret, stale-doc, UI taste ratchet, or
-      # sovereign guardrail failure aborts in under 35 seconds instead of
-      # burning a full runner seat.
-      - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets, stale-doc, ui-taste, sovereign-oracles)
+      # ESLint, module-load, committed-secret, stale-doc, UI taste ratchet,
+      # precision-copy, or sovereign guardrail failure aborts in under 35 seconds
+      # instead of burning a full runner seat.
+      - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets, stale-doc, ui-taste, precision-copy, sovereign-oracles)
         run: |
           node scripts/ci/run-lanes.js --timeout-ms 300000 --max-parallel 4 \
             --lane 'tsc=cd website && npx tsc --noEmit -p . --incremental false' \
@@ -245,6 +245,7 @@ jobs:
             --lane 'secrets=bash scripts/ci/check-key-shapes.sh' \
             --lane 'stale-doc=node scripts/ops/stale-doc-check.js' \
             --lane 'ui-taste=node scripts/ops/ui-taste-check.js --ratchet' \
+            --lane 'precision-copy=node scripts/ops/check-precision-copy.js' \
             --lane 'sovereign-oracles=ORACLE_TMP="$(mktemp -d)" && trap "rm -rf \"$ORACLE_TMP\"" EXIT && bash -n scripts/adversarial-verify.sh && bash -n .githooks/pre-push && bash -n infra/appliance/install.sh && node scripts/adversarial-probes.mjs --all --out "$ORACLE_TMP/ci-sovereign-proof.json" && node demos/sovereign-100k/run-demo.js --out "$ORACLE_TMP/ci-sovereign-demo" && node scripts/ci/verify-merge-group-guardrails.mjs --base=origin/main --proof="$ORACLE_TMP/ci-goal-proof.json" --build-script=scripts/build-goal-proof.mjs --enforce-script=scripts/enforce-goal-guardrails.mjs'
 
       # CONCURRENT LANES (one job, one runner seat). Every check from here to

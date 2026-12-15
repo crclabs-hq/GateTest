@@ -711,7 +711,7 @@ GateTest is not magic. The things it does not yet do, said out loud:
 
 **Website and payments.** [gatetest.io](https://gatetest.io) is Next.js 16 with the App Router, Tailwind 4, and Stripe in per-scan upfront-charge mode. Scan tiers are one-time payments at checkout with no auto-renew and no hold-then-capture flow; Continuous, MCP and the No-Slop Gate are monthly subscriptions. All scan state is persisted in Stripe metadata so the request handlers stay stateless across requests — there is no shared in-memory state and no webhook is required for the critical user flow. The scan executes inside the request and reports back directly.
 
-**AI layer.** In the CLI the customer brings their own `ANTHROPIC_API_KEY` and pays the provider directly. On the website the key is managed and the cost is folded into the tier price. Every AI success is distilled into a recipe by the flywheel orchestrator (see [`lib/`](lib/) and the AI CI-fixer at [`scripts/ai-ci-fixer.js`](scripts/ai-ci-fixer.js)) so subsequent runs on the same pattern are deterministic and free.
+**AI layer.** In the CLI the customer brings their own `ANTHROPIC_API_KEY` and pays the provider directly. On the website the key is managed and the cost is folded into the tier price. Every AI success is distilled into a recipe by the flywheel orchestrator (bundled in the compiled `@gatetest/cli` package alongside the standing ledgers in [`lib/`](lib/)) so subsequent runs on the same pattern are deterministic and free.
 
 The CLI is proprietary software provided free to run on your machine. The one thing that can leave it is the anonymized telemetry upload, which is on by default and carries only module and rule ids with counts and one random install id — never code, paths, findings or repo names (what is sent and the three ways to turn it off: [Self-hosted and air-gapped](#self-hosted-and-air-gapped)). The AI-backed fix paths are the only other network use, and they are opt-in.
 
@@ -740,7 +740,7 @@ npm install -g @gatetest/cli
 gatetest --list
 ```
 
-Bug reports and feature requests are welcome at [gatetest.io/support](https://gatetest.io/support). The pre-commit and pre-push hooks under [`src/hooks/`](src/hooks/) run the gate locally.
+Bug reports and feature requests are welcome at [gatetest.io/support](https://gatetest.io/support). Local agent and git-commit hooks ship under [`plugins/claude-code/`](plugins/claude-code/README.md) and [`plugins/adapters/`](plugins/adapters/README.md) (`npx gatetest-agent-hooks`).
 
 ---
 

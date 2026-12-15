@@ -117,8 +117,8 @@ describe('every model-code route calls the screen (KI 238 item 4)', () => {
   const MODEL_RE = /ai-gateway|anthropicCall|callClaude|askClaude/;
   // Routes that call the model and return prose or dispatch a runner; each says why no screen applies.
   const PROSE_ONLY = new Map([
-    ['scan/ci-fix', 'only dispatches a runner workflow; the runner (scripts/ai-ci-fixer.js) writes the code and is listed in OPEN_CODE_WRITERS'],
-    ['watches/tick', 'watchdog diagnosis is prose shown to the owner; the medic patch path is listed in OPEN_CODE_WRITERS'],
+    ['scan/ci-fix', 'only dispatches a runner workflow; the runner (scripts/ai-ci-fixer.js) screens patches via src/core/patch-security-screen.js'],
+    ['watches/tick', 'watchdog diagnosis is prose shown to the owner; the medic patch path screens via fix-security-regression.js'],
     ['admin/health', 'admin health narrative, prose only'],
     ['admin/hn-launch/poll', 'admin-only reply drafts, prose only'],
   ]);
@@ -179,27 +179,37 @@ describe('every model-code route calls the screen (KI 238 item 4)', () => {
 describe('code that models write and commit without the screen is a named, shrinking list (KI 238 item 4b)', () => {
   const ROOT = path.join(__dirname, '..');
   const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
-  // Writers of model-produced patches that do not yet call the regression screen. Wiring each needs files
-  // outside GT-F.263b's set; the test fails when a NEW patch applier appears, and when one of these is wired
-  // (delete it from the list then).
-  const OPEN_CODE_WRITERS = [
+  // Downward-only ratchet (KI 238 item 4b): all 8 non-route patch writers are now wired
+  // (website/ -> fix-security-regression, shipped src/ and scripts/ -> src/core/patch-security-screen).
+  // Kept empty as a permanent tripwire against any new unwired patch applier.
+  const OPEN_CODE_WRITERS = [];
+  const KNOWN_WRITERS = [
     'website/app/lib/medic/surgeon.js', 'website/app/lib/medic/propose.js', 'website/app/lib/heal/diagnose.js',
     'scripts/ai-ci-fixer.js', 'scripts/post-inline-suggestions.js', 'scripts/post-suggestions-from-snapshot.js',
     'src/core/direct-repair.js', 'src/core/fix-proof-gate.js',
   ];
+  const isWired = (rel, src) => (
+    rel.startsWith('website/')
+      ? /fix-security-regression/.test(src) && /screenSecurityRegressions|screenDiagnosisText|screenDiagnoses|guidanceReplyOk/.test(src)
+      : /patch-security-screen/.test(src) && /screenPatchContent|screenPatchDiff|screenSuggestionBody|screenPatches/.test(src)
+  );
   const appliers = [...walk(path.join(ROOT, 'website/app')), ...walk(path.join(ROOT, 'scripts')), ...walk(path.join(ROOT, 'src'))]
     .filter((f) => /\.(js|ts|mjs)$/.test(f) && !f.includes('node_modules'))
     .map((f) => path.relative(ROOT, f).split(path.sep).join('/'))
     .filter((rel) => rel !== 'website/app/lib/heal/unified-diff.js' && /unified-diff|applyUnifiedDiff|applyPatch/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8')));
   it('finds the known appliers (positive control for the walker)', () => {
     assert.ok(appliers.includes('website/app/lib/medic/propose.js'));
+    for (const rel of KNOWN_WRITERS) assert.ok(appliers.includes(rel), `walker must still see ${rel}`);
   });
   it('every patch applier calls the screen or is listed as open', () => {
-    const wired = appliers.filter((rel) => /fix-security-regression/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8')));
+    assert.equal(OPEN_CODE_WRITERS.length, 0, 'OPEN_CODE_WRITERS must stay at 0');
+    const wired = appliers.filter((rel) => isWired(rel, fs.readFileSync(path.join(ROOT, rel), 'utf8')));
     const unlisted = appliers.filter((rel) => !wired.includes(rel) && !OPEN_CODE_WRITERS.includes(rel));
     assert.deepEqual(unlisted, [], `new model-patch appliers without the screen: ${unlisted.join(', ')}`);
     const stale = OPEN_CODE_WRITERS.filter((rel) => wired.includes(rel) || !appliers.includes(rel));
     assert.deepEqual(stale, [], `listed but wired or gone, remove from the list: ${stale.join(', ')}`);
+    const screenSrc = fs.readFileSync(path.join(ROOT, 'src/core/patch-security-screen.js'), 'utf8');
+    assert.ok(/require\(['"]\.\/env-exfil['"]\)/.test(screenSrc), 'engine patch screen must delegate to canonical src/core/env-exfil');
   });
 });
 
