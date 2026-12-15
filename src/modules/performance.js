@@ -7,7 +7,6 @@ const BaseModule = require('./base-module');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const fs = require('fs');
-const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { createLifetimeOracle, createReceiverResolver } = require('../core/listener-lifetime');
@@ -17,8 +16,8 @@ const { matchForward, matchBackward, insideLoop } = require('../core/js-function
 const { writesRootAtEvaluation, findBlockingHeadScripts, isNonRuntimeHtmlPath } = require('../core/pre-paint-guard');
 const { createCallerIndex } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
-const zlib = require('zlib');
 const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
+const { isNodeCliOutputDir, checkBundleSize } = require('../core/bundle-size-check');
 
 // Every `[receiver.]addEventListener(` in `text`: { index, 1: receiver or undefined, end } where `end` is just past the `(`. Anchored on the
 // literal `addEventListener(` with the receiver chain read backwards: the optional-group regex it replaces
@@ -179,71 +178,19 @@ class PerformanceModule extends BaseModule {
     return true;
   }
 
+  _isNodeCliOutputDir(projectRoot, dirName, distDir, jsFiles, cssFiles) {
+    return isNodeCliOutputDir(projectRoot, dirName, distDir, jsFiles, cssFiles);
+  }
+
   _checkBundleSize(projectRoot, thresholds, perfConfig, result) {
     if (this._checkNextBundle(projectRoot, thresholds, perfConfig, result)) return;
-    const distDirs = ['dist', 'build', 'out', '.next', 'public'];
-    let distDir = null;
-
-    for (const dir of distDirs) {
-      const fullPath = path.join(projectRoot, dir);
-      if (fs.existsSync(fullPath)) {
-        distDir = fullPath;
-        break;
-      }
-    }
-
-    if (!distDir) {
-      result.addCheck('perf:bundle-size', true, { message: 'No build output directory found — skipping bundle check' });
-      return;
-    }
-
-    const jsFiles = this._collectFiles(distDir, ['.js']);
-    const cssFiles = this._collectFiles(distDir, ['.css']);
-
-    let totalJsSize = 0;
-    let totalCssSize = 0;
-
-    for (const file of jsFiles) {
-      const content = fs.readFileSync(file);
-      const gzipped = zlib.gzipSync(content);
-      totalJsSize += gzipped.length;
-    }
-
-    for (const file of cssFiles) {
-      const content = fs.readFileSync(file);
-      const gzipped = zlib.gzipSync(content);
-      totalCssSize += gzipped.length;
-    }
-
-    const budget = perfConfig.budget || {};
-    const jsBudget = budget.js || thresholds.maxBundleSizeJs;
-    const cssBudget = budget.css || thresholds.maxBundleSizeCss;
-
-    if (totalJsSize > jsBudget) {
-      result.addCheck('perf:bundle-js', false, {
-        expected: `<= ${(jsBudget / 1024).toFixed(0)}KB gzipped`,
-        actual: `${(totalJsSize / 1024).toFixed(1)}KB gzipped`,
-        message: 'JavaScript bundle exceeds budget',
-        suggestion: 'Analyze bundle with "npx webpack-bundle-analyzer" and remove unused code',
-      });
-    } else {
-      result.addCheck('perf:bundle-js', true, {
-        message: `JS bundle: ${(totalJsSize / 1024).toFixed(1)}KB / ${(jsBudget / 1024).toFixed(0)}KB gzipped`,
-      });
-    }
-
-    if (totalCssSize > cssBudget) {
-      result.addCheck('perf:bundle-css', false, {
-        expected: `<= ${(cssBudget / 1024).toFixed(0)}KB gzipped`,
-        actual: `${(totalCssSize / 1024).toFixed(1)}KB gzipped`,
-        message: 'CSS bundle exceeds budget',
-        suggestion: 'Remove unused CSS with PurgeCSS or tree-shaking',
-      });
-    } else {
-      result.addCheck('perf:bundle-css', true, {
-        message: `CSS bundle: ${(totalCssSize / 1024).toFixed(1)}KB / ${(cssBudget / 1024).toFixed(0)}KB gzipped`,
-      });
-    }
+    checkBundleSize({
+      projectRoot,
+      thresholds,
+      perfConfig,
+      result,
+      collectFiles: (dir, exts) => this._collectFiles(dir, exts),
+    });
   }
 
   _checkRenderBlocking(projectRoot, result) {
