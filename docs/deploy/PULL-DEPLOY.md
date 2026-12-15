@@ -1,6 +1,6 @@
 # Pull-based deploy — the box deploys itself
 
-**Last updated:** 2026-12-14 (verified current against `scripts/deploy/`, including per-invocation `mktemp` response-body isolation in `tick.sh`, the GT-3.9 break-glass deploy verifier & runbook, and `gatetest-retention.timer` for GT-4.1).
+**Last updated:** 2026-12-16 (verified current against `scripts/deploy/`, including per-invocation `mktemp` response-body isolation in `tick.sh`, the GT-3.9 break-glass deploy verifier & runbook, `gatetest-retention.timer` for GT-4.1, and the isolated staging blue/green & rollback tooling in `docs/deploy/STAGING-SAZVO-AND-ROLLBACK.md`).
 
 > **Box 161 is retired (measured 2026-11-21) and its layout is removed from the repo.**
 > It was destroyed; production is `gatetest-1`, which restarts the single

@@ -1,0 +1,65 @@
+[Unit]
+Description=GateTest web app blue/green slot on 127.0.0.1:%i
+Documentation=file:///opt/gatetest/docs/deploy/STAGING-SAZVO-AND-ROLLBACK.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/gatetest/releases/slot-%i/website
+EnvironmentFile=/opt/gatetest/shared/.env.staging
+EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--max-old-space-size=640
+Environment=HOST=127.0.0.1
+Environment=PORT=%i
+Environment=GATETEST_PATCH_FLOORS=/var/lib/gatetest/patch-floors.json
+ExecStart=/usr/local/bin/npm run start -- -p %i -H 127.0.0.1
+Restart=on-failure
+RestartSec=2
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+
+# ---- Sandbox (ADR-009 host hardening) ---------------------------------------
+User=gatetest
+Group=gatetest
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gatetest
+ReadWritePaths=-/opt/gatetest/releases/slot-%i/website/.next/cache
+ReadWritePaths=-/opt/gatetest/releases/slot-%i/website/.next/server/app
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=/etc/gatetest
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+MemoryHigh=1792M
+MemoryMax=2G
+OOMPolicy=continue
+TasksMax=2048
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
