@@ -172,8 +172,11 @@ describe('mega-nav: content rules', () => {
   it('the footer mirrors the header: columns come from NAV_MENUS, every legal page is kept, GitHub hides while the repository is private', () => {
     const footer = read('components', 'Footer.tsx');
     assert.match(footer, /NAV_MENUS\.map/);
+    assert.match(footer, /publishedLegalPages\(\)/, 'Footer must derive legal links from app/legal/_pages.js');
+    const { publishedLegalPages } = require(path.join(APP, 'legal', '_pages.js'));
+    const legalHrefs = new Set(publishedLegalPages().map((p) => p.href));
     for (const l of ['privacy', 'terms', 'dpa', 'sub-processors', 'cookies', 'refunds', 'acceptable-use']) {
-      assert.ok(footer.includes(`href: "/legal/${l}"`), l);
+      assert.ok(legalHrefs.has(`/legal/${l}`), l);
     }
     const gate = footer.indexOf('{distribution.actionPublic && (');
     assert.ok(gate > 0);

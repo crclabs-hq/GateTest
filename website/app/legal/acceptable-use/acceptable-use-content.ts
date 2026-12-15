@@ -16,6 +16,7 @@ import * as F from "../_facts";
 export const DOC: LegalDoc = {
   title: "Acceptable Use Policy",
   effective: "2026-04-09",
+  updated: F.POLICY_SET_DATE,
   sections: [
     {
       id: "purpose",
@@ -47,14 +48,14 @@ export const DOC: LegalDoc = {
         { p: "You may **not** use the Service to:" },
         { h3: "Unauthorised Access and Scanning" },
         { list: [
-          "Scan any repository, codebase, or system that you do not own or do not have explicit written permission to scan.",
+          "Scan any repository, codebase, live website URL, WordPress site, or system that you do not own or do not have explicit written permission to scan.",
           "Use the Service as a reconnaissance or intelligence-gathering tool against organisations, systems, or individuals you are not authorised to assess.",
           "Attempt to access or exfiltrate code, secrets, tokens, or other data from repositories you are not authorised to access.",
           "Use scan results, findings, or vulnerability reports to attack, exploit, or harm the owners of the scanned repository or any third party.",
         ] },
         { h3: "Abuse of Infrastructure" },
         { list: [
-          "Submit scans, API calls, or other requests at rates or volumes that constitute a denial-of-service attack or that materially degrade the Service for other customers.",
+          "Submit zip bombs, regular-expression denial-of-service payloads, adversarial archives, server-side request-forgery targets, or scans at rates or volumes that constitute a denial-of-service attack or materially degrade the Service for other customers.",
           "Attempt to circumvent rate limits, scan quotas, payment controls, or other technical restrictions.",
           "Use the Service to generate AI outputs at scale for the purpose of reselling, redistributing, or republishing those outputs without our prior written consent.",
           "Reverse-engineer, decompile, or attempt to extract the source code, models, prompts, detection logic, or other proprietary components of the Service.",
@@ -66,6 +67,7 @@ export const DOC: LegalDoc = {
           "Submit repositories containing CSAM (child sexual abuse material) or other illegal content.",
           "Use the Service to facilitate the development, deployment, or improvement of malware, ransomware, spyware, exploit kits, or other tools designed to harm computer systems or their users.",
           "Attempt to launder money, evade sanctions, or otherwise use the Service in connection with financial crimes.",
+          "Use the Service or its Output in High-Risk Activities (nuclear, aviation, medical or life-support devices, autonomous vehicles, weapons, emergency services, or critical infrastructure where failure or missed detection could cause death, injury, or severe environmental harm).",
           "Use the Service to harass, threaten, or harm any individual or organisation.",
         ] },
         { h3: "Account and Credential Misuse" },
@@ -77,8 +79,8 @@ export const DOC: LegalDoc = {
         ] },
         { h3: "Competitive Intelligence and Benchmarking" },
         { list: [
-          "Use the Service to benchmark, evaluate, or reverse-engineer our detection capabilities for the primary purpose of building a competing product, without our prior written consent.",
-          "Systematically harvest scan results, module outputs, or AI-generated content to train or fine-tune any machine learning model without our prior written consent.",
+          "Use the Service, CLI, Output, or rule metadata to benchmark, evaluate, distill, or reverse-engineer our detection capabilities, or publish comparative benchmarks of the Service, without our prior written consent.",
+          "Systematically harvest scan results, module outputs, prompts, or AI-generated content to train, fine-tune, distill, or calibrate any machine learning model or competing scanner without our prior written consent.",
         ] },
       ],
     },

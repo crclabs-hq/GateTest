@@ -27,9 +27,9 @@ export function ConsentBanner() {
       role="region"
       aria-labelledby="consent-banner-title"
       data-consent-banner
-      className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 rounded-xl border border-border-strong bg-surface-solid p-4 shadow-lg sm:inset-x-auto sm:bottom-6 sm:left-6 sm:max-w-lg"
+      className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 rounded-xl border border-border-strong bg-surface-solid p-3.5 shadow-lg sm:inset-x-auto sm:bottom-auto sm:top-24 sm:right-6 sm:max-w-md sm:px-4 sm:py-3"
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
+      <div className="flex flex-col gap-3">
         <div className="min-w-0 space-y-1">
           <p id="consent-banner-title" className="text-sm font-semibold text-foreground">Optional session replay</p>
           <p className="text-xs leading-relaxed text-foreground-secondary">
