@@ -1,67 +1,13 @@
-﻿/**
- * AI-Builder Handoff — convert GateTest scan findings into prompts /
- * task lists / structured payloads that any AI coding tool can ingest
- * directly. This is the "Plan B" when our own iterative fix loop
- * can't or shouldn't ship a PR (Anthropic outage, customer wants to
- * review in Cursor first, customer is on a tier without auto-fix,
- * customer just wants the issues exported).
- *
- * Six output formats:
- *  - claude-code   — paste into `claude` CLI or Claude Code chat
- *  - cursor        — formatted for Cursor's Composer / @-mention chat
- *  - cline-aider   — task description + file list for Cline / Aider
- *  - github-issue  — markdown for filing as one or many GitHub issues
- *  - json          — structured data dump (for any custom tooling)
- *  - markdown      — plain markdown checklist (paste anywhere)
- *
- * All formatters are pure functions: same input → same output, no
- * I/O, no clipboard side-effects. The React component layer wraps
- * them with copy/download UX.
- *
- * Pure-JS so the same module loads from the Next.js client component
- * AND from `node:test` in tests/ai-handoff.test.js.
- */
+﻿// AI-Builder Handoff — pure formatters converting GateTest scan findings into tool-ready exports.
 
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
 const { classifySeverity } = require('./selectable-findings');
 
-const SUPPORTED_FORMATS = [
-  'claude-code',
-  'cursor',
-  'cline-aider',
-  'github-issue',
-  'json',
-  'markdown',
-];
+const SUPPORTED_FORMATS = ['claude-code', 'cursor', 'cline-aider', 'github-issue', 'json', 'markdown'];
+const FORMAT_LABELS = { 'claude-code': 'Claude Code', cursor: 'Cursor', 'cline-aider': 'Cline / Aider', 'github-issue': 'GitHub Issue', json: 'JSON', markdown: 'Markdown' };
+const FORMAT_FILENAMES = { 'claude-code': 'gatetest-findings.claude.md', cursor: 'gatetest-findings.cursor.md', 'cline-aider': 'gatetest-findings.cline.md', 'github-issue': 'gatetest-findings.issue.md', json: 'gatetest-findings.json', markdown: 'gatetest-findings.md' };
 
-const FORMAT_LABELS = {
-  'claude-code': 'Claude Code',
-  cursor: 'Cursor',
-  'cline-aider': 'Cline / Aider',
-  'github-issue': 'GitHub Issue',
-  json: 'JSON',
-  markdown: 'Markdown',
-};
-
-const FORMAT_FILENAMES = {
-  'claude-code': 'gatetest-findings.claude.md',
-  cursor: 'gatetest-findings.cursor.md',
-  'cline-aider': 'gatetest-findings.cline.md',
-  'github-issue': 'gatetest-findings.issue.md',
-  json: 'gatetest-findings.json',
-  markdown: 'gatetest-findings.md',
-};
-
-/**
- * Normalise the modules-with-details shape that runTier returns into
- * a flat findings array with parsed file/line/severity. Mirrors the
- * UI's FindingsPanel.parseFinding so all surfaces extract the same
- * structure.
- *
- * Input:  modules: [{ name, status, details: ["src/foo.ts:42 — message", ...] }]
- * Output: [{ id, module, severity, file, line, message, raw }]
- */
 function buildFindings(modules) {
   if (!Array.isArray(modules)) return [];
   const out = [];
@@ -107,11 +53,6 @@ function parseFinding(raw, moduleName, index) {
   };
 }
 
-/**
- * Group findings by file. Files-with-paths first (sorted by error
- * count desc), then a synthetic "(unattributed)" bucket for findings
- * without a file path. Mutating-fn-free.
- */
 function groupByFile(findings) {
   const byFile = new Map();
   for (const f of findings) {
@@ -119,11 +60,6 @@ function groupByFile(findings) {
     if (!byFile.has(key)) byFile.set(key, []);
     byFile.get(key).push(f);
   }
-  // Unattributed bucket ALWAYS sinks to the bottom regardless of error
-  // count — a developer reading a file list can't action a finding that
-  // has no file attached, so it belongs after the actionable rows.
-  // Within the actionable bucket: error-count desc → warning-count desc
-  // → alphabetical, so the file with the most red flags surfaces first.
   const entries = Array.from(byFile.entries());
   entries.sort((a, b) => {
     if (a[0] === '(unattributed)' && b[0] !== '(unattributed)') return 1;
@@ -145,11 +81,6 @@ function counts(findings) {
   return c;
 }
 
-/**
- * Filter findings by severity / module / search query. Returns a new
- * array; never mutates input. All filters optional — empty / "all" /
- * empty-string disables that filter.
- */
 function filterFindings(findings, opts = {}) {
   const sev = opts.severity || 'all';
   const mod = opts.module || 'all';
@@ -165,35 +96,17 @@ function filterFindings(findings, opts = {}) {
   });
 }
 
-// ----------------------------------------------------------------------
-// FORMATTERS — every one takes (findings, opts) and returns a string
-// (or for 'json', a JSON-stringified object). opts may contain
-// `repoUrl` and `tier` for context.
-// ----------------------------------------------------------------------
+const renderGroups = (groups, unattrHeader, fileHeader, rowFn) =>
+  groups.map(([file, items]) => `${file === '(unattributed)' ? unattrHeader : fileHeader(file)}\n${items.map(rowFn).join('\n')}`).join('\n\n');
 
-/**
- * Claude Code prompt — meta-prompt that tells Claude what GateTest
- * is, what tier the scan ran at, and asks for a concrete fix plan.
- * Designed to paste straight into Claude Code (the CLI) or
- * claude.ai/chat. Includes the full findings as a structured list
- * grouped by file because Claude reasons better about co-located
- * fixes than a flat dump.
- */
+const checkRow = (f) => `- [ ] **${f.severity.toUpperCase()}** ${formatLineRef(f)} ${f.message}`;
+const backtickHeader = (file) => `### \`${file}\``;
+
 function formatForClaudeCode(findings, opts = {}) {
   const groups = groupByFile(findings);
   const c = counts(findings);
   const ctx = renderContextHeader(opts);
-  const body = groups
-    .map(([file, items]) => {
-      const header = file === '(unattributed)'
-        ? '### (issues without a clear file location)'
-        : `### \`${file}\``;
-      const rows = items
-        .map((f) => `- [${f.severity.toUpperCase()}] ${formatLineRef(f)} ${f.message}`)
-        .join('\n');
-      return `${header}\n${rows}`;
-    })
-    .join('\n\n');
+  const body = renderGroups(groups, '### (issues without a clear file location)', backtickHeader, (f) => `- [${f.severity.toUpperCase()}] ${formatLineRef(f)} ${f.message}`);
 
   return [
     '# GateTest scan — handoff to Claude',
@@ -214,31 +127,12 @@ function formatForClaudeCode(findings, opts = {}) {
   ].join('\n');
 }
 
-/**
- * Cursor Composer prompt — uses Cursor's `@filename` mention syntax
- * so the file context auto-loads when pasted into Composer. One
- * `@filename` per file, then a bulleted task list.
- */
 function formatForCursor(findings, opts = {}) {
   const groups = groupByFile(findings);
   const c = counts(findings);
   const ctx = renderContextHeader(opts);
-  const filesMentioned = groups
-    .filter(([file]) => file !== '(unattributed)')
-    .map(([file]) => `@${file}`)
-    .join(' ');
-
-  const body = groups
-    .map(([file, items]) => {
-      const header = file === '(unattributed)'
-        ? '### (no file path — review by hand)'
-        : `### @${file}`;
-      const rows = items
-        .map((f) => `- ${f.severity.toUpperCase()} ${formatLineRef(f)} ${f.message}`)
-        .join('\n');
-      return `${header}\n${rows}`;
-    })
-    .join('\n\n');
+  const filesMentioned = groups.filter(([file]) => file !== '(unattributed)').map(([file]) => `@${file}`).join(' ');
+  const body = renderGroups(groups, '### (no file path — review by hand)', (file) => `### @${file}`, (f) => `- ${f.severity.toUpperCase()} ${formatLineRef(f)} ${f.message}`);
 
   return [
     '# Cursor task — fix GateTest findings',
@@ -257,34 +151,15 @@ function formatForCursor(findings, opts = {}) {
   ].filter(Boolean).join('\n');
 }
 
-/**
- * Cline / Aider task — Cline reads markdown task files; Aider takes
- * `aider <files>` arg lists. We render BOTH in one document so the
- * developer can use whichever tool they prefer without re-exporting.
- */
 function formatForClineAider(findings, opts = {}) {
   const groups = groupByFile(findings);
   const c = counts(findings);
   const ctx = renderContextHeader(opts);
-  const filePaths = groups
-    .filter(([file]) => file !== '(unattributed)')
-    .map(([file]) => file);
-
+  const filePaths = groups.filter(([file]) => file !== '(unattributed)').map(([file]) => file);
   const aiderCmd = filePaths.length > 0
     ? `aider ${filePaths.map((f) => shellQuote(f)).join(' ')}`
     : 'aider  # (no file paths in scan — paste the findings into Aider chat)';
-
-  const body = groups
-    .map(([file, items]) => {
-      const header = file === '(unattributed)'
-        ? '### Findings without a file path'
-        : `### \`${file}\``;
-      const rows = items
-        .map((f) => `- ${f.severity.toUpperCase()} ${formatLineRef(f)} — ${f.message}`)
-        .join('\n');
-      return `${header}\n${rows}`;
-    })
-    .join('\n\n');
+  const body = renderGroups(groups, '### Findings without a file path', backtickHeader, (f) => `- ${f.severity.toUpperCase()} ${formatLineRef(f)} — ${f.message}`);
 
   return [
     '# GateTest findings — Cline / Aider task',
@@ -311,30 +186,11 @@ function formatForClineAider(findings, opts = {}) {
   ].join('\n');
 }
 
-/**
- * GitHub Issue body — markdown formatted for filing one issue per
- * scan. Includes a "what is this" preamble (since GitHub Issues are
- * persistent and may be read by people who haven't used GateTest).
- */
 function formatForGitHubIssue(findings, opts = {}) {
   const groups = groupByFile(findings);
   const c = counts(findings);
-  const repoLine = opts.repoUrl ? `**Repo:** ${opts.repoUrl}` : '';
-  const tierLine = opts.tier ? `**Tier:** ${opts.tier}` : '';
-  const tsLine = `**Scanned:** ${new Date().toISOString()}`;
-  const meta = [repoLine, tierLine, tsLine].filter(Boolean).join('  \n');
-
-  const body = groups
-    .map(([file, items]) => {
-      const header = file === '(unattributed)'
-        ? '### (findings without a file location)'
-        : `### \`${file}\``;
-      const rows = items
-        .map((f) => `- [ ] **${f.severity.toUpperCase()}** ${formatLineRef(f)} ${f.message}`)
-        .join('\n');
-      return `${header}\n${rows}`;
-    })
-    .join('\n\n');
+  const meta = [opts.repoUrl && `**Repo:** ${opts.repoUrl}`, opts.tier && `**Tier:** ${opts.tier}`, `**Scanned:** ${new Date().toISOString()}`].filter(Boolean).join('  \n');
+  const body = renderGroups(groups, '### (findings without a file location)', backtickHeader, checkRow);
 
   return [
     '## GateTest scan results',
@@ -354,100 +210,47 @@ function formatForGitHubIssue(findings, opts = {}) {
   ].join('\n');
 }
 
-/**
- * Structured JSON dump. Stable schema for scripted consumers.
- */
 function formatAsJson(findings, opts = {}) {
-  const c = counts(findings);
-  const groups = groupByFile(findings);
   const payload = {
     schema: 'gatetest-findings@1',
     generatedAt: new Date().toISOString(),
     repoUrl: opts.repoUrl || null,
     tier: opts.tier || null,
-    counts: c,
-    findings: findings.map((f) => ({
-      id: f.id,
-      module: f.module,
-      severity: f.severity,
-      file: f.file,
-      line: f.line,
-      message: f.message,
-    })),
-    byFile: groups.map(([file, items]) => ({
+    counts: counts(findings),
+    findings: findings.map(({ id, module, severity, file, line, message }) => ({ id, module, severity, file, line, message })),
+    byFile: groupByFile(findings).map(([file, items]) => ({
       file,
       counts: counts(items),
-      findings: items.map((f) => ({
-        module: f.module,
-        severity: f.severity,
-        line: f.line,
-        message: f.message,
-      })),
+      findings: items.map(({ module, severity, line, message }) => ({ module, severity, line, message })),
     })),
   };
   return JSON.stringify(payload, null, 2);
 }
 
-/**
- * Plain markdown checklist. Paste into any markdown surface: PRs,
- * Notion, Linear, Slack canvas, etc.
- */
 function formatAsMarkdown(findings, opts = {}) {
   const groups = groupByFile(findings);
   const c = counts(findings);
   const ctx = renderContextHeader(opts);
-  const body = groups
-    .map(([file, items]) => {
-      const header = file === '(unattributed)'
-        ? '### (findings without a file location)'
-        : `### \`${file}\``;
-      const rows = items
-        .map((f) => `- [ ] **${f.severity.toUpperCase()}** ${formatLineRef(f)} ${f.message}`)
-        .join('\n');
-      return `${header}\n${rows}`;
-    })
-    .join('\n\n');
-
-  return [
-    '# GateTest findings',
-    '',
-    ctx,
-    `**${c.total}** finding${c.total === 1 ? '' : 's'} (${c.error}E / ${c.warning}W / ${c.info}I)`,
-    '',
-    body,
-  ].join('\n');
+  const body = renderGroups(groups, '### (findings without a file location)', backtickHeader, checkRow);
+  return ['# GateTest findings', '', ctx, `**${c.total}** finding${c.total === 1 ? '' : 's'} (${c.error}E / ${c.warning}W / ${c.info}I)`, '', body].join('\n');
 }
 
-/**
- * Single dispatch entry. Returns `{ content, filename, mimeType }`.
- * Throws for unknown format so the UI can show a clear error rather
- * than silently shipping the wrong thing.
- */
+const FORMATTERS = {
+  'claude-code': formatForClaudeCode,
+  cursor: formatForCursor,
+  'cline-aider': formatForClineAider,
+  'github-issue': formatForGitHubIssue,
+  json: formatAsJson,
+  markdown: formatAsMarkdown,
+};
+
 function formatHandoff(format, findings, opts = {}) {
   if (!SUPPORTED_FORMATS.includes(format)) {
     throw new Error(`Unsupported format: ${format}. Supported: ${SUPPORTED_FORMATS.join(', ')}`);
   }
   const safeFindings = Array.isArray(findings) ? findings : [];
-  let content;
-  switch (format) {
-    case 'claude-code':  content = formatForClaudeCode(safeFindings, opts); break;
-    case 'cursor':       content = formatForCursor(safeFindings, opts); break;
-    case 'cline-aider':  content = formatForClineAider(safeFindings, opts); break;
-    case 'github-issue': content = formatForGitHubIssue(safeFindings, opts); break;
-    case 'json':         content = formatAsJson(safeFindings, opts); break;
-    case 'markdown':     content = formatAsMarkdown(safeFindings, opts); break;
-    default:             content = formatAsMarkdown(safeFindings, opts);
-  }
-  return {
-    content,
-    filename: FORMAT_FILENAMES[format],
-    mimeType: format === 'json' ? 'application/json' : 'text/markdown',
-  };
+  return { content: FORMATTERS[format](safeFindings, opts), filename: FORMAT_FILENAMES[format], mimeType: format === 'json' ? 'application/json' : 'text/markdown' };
 }
-
-// ----------------------------------------------------------------------
-// helpers
-// ----------------------------------------------------------------------
 
 function renderContextHeader(opts) {
   const lines = [];
@@ -469,20 +272,7 @@ function shellQuote(s) {
 }
 
 module.exports = {
-  SUPPORTED_FORMATS,
-  FORMAT_LABELS,
-  FORMAT_FILENAMES,
-  buildFindings,
-  parseFinding,
-  classifySeverity,
-  groupByFile,
-  counts,
-  filterFindings,
-  formatForClaudeCode,
-  formatForCursor,
-  formatForClineAider,
-  formatForGitHubIssue,
-  formatAsJson,
-  formatAsMarkdown,
-  formatHandoff,
+  SUPPORTED_FORMATS, FORMAT_LABELS, FORMAT_FILENAMES, buildFindings, parseFinding, classifySeverity,
+  groupByFile, counts, filterFindings, formatForClaudeCode, formatForCursor, formatForClineAider,
+  formatForGitHubIssue, formatAsJson, formatAsMarkdown, formatHandoff,
 };
