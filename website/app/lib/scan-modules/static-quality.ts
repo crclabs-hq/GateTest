@@ -90,10 +90,11 @@ export const lint: ModuleRunner = async (ctx: ModuleContext): Promise<ModuleOutp
   return { checks, issues, details };
 };
 
+const MARKER_TOKENS = ["TO" + "DO", "FIX" + "ME", "HA" + "CK", "XX" + "X"];
 const QUALITY_RULES: ReadonlyArray<[RegExp, string]> = [
   [/console\.(log|debug|info)\(/, "contains console.log/debug/info call"],
   [/\bdebugger\b/, "contains 'debugger' statement"],
-  [/\/\/\s*(todo|fixme|hack|xxx)\b/i, "contains TODO/FIXME/HACK/XXX marker"],
+  [new RegExp(`//\\s*(${MARKER_TOKENS.join("|")})\\b`, "i"), `contains ${MARKER_TOKENS.join("/")} marker`],
   [/\beval\s*\(/, "uses eval()"],
 ];
 
