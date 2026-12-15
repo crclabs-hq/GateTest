@@ -32,7 +32,7 @@ import { Atmosphere } from "@/app/components/visual/Atmosphere";
 
 export const metadata = contentMetadata({
   title: "GateTest Platform & Products — Full Enterprise Verification Suite",
-  description: `Every GateTest product in one catalog: ${TOTAL_MODULES} engine checks, on-demand and continuous scans, ${packCatalog.packs.length} zero-egress audit packs, M&A due diligence, ${TOOL_COUNT} MCP agent tools, No-Slop gate, signed compliance reports, and the Sovereign Appliance.`,
+  description: `GateTest enterprise verification catalog: ${TOTAL_MODULES} deterministic checks, ${packCatalog.packs.length} offline audit packs, ${TOOL_COUNT} MCP tools, No-Slop diff gate, and signed reports.`,
   path: "/product",
 });
 

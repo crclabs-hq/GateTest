@@ -8,7 +8,7 @@ import { ModuleGrid, ExampleList } from "../../components/marketing/blocks";
 
 export const metadata: Metadata = contentMetadata({
   title: "Code Quality for Next.js Apps — GateTest",
-  description: `Next.js-aware checks from GateTest's ${TOTAL_MODULES}-module engine: App Router conventions, import cycles, TypeScript strict mode, performance budgets, security headers, NEXT_PUBLIC_* exposure, accessibility. AI-powered fixes at the Scan + Fix tier and above.`,
+  description: `Next.js checks across ${TOTAL_MODULES} modules: App Router conventions, import cycles, strict TypeScript, security headers, NEXT_PUBLIC_* leaks, and performance.`,
   path: "/for/nextjs",
   keywords: [
     "Next.js code quality", "Next.js testing", "Next.js security scanning", "App Router validation",

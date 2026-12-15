@@ -102,9 +102,6 @@ const ALLOWLIST = {
     { includes: 'label="Email me when pen testing opens"', reason: 'notify-me button label for a product that has not opened; says "when it opens"' },
     { includes: 'recordedText="Recorded. You will get one email when pen testing opens."', reason: 'notify-me confirmation for a product that has not opened; says "when pen testing opens"' },
   ],
-  'website/app/coming/page.tsx': [
-    { includes: 'a future separate pen-testing product that is in no current plan', reason: '/coming meta description: says pen testing is a future product in NO current plan' },
-  ],
   'website/app/components/NavComing.tsx': [
     { includes: '<p className="mega-feature-title">Pen testing, consent first</p>', reason: 'header Coming-next panel: notify-me for a product that has not opened; the next line says one email when it opens' },
     { includes: 'label="Email me when pen testing opens"', reason: 'notify-me button label for a product that has not opened; says "when it opens"' },
