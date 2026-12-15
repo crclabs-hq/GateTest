@@ -30,17 +30,14 @@ export const metadata = {
 };
 
 export default function WordPressLanding() {
+  const wpSchema = [
+    breadcrumbSchema([{ name: "Home", path: "/" }, { name: "WordPress" }]),
+    faqSchema(WP_FAQ),
+  ];
+
   return (
     <main className="hm">
-      <NonceScript
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: jsonLd([
-            breadcrumbSchema([{ name: "Home", path: "/" }, { name: "WordPress" }]),
-            faqSchema(WP_FAQ),
-          ]),
-        }} /* gluecron:allow-static-scan — ld+json built from constant page data; jsonLd() escapes <; retired-ok: host pragma namespace */
-      />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(wpSchema) }} /* gluecron:allow-static-scan — ld+json built from constant page data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: host pragma namespace */ />
 
       <section className="wpf-hero" aria-labelledby="wpf-h1">
         <div className="hm-in">
