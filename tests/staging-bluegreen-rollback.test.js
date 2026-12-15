@@ -12,7 +12,7 @@ const { auditSystemdUnitHardening } = require('../src/core/systemd-unit-hardenin
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const CADDY_STAGING = path.join(REPO_ROOT, 'infra/staging/Caddyfile.staging');
-const SYSTEMD_SLOT_UNIT = path.join(REPO_ROOT, 'infra/staging/gatetest-web@.service');
+const SYSTEMD_SLOT_UNIT = path.join(REPO_ROOT, 'infra/staging/gatetest-staging-web@.service');
 const SMOKE_SCRIPT = path.join(REPO_ROOT, 'scripts/deploy/staging-smoke-gate.mjs');
 const BLUE_GREEN_SH = path.join(REPO_ROOT, 'scripts/deploy/blue-green-slot.sh');
 const ROLLBACK_SH = path.join(REPO_ROOT, 'scripts/deploy/gatetest-rollback.sh');
@@ -99,6 +99,12 @@ describe('staging-smoke-gate.mjs — control pairs & hardening against real node
     );
     assert.equal(cli.exitCode, 0);
     assert.equal(JSON.parse(cli.stdout).status, 'PASSED');
+
+    // Deploy-path invariant: honest monitor-level healthy=false must NOT block a ready slot.
+    const degradedMonitor = await startMockStagingServer(t, { ok: true, ready: true, healthy: false });
+    const rDegraded = await runStagingSmokeGate({ url: degradedMonitor.url, commit: 'abc1234', requireNoindex: true });
+    assert.equal(rDegraded.status, 'PASSED', JSON.stringify(rDegraded));
+    assert.equal(rDegraded.exitCode, 0);
   });
 
   it('BLOCKS (exit 1) when noindex is missing, ready is false, commit mismatches, /checkout 500s, or gatetest-app is absent', async (t) => {
@@ -259,7 +265,7 @@ describe('blue-green-slot.sh & gatetest-rollback.sh — dual-slot symlinks, roll
 });
 
 describe('infra/staging & runbook hardening directives', () => {
-  it('verifies Caddyfile.staging, gatetest-web@.service per-slot paths, and runbook systemd drop-in syntax', () => {
+  it('verifies Caddyfile.staging, gatetest-staging-web@.service per-slot paths, and runbook systemd drop-in syntax', () => {
     const caddy = fs.readFileSync(CADDY_STAGING, 'utf8');
     assert.match(caddy, /\{\$STAGING_HOST\}/);
     assert.match(caddy, /\badmin\s+off\b/);
@@ -273,7 +279,7 @@ describe('infra/staging & runbook hardening directives', () => {
     assert.doesNotMatch(caddy, /\$2[aby]\$\d{2}\$/);
 
     const unitText = fs.readFileSync(SYSTEMD_SLOT_UNIT, 'utf8');
-    const audit = auditSystemdUnitHardening('gatetest-web@.service', unitText, { requireStrictProtectSystem: true });
+    const audit = auditSystemdUnitHardening('gatetest-staging-web@.service', unitText, { requireStrictProtectSystem: true });
     assert.equal(audit.status, 'PASSED', JSON.stringify(audit.violations));
     assert.equal(audit.user, 'gatetest');
     assert.match(unitText, /WorkingDirectory=\/opt\/gatetest\/releases\/slot-%i\/website/);

@@ -21,7 +21,7 @@ Staging is physically and logically isolated from production (`gatetest.io`) so 
 
 ### Staging Host Config Files
 - **Front door:** `infra/staging/Caddyfile.staging` — TLS 1.2/1.3, `admin off`, stripped `Server` / `X-Powered-By` / `Via` headers, 26 MB request cap, mandatory `X-Robots-Tag "noindex, nofollow, noarchive"`, fail-closed Basic Auth via env vars (zero hardcoded hashes), and loopback reverse proxy to `127.0.0.1:{$STAGING_ACTIVE_PORT:3001}` with `lb_try_duration 20s`.
-- **Dual-slot systemd template:** `infra/staging/gatetest-web@.service` — hardened ADR-009 sandbox (`User=gatetest`, `Group=gatetest`, `ProtectSystem=strict`, `NoNewPrivileges=yes`, `ProtectHome=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=`, `MemoryMax=2G`, `Restart=on-failure`) executing from `/opt/gatetest/releases/slot-%i/website` on `PORT=%i` (`3001` or `3002`), so each slot serves its own release symlink independently before cutover.
+- **Dual-slot systemd template:** `infra/staging/gatetest-staging-web@.service` — hardened ADR-009 sandbox (`User=gatetest`, `Group=gatetest`, `ProtectSystem=strict`, `NoNewPrivileges=yes`, `ProtectHome=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=`, `MemoryMax=2G`, `Restart=on-failure`) executing from `/opt/gatetest/releases/slot-%i/website` on `PORT=%i` (`3001` or `3002`), so each slot serves its own release symlink independently before cutover.
 - **Bootstrap env drop-ins:** Provide `ACME_EMAIL`, `STAGING_HOST`, `STAGING_AUTH_USER`, `STAGING_AUTH_BCRYPT`, and `STAGING_ACTIVE_PORT` in root-only `0600` systemd drop-ins; never commit credentials or hashes to git.
 
 ---
@@ -57,7 +57,7 @@ Immutable releases live under `<root>/releases/<sha>` with atomic per-slot symli
 bash scripts/deploy/blue-green-slot.sh \
   --root /opt/gatetest \
   --sha "${RELEASE_SHA}" \
-  --health-cmd 'systemctl restart "gatetest-web@${GATETEST_TARGET_PORT}.service" && node scripts/deploy/staging-smoke-gate.mjs --url "http://127.0.0.1:${GATETEST_TARGET_PORT}" --commit "${GATETEST_RELEASE_SHA}"' \
+  --health-cmd 'systemctl restart "gatetest-staging-web@${GATETEST_TARGET_PORT}.service" && node scripts/deploy/staging-smoke-gate.mjs --url "http://127.0.0.1:${GATETEST_TARGET_PORT}" --commit "${GATETEST_RELEASE_SHA}"' \
   --cutover-cmd 'tmp=$(mktemp /etc/systemd/system/caddy.service.d/.active-port.XXXXXX) && printf "[Service]\nEnvironment=STAGING_ACTIVE_PORT=%s\n" "${GATETEST_TARGET_PORT}" > "$tmp" && mv -f -- "$tmp" /etc/systemd/system/caddy.service.d/active-port.conf && systemctl daemon-reload && systemctl restart caddy'
 ```
 
@@ -75,7 +75,7 @@ To revert a bad release in under 5 seconds without rebuilding:
 ```bash
 bash scripts/deploy/gatetest-rollback.sh \
   --root /opt/gatetest \
-  --health-cmd 'systemctl restart "gatetest-web@${GATETEST_TARGET_PORT}.service" && node scripts/deploy/staging-smoke-gate.mjs --url "http://127.0.0.1:${GATETEST_TARGET_PORT}" --commit "${GATETEST_RELEASE_SHA}"' \
+  --health-cmd 'systemctl restart "gatetest-staging-web@${GATETEST_TARGET_PORT}.service" && node scripts/deploy/staging-smoke-gate.mjs --url "http://127.0.0.1:${GATETEST_TARGET_PORT}" --commit "${GATETEST_RELEASE_SHA}"' \
   --cutover-cmd 'tmp=$(mktemp /etc/systemd/system/caddy.service.d/.active-port.XXXXXX) && printf "[Service]\nEnvironment=STAGING_ACTIVE_PORT=%s\n" "${GATETEST_TARGET_PORT}" > "$tmp" && mv -f -- "$tmp" /etc/systemd/system/caddy.service.d/active-port.conf && systemctl daemon-reload && systemctl restart caddy'
 ```
 

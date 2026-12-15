@@ -134,7 +134,7 @@ restore_slot_link() {
 }
 
 # Point standby slot symlink to candidate release BEFORE health check so
-# gatetest-web@${TARGET_PORT}.service boots the candidate release cleanly.
+# gatetest-staging-web@${TARGET_PORT}.service boots the candidate release cleanly.
 atomic_symlink "$SHA" "$SLOT_LINK"
 
 export GATETEST_DEPLOY_ROOT="$ROOT"

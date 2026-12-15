@@ -159,9 +159,11 @@ export async function runStagingSmokeGate(options = {}) {
   if (parseErr || !statusJson || typeof statusJson !== 'object') {
     statusIssues.push(`invalid JSON body (${parseErr || 'non-object'})`);
   } else {
+    // Deploy-path invariant (tests/platform-status-healthy.test.js):
+    // deploy gates check slot readiness (`ok` + `ready` + `commit`), NEVER platform `healthy`
+    // (an honest monitor-level failure must never block deploying a fix).
     if (statusJson.ok !== true) statusIssues.push(`ok=${String(statusJson.ok)} (expected true)`);
     if (statusJson.ready !== true) statusIssues.push(`ready=${String(statusJson.ready)} (expected true)`);
-    if (statusJson.healthy !== true) statusIssues.push(`healthy=${String(statusJson.healthy)} (expected true)`);
     if (expectedCommit) {
       const actual = typeof statusJson.commit === 'string' ? statusJson.commit : '';
       if (!actual || !actual.toLowerCase().startsWith(expectedCommit.toLowerCase())) {
@@ -173,7 +175,6 @@ export async function runStagingSmokeGate(options = {}) {
   const statusCheck = {
     path: '/api/status', statusCode: statusRes.statusCode, noindex: statusNoindex,
     ok: Boolean(statusJson && statusJson.ok === true), ready: Boolean(statusJson && statusJson.ready === true),
-    healthy: Boolean(statusJson && statusJson.healthy === true),
     commit: statusJson && typeof statusJson.commit === 'string' ? statusJson.commit : null,
     passed: statusIssues.length === 0, issues: statusIssues,
   };
@@ -224,7 +225,7 @@ function formatHuman(report) {
   const lines = [`STAGING SMOKE GATE: ${report.status} (${report.url})`];
   if (report.statusCheck) {
     const s = report.statusCheck;
-    lines.push(`  /api/status: HTTP ${s.statusCode} ok=${s.ok} ready=${s.ready} healthy=${s.healthy} commit=${s.commit || 'n/a'} noindex=${s.noindex}`);
+    lines.push(`  /api/status: HTTP ${s.statusCode} ok=${s.ok} ready=${s.ready} commit=${s.commit || 'n/a'} noindex=${s.noindex}`);
   }
   lines.push(`  routes: ${report.routes.filter((r) => r.passed).length}/${report.routes.length} passed`);
   for (const f of report.failures) lines.push(`  [BLOCKED] ${f}`);
