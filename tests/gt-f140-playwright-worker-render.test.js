@@ -13,7 +13,17 @@ const LARGE_HTML = `<!doctype html><html><body><main>${'x'.repeat(2048)}</main><
 const VICTIM_SECRET = 'TOP_SECRET_VICTIM_PAYLOAD_GT_F140';
 const PUBLIC_DNS = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
 const readBody = (req, cb) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => cb(Buffer.concat(c).toString('utf8'))); };
-const hasLocalChromium = () => { const pw = resolvePlaywright(); try { return Boolean(pw?.chromium?.executablePath && fs.existsSync(pw.chromium.executablePath())); } catch { return false; } };
+const hasLocalChromium = () => {
+  if (process.env.GATETEST_REQUIRE_BROWSER === '1') return true;
+  const pw = resolvePlaywright();
+  try {
+    const exe = pw?.chromium?.executablePath && pw.chromium.executablePath();
+    if (exe && fs.existsSync(exe)) return true;
+    const pwDir = process.env.PLAYWRIGHT_BROWSERS_PATH || (exe ? path.resolve(exe, '..', '..', '..') : '');
+    if (pwDir && fs.existsSync(pwDir) && fs.readdirSync(pwDir).some((d) => /^chromium(?:_headless_shell)?-/.test(d))) return true;
+  } catch (err) { if (err) return false; } // error-ok — probe fallback when Playwright binary path is absent
+  return false;
+};
 
 function makeFakePlaywright({ content = SSR_HTML, gotoErr = null, contentErr = null, finalUrl = 'https://app.example.com/spa', onLaunch, onGoto } = {}) {
   const events = [], initScripts = [], routeHandlers = [];
