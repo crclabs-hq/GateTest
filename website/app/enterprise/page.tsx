@@ -35,35 +35,22 @@ const POSTURE = [
 const COVERS = ["Custom scan volume", "A raised AI-review budget", "Priority support", "Invoicing on your terms"];
 const CONTACT = `mailto:${SUPPORT_EMAIL}?subject=GateTest%20Enterprise`;
 
-/**
- * What the engine does today for a locked-down environment. Each entry was
- * checked against the code on 2026-11-21: `--offline` (bin/gatetest.js help,
- * src/core/offline.js), GATETEST_REPORT_SIGNING_KEY and `verify-report`
- * (src/core/report-provenance.js, bin/gatetest.js), `--compliance` (help text).
- * Nothing here is a roadmap item; do not add one.
- */
-const TODAY = [
-  { t: "Runs with no network", d: "gatetest --offline (or GATETEST_OFFLINE=1) sends nothing off the machine: no telemetry upload, no AI calls, no live API ping. Fix and auto-PR are refused with a message, not skipped silently. A check that needs the network says it was not checked. The mode is recorded in the summary and in the signed report." },
-  { t: "Reports signed with a key only you hold", d: "Set GATETEST_REPORT_SIGNING_KEY (at least 16 characters) and every JSON report carries an HMAC-SHA256 signature over its provenance and findings digest. gatetest verify-report <file> checks both, and a report made without the key says it is unsigned." },
-  { t: "Compliance evidence pack", d: "gatetest --compliance writes the findings filed under OWASP Top 10 2021 and CIS Controls v8, control by control, with the raw results and the signed provenance." },
-];
-
 const TOPOLOGIES = [
   { name: "Hosted Org Gate", tag: "GitHub App", body: "Scoped App permissions with short-lived installation tokens minted per scan and zero long-lived credentials stored. Every webhook is HMAC-verified and fails closed if a signing secret is absent." },
   { name: "Self-Hosted Runner CI", tag: "Your build perimeter", body: "Run the proprietary @gatetest/cli inside GitHub Actions, GitLab CI, or private self-hosted runners. Source trees stay inside your compute boundary while emitting PR-diff verdicts, SARIF, and signed JSON." },
-  { name: "Air-Gapped --offline Appliance", tag: "Zero egress", body: "Execute gatetest --offline (or GATETEST_OFFLINE=1) on isolated workstations or locked-down networks. Outbound network calls are refused, offline mode is stamped in provenance, and network checks report NOT CHECKED." },
+  { name: "Air-Gapped --offline Appliance", tag: "Zero egress", body: "gatetest --offline (or GATETEST_OFFLINE=1) sends nothing off the machine: no telemetry upload, no AI calls, and no live API ping. Fix and auto-PR are refused with a message, network checks report NOT CHECKED, and offline mode is stamped in the signed report." },
 ];
 
 const AUDIT_EVIDENCE = [
-  { title: "Signed JSON provenance", body: "Every signed run binds engine version, Node runtime, gate status, policy SHA-256 (.gatetest.json and .gatetestignore), suppressions, notChecked files, and a canonical findings SHA-256 digest under your HMAC-SHA256 key." },
-  { title: "Independent verification command", body: "Internal audit, security review, or M&A technical due-diligence teams run gatetest verify-report <file> offline. Editing a single finding or policy rule invalidates the digest immediately." },
-  { title: "OWASP Top 10 & CIS Controls v8 filing", body: "gatetest --compliance maps findings control by control across OWASP Top 10 2021 and CIS Controls v8, naming every module that ran and every control with no mapped check instead of inflating passes." },
+  { title: "Signed JSON provenance", body: "Set GATETEST_REPORT_SIGNING_KEY (at least 16 characters) and every JSON report carries an HMAC-SHA256 signature over engine version, runtime, gate status, policy SHA-256 (.gatetest.json and .gatetestignore), suppressions, notChecked files, and a canonical findings digest. Reports written without a key say unsigned." },
+  { title: "Independent verification command", body: "Internal audit, security review, or M&A technical due-diligence teams run gatetest verify-report <file> offline with the signing key. Editing a single finding, gate verdict, or policy rule invalidates verification immediately." },
+  { title: "OWASP Top 10 & CIS Controls v8 filing", body: "gatetest --compliance writes findings filed control by control under OWASP Top 10 2021 and CIS Controls v8 alongside raw results and signed provenance, naming every module that ran and every control with no mapped check instead of inflating passes." },
 ];
 
 const ROLLOUT = [
-  { step: "01 · Evaluate locally", body: "Start with zero procurement friction: scan a public repository in the free Playground or install @gatetest/cli locally to inspect real deterministic findings on your own codebase." },
-  { step: "02 · Baseline existing debt", body: "Run gatetest baseline --init to snapshot current findings into .gatetest/baseline.json. Legacy issues stay visible and tracked per file while day-one merges block only new regressions." },
-  { step: "03 · Enforce across every repo", body: "Roll out PR-diff gates, No-Slop checks, offline Audit Packs, and signed compliance packs across every organisation repository with custom scan volume, priority support, and negotiated invoicing." },
+  { step: "01 · Evaluate locally", body: "Start with zero procurement friction: scan a public repository in the free Playground or install @gatetest/cli locally to inspect real deterministic findings, exact rule standing, and three-state verdicts on your own codebase." },
+  { step: "02 · Baseline existing debt", body: "Run gatetest baseline --init to snapshot current findings into .gatetest/baseline.json and commit it to version control. Legacy issues stay visible and counted per file while day-one merges block only new regressions." },
+  { step: "03 · Enforce across every repo", body: "Roll out PR-diff gates, the No-Slop Gate, domain-specific offline Audit Packs, and signed compliance packs across every organisation repository with custom scan volume, a raised AI-review budget, priority support, and negotiated invoicing." },
 ];
 
 export default function EnterprisePage() {
@@ -131,22 +118,16 @@ export default function EnterprisePage() {
           {TOPOLOGIES.map((t) => <div key={t.name}><span className="mk-mono" style={{ color: "var(--sky)", fontSize: 13 }}>{t.tag}</span><h3>{t.name}</h3><p>{t.body}</p></div>)}
         </div>
       </Block>
-      <Block title="CISO & M&A audit evidence by construction" lede="Tamper-evident artifacts and deterministic zero-egress verification built into the engine—not assembled manually before an audit.">
+      <Block title="CISO & M&A audit evidence by construction" lede="Available today on your own machine or runner. Tamper-evident artifacts and deterministic zero-egress verification built into the engine—not assembled manually before an audit.">
         <div className="mk-glass mk-feat" data-cols="3">
           {AUDIT_EVIDENCE.map((item) => <div key={item.title}><h3>{item.title}</h3><p>{item.body}</p></div>)}
         </div>
-        <p className="mk-prose" style={{ marginTop: 18 }}>Inspect a full line-by-line sample on <Link href="/product/signed-reports">Signed reports &amp; compliance pack</Link> or browse domain-specific offline <Link href="/packs">Audit Packs</Link>.</p>
+        <p className="mk-prose" style={{ marginTop: 18 }}>Inspect a full line-by-line sample on <Link href="/product/signed-reports">Signed reports &amp; compliance pack</Link>, browse offline <Link href="/packs">Audit Packs</Link>, or read <Link href="/developers">Developer documentation</Link> and <Link href="/trust">Trust &amp; Security</Link>.</p>
       </Block>
       <Block title="Three-step organisation rollout" lede="Adopt one unified gate across every repository without freezing active product delivery.">
         <div className="mk-glass mk-feat" data-cols="3">
           {ROLLOUT.map((r) => <div key={r.step}><h3>{r.step}</h3><p>{r.body}</p></div>)}
         </div>
-      </Block>
-      <Block title="For a network you do not trust, and auditors who do not take our word" lede="Available today. These run from the command line on your own machine or runner. Options and install steps are in the developer documentation.">
-        <div className="mk-glass mk-feat" data-cols="3">
-          {TODAY.map((x) => <div key={x.t}><h3>{x.t}</h3><p>{x.d}</p></div>)}
-        </div>
-        <p className="mk-prose" style={{ marginTop: 16 }}><Link href="/developers">Developer documentation</Link>{" · "}<Link href="/trust">Trust &amp; Security</Link></p>
       </Block>
     </MarketingPage>
   );

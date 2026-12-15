@@ -15,7 +15,7 @@ const APP = path.join(ROOT, 'website', 'app');
 
 const FORBIDDEN_VENDORS = /\b(claude|anthropic|opus|sonnet|fable|vultr|cloudflare|neon|resend|postgres|hetzner|aws|digitalocean|caddy|systemd|openai|gemini|vercel)\b/i;
 const FORBIDDEN_OPEN_SOURCE = /\b(open[\s-]?source|mit\s+license|apache-2\.0|agpl|gpl|bsl|free\s+and\s+open)\b/i;
-const FORBIDDEN_ENTERPRISE_CLAIMS = /\b(SOC\s?2|SSO|SLA|certified|trusted\s+by)\b/i;
+const FORBIDDEN_ENTERPRISE_CLAIMS = /\b(SOC\s?2|SSO|SLA|certified|trusted\s+by|pen(?:etration)?[- ]?test(?:ing|s)?)\b/i;
 
 const PAGES = [
   {
@@ -71,7 +71,6 @@ const PAGES = [
     minDesc: 80,
     expectedSchemas: ['BreadcrumbList', 'FAQPage'],
     usesMarketingTemplate: true,
-    strictEnterpriseClaims: true,
   },
 ];
 
@@ -148,15 +147,26 @@ describe('flagship enterprise SEO ratchet (structured data, metadata, copy integ
         }
       });
 
-      it('contains zero forbidden vendor names or open-source claims', () => {
+      it('contains zero forbidden vendor names, open-source claims, or unbacked compliance/SLA claims', () => {
         assert.deepEqual(findForbidden(combinedSrc, FORBIDDEN_VENDORS), [], `${page.route} leaked vendor name`);
         assert.deepEqual(findForbidden(combinedSrc, FORBIDDEN_OPEN_SOURCE), [], `${page.route} leaked open-source claim`);
-        if (page.strictEnterpriseClaims) {
-          assert.deepEqual(findForbidden(combinedSrc, FORBIDDEN_ENTERPRISE_CLAIMS), [], `${page.route} leaked unbacked enterprise claim`);
-        }
+        assert.deepEqual(findForbidden(combinedSrc, FORBIDDEN_ENTERPRISE_CLAIMS), [], `${page.route} leaked unbacked enterprise/compliance claim`);
       });
     });
   }
+
+  it('/product/signed-reports Product schema includes valid Offer gated by offersWhenOpen', () => {
+    const src = fs.readFileSync(path.join(APP, 'product', 'signed-reports', 'page.tsx'), 'utf8');
+    assert.match(src, /"@type":\s*"Product"/);
+    assert.match(src, /offers:\s*offersWhenOpen\(\{\s*"@type":\s*"Offer",\s*price:\s*"0",\s*priceCurrency:\s*"USD",\s*availability:\s*"https:\/\/schema\.org\/InStock"\s*\}\)/);
+  });
+
+  it('/playground showcase uses npxCommand helper and adds no extra <nav> landmark', () => {
+    const src = fs.readFileSync(path.join(APP, 'playground', '_components', 'PlaygroundShowcase.tsx'), 'utf8');
+    assert.match(src, /import\s*\{[^}]*npxCommand[^}]*\}\s*from\s*"@\/app\/lib\/cli-invocation"/);
+    assert.doesNotMatch(src, /npx\s+-p\s+@gatetest\/cli/);
+    assert.doesNotMatch(src, /<nav\b/);
+  });
 
   it('control pair: detectors catch planted violations and pass clean fixtures', () => {
     assert.equal(hasCanonical('export const metadata = { title: "x" };', '/web'), false);

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { HardwareLoop } from "@/app/components/visual/HardwareLoop";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { breadcrumbSchema, canonicalUrl, contentMetadata, faqSchema, jsonLd } from "@/app/lib/seo/schema";
+import { offersWhenOpen } from "@/app/lib/seo/offers";
 import { npxCommand } from "@/app/lib/cli-invocation";
 import {
   CAPTION,
@@ -40,14 +41,14 @@ const SIGNED_REPORTS_FAQ = [
   { q: "What cryptographic mechanism signs a GateTest report?", a: "When GATETEST_REPORT_SIGNING_KEY is set to a secret of at least 16 characters, GateTest signs the provenance object and canonical findings SHA-256 digest with HMAC-SHA256. Any post-run edit to findings, gate status, or policy breaks verification." },
   { q: "How does an auditor or reviewer verify a report offline?", a: "They run gatetest verify-report <file> with the signing key. The command recomputes the canonical findings digest and signature locally with zero network calls and prints VERIFIED or NOT VERIFIED with the exact mismatch reason." },
   { q: "What happens if a scan runs without a signing key?", a: "The report explicitly records unsigned rather than emitting a placeholder or decorative signature field, so reviewers can never mistake an unsigned artifact for a verified one." },
-  { q: "Which compliance frameworks does --compliance map today?", a: "The compliance pack maps findings control by control under OWASP Top 10 2021 and CIS Controls v8, naming every module that ran and every module that did not run. There is no SOC 2 mapping and no penetration testing in this pack or in any plan." },
+  { q: "Which compliance frameworks does --compliance map today?", a: "The compliance pack maps findings control by control under OWASP Top 10 2021 and CIS Controls v8 only, naming every module that ran and every module that did not run. It emits verifiable technical evidence for reviewers rather than formal regulatory attestation." },
   { q: "Can an unparsed or deferred module still produce a Pass?", a: "No. Controls with no mapped module that ran are reported as not checked, and oversized or unreadable files are listed inside the signed notChecked provenance field." },
 ];
 
 export default function SignedReportsPage() {
   const schema = [
     breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Product", path: "/modules" }, { name: "Signed reports and compliance pack" }]),
-    { "@context": "https://schema.org", "@type": "Product", name: "GateTest Signed Reports and Compliance Pack", description: "Every GateTest JSON report carries an HMAC-SHA256 signed provenance record and findings digest verified by gatetest verify-report, with OWASP Top 10 2021 and CIS Controls v8 filing.", brand: { "@type": "Brand", name: "GateTest" }, category: "DeveloperApplication", url: canonicalUrl("/product/signed-reports") },
+    { "@context": "https://schema.org", "@type": "Product", name: "GateTest Signed Reports and Compliance Pack", description: "Every GateTest JSON report carries an HMAC-SHA256 signed provenance record and findings digest verified by gatetest verify-report, with OWASP Top 10 2021 and CIS Controls v8 filing.", brand: { "@type": "Brand", name: "GateTest" }, category: "DeveloperApplication", url: canonicalUrl("/product/signed-reports"), offers: offersWhenOpen({ "@type": "Offer", price: "0", priceCurrency: "USD", availability: "https://schema.org/InStock" }) },
     faqSchema(SIGNED_REPORTS_FAQ),
   ];
   return (
