@@ -13,9 +13,11 @@
     linear-gradient(180deg, color-mix(in srgb, var(--blue) 28%, var(--mist)) 0%, color-mix(in srgb, var(--blue) 36%, var(--ground)) 28%, color-mix(in srgb, var(--blue) 20%, var(--mist)) 56%, color-mix(in srgb, var(--blue) 30%, var(--ground)) 82%, var(--ground-deep) 100%);
 }
 .site-bar {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--blue) 52%, var(--mist)), color-mix(in srgb, var(--blue) 28%, var(--ground-deep)));
+  background: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--blue) 52%, var(--mist)) 84%, transparent), color-mix(in srgb, color-mix(in srgb, var(--blue) 28%, var(--ground-deep)) 90%, transparent));
   border-color: color-mix(in srgb, var(--sky) 56%, transparent);
-  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ink) 62%, transparent), 0 22px 54px -16px color-mix(in srgb, var(--ground-deep) 88%, transparent), 0 0 52px -10px color-mix(in srgb, var(--blue-mark) 68%, transparent);
+  -webkit-backdrop-filter: blur(28px) saturate(210%);
+  backdrop-filter: blur(28px) saturate(210%);
+  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ink) 66%, transparent), 0 22px 54px -16px color-mix(in srgb, var(--ground-deep) 86%, transparent), 0 0 52px -10px color-mix(in srgb, var(--blue-mark) 68%, transparent);
 }
 .hm-plate {
   background: linear-gradient(150deg, color-mix(in srgb, var(--ink) 20%, transparent) 0%, color-mix(in srgb, var(--blue-mark) 22%, transparent) 44%, color-mix(in srgb, var(--blue) 24%, var(--ground-deep)) 100%);
@@ -23,38 +25,46 @@
   box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ink) 55%, transparent), var(--g-shadow), 0 0 70px -18px color-mix(in srgb, var(--blue-mark) 58%, transparent);
 }
 
-/* Brighter optical hero + exact v4 layout, sapphire glass card, amber HUD & scan bar */
-.hm-hero { display: flex; align-items: stretch; min-height: min(840px, calc(100svh - var(--hm-header))); max-height: min(880px, calc(100svh - var(--hm-header))); aspect-ratio: auto; }
-.hm-hero .hm-film, .hm-hero .hm-hero-img { object-position: 56% 100%; filter: saturate(1.22) brightness(1.14) contrast(1.05); }
+/* Brighter optical hero + exact v4 full-bleed layout, frosted mirror-glass card, amber HUD & scan bar */
+.hm-hero {
+  display: flex; align-items: stretch;
+  margin-top: calc(var(--hm-header) * -1);
+  padding-top: calc(var(--hm-header) + 28px);
+  min-height: 870px; max-height: 920px; aspect-ratio: auto;
+}
+.hm-hero .hm-film, .hm-hero .hm-hero-img { object-position: 56% 100%; filter: saturate(1.24) brightness(1.16) contrast(1.06); }
 .hm-hero-scrim {
   background:
-    radial-gradient(760px 480px at 58% 36%, color-mix(in srgb, var(--blue-mark) 32%, transparent), transparent 64%),
+    radial-gradient(760px 480px at 58% 36%, color-mix(in srgb, var(--sky) 28%, transparent), transparent 64%),
     linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 74%, transparent) 0, color-mix(in srgb, var(--ground-deep) 34%, transparent) 38%, transparent 66%),
-    linear-gradient(0deg, color-mix(in srgb, var(--blue) 28%, var(--mist)) 0, transparent 22%);
+    linear-gradient(0deg, color-mix(in srgb, var(--blue) 28%, var(--mist)) 0, color-mix(in srgb, var(--blue) 14%, transparent) 14%, transparent 32%);
 }
-.hm-hero-in { flex: 1; height: auto; justify-content: space-between; padding-top: clamp(20px, 2.4vw, 32px); padding-bottom: clamp(28px, 3vw, 40px); }
+.hm-hero-in { flex: 1; height: auto; justify-content: space-between; padding-top: 0; padding-bottom: clamp(28px, 3vw, 48px); }
 .hfl-hero-top { max-width: 760px; }
 .hfl-pill-switch {
   display: inline-flex; flex-wrap: wrap; padding: 4px; gap: 4px; border-radius: 999px; margin-bottom: 18px;
-  border: 1px solid color-mix(in srgb, var(--sky) 54%, transparent);
-  background: color-mix(in srgb, var(--blue) 22%, var(--ground-deep));
-  backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+  border: 1px solid color-mix(in srgb, var(--sky) 56%, transparent);
+  background: color-mix(in srgb, color-mix(in srgb, var(--blue) 32%, var(--ground-deep)) 76%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
   box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ink) 58%, transparent), 0 14px 36px -10px color-mix(in srgb, var(--blue-mark) 76%, transparent);
 }
 .hfl-pill-btn { border: 0; background: transparent; color: var(--ink-2); font-size: 13.5px; font-weight: 500; padding: 0 18px; border-radius: 999px; cursor: pointer; transition: background 0.16s ease, color 0.16s ease; }
 .hfl-pill-btn[aria-pressed="true"] { background: var(--lacquer-white); color: var(--on-lacquer); font-weight: 600; box-shadow: var(--lacquer-white-shadow); }
 .hm-hero h1 {
   margin: 0; max-width: 14.5ch; font-size: clamp(48px, 5.4vw, 80px); line-height: 1.01; letter-spacing: -0.038em;
-  background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em;
-  filter: drop-shadow(0 12px 32px color-mix(in srgb, var(--ground-deep) 68%, transparent));
+  background: linear-gradient(180deg, var(--ink) 36%, color-mix(in srgb, var(--sky) 88%, var(--ink)) 100%);
+  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em;
+  filter: drop-shadow(0 12px 32px color-mix(in srgb, var(--ground-deep) 64%, transparent));
 }
 .hm-hero-b { grid-template-columns: minmax(0, 560px) minmax(0, 590px); justify-content: space-between; gap: 28px; align-items: end; padding-top: 18px; }
 .hfl-hero-card {
-  padding: 22px 26px; border-radius: 22px;
-  border: 1px solid color-mix(in srgb, var(--sky) 54%, transparent);
-  background: linear-gradient(150deg, color-mix(in srgb, var(--ink) 26%, transparent) 0%, color-mix(in srgb, var(--blue-mark) 28%, transparent) 46%, color-mix(in srgb, var(--blue) 38%, var(--ground-deep)) 100%);
-  backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
-  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ink) 64%, transparent), 0 32px 76px -22px color-mix(in srgb, var(--ground-deep) 90%, transparent), 0 0 72px -16px color-mix(in srgb, var(--blue-mark) 72%, transparent);
+  padding: 24px 28px; border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--sky) 56%, transparent);
+  background: linear-gradient(150deg, color-mix(in srgb, var(--ink) 28%, transparent) 0%, color-mix(in srgb, var(--sky) 22%, transparent) 46%, color-mix(in srgb, color-mix(in srgb, var(--blue) 42%, var(--ground-deep)) 72%, transparent) 100%);
+  -webkit-backdrop-filter: blur(26px) saturate(200%);
+  backdrop-filter: blur(26px) saturate(200%);
+  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ink) 66%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--sky) 22%, transparent), 0 32px 76px -24px color-mix(in srgb, var(--ground-deep) 88%, transparent), 0 0 64px -16px color-mix(in srgb, var(--blue-mark) 54%, transparent);
 }
 .hfl-hero-card::before { display: none; }
 .hm-hero-l.hfl-hero-card p { margin: 0 0 18px; max-width: none; font-size: 16.5px; line-height: 1.54; color: var(--ink); text-shadow: none; }
@@ -62,7 +72,9 @@
 .hm-hero .hm-hero-proof[data-finding] {
   border-radius: 18px; padding: 15px 18px; margin-bottom: 12px;
   border: 1px solid color-mix(in srgb, var(--found-hot) 62%, transparent);
-  background: linear-gradient(145deg, color-mix(in srgb, var(--found) 26%, transparent), color-mix(in srgb, var(--blue) 28%, var(--ground-deep)));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--found) 24%, transparent), color-mix(in srgb, color-mix(in srgb, var(--blue) 30%, var(--ground-deep)) 86%, transparent));
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
   box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--found-hot) 56%, transparent), 0 22px 48px -16px color-mix(in srgb, var(--ground-deep) 86%, transparent);
 }
 .hm-hero .hm-hero-proof[data-finding] .hm-found-mark { width: 14px; height: 14px; border-radius: 4px; margin-top: 4px; }
@@ -72,18 +84,22 @@
 .hm-hero .hm-host {
   min-height: 34px; padding: 0 14px; font-size: 13px;
   border-color: color-mix(in srgb, var(--sky) 42%, transparent);
-  background: color-mix(in srgb, var(--blue) 24%, var(--ground-deep));
+  background: color-mix(in srgb, color-mix(in srgb, var(--blue) 28%, var(--ground-deep)) 78%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 .hm-hero .hm-host[data-on] {
   border-color: var(--sky);
-  background: color-mix(in srgb, var(--blue-mark) 44%, var(--ground-deep));
+  background: color-mix(in srgb, var(--blue-mark) 46%, var(--ground-deep));
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink) 45%, transparent);
 }
 .hm-hero .hm-field {
   padding: 6px 6px 6px 20px;
-  border: 1px solid color-mix(in srgb, var(--sky) 56%, transparent);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--blue) 48%, var(--mist)), color-mix(in srgb, var(--blue) 26%, var(--ground-deep)));
-  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ink) 58%, transparent), 0 24px 52px -14px color-mix(in srgb, var(--ground-deep) 88%, transparent), 0 0 42px -12px color-mix(in srgb, var(--blue-mark) 60%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sky) 58%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--blue) 52%, var(--mist)) 82%, transparent), color-mix(in srgb, color-mix(in srgb, var(--blue) 30%, var(--ground-deep)) 86%, transparent));
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ink) 60%, transparent), 0 24px 52px -14px color-mix(in srgb, var(--ground-deep) 88%, transparent), 0 0 42px -12px color-mix(in srgb, var(--blue-mark) 64%, transparent);
 }
 .hm-hero .hm-field-input { font-size: 14px; min-height: 40px; }
 .hm-hero .hm-scan-go { height: 44px; padding: 0 24px; font-size: 15px; }
@@ -231,7 +247,7 @@
   .hfl-head, .hfl-split, .hfl-split-2, .hfl-split-vault, .hfl-bp-stage, .hfl-topo-tabs { grid-template-columns: 1fr; }
 }
 @media (max-width: 900px) {
-  .hm-hero { min-height: 0; max-height: none; }
+  .hm-hero { min-height: 0; max-height: none; padding-top: var(--hm-header); }
   .hm-hero-in { padding-top: 52vw; padding-bottom: 28px; }
   .hm-hero-b { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .hm-hero h1 { font-size: clamp(36px, 8vw, 54px); }
