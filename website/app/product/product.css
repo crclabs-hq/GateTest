@@ -148,7 +148,7 @@
 .pt-filter-bar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px; }
 .pt-filter-btn { border: 1px solid var(--line-2); background: color-mix(in srgb, var(--ground) 74%, transparent); color: var(--ink-2); font-size: 14px; font-weight: 500; padding: 0 18px; border-radius: 999px; cursor: pointer; transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease; }
 .pt-filter-btn span { opacity: 0.8; font-family: var(--font-mono); font-size: 12px; }
-.pt-filter-btn[aria-selected="true"] { background: var(--lacquer-white); border-color: var(--ink); color: var(--on-lacquer); font-weight: 600; box-shadow: var(--lacquer-white-shadow); }
+.pt-filter-btn[aria-pressed="true"] { background: var(--lacquer-white); border-color: var(--ink); color: var(--on-lacquer); font-weight: 600; box-shadow: var(--lacquer-white-shadow); }
 
 .pt-pack-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .pt-pack-card { border-radius: 22px; padding: 22px 24px; display: flex; flex-direction: column; gap: 10px; }
@@ -182,7 +182,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .pt-card:hover h2, .pt-card:hover h3 { text-decoration: underline; text-underline-offset: 4px; }
-  .pt-filter-btn:not([aria-selected="true"]):hover { color: var(--ink); border-color: var(--sky); }
+  .pt-filter-btn:not([aria-pressed="true"]):hover { color: var(--ink); border-color: var(--sky); }
 }
 
 /* ── small screens ─────────────────────────────────────────────────── */

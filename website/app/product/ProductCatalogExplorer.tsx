@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { PaidOnly } from "@/app/components/ScanCta";
+import { PaidOnly } from "@/app/components/ScanCtaView";
+import type { ServerSalesState } from "@/app/lib/sales-state";
 import type { SuiteId } from "@/app/lib/product-catalog";
 
 export interface CatalogPackItem {
@@ -16,7 +17,7 @@ export interface CatalogPackItem {
   reports: string[];
   suiteKey: SuiteId | "ma";
   suiteName: string;
-  priceText: string;
+  priceText?: string;
 }
 
 const FILTERS: { id: "all" | SuiteId | "ma"; label: string }[] = [
@@ -28,21 +29,20 @@ const FILTERS: { id: "all" | SuiteId | "ma"; label: string }[] = [
 ];
 
 /** Interactive filterable directory of every GateTest offline audit pack. */
-export function ProductCatalogExplorer({ packs }: { packs: CatalogPackItem[] }) {
+export function ProductCatalogExplorer({ packs, salesState }: { packs: CatalogPackItem[]; salesState: ServerSalesState }) {
   const [filter, setFilter] = useState<"all" | SuiteId | "ma">("all");
   const visible = filter === "all" ? packs : packs.filter((p) => p.suiteKey === filter);
 
   return (
     <div>
-      <div className="pt-filter-bar" role="tablist" aria-label="Filter audit packs by suite">
+      <div className="pt-filter-bar" role="group" aria-label="Filter audit packs by suite">
         {FILTERS.map((f) => {
           const count = f.id === "all" ? packs.length : packs.filter((p) => p.suiteKey === f.id).length;
           return (
             <button
               key={f.id}
               type="button"
-              role="tab"
-              aria-selected={filter === f.id}
+              aria-pressed={filter === f.id}
               className="pt-filter-btn min-h-11"
               onClick={() => setFilter(f.id)}
             >
@@ -66,9 +66,11 @@ export function ProductCatalogExplorer({ packs }: { packs: CatalogPackItem[] }) 
               <div><span>Inputs</span><strong>{p.inputs.join(", ")}</strong></div>
               <div><span>Outputs</span><strong>{p.reports.join(" · ")}</strong></div>
               <div><span>Checks</span><strong>{p.ruleCount} pack rules</strong></div>
-              <PaidOnly>
-                <div><span>Pricing</span><strong>{p.priceText}</strong></div>
-              </PaidOnly>
+              {p.priceText && (
+                <PaidOnly state={salesState}>
+                  <div><span>Pricing</span><strong>{p.priceText}</strong></div>
+                </PaidOnly>
+              )}
             </div>
             <Link className="btn-secondary hm-btn min-h-11 pt-pack-cta" href="/packs">
               Inspect pack &amp; live runs

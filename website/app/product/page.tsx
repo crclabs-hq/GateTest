@@ -7,6 +7,7 @@ import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "@/app/lib/seo/schema";
 import { tierPrice } from "@/app/lib/format-price";
 import { FREE_SCAN_HREF, FREE_SCAN_LABEL, PaidOnly, SalesLine } from "@/app/components/ScanCta";
+import { readSalesState } from "@/app/lib/sales-state";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { TOOL_COUNT } from "@/app/mcp/tools-data";
 import { CLI_QUICK_COMMAND } from "@/app/lib/distribution";
@@ -52,26 +53,33 @@ const PLATFORM_SURFACES: { slug: string; badge: string; title: string; body: str
   { slug: "cli", badge: "Zero-Egress Engine", title: "Offline CLI & CI/CD Gate", body: "Run the entire deterministic verification engine on your machine or locked-down CI runners with --offline, --diff, SARIF, JUnit and JSON output.", href: "/developers", cta: "Read CLI Docs", meta: CLI_QUICK_COMMAND },
 ];
 
-const PACK_ITEMS: CatalogPackItem[] = packCatalog.packs.map((p) => {
-  const suiteKey = PACK_SUITE_OF[p.id] ?? "sovereign-compliance";
-  const suite = suiteOfPack(p.id);
-  const ma = maPack(p.id);
-  return {
-    id: p.id,
-    name: p.name,
-    category: p.category,
-    situation: p.situation,
-    description: p.description,
-    ruleCount: p.ruleCount,
-    inputs: p.inputs,
-    reports: p.reports,
-    suiteKey,
-    suiteName: suite ? `${suite.name} Suite` : "M&A Engagement",
-    priceText: suite ? `${priceLine(suite)} (suite)` : ma ? `${priceLine(ma)} / engagement` : "Quoted",
-  };
-});
+function buildPackItems(includePrices: boolean): CatalogPackItem[] {
+  return packCatalog.packs.map((p) => {
+    const suiteKey = PACK_SUITE_OF[p.id] ?? "sovereign-compliance";
+    const suite = suiteOfPack(p.id);
+    const ma = maPack(p.id);
+    const priceText = includePrices
+      ? (suite ? `${priceLine(suite)} (suite)` : ma ? `${priceLine(ma)} / engagement` : "Quoted")
+      : undefined;
+    return {
+      id: p.id,
+      name: p.name,
+      category: p.category,
+      situation: p.situation,
+      description: p.description,
+      ruleCount: p.ruleCount,
+      inputs: p.inputs,
+      reports: p.reports,
+      suiteKey,
+      suiteName: suite ? `${suite.name} Suite` : "M&A Engagement",
+      ...(priceText ? { priceText } : {}),
+    };
+  });
+}
 
 export default function ProductIndex() {
+  const salesState = readSalesState();
+  const packItems = buildPackItems(salesState === "open");
   return (
     <main className="hm pt">
       <NonceScript
@@ -177,7 +185,7 @@ export default function ProductIndex() {
             </div>
             <p className="hm-lede">Purpose-built compliance, cloud IaC, polyglot AppSec, AI risk, WordPress, and M&amp;A due diligence packs that run offline inside your infrastructure.</p>
           </div>
-          <ProductCatalogExplorer packs={PACK_ITEMS} />
+          <ProductCatalogExplorer packs={packItems} salesState={salesState} />
         </div>
       </section>
 
