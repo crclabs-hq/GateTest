@@ -119,7 +119,7 @@ The legal pages themselves are well-drafted for operator-authored drafts pre-att
 | 5 | Exceptions (what's NOT refundable) | YES | strong | §5 — five no-refund scenarios with cross-references to Terms §6, §7. |
 | 6 | Chargebacks | YES | adequate | §8 — 4 sub-paragraphs. **The §8.2 "waiver of chargeback for scans rendered" is unenforceable against card-network rules in many jurisdictions and against EU consumer-protection regimes; the doc's own DRAFT comment flags this.** **Severity 2.** |
 | 7 | Continuous-subscription cancel | YES | strong | §6 — cancel anytime, end-of-period effective, no prorated refunds, failed-payment retry. Cross-refs Terms §18. Attorney-flag should be added for California SB-313 / state automatic-renewal laws (the draft comment already notes this). |
-| 8 | Free CLI clarification | YES | strong | §7 — MIT, no refund applies. |
+| 8 | Free CLI clarification | YES | strong | §7 — historical May 2026 note (superseded 2026-11-29: proprietary licence, no refund applies to free local CLI). |
 | 9 | Cross-links to other legal docs | YES | strong | Footer of doc links to terms, privacy, acceptable-use. Inverted polarity: the footer of the SITE doesn't link back here (see linkage issues). |
 | 10 | Consumer-protection carve-outs | YES | adequate | §3 mentions cooling-off in some jurisdictions; §6 mentions NZ CGA / Australian Consumer Law / EU-UK. Could be stronger. |
 

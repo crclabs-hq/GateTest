@@ -134,12 +134,12 @@ LICENSE → Proprietary (superseded 2026-11-29: GateTest is proprietary, NOT MIT
 <p className="text-xs text-muted mt-2">Free forever. All 67 modules.</p>
 ```
 
-**Risk:** "Free forever" is a breach-of-contract risk if monetisation of the CLI ever happens. Contradicts the rest of the site's paid-tier messaging. The CLI is MIT-licensed so the source is free, but "Free forever" is a stronger commitment than the license. Component is currently NOT rendered on the homepage per `page.tsx:18`, but it exists.
+**Risk:** "Free forever" is a breach-of-contract risk if monetisation of the CLI ever happens. Contradicts the rest of the site's paid-tier messaging. *(Historical May 2026 note superseded 2026-11-29: GateTest and its CLI are proprietary software, NOT MIT-licensed; "Free forever" remains an unbacked promise.)* Component is currently NOT rendered on the homepage per `page.tsx:18`, but it exists.
 
 **Suggested redline:**
-> If keeping the file: change to "MIT-licensed CLI — run it yourself, no payment required." If not keeping, delete the file.
+> *(Superseded 2026-11-29 — proprietary licence, never publish "MIT-licensed".)* If keeping the file: change to "Free local CLI — run it yourself, no payment required." If not keeping, delete the file.
 
-**Why this is safer:** "MIT-licensed" is a verifiable legal status; "free forever" is a promise.
+**Why this is safer:** *(Superseded 2026-11-29)* Describing the free local CLI without promising "free forever" avoids an open-ended commitment while accurately reflecting GateTest's proprietary licence.
 
 ---
 
@@ -753,13 +753,13 @@ docs/proofs/phase-1-self-scan.md:6: **Suite:** `quick` (39 modules)
 
 ---
 
-### 3.27 README.md license badge color
+### 3.27 README.md license badge color *(Superseded 2026-11-29: proprietary licence)*
 
 ```
-README.md:11: [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+README.md:11 (historical May 2026): old MIT badge removed; README now reflects Proprietary LICENSE
 ```
 
-Matches LICENSE — verified.
+*(Superseded 2026-11-29: LICENSE is Proprietary — All rights reserved; do not publish an MIT badge.)*
 
 ---
 
