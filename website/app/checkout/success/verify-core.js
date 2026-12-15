@@ -33,7 +33,14 @@ const PER_CLIENT_LIMIT = { windowMs: 60_000, maxRequests: 20 };
 const GLOBAL_LIMIT = { windowMs: 60_000, maxRequests: 300 };
 const GLOBAL_KEY = 'checkout-verify-global';
 const NO_STORE = { 'Cache-Control': 'no-store' };
-const KNOWN_TIERS = new Set(['quick', 'full', 'scan_fix', 'nuclear', 'continuous', 'mcp', 'no_slop_gate']);
+const KNOWN_TIERS = new Set([
+  'quick', 'full', 'scan_fix', 'nuclear', 'continuous', 'mcp', 'no_slop_gate',
+  'starter', 'growth', 'scale', 'agency_wp', 'appsec_cloud', 'sovereign_compliance',
+]);
+const ACCOUNT_TIERS = new Set([
+  'starter', 'growth', 'scale', 'agency_wp', 'appsec_cloud', 'sovereign_compliance',
+]);
+const KNOWN_PRODUCTS = new Set(['pack', 'org_plan', 'cart']);
 
 // Backstop only: the shared lookup bounds itself (overall deadline destroys the socket);
 // this covers an injected fetcher that does not, so the route always answers.
@@ -64,10 +71,18 @@ async function verifyCheckoutSession({ sessionId, stripeSecretKey, fetchStripeSe
   const mode = session.mode === 'subscription' ? 'subscription' : 'payment';
   const meta = session.metadata && typeof session.metadata === 'object' ? session.metadata : {};
   const tier = typeof meta.tier === 'string' && KNOWN_TIERS.has(meta.tier) ? meta.tier : undefined;
-  if (session.status === 'expired') return { state: 'expired', mode, tier };
+  const rawProduct = typeof meta.product === 'string' ? meta.product : '';
+  const product = KNOWN_PRODUCTS.has(rawProduct) ? rawProduct : undefined;
+  const isCart = typeof meta.skus === 'string' && Boolean(meta.skus.trim());
+  const isEntitlement = Boolean(product || isCart || (tier && ACCOUNT_TIERS.has(tier)));
+  const extra = {
+    ...(product ? { product } : {}),
+    ...(isEntitlement ? { entitlement: true, kind: isCart && product !== 'org_plan' ? 'cart' : (product || 'account') } : {}),
+  };
+  if (session.status === 'expired') return { state: 'expired', mode, tier, ...extra };
   const paid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required';
-  if (session.status === 'complete' && paid) return { state: 'paid', mode, tier };
-  return { state: 'unpaid', mode, tier };
+  if (session.status === 'complete' && paid) return { state: 'paid', mode, tier, ...extra };
+  return { state: 'unpaid', mode, tier, ...extra };
 }
 
 const retryAfterOf = (r) => String(Math.max(1, Math.ceil((r.resetMs || 1000) / 1000)));
@@ -111,4 +126,5 @@ async function handleVerifyRequest({ sessionId, req, clientLimiter, globalLimite
 module.exports = {
   verifyCheckoutSession, handleVerifyRequest,
   SESSION_ID, LOOKUP_TIMEOUT_MS, PER_CLIENT_LIMIT, GLOBAL_LIMIT,
+  KNOWN_TIERS, ACCOUNT_TIERS, KNOWN_PRODUCTS,
 };

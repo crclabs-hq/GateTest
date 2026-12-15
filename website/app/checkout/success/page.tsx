@@ -27,11 +27,21 @@ import Link from "next/link";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { StateGlyph } from "@/app/components/StateGlyph";
 
-type Verdict = { state: string; mode?: string; tier?: string; retryAfter?: number; scope?: string };
+type Verdict = {
+  state: string;
+  mode?: string;
+  tier?: string;
+  product?: string;
+  entitlement?: boolean;
+  kind?: string;
+  retryAfter?: number;
+  scope?: string;
+};
 
 type State =
   | { kind: "verifying" }
-  | { kind: "subscription"; tier: string }
+  | { kind: "subscription"; tier: string; isAccount?: boolean }
+  | { kind: "entitlement"; product?: string; tier?: string; purchaseKind?: string }
   | { kind: "handoff" }
   | { kind: "not_found" }
   | { kind: "unpaid" }
@@ -41,10 +51,25 @@ type State =
 
 const VERIFY_TIMEOUT_MS = 15_000;
 const HANDOFF_TIMEOUT_MS = 15_000;
+const ACCOUNT_TIERS = new Set(["starter", "growth", "scale", "agency_wp", "appsec_cloud", "sovereign_compliance"]);
+const ENTITLEMENT_PRODUCTS = new Set(["pack", "org_plan", "cart"]);
 
 /** Pure: what the visitor is told, from what the server verified. */
 function stateFor(v: Verdict): State {
-  if (v.state === "paid") return v.mode === "subscription" ? { kind: "subscription", tier: v.tier || "subscription" } : { kind: "handoff" };
+  if (v.state === "paid") {
+    const isEntitlement = Boolean(
+      v.entitlement ||
+      (v.product && ENTITLEMENT_PRODUCTS.has(v.product)) ||
+      (v.tier && ACCOUNT_TIERS.has(v.tier)),
+    );
+    if (v.mode === "subscription") {
+      return { kind: "subscription", tier: v.tier || v.product || "subscription", isAccount: isEntitlement };
+    }
+    if (isEntitlement) {
+      return { kind: "entitlement", product: v.product, tier: v.tier, purchaseKind: v.kind };
+    }
+    return { kind: "handoff" };
+  }
   if (v.state === "unpaid") return { kind: "unpaid" };
   if (v.state === "expired") return { kind: "expired" };
   if (v.state === "not_found") return { kind: "not_found" };
@@ -113,19 +138,48 @@ export default function CheckoutSuccess() {
     return () => { ctl.abort(); clearTimeout(abort); };
   }, [attempt]);
 
-  // A verified one-time payment: hand off to the scan, which runs it.
+  // A verified one-time repo-scan payment: hand off to the scan, which runs it.
+  // Never hand off to /scan/status when there is no repoUrl (e.g. account/pack purchase).
   useEffect(() => {
     if (state.kind !== "handoff" || !sessionId) return;
     const target = (qs: string) => { window.location.href = `/scan/status?session_id=${encodeURIComponent(sessionId)}${qs}`; };
     const timer = setTimeout(() => target(""), HANDOFF_TIMEOUT_MS);
     fetch(`/api/scan/status?id=${encodeURIComponent(sessionId)}`)
-      .then((res) => res.json())
-      .then((data) => target(`&repo_url=${encodeURIComponent(data.repoUrl || "")}&tier=${encodeURIComponent(data.tier || "quick")}`))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || !data.repoUrl) {
+          clearTimeout(timer);
+          setState({ kind: "entitlement" });
+          return;
+        }
+        target(`&repo_url=${encodeURIComponent(data.repoUrl)}&tier=${encodeURIComponent(data.tier || "quick")}`);
+      })
       .catch(() => target(""));
     return () => clearTimeout(timer);
   }, [state.kind, sessionId]);
 
   const retry = useCallback(() => { setState({ kind: "verifying" }); setAttempt((n) => n + 1); }, []);
+
+  if (state.kind === "entitlement") {
+    return (
+      <Frame>
+        <div className="w-12 h-12 rounded-full bg-[var(--v2-accent)]/10 border border-[var(--v2-accent)]/30 flex items-center justify-center mx-auto mb-4">
+          <span className="text-[var(--v2-accent)] text-xl" aria-hidden="true">&#10003;</span>
+        </div>
+        <h1 className="v2-h1 !text-2xl sm:!text-3xl mb-3">
+          {state.purchaseKind === "cart" ? "Your purchase is confirmed." : "Your access is unlocked."}
+        </h1>
+        <p className="text-[var(--v2-muted)] mb-6">
+          Stripe confirmed your payment and your purchase is recorded against your GateTest account. Open your account to view active packs, credits, and receipts, or head to your dashboard.
+          If anything looks missing after a minute, email <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a> with your receipt.
+        </p>
+        <div className="flex flex-wrap gap-3 justify-center">
+          <Link href="/account" className="v2-btn v2-btn-primary">Open your account</Link>
+          <Link href="/dashboard" className="v2-btn">Go to dashboard</Link>
+        </div>
+      </Frame>
+    );
+  }
 
   if (state.kind === "subscription") {
     const isMcp = state.tier === "mcp";
@@ -151,12 +205,14 @@ export default function CheckoutSuccess() {
           </p>
         ) : (
           <p className="text-[var(--v2-muted)] mb-6">
-            Stripe confirmed your payment. Manage it any time from the billing page, or email <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
+            Stripe confirmed your payment and your subscription is recorded against your account. Open your account or dashboard to get started, manage billing any time, or email <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
           </p>
         )}
         <div className="flex flex-wrap gap-3 justify-center">
           {isMcp && <a href="/mcp" className="v2-btn v2-btn-primary">Set up the hosted MCP tools</a>}
           {isContinuous && <a href="/github/setup" className="v2-btn v2-btn-primary">Install the GitHub App</a>}
+          {!isMcp && !isContinuous && <Link href="/account" className="v2-btn v2-btn-primary">Open your account</Link>}
+          {!isMcp && !isContinuous && <Link href="/dashboard" className="v2-btn">Go to dashboard</Link>}
           <a href="/billing" className="v2-btn">Manage billing</a>
         </div>
       </Frame>

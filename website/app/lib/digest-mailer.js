@@ -208,6 +208,7 @@ async function sendBillingPortalEmail(opts) {
     continuous: `Continuous (${catalogPrice('continuous')})`,
     mcp: `MCP (${catalogPrice('mcp')})`,
     'no-slop-gate': 'No-Slop Gate',
+    'account-entitlements': 'GateTest plan & packs',
   };
   const linkBlocks = links.map(l => `
     <tr><td style="padding-bottom:12px;">

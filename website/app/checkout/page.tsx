@@ -100,7 +100,8 @@ function CheckoutClosed() {
 function CheckoutOpen() {
   const [tier, setTier] = useState<string>("");
   const [repoUrl, setRepoUrl] = useState<string>("");
-  const [phase, setPhase] = useState<"init" | "consent" | "redirecting" | "form" | "error" | "paused">("init");
+  const [signInHref, setSignInHref] = useState<string>("/login?next=%2Fcheckout");
+  const [phase, setPhase] = useState<"init" | "sign_in" | "consent" | "redirecting" | "form" | "error" | "paused">("init");
   const [error, setError] = useState<string>("");
   const started = useRef(false);
 
@@ -120,9 +121,13 @@ function CheckoutOpen() {
         headers: { "Content-Type": "application/json", ...refHeaders() },
         body: JSON.stringify(body),
       });
-      const data = (await res.json()) as { checkoutUrl?: string; error?: string; code?: string };
+      const data = (await res.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string; code?: string };
       if (data.checkoutUrl) {
         window.location.href = data.checkoutUrl;
+        return;
+      }
+      if (res.status === 401 || data.code === "sign_in_required") {
+        setPhase("sign_in");
         return;
       }
       // Sales paused (lib/sales-pause.js): not an error to retry — say so.
@@ -147,13 +152,23 @@ function CheckoutOpen() {
     const repo = (sp.get("repo") || sp.get("repoUrl") || sp.get("url") || "").trim();
     setTier(t);
     setRepoUrl(repo);
+    setSignInHref(`/login?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
 
     if (!t || !TIERS[t]) {
       setError(t ? `Unknown tier "${t}".` : "No tier selected.");
       setPhase("error");
       return;
     }
-    if (repo || REPO_FREE_TIERS.has(t) || TIERS[t].target === "account") {
+    if (TIERS[t].target === "account") {
+      fetch("/api/auth/me?optional=1", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : { authenticated: false }))
+        .then((me: { authenticated?: boolean; login?: string }) => {
+          setPhase(me && me.login && me.authenticated !== false ? "consent" : "sign_in");
+        })
+        .catch(() => setPhase("consent"));
+      return;
+    }
+    if (repo || REPO_FREE_TIERS.has(t)) {
       setPhase("consent");
     } else {
       // Scan tiers need a repo URL — ask for it instead of erroring.
@@ -162,6 +177,7 @@ function CheckoutOpen() {
   }, []);
 
   const tierInfo = tier ? TIERS[tier] : undefined;
+  const needsTargetInput = Boolean(tierInfo && !REPO_FREE_TIERS.has(tier) && tierInfo.target !== "account");
 
   return (
       <>
@@ -180,6 +196,17 @@ function CheckoutOpen() {
           <div className="flex items-center justify-center gap-3">
             <div className="w-5 h-5 border-2 border-[var(--v2-accent)] border-t-transparent rounded-full animate-spin" />
             <span className="text-sm text-[var(--v2-muted)]">Taking you to secure checkout…</span>
+          </div>
+        )}
+
+        {phase === "sign_in" && tierInfo && (
+          <div>
+            <p className="text-sm text-[var(--v2-muted)] mb-6 leading-relaxed">
+              Sign in to your GateTest account to continue &mdash; this plan is recorded against your account.
+            </p>
+            <Link href={signInHref} className="v2-btn v2-btn-primary w-full justify-center">
+              Sign in to continue
+            </Link>
           </div>
         )}
 
@@ -203,7 +230,8 @@ function CheckoutOpen() {
             </label>
             <input
               id="repo-url"
-              type="url"
+              type="text"
+              inputMode="url"
               required
               value={repoUrl}
               onChange={(e) => setRepoUrl(e.target.value)}
@@ -236,12 +264,24 @@ function CheckoutOpen() {
           <div>
             <p className="text-sm text-[var(--v2-bad)] mb-6">{error}</p>
             {tierInfo ? (
-              <button
-                onClick={() => setPhase("consent")}
-                className="v2-btn v2-btn-primary w-full justify-center"
-              >
-                Try again
-              </button>
+              <div className="flex flex-col gap-3">
+                {needsTargetInput && (
+                  <button
+                    type="button"
+                    onClick={() => setPhase("form")}
+                    className="v2-btn v2-btn-primary w-full justify-center"
+                  >
+                    {URL_TIERS.has(tier) ? "Edit website URL" : "Edit repository URL"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPhase("consent")}
+                  className={`${needsTargetInput ? "v2-btn" : "v2-btn v2-btn-primary"} w-full justify-center`}
+                >
+                  Try again
+                </button>
+              </div>
             ) : (
               <Link
                 href="/pricing"
