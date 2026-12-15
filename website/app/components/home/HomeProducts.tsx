@@ -4,30 +4,30 @@ import { TOOL_COUNT } from "../../mcp/tools-data";
 import { PaidOnly } from "../ScanCta";
 import { tierPrice } from "../../lib/format-price";
 import { NO_SLOP_TIER, buyPrice } from "../BuyLink";
+import { APPLIANCE, MA_PACKS, ORG_PLANS, PACK_SUITES, priceLine } from "../../lib/product-catalog";
+import packCatalog from "../../data/pack-catalog.json";
 
 /**
- * "One gate, six ways to use it": the products, each card ONE link to a real
- * route (the title is the link; its ::after covers the card). Counts are
- * imported (the MCP tool count from mcp/tools-data). A card that is also a
- * paid product carries its price line inside PaidOnly, from the one tier
- * definition (lib/checkout-tiers.ts) and the No-Slop Gate's own product file,
- * so the line shows only while the server switch says sales are open and a
- * closed page shows no price and no "$".
+ * Full commercial product surface on the homepage: every card links to a real
+ * route and every count/price is imported from the single catalog behind PaidOnly.
  */
 export function HomeProducts() {
   const cards: { id: string; title: string; text: string; href: string; cta: string; mono?: string; price?: string }[] = [
-    { id: "scans", title: "Scans", text: "Quick, Full, Scan and Fix, Forensic. Pick the depth, and start with a free scan of any public repository.", href: "/playground", cta: "Scan free", price: `Quick ${tierPrice("quick")}, Full ${tierPrice("full")}, Scan + Fix ${tierPrice("scan_fix")}, Forensic ${tierPrice("nuclear")}, per scan` },
-    { id: "continuous", title: "Continuous", text: "A gate on every push and pull request, across every repository under your organisation.", href: "/github/setup", cta: "Set up the GitHub App", price: `${tierPrice("continuous").replace("/mo", "")} a month for every repository in the organisation` },
-    { id: "no-slop", title: "No-Slop Gate", text: "Stops empty stubs, fake success and filler before they merge. Built for code an AI wrote.", href: "/no-slop", cta: "See the rules", price: `${buyPrice(NO_SLOP_TIER).replace("/mo", "")} a month per organisation` },
-    { id: "mcp", title: "MCP server", text: `${TOOL_COUNT} tools that let your AI agent scan, explain, fix and verify its own work.`, href: "/mcp", cta: "Add it to your agent", price: `Free on your machine. Hosted, ${tierPrice("mcp").replace("/mo", "")} a month` },
-    { id: "cli", title: "CLI", text: "One command on your machine or in any pipeline. Free to run yourself, and it runs offline.", href: "/developers", cta: "Read the docs", mono: CLI_QUICK_COMMAND },
-    { id: "signed", title: "Signed reports", text: "Every JSON report carries its provenance and a signature, so anyone can check it was not edited.", href: "/developers", cta: "Verify a report", mono: "gatetest verify-report <file>" },
+    { id: "scans", title: "Repository & Live-Site Audits", text: "Quick, Full, Scan + Fix, Forensic, Live Web and WordPress audits. Start with a free scan of any public repository or URL.", href: "/product", cta: "Explore all products", price: `Quick ${tierPrice("quick")}, Full ${tierPrice("full")}, Scan + Fix ${tierPrice("scan_fix")}, Forensic ${tierPrice("nuclear")}, Web ${tierPrice("web_scan")}` },
+    { id: "continuous", title: "Org-Wide Continuous Gate", text: "Starter, Growth, Scale and Enterprise plans governing every push and PR across every repository under your organisation.", href: "/product#org-plans", cta: "See org plans", price: `${ORG_PLANS.map((p) => `${p.name} ${priceLine(p)}`).join(" · ")}` },
+    { id: "packs", title: `${packCatalog.packs.length} Offline Audit Packs`, text: `Zero-egress compliance, cloud IaC, polyglot AppSec, AI risk and WordPress suites (${PACK_SUITES.map((s) => s.name).join(", ")}).`, href: "/packs", cta: "Browse audit packs", price: PACK_SUITES.map((s) => `${s.name} ${priceLine(s)}`).join(" · ") },
+    { id: "no-slop", title: "No-Slop & Fake-Fix Gate", text: "Stops skipped tests, weakened assertions, empty catches and AI filler before they merge. Deterministic diff gate.", href: "/no-slop", cta: "See the rules", price: `${buyPrice(NO_SLOP_TIER).replace("/mo", "")} a month per organisation` },
+    { id: "mcp", title: "Local & Hosted MCP Server", text: `${TOOL_COUNT} deterministic tools letting AI coding agents scan, explain, fix and verify diffs before opening a PR.`, href: "/mcp", cta: "Add to your editor", price: `Free locally (--offline). Hosted, ${tierPrice("mcp")}` },
+    { id: "ma", title: "M&A Technical Due Diligence", text: "Transitive copyleft license paths, CycloneDX SBOM & AIBOM, reachable CVEs, legal data room manifest and board brief.", href: "/product#org-plans", cta: "Inspect M&A packs", price: `${MA_PACKS[0].name}: ${priceLine(MA_PACKS[0])} · Bundle ${priceLine(MA_PACKS[2])}` },
+    { id: "wp", title: "WordPress Health & Plugin Cert", text: "Live-URL WordPress probes, wp-config hardening, plugin CVE audits, and pre-deploy / WordPress.org release certification.", href: "/wp", cta: "Explore WordPress", price: `Live audit ${tierPrice("wp_health")} · Agency / WP Suite ${priceLine(PACK_SUITES[0])}` },
+    { id: "signed", title: "Signed Reports & Offline CLI", text: "Cryptographically signed JSON provenance, OWASP Top 10 & CIS v8 compliance packs, and offline verification anywhere.", href: "/product/signed-reports", cta: "See signed reports", mono: `${CLI_QUICK_COMMAND} --offline` },
+    { id: "appliance", title: APPLIANCE.name, text: "Dedicated air-gapped GateTest deployment running entirely inside your own infrastructure with zero egress and signed merge attestations.", href: "/enterprise", cta: "Explore Sovereign Appliance", price: priceLine(APPLIANCE) },
   ];
   return (
     <section id="products" className="hm-section hm-prod" aria-labelledby="hm-prod-h">
       <div className="hm-in">
-        <h2 id="hm-prod-h" className="hm-h2">One gate. Six ways to use it.</h2>
-        <p className="hm-lede">Run it free on your own machine, or let it gate every pull request.</p>
+        <h2 id="hm-prod-h" className="hm-h2 hm-h2-wide">One engine. The entire enterprise verification platform.</h2>
+        <p className="hm-lede">Every product we ship today — from free offline CLI scans to {packCatalog.packs.length} specialized audit packs, M&amp;A due diligence, and air-gapped Sovereign Appliances.</p>
         <ul className="hm-prod-grid">
           {cards.map((c) => (
             <li key={c.id} id={c.id} className="hm-plate hm-prod-card">
