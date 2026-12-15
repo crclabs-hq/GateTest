@@ -38,11 +38,19 @@ function scrubErrorTree(val, apiKey, seen = new WeakSet(), depth = 0) {
   return out;
 }
 
-const aiUsageMeterStore = new AsyncLocalStorage();
+const AI_USAGE_METER_KEY = Symbol.for('gatetest.aiUsageMeterStore');
+
+/** One store per process, shared by every copy of this file a bundler makes. */
+function aiUsageMeterStore() {
+  if (!(globalThis[AI_USAGE_METER_KEY] instanceof AsyncLocalStorage)) {
+    globalThis[AI_USAGE_METER_KEY] = new AsyncLocalStorage();
+  }
+  return globalThis[AI_USAGE_METER_KEY];
+}
 
 /** Record one provider response's token/USD usage into the active run-scoped meter. */
 function recordAiUsage({ model, usage, inputTokens, outputTokens, costUsd } = {}) {
-  const bucket = aiUsageMeterStore.getStore();
+  const bucket = aiUsageMeterStore().getStore();
   if (!bucket) return false;
   const rawIn = inputTokens !== undefined ? inputTokens : (usage && (usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokens));
   const rawOut = outputTokens !== undefined ? outputTokens : (usage && (usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokens));
@@ -58,7 +66,7 @@ function recordAiUsage({ model, usage, inputTokens, outputTokens, costUsd } = {}
 }
 
 /** Snapshot accumulated usage for the active (or given) meter, or null when no AI usage occurred. */
-function snapshotAiUsageMeter(bucket = aiUsageMeterStore.getStore()) {
+function snapshotAiUsageMeter(bucket = aiUsageMeterStore().getStore()) {
   if (!bucket || (bucket.micros === 0 && bucket.inputTokens === 0 && bucket.outputTokens === 0 && bucket.calls === 0)) return null;
   return { costUsd: Number((bucket.micros / 1e6).toFixed(6)), inputTokens: bucket.inputTokens, outputTokens: bucket.outputTokens, calls: bucket.calls, models: [...bucket.models] };
 }
@@ -66,7 +74,7 @@ function snapshotAiUsageMeter(bucket = aiUsageMeterStore.getStore()) {
 /** Run `fn(snapshot)` inside a fresh run-scoped AI usage meter. */
 function runWithAiUsageMeter(fn) {
   const bucket = { micros: 0, inputTokens: 0, outputTokens: 0, calls: 0, models: [] };
-  return aiUsageMeterStore.run(bucket, () => fn(() => snapshotAiUsageMeter(bucket)));
+  return aiUsageMeterStore().run(bucket, () => fn(() => snapshotAiUsageMeter(bucket)));
 }
 
 const DEFAULT_TIMEOUT_MS = 30000;
