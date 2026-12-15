@@ -2,31 +2,47 @@
   "note": "Every published changelog line is read and approved here (key: merge sha + exact text). A line the rules select that is in neither list is not published and fails tests/release-notes.test.js: read it, then add it to approved or rejected. Keep both lists sorted by id, then text.",
   "approved": [
     {
-      "id": "448048b1ea1cfdc26c550fdf3c91e8583c4fbb5b",
-      "text": "CLI: eight customer papercuts from running every documented command on 1.63.0"
+      "id": "5aaf072e18fe6a763be4cf423e7186d2f18d828c",
+      "text": "CLI: gatetest wp-presubmit, WordPress.org pre-submit validator as a self-serve product"
     },
     {
-      "id": "4f16a67749335a6081d70795f5ee14d09ba9611b",
-      "text": "Scan: the web process no longer holds a scanned repository's text in its heap"
+      "id": "698878d178a0f293f5d861aba87fb8d9d4db6036",
+      "text": "Website: add top-level WordPress header tab and upgrade /wp to flagship enterprise hub"
     },
     {
-      "id": "7629a2b3a8c69fd0c9e9137fc5ecb5ce4fee022a",
-      "text": "Scan-status: one definition of \"clean\"; a crashed module is shown as not checked with its reason, and its real findings are never dropped (3 of 3)"
+      "id": "781886c0e5c4e0e2a068ccad0fa2754af011ae9f",
+      "text": "CLI: diff-only blocking default on PR runs + --backlog legacy view"
     },
     {
-      "id": "acb4b13c0f127d306392784699f6308dad120f14",
-      "text": "Scan: a scan that runs out of memory ends as \"not checked\" in its own process, never by aborting the web server"
-    },
-    {
-      "id": "e9448501efb1404ae1edf9cabdb92cad2e133455",
-      "text": "Scan: an oversized or delete-bearing PR stays diff-scoped — a whole-repo fallback that cannot finish no longer turns estate PRs into \"could not judge\""
+      "id": "c6dc04820c1ec7afcbec916f0ac23f236d0ce7bb",
+      "text": "Website: overhaul /product and HomeProducts into full enterprise catalog"
     }
   ],
   "rejected": [
     {
-      "id": "54db3ca8e29270a734e0af18a3668da5dfcb2df3",
-      "text": "Scan: linear blank-run regexes (thingsboard hang) and partial report on SIGTERM/SIGINT",
-      "reason": "names an internal corpus repo (thingsboard) and reads as a past hang weakness; not suitable for public release notes"
+      "id": "16c35ad4a2ac46492368e4bff7f5a08b813bdd86",
+      "text": "Website: bring full v4 Electric-Sapphire visual parity and interactive showcases to live homepage",
+      "reason": "interim visual parity iteration superseded by final homepage polish"
+    },
+    {
+      "id": "45d1800634e66719c0c96f6dd1f1c618c484d22d",
+      "text": "Scan: measure snapshot bytes before the engine releases the spool",
+      "reason": "internal spool accounting detail with no customer-facing surface change"
+    },
+    {
+      "id": "6e55339bf136c2fd2dffefcf471f734730142eef",
+      "text": "Website: match live hero layout, typography, and glass cards pixel-for-pixel to approved v4 mockup",
+      "reason": "interim mockup visual alignment pass rather than a standalone release feature"
+    },
+    {
+      "id": "7b7e84ce039e2f668fa03f1889c4862b273ebff5",
+      "text": "Website: remove duplicate hero, elevate 3D flagship flow, and upgrade sapphire product stage",
+      "reason": "interim homepage layout refactor pass; not a standalone customer feature"
+    },
+    {
+      "id": "9709e6eba79a86b87475c232b5c246c271ea8ba5",
+      "text": "Website: launch glossy flagship homepage, live 3D Higgsfield loops, and enterprise SEO upgrades",
+      "reason": "names third-party design tooling (Higgsfield) and is superseded by the final homepage launch"
     }
   ]
 }

@@ -197,7 +197,7 @@ describe('every itemised line is individually approved', () => {
   });
   it('the rejected "Security rules" clause never publishes', () => {
     assert.ok(!texts.some((t) => /regex engine/.test(t)));
-    assert.strictEqual(decisions.rejected.length, 1);
+    assert.strictEqual(decisions.rejected.length, 5);
   });
 });
 
@@ -242,9 +242,8 @@ describe('the npm reading carries its age', () => {
 });
 
 const EXPECTED_PUBLISHED = [
-  'CLI: eight customer papercuts from running every documented command on 1.63.0',
-  'Scan-status: one definition of "clean"; a crashed module is shown as not checked with its reason, and its real findings are never dropped (3 of 3)',
-  'Scan: a scan that runs out of memory ends as "not checked" in its own process, never by aborting the web server',
-  'Scan: an oversized or delete-bearing PR stays diff-scoped — a whole-repo fallback that cannot finish no longer turns estate PRs into "could not judge"',
-  'Scan: the web process no longer holds a scanned repository\'s text in its heap',
+  'CLI: diff-only blocking default on PR runs + --backlog legacy view',
+  'CLI: gatetest wp-presubmit, WordPress.org pre-submit validator as a self-serve product',
+  'Website: add top-level WordPress header tab and upgrade /wp to flagship enterprise hub',
+  'Website: overhaul /product and HomeProducts into full enterprise catalog',
 ];

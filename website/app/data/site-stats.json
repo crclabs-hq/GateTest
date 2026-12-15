@@ -2,7 +2,7 @@
   "generatedAt": "2026-12-06T19:51:09.846Z",
   "source": "scripts/generate-site-stats.js",
   "note": "Measured on every run. Displayed counts are rounded DOWN so the public \"N+\" claim is always an under-statement. Do not hand-edit — run the script.",
-  "version": "1.64.1",
+  "version": "1.65.0",
   "tests": {
     "total": 26134,
     "passing": 26085,
