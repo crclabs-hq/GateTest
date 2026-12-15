@@ -1,5 +1,7 @@
 import "../../proof-page.css";
+import "../../home-flagship.css";
 import Link from "next/link";
+import { HardwareLoop } from "@/app/components/visual/HardwareLoop";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "@/app/lib/seo/schema";
 import { npxCommand } from "@/app/lib/cli-invocation";
@@ -68,7 +70,15 @@ export default function SignedReportsPage() {
                 <a className="btn-secondary pp-btn" href="#run-it">Run it yourself</a>
               </div>
             </div>
-            <div className="pp-plate pp-plate-pad pp-term" role="group" aria-label="Three runs of gatetest verify-report on one real file">
+            <div style={{ display: "grid", gap: 16 }}>
+              <HardwareLoop
+                src="/hero/ed25519-seal-loop.mp4"
+                poster="/hero/ed25519-seal-poster.jpg"
+                caption="Tamper-evident signed report verification"
+                badge="verify-report"
+                priority
+              />
+              <div className="pp-plate pp-plate-pad pp-term" role="group" aria-label="Three runs of gatetest verify-report on one real file">
               {VERIFY_STEPS.map((s) => (
                 <div className="pp-term-step" key={s.cmd}>
                   <p className="pp-term-why">{s.why}</p>
@@ -80,6 +90,7 @@ export default function SignedReportsPage() {
                   <pre className="pp-out">{s.detail}</pre>
                 </div>
               ))}
+              </div>
             </div>
           </div>
         </div>

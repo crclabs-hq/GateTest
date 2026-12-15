@@ -35,7 +35,18 @@ export function HomeHero({ scan, install }: { scan: ReactNode; install: ReactNod
             fetchPriority="high"
             decoding="async"
           />
-          <video className="hm-film" data-film data-poster={HERO} muted loop playsInline preload="none" hidden />
+          <video
+            className="hm-film"
+            data-film
+            poster={HERO}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="auto"
+          >
+            <source src="/hero/gate-arch-loop.mp4" type="video/mp4" />
+          </video>
         </div>
         <div className="hm-hero-scrim" aria-hidden="true" />
         <div className="hm-in hm-hero-in">
