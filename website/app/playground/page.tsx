@@ -22,6 +22,7 @@ import { ShareLinkButton } from "./_components/ShareLinkButton";
 import { VerdictNotices, ModulesRanNote, GradeRing, cutOf, notEngine } from "./_components/ResultVerdict";
 import { UpgradeCard } from "./_components/UpgradeCard";
 import { SharedTrimNote, findingsShownLine, type ShareTrimNote } from "./_components/ResultNotes";
+import { PlaygroundShowcase } from "./_components/PlaygroundShowcase";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { plural, bandCount } = require("@/app/lib/plural") as {
   plural: (n: number, singular: string, pluralForm?: string) => string;
@@ -221,8 +222,6 @@ const EXAMPLE_REPOS = [
   // would be offered a scan of a repository they cannot open.
   ...(distribution.actionPublic ? [{ label: "crclabs-hq/gatetest", url: SOURCE_REPO_URL }] : []),
 ];
-
-
 
 function severityOf(raw: string | undefined): Severity {
   return raw === "error" || raw === "critical" || raw === "warning" || raw === "info" ? raw : "warning";
@@ -1066,6 +1065,7 @@ export default function PlaygroundPage() {
         </div>
         </div>
       </Section>
+      <PlaygroundShowcase />
     </main>
   );
 }

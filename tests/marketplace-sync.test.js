@@ -636,7 +636,7 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
       // through it on 2026-09-10. Following the old text would have deleted
       // production. The identity is imported, and the stale one is pinned by
       // id so the duplicate warning can never again point at the live App.
-      assert.strictEqual(APP_SLUG, 'gatetest-hq');
+      assert.strictEqual(APP_SLUG, 'gatetest-app');
       assert.strictEqual(APP_ID, 3766251);
       const preflight = read(PREFLIGHT);
       assert.ok(
