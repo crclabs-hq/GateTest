@@ -138,7 +138,12 @@ export default async function StatusPage() {
 
   return (
     <main>
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Status" }])) }} />
+      <NonceScript
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Status" }])),
+        }}
+      />
 
       <Section wrap={false}>
         <div className="v2-wrap">
