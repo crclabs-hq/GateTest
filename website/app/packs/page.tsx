@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import catalog from "@/app/data/pack-catalog.json";
 import specimens from "@/app/data/pack-specimens.json";
 import PackChooser, { type ChooserPack, type Specimen } from "./PackChooser";
 import { Mark } from "./PackPlate";
 import { siteUrl, SUPPORT_EMAIL } from "@/app/lib/site-url";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { breadcrumbSchema, collectionPageSchema, faqSchema, jsonLd, withDefaultOgImage } from "@/app/lib/seo/schema";
 import { suiteOfPack, maPack, sku, priceLine, usd } from "@/app/lib/product-catalog.ts";
 
 /** What a pack costs and how it is sold, from the one catalog (lib/product-catalog.ts). */
@@ -57,9 +59,23 @@ const ANSWERS: [string, string, string][] = [
   ["NOT CHECKED", "Not checked", "Something could not be read, and the report names it."],
 ];
 
+const PACKS_FAQ = [
+  { q: "Do audit packs run completely offline with zero source-code egress?", a: "Yes. Every GateTest audit pack executes deterministically on your own workstation, self-hosted CI runner, or air-gapped network with --offline enabled. No source files, manifests, or findings leave your perimeter." },
+  { q: "How are audit pack reports cryptographically verified?", a: "Set GATETEST_REPORT_SIGNING_KEY and every JSON report is signed with HMAC-SHA256 over its run provenance, policy hash, skipped-file list, and findings digest. Reviewers confirm integrity offline using gatetest verify-report." },
+  { q: "Why does GateTest only list packs with measured runs on public repositories?", a: "Blocking standing is earned on real third-party code, never synthetic templates. Every pack displayed on this page carries measured specimen runs and publishes PASSED, BLOCKED, ADVISORY, and NOT CHECKED explicitly." },
+  { q: "What happens if a repository contains files a pack cannot parse?", a: "Unreadable or unsupported files are recorded verbatim as NOT CHECKED in both the terminal output and the signed provenance block. A GateTest pack never returns or signs PASSED over skipped code." },
+  { q: "How are suite packs and M&A due-diligence packs licensed?", a: "Recurring suites cover every included pack under one monthly subscription in your account, while M&A technical due-diligence packs are quoted per engagement. All packs are proprietary commercial software." },
+];
+
 export default function PacksPage() {
+  const packsSchema = [
+    breadcrumbSchema([{ name: "Home", path: "/" }, { name: "Audit Packs" }]),
+    collectionPageSchema({ name: "GateTest Audit Packs", description: "Offline proprietary audit packs with measured runs on public repositories, deterministic AST analysis, and signed verification reports.", path: "/packs", items: packs.map((p) => ({ name: p.name, path: `/packs#${p.id}` })) }),
+    faqSchema(PACKS_FAQ),
+  ];
   return (
     <main className="bg-[var(--ground)] text-[var(--ink)]">
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(packsSchema) }} /* gluecron:allow-static-scan — ld+json built from constant page data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: host pragma namespace */ />
       <section aria-labelledby="packs-h1" className="relative overflow-hidden bg-[var(--ground)] max-[900px]:pt-3 max-[900px]:pb-2 min-[901px]:-mt-[84px] min-[901px]:min-h-[760px]">
         <picture>
           <source media="(max-width: 900px)" srcSet="/images/packs/lens-tray-sq-900.webp" />
@@ -101,6 +117,16 @@ export default function PacksPage() {
             </li>
           ))}
         </ul>
+      </section>
+
+      <section aria-labelledby="packs-faq" className={`${WRAP} mt-20 grid gap-8 lg:grid-cols-3 lg:gap-12`}>
+        <div>
+          <h2 id="packs-faq" className={SEC_H2}>Offline execution, signing, and zero-egress compliance</h2>
+          <p className="mb-0 mt-4 text-base text-[var(--ink-2)]">Every pack pairs with <Link href="/product/signed-reports" className="text-[var(--sky)] underline underline-offset-4">signed compliance reports</Link>, <Link href="/enterprise" className="text-[var(--sky)] underline underline-offset-4">enterprise air-gapped deployment</Link>, and the core <Link href="/modules" className="text-[var(--sky)] underline underline-offset-4">module catalog</Link>.</p>
+        </div>
+        <dl className="glass m-0 rounded-3xl px-6 py-2 lg:col-span-2">
+          {PACKS_FAQ.map((item, i) => <div key={item.q} className={`py-5 ${i > 0 ? "border-t border-white/10" : ""}`}><dt className="text-lg font-semibold text-[var(--ink)]">{item.q}</dt><dd className="m-0 mt-2 text-base leading-relaxed text-[var(--ink-2)]">{item.a}</dd></div>)}
+        </dl>
       </section>
 
       <section aria-labelledby="packs-close" className="relative mt-[90px] bg-[radial-gradient(900px_520px_at_80%_40%,color-mix(in_srgb,var(--blue-mark)_26%,transparent)_0,transparent_62%)] pb-20 pt-[70px] min-[901px]:mt-[140px] min-[901px]:pb-[104px] min-[901px]:pt-24">
