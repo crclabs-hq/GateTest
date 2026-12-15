@@ -18,7 +18,6 @@ const LIMITS = [
   "Doesn't fix bugs that span 5+ files without human review. Multi-file refactors are flagged but require an engineer to drive.",
   "Coverage on Rust, Go, and Java is shallower than JS/TS/Python today. We have language-specific modules for nine non-JS backends but the depth is honestly thinner than our JS coverage.",
   "Hosted scans have a file cap. Full, Scan + Fix and Forensic read up to 4,000 source files per scan (prioritised by relevance); the free preview and the Quick tier sample 60. A very large monorepo gets a representative slice, not exhaustive coverage. The CLI and GitHub Action scan everything, with no file cap.",
-  "No on-prem deployment yet. Everything runs on our own managed host, with the scan queue in a Postgres database we run on it. Air-gapped customers are on the roadmap.",
   "No on-prem deployment yet. Everything runs on our own managed host with a self-hosted PostgreSQL queue today. Air-gapped customers are on the roadmap.",
   "The editor extension is brand new (on the Visual Studio Marketplace and on Open VSX — the registry Cursor, Windsurf and VSCodium read — since 16 September 2026). It runs the same engine in-process and shows findings in the Problems panel, but it has no install base or reviews yet. The proven loop is still push → CI → PR comment.",
 ];
@@ -53,7 +52,6 @@ const QUIET_RULES = [
 const DATA_FLOW = [
   { label: "Frontend", value: "Next.js 16 (App Router) + Tailwind 4. Server Components everywhere except where interactivity demands client." },
   { label: "Runtime",  value: "Node on our own managed host. Every request handler is stateless — no in-memory persistence between requests." },
-  { label: "Database", value: "Postgres, run by us on our own server. Holds scan_queue, audit log, fix-recipe store, customer sessions." },
   { label: "Database", value: "Self-hosted PostgreSQL. Holds scan_queue, audit log, fix-recipe store, customer sessions." },
   { label: "Payments", value: `Stripe upfront-charge. Scan tiers are one-time payments at checkout — no auto-renew. Continuous (${price("continuous")}) and MCP (${price("mcp")}) are monthly subscriptions, cancel anytime.` },
   { label: "AI layer", value: "AI-powered fix and review engine — deeper analysis on the paid fix tiers (Scan + Fix, Forensic), a lighter pass on the free and high-volume paths. Our key for managed scans; your key for the fix workflow in your own repo." },
