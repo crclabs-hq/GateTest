@@ -12,10 +12,10 @@ import { CHECKS, CORPUS_SIZE, SCAN_SECONDS, proof } from "./home-data";
 export function HomeProofBar() {
   const clean = precision.repos.filter((r) => r.blocking === 0).length;
   const figures = [
-    { big: String(CHECKS), text: "checks in one engine" },
-    { big: String(CORPUS_SIZE), text: "third-party codebases it is measured against, every night" },
-    { big: `${clean} of ${CORPUS_SIZE}`, text: "of them at zero blocking findings today" },
-    { big: String(proof.scan.blocking), text: `blocking findings in OWASP NodeGoat, found in ${SCAN_SECONDS} s` },
+    { big: String(CHECKS), text: "deterministic checks in one unified gate" },
+    { big: String(CORPUS_SIZE), text: "third-party open-source repos measured nightly" },
+    { big: String(clean), text: "pinned OSS frameworks at zero blocking false alarms" },
+    { big: String(proof.scan.blocking), text: `blocking findings caught in OWASP NodeGoat in ${SCAN_SECONDS} s` },
   ];
   return (
     <section className="hm-pb" aria-label="GateTest, measured">

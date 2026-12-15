@@ -173,10 +173,11 @@ describe('the page components import their facts; none types them', () => {
 
   it('the page keeps the sections in order and renders the corpus and FAQ after the numbers plate', () => {
     const page = read('website/app/page.tsx');
-    const order = ['HomeHero', 'HomeProofBar', 'HomeProductShowcase', 'HomeMarquee', 'HomeProducts', 'HomeHeld', 'HomeProof', 'HomeCatches', 'HomeHow', 'HomeReport', 'HomeAnswers', 'HomeRun', 'HomeWhere', 'HomeHardwareLoops', 'HomeNumbers', 'HomeCorpus', 'HomeComing', 'HomePricing', 'HomeCloser'];
+    const order = ['HomeHero', 'HomeProofBar', 'HomeProductShowcase', 'HomeHardwareLoops', 'HomeMarquee', 'HomeProducts', 'HomeHeld', 'HomeProof', 'HomeCatches', 'HomeHow', 'HomeReport', 'HomeAnswers', 'HomeRun', 'HomeWhere', 'HomeNumbers', 'HomeCorpus', 'HomeComing', 'HomePricing', 'HomeCloser'];
     const at = order.map((n) => page.search(new RegExp(`<${n}[ >]`)));
     assert.ok(at.every((i) => i > 0), 'every section is rendered');
     assert.deepEqual([...at].sort((a, b) => a - b), at, 'in the flagship order');
+    assert.strictEqual(page.search(/<HeroFakeFix[ >]/), -1, 'duplicate hero block stays off the homepage');
     assert.equal(page.search(/<HomeCompare[ >]/), -1, 'competitor comparison strip is kept off the homepage');
   });
 
