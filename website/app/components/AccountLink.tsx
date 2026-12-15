@@ -155,7 +155,7 @@ export function AccountLink({
   }
 
   const cls = variant === "bar"
-    ? "text-sm text-muted hover:text-foreground transition-colors inline-flex items-center min-h-6 px-3 py-2"
+    ? "text-xs 2xl:text-sm text-muted hover:text-foreground transition-colors inline-flex items-center min-h-6 px-2.5 2xl:px-3 py-2 whitespace-nowrap shrink-0"
     : "flex items-center min-h-11 px-3 py-3 font-medium text-foreground";
   return (
     <Link href={signInHref} className={cls} data-account={account.state === "signed_out" ? "signed-out" : "cannot-tell"} onClick={onNavigate}>
