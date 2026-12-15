@@ -4,6 +4,17 @@ import { useEffect, useRef } from "react";
 
 type HardwareLoopProps = { src: string; poster: string; caption: string; badge: string; priority?: boolean; hideBar?: boolean };
 
+function startPlayback(video: HTMLVideoElement) {
+  const pending = video.play();
+  if (pending && typeof pending.catch === "function") {
+    pending.catch((err: unknown) => {
+      if (err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "AbortError")) {
+        video.pause();
+      }
+    });
+  }
+}
+
 /** Reusable glossy optical 3D hardware video viewport (offscreen-paused & reduced-motion safe). */
 export function HardwareLoop({ src, poster, caption, badge, priority = false, hideBar = false }: HardwareLoopProps) {
   const ref = useRef<HTMLVideoElement | null>(null);
@@ -12,9 +23,9 @@ export function HardwareLoop({ src, poster, caption, badge, priority = false, hi
     const video = ref.current;
     if (!video || typeof window === "undefined") return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { video.pause(); return; }
-    if (!("IntersectionObserver" in window)) { video.play().catch(() => {}); return; }
+    if (!("IntersectionObserver" in window)) { startPlayback(video); return; }
     const observer = new IntersectionObserver(
-      (entries) => { for (const e of entries) { if (e.isIntersecting) video.play().catch(() => {}); else video.pause(); } },
+      (entries) => { for (const e of entries) { if (e.isIntersecting) startPlayback(video); else video.pause(); } },
       { threshold: 0.15 },
     );
     observer.observe(video);

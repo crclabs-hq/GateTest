@@ -203,12 +203,13 @@ describe('the page components import their facts; none types them', () => {
     const hero = sources['HomeHero.tsx'];
     assert.equal((hero.match(/<h1\b/g) || []).length, 1);
     assert.match(hero, /<video[\s\S]*?data-film[\s\S]*?poster=\{HERO\}[\s\S]*?muted[\s\S]*?loop[\s\S]*?playsInline/);
+    assert.doesNotMatch(hero, /<source[^>]*src="https?:\/\/|<video[^>]*\bsrc="https?:\/\//, 'hero film stays self-hosted under /hero/');
     const srcMatch = hero.match(/<source\s+src="(\/hero\/[^"]+\.mp4)"/);
-    assert.ok(srcMatch, 'hero film declares a local /hero/*.mp4 source');
-    assert.ok(fs.existsSync(path.join(ROOT, 'website/public', srcMatch[1])), `${srcMatch[1]} exists in website/public`);
+    assert.strictEqual(Boolean(srcMatch), true, 'hero film declares a local /hero/*.mp4 source');
+    assert.strictEqual(fs.existsSync(path.join(ROOT, 'website/public', srcMatch[1])), true, `${srcMatch[1]} exists in website/public`);
     const hw = sources['HomeHardwareLoops.tsx'];
     for (const m of hw.matchAll(/src:\s*"(\/hero\/[^"]+\.mp4)"/g)) {
-      assert.ok(fs.existsSync(path.join(ROOT, 'website/public', m[1])), `${m[1]} exists in website/public`);
+      assert.strictEqual(fs.existsSync(path.join(ROOT, 'website/public', m[1])), true, `${m[1]} exists in website/public`);
     }
     const high = Object.entries(sources).filter(([, s]) => /fetchPriority="high"/.test(s)).map(([f]) => f);
     assert.deepEqual(high, ['HomeHero.tsx']);
