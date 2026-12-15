@@ -30,9 +30,9 @@
   },
   "counts": {
     "proven": 104,
-    "warning": 43,
+    "warning": 45,
     "unproven": 94,
-    "total": 241
+    "total": 243
   },
   "judgedRulesSkippedUnstableId": 7,
   "unstableIds": [
@@ -99,6 +99,8 @@
     {"ruleId":"error-swallow:empty-catch","module":"errorSwallow","n":1,"tp":1,"fp":0,"lowerBound":0.05,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; 1 judged finding, 0 false positives, precision lower bound 0.05; needs at least 20 judged findings with a lower bound of 0.95; held: n=19 of the 20 needed","controlPairs":0,"demoted":false,"observed":2,"judged":[{"source":"holdout-w49-2026-11-30","judgedOn":"2026-11-30","n":19,"real":0,"acceptable":0,"falsePositive":19}],"held":{"reason":"held: n=19 of the 20 needed","evidence":{"n":19,"tp":0,"fp":19,"lowerBound":0}}},
     {"ruleId":"error-swallow:log-and-eat","module":"errorSwallow","n":90,"tp":90,"fp":0,"lowerBound":0.9591,"controlPair":true,"standing":"proven","reason":"proven: 90 judged findings, 0 false positives, precision lower bound 0.9591","controlPairs":1,"demoted":false,"observed":0,"distinctRepos":53,"judged":[{"source":"p2-1ak-real-world-oss-2026-12-05","judgedOn":"2026-12-05","n":90,"real":90,"acceptable":0,"falsePositive":0}],"evidenceNote":"judged on 90 findings from 53 distinct repositories (2026-12-05): 90 real, 0 acceptable (counted true), 0 false positive"},
     {"ruleId":"fake-fix:pattern:assertion-removed","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":5,"demoted":false,"observed":0},
+    {"ruleId":"fake-fix:pattern:assertion-swallowed","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
+    {"ruleId":"fake-fix:pattern:empty-test-table","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
     {"ruleId":"fake-fix:pattern:exit-shortcut","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
     {"ruleId":"fake-fix:pattern:scoring-edited","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":2,"demoted":false,"observed":0},
     {"ruleId":"fake-fix:pattern:snapshot-rewritten","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":2,"demoted":false,"observed":0},

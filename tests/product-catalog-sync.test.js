@@ -77,9 +77,20 @@ describe('catalog integrity', () => {
       assert.equal(t.priceInCents, owner.priceCents);
     }
   });
-  it('org plans, packs, M&A and the appliance never offer checkout (waitlist or contact)', () => {
-    for (const s of [...cat.ORG_PLANS, cat.APPLIANCE, ...cat.PACK_SUITES, ...cat.MA_PACKS]) {
-      assert.notEqual(s.sale, 'checkout', s.id);
+  it('15 self-serve SKUs offer checkout (with lookup keys) while enterprise, appliance and M&A stay contact-only', () => {
+    const checkoutSkus = cat.ALL_SKUS.filter((s) => s.sale === 'checkout');
+    assert.equal(checkoutSkus.length, 15);
+    for (const s of checkoutSkus) {
+      assert.ok(s.stripeLookupKey, `${s.id} must carry a Stripe lookup key`);
+    }
+    for (const id of ['starter', 'growth', 'scale', 'agency-wp', 'appsec-cloud', 'sovereign-compliance']) {
+      const s = cat.sku(id);
+      assert.equal(s.sale, 'checkout', id);
+      assert.ok(s.checkoutTier && TIERS[s.checkoutTier], `${id} must wire into TIERS`);
+    }
+    for (const s of [cat.sku('enterprise'), cat.APPLIANCE, ...cat.MA_PACKS]) {
+      assert.equal(s.sale, 'contact', s.id);
+      assert.equal(s.checkoutTier, undefined, s.id);
     }
   });
   it('every pack in the pack catalog is classed into a suite or M&A', () => {

@@ -12,6 +12,11 @@ const { safeHexEqual, decodeStrictBase64 } = require('./dsse-envelope');
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
+const STRONG_HASH_RE = Object.freeze({
+  'SHA-256': HEX64_RE,
+  'SHA-384': /^[0-9a-f]{96}$/i,
+  'SHA-512': /^[0-9a-f]{128}$/i,
+});
 const SUM_LINE_RE = /^([0-9a-f]{64}) {2}([^\r\n]+)$/i;
 const PURL_RE = /^pkg:[a-z0-9.+-]+\/.+$/i;
 const WIN_DRIVE_RE = /^[A-Za-z]:/;
@@ -175,9 +180,13 @@ function validateSbomComponent(comp, idx, seenRefs, requireHashes, violations) {
     else if (seenRefs.has(ref)) violations.push(issue('sbom-duplicate-bom-ref', 'BLOCKED', loc, `Duplicate bom-ref "${ref}"`));
     else seenRefs.add(ref);
   }
-  const sha = (Array.isArray(comp.hashes) ? comp.hashes : []).filter((h) => h && typeof h === 'object' && String(h.alg || '').toUpperCase() === 'SHA-256');
-  if (sha.some((h) => typeof h.content !== 'string' || !HEX64_RE.test(h.content))) violations.push(issue('sbom-invalid-component-hash', 'BLOCKED', loc, `${loc} has malformed SHA-256 hash`));
-  else if (requireHashes && !sha.length) violations.push(issue('sbom-missing-component-hash', 'BLOCKED', loc, `${loc} missing required SHA-256 hash`));
+  const strong = (Array.isArray(comp.hashes) ? comp.hashes : [])
+    .filter((h) => h && typeof h === 'object' && Object.prototype.hasOwnProperty.call(STRONG_HASH_RE, String(h.alg || '').toUpperCase()));
+  if (strong.some((h) => typeof h.content !== 'string' || !STRONG_HASH_RE[String(h.alg).toUpperCase()].test(h.content))) {
+    violations.push(issue('sbom-invalid-component-hash', 'BLOCKED', loc, `${loc} has malformed SHA-256/384/512 hash`));
+  } else if (requireHashes && !strong.length) {
+    violations.push(issue('sbom-missing-component-hash', 'BLOCKED', loc, `${loc} missing required SHA-256/384/512 hash`));
+  }
 }
 
 function validateCycloneDxSbom(sbom, options = {}) {

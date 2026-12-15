@@ -17,6 +17,12 @@ const LABELS: Record<string, string> = {
   "wp-suite": "WordPress checks on one URL",
   "subscription-continuous": "Every push, on every repo in your organisation",
   "subscription-mcp": "Hosted MCP endpoint and scan history",
+  "subscription-org-starter": "Full gate on every push and PR, up to 10 committers",
+  "subscription-org-growth": "Starter plus fix PRs, No-Slop gate and SBOM, up to 30 committers",
+  "subscription-org-scale": "Growth plus forensic analysis, CISO report, SSO and audit logs, up to 60 committers",
+  "subscription-suite-agency-wp": "WordPress Agency, WordPress Plugin Cert and AI App Rescue audit packs",
+  "subscription-suite-appsec-cloud": "Polyglot AppSec, Cloud IaC and Enterprise Supply-Chain audit packs",
+  "subscription-suite-sovereign-compliance": "Sovereign AI Risk, OCI Agent Zero-Trust, Release Attestation and Compliance Posture packs",
 };
 
 /** Plain label for a scope key; an unknown key reads "See the description", never the raw key. */

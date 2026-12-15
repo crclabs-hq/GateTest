@@ -45,10 +45,16 @@ function loadAcorn() {
 
 function loadTypeScript() {
   syncHookState();
+  // webpackIgnore: true (honored by both Turbopack and Webpack in Next.js 16)
+  // keeps optional peer `typescript` as a plain runtime Node require so route
+  // compilations outside website/ never emit `Can't resolve 'typescript'` warnings.
   if (!lastLoadBuiltin || !lastResolveBuiltin) {
-    try { if (!lastResolveBuiltin) require.resolve('typescript'); return require('typescript'); } catch { return null; }
+    try {
+      if (!lastResolveBuiltin) require.resolve(/* webpackIgnore: true */ 'typescript');
+      return require(/* webpackIgnore: true */ 'typescript');
+    } catch { return null; }
   }
-  if (_ts === undefined) { try { _ts = require('typescript'); } catch { _ts = null; } }
+  if (_ts === undefined) { try { _ts = require(/* webpackIgnore: true */ 'typescript'); } catch { _ts = null; } }
   return _ts;
 }
 

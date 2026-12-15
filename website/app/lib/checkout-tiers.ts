@@ -28,8 +28,13 @@ interface ScanTier {
   recurring?: boolean;
   /** What the customer points the scan at. Default is a git repo URL;
    *  "url" tiers (website / WordPress full reports) take a live site URL
-   *  and are fulfilled by full-report-auth on /web and /wp, not /api/scan/run. */
-  target?: "url";
+   *  and are fulfilled by full-report-auth on /web and /wp, not /api/scan/run;
+   *  "account" tiers (org plans, pack suites) bind to the signed-in account. */
+  target?: "url" | "account";
+  /** Catalog SKU id for account-scoped tiers. */
+  skuId?: string;
+  /** Active committer cap for organisation plans. */
+  committerCap?: number;
 }
 
 export const TIERS: Record<string, ScanTier> = {
@@ -105,6 +110,71 @@ export const TIERS: Record<string, ScanTier> = {
     description:
       "Hosted MCP access — use GateTest from web and mobile AI clients and locked-down machines with no local install, plus hosted scan history. The LOCAL MCP server is free with every tool ungated (2026-07-23) — this tier is for when you can't run npx. API key delivered by email when checkout completes. Cancel anytime.",
     recurring: true,
+  },
+  // Organisation plans (GT-C.6): flat monthly subscription bound to the signed-in account, capped by active committers.
+  starter: {
+    name: sku("starter").name,
+    priceInCents: cents("starter"),
+    modules: "subscription-org-starter",
+    description:
+      "Organisation plan for up to 10 active committers — the full gate on every push and PR, PR comments, and hosted history. Cancel anytime.",
+    recurring: true,
+    target: "account",
+    skuId: "starter",
+    committerCap: sku("starter").committerCap,
+  },
+  growth: {
+    name: sku("growth").name,
+    priceInCents: cents("growth"),
+    modules: "subscription-org-growth",
+    description:
+      "Organisation plan for up to 30 active committers — everything in Starter, plus fix PRs with a monthly AI allowance, the No-Slop gate, and SBOM. Cancel anytime.",
+    recurring: true,
+    target: "account",
+    skuId: "growth",
+    committerCap: sku("growth").committerCap,
+  },
+  scale: {
+    name: sku("scale").name,
+    priceInCents: cents("scale"),
+    modules: "subscription-org-scale",
+    description:
+      "Organisation plan for up to 60 active committers — everything in Growth, plus forensic analysis, the CISO report, live-site probes, single sign-on, and audit logs. Cancel anytime.",
+    recurring: true,
+    target: "account",
+    skuId: "scale",
+    committerCap: sku("scale").committerCap,
+  },
+  // Monthly audit pack suites (GT-C.6): unlock every pack in the suite for the signed-in account.
+  agency_wp: {
+    name: sku("agency-wp").name,
+    priceInCents: cents("agency-wp"),
+    modules: "subscription-suite-agency-wp",
+    description:
+      "Monthly audit pack suite covering WordPress Agency, WordPress Plugin Cert, and AI App Rescue packs. Runs offline inside your own infrastructure. Cancel anytime.",
+    recurring: true,
+    target: "account",
+    skuId: "agency-wp",
+  },
+  appsec_cloud: {
+    name: sku("appsec-cloud").name,
+    priceInCents: cents("appsec-cloud"),
+    modules: "subscription-suite-appsec-cloud",
+    description:
+      "Monthly audit pack suite covering Polyglot AppSec, Cloud IaC & Supply Chain, and Enterprise Supply-Chain Posture packs. Runs offline inside your own infrastructure. Cancel anytime.",
+    recurring: true,
+    target: "account",
+    skuId: "appsec-cloud",
+  },
+  sovereign_compliance: {
+    name: sku("sovereign-compliance").name,
+    priceInCents: cents("sovereign-compliance"),
+    modules: "subscription-suite-sovereign-compliance",
+    description:
+      "Monthly audit pack suite covering Sovereign AI Risk Dossier, Sovereign OCI Agent Zero-Trust, Sovereign Release Attestation, and Compliance Posture packs. Runs offline inside your own infrastructure. Cancel anytime.",
+    recurring: true,
+    target: "account",
+    skuId: "sovereign-compliance",
   },
 };
 

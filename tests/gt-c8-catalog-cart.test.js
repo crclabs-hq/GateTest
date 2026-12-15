@@ -426,7 +426,8 @@ describe('account catalog view and markup', () => {
     assert.equal(item('quick').state, 'cart');
     assert.equal(item('quick').priceLine, real.priceLine(real.sku('quick')));
     assert.equal(item('ma-bundle').state, 'contact');
-    assert.equal(item('agency-wp').state, 'waitlist');
+    assert.equal(item('agency-wp').state, 'cart');
+    assert.equal(item('starter').state, 'elsewhere');
     assert.equal(item('continuous').state, 'elsewhere');
     assert.equal(item('tech-dd-license').owned, true);
     assert.equal(item('mergers-dataroom').owned, false);
@@ -440,8 +441,10 @@ describe('account catalog view and markup', () => {
     for (const title of ['One-time audits', 'Packs and suites', 'Add-on subscriptions', 'Organisation plans', 'Cart']) assert.ok(html.includes(title), title);
     assert.match(html, /Contact sales/);
     assert.match(html, /mailto:support@gatetest\.example/);
-    assert.match(html, /Waitlist/);
+    assert.match(html, /Add to cart/);
     assert.match(html, /Nothing in the cart yet/);
+    const withWaitlist = buildCatalogView({ catalog: { ...real, ALL_SKUS: real.ALL_SKUS.map((x) => (x.id === 'agency-wp' ? { ...x, sale: 'waitlist' } : x)) }, activePacks: [] });
+    assert.match(render(React.createElement(AccountCatalog, { groups: withWaitlist, salesPaused: false, hasSubscription: false, supportEmail: 'support@gatetest.example' })), /Waitlist/);
     const paused = render(React.createElement(AccountCatalog, { groups, salesPaused: true, hasSubscription: false, supportEmail: 'support@gatetest.example' }));
     assert.match(paused, /Purchases are paused/);
     assert.match(paused, /disabled=""[^>]*>Add to cart/);

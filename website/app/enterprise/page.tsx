@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import "../home-flagship.css";
 import { MarketingPage, Block } from "../components/marketing/MarketingPage";
+import { HardwareLoop } from "../components/visual/HardwareLoop";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { contentMetadata } from "../lib/seo/schema";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
@@ -47,8 +49,9 @@ export const metadata: Metadata = contentMetadata({
     "enterprise code scanning",
     "enterprise static analysis",
     "code quality platform for enterprise",
-    "sonarqube enterprise alternative",
-    "snyk enterprise alternative",
+    "offline air-gapped code verification",
+    "signed security compliance pack",
+    "org-flat continuous code gate",
   ],
 });
 
@@ -111,18 +114,27 @@ export default function EnterprisePage() {
         primary: { label: "Talk to us", href: CONTACT },
         secondary: { label: "Run the free scan", href: "/playground" },
         visual: (
-          <figure className="mk-visual" style={{ margin: 0 }}>
-            <div className="mk-glass mk-feat" data-cols="2" style={{ gridTemplateColumns: "1fr" }}>
-              <div>
-                <h3>Enterprise</h3>
-                <p>Running GateTest across a large organisation? We shape a plan around you.</p>
-                <ul className="mk-prose" style={{ paddingLeft: "1.2em", marginTop: 16 }}>
-                  {COVERS.map((c) => <li key={c}>{c}</li>)}
-                </ul>
+          <div style={{ display: "grid", gap: 16 }}>
+            <HardwareLoop
+              src="/hero/sovereign-appliance-loop.mp4"
+              poster="/hero/sovereign-appliance-poster.jpg"
+              caption="Offline & org-scale enterprise verification"
+              badge="--offline · verify-report"
+              priority
+            />
+            <figure className="mk-visual" style={{ margin: 0 }}>
+              <div className="mk-glass mk-feat" data-cols="2" style={{ gridTemplateColumns: "1fr" }}>
+                <div>
+                  <h3>Enterprise</h3>
+                  <p>Running GateTest across a large organisation? We shape a plan around you.</p>
+                  <ul className="mk-prose" style={{ paddingLeft: "1.2em", marginTop: 16 }}>
+                    {COVERS.map((c) => <li key={c}>{c}</li>)}
+                  </ul>
+                </div>
               </div>
-            </div>
-            <figcaption className="mk-cap">There is no fixed Enterprise price and no self-serve Enterprise tier. Terms are negotiated per deal.</figcaption>
-          </figure>
+              <figcaption className="mk-cap">There is no fixed Enterprise price and no self-serve Enterprise tier. Terms are negotiated per deal.</figcaption>
+            </figure>
+          </div>
         ),
       }}
       proof={{ figures: [

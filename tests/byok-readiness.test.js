@@ -14,6 +14,7 @@ const path = require('node:path');
 const { loadTsTree } = require('./helpers/load-ts-tree');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const catalogue = require('../website/app/lib/env-catalogue');
+const dbFreshConnect = require('../website/app/lib/db-fresh-connect');
 
 const KEY = 'sk-ant-api03-' + 'x7Kq'.repeat(20); // gluecron:allow-secret — fake fixture value retired-ok
 const BASE = {
@@ -42,6 +43,7 @@ const MOCKS = {
   'next/server': { NextRequest, NextResponse },
   'next/cache': { unstable_cache: (fn) => fn },
   '@/app/lib/db': { getDb: () => async () => [{ one: 1 }] },
+  '@/app/lib/db-fresh-connect': { probeFreshConnection: async () => ({ ok: true }), redactDbError: dbFreshConnect.redactDbError },
   '@/app/lib/admin-auth': { isAdminRequestAsync: async () => false },
   '@/app/lib/admin-signin-posture': { adminSigninPosture: () => ({ note: 'fixture' }) },
   '@/app/lib/engine-build': { buildStamp: () => ({ version: '1.0.0', commit: 'a'.repeat(40), builtAt: new Date().toISOString() }) },
@@ -72,6 +74,7 @@ describe('byok + no key', () => {
     assert.ok(s.full.body.missing_optional.includes(catalogue.catalogueId('ANTHROPIC_API_KEY')), 'said as optional, not hidden');
     assert.deepEqual([s.full.body.summary.required_set, s.full.body.summary.required_total], [4, 4]);
     assert.ok(s.anon.body.healthNotes.includes('ai_byok') && !s.anon.body.healthReasons.includes('deep_ai_not_ok'), JSON.stringify(s.anon.body));
+    assert.ok(!s.anon.body.healthReasons.includes('deep_db_not_ok'), JSON.stringify(s.anon.body));
     assert.notEqual(s.api, 'down');
     assert.equal(s.aiState, 'paused');
     assert.doesNotMatch(s.pub.headline, /outage/i);

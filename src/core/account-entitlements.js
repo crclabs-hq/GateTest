@@ -9,6 +9,8 @@
 const { issuePackLicence } = require('./pack-licence');
 
 const PACK_PRODUCT = 'pack';
+const ORG_PLAN_PRODUCT = 'org_plan';
+const ORG_PLAN_PREFIX = 'org-plan-';
 const SIGNING_ENV = 'PACK_LICENCE_SIGNING_KEY';
 const SCOPE_PATTERN = /^[a-z0-9][a-z0-9._/-]{0,199}$/;
 const EMAIL_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9][a-z0-9-]{0,62}(?:\.[a-z0-9][a-z0-9-]{0,62})+$/;
@@ -85,14 +87,58 @@ async function revokeBySubscription(sql, stripeSubscriptionId) {
   return rows.map((r) => r.pack_id);
 }
 
-/** Active pack ids for this account only; an invalid scope sees nothing. */
+/** Active pack ids for this account only (excludes org-plan rows); an invalid scope sees nothing. */
 async function listActivePacks(sql, accountScope) {
   requireSql(sql);
   const scope = normalizeAccountScope(accountScope);
   if (!scope) return [];
   const rows = await sql`SELECT DISTINCT pack_id FROM account_entitlements
-    WHERE account_scope = ${scope} AND status = 'active' ORDER BY pack_id`;
+    WHERE account_scope = ${scope} AND status = 'active' AND pack_id NOT LIKE 'org-plan-%' ORDER BY pack_id`;
   return rows.map((r) => r && r.pack_id).filter((id) => typeof id === 'string' && id);
+}
+
+/** Active org plan for this account (highest committer cap if multiple), or null when none active/revoked. */
+async function getActiveOrgPlan(sql, accountScope) {
+  requireSql(sql);
+  const scope = normalizeAccountScope(accountScope);
+  if (!scope) return null;
+  const rows = await sql`SELECT pack_id, source_sku, stripe_session_id, stripe_subscription_id, licence, granted_at
+    FROM account_entitlements
+    WHERE account_scope = ${scope} AND status = 'active' AND pack_id LIKE 'org-plan-%'
+    ORDER BY granted_at DESC, id DESC`;
+  let best = null;
+  for (const r of rows) {
+    if (!r || typeof r.pack_id !== 'string' || !r.pack_id.startsWith(ORG_PLAN_PREFIX)) continue;
+    let lic = null;
+    try { lic = typeof r.licence === 'string' ? JSON.parse(r.licence) : r.licence; } catch { continue; }
+    const cap = lic && Number.isInteger(lic.committerCap) && lic.committerCap > 0 ? lic.committerCap : 0;
+    if (cap <= 0) continue; // fail closed: an org-plan row without a valid positive integer cap grants nothing
+    const planId = r.pack_id.slice(ORG_PLAN_PREFIX.length);
+    if (!best || cap > best.committerCap) {
+      best = {
+        planId,
+        sourceSku: r.source_sku,
+        committerCap: cap,
+        stripeSessionId: r.stripe_session_id,
+        stripeSubscriptionId: r.stripe_subscription_id || null,
+        grantedAt: r.granted_at || null,
+      };
+    }
+  }
+  return best;
+}
+
+/** Fail-closed committer cap check against the account's active org plan. */
+async function checkCommitterCap(sql, accountScope, activeCommitters) {
+  if (!Number.isInteger(activeCommitters) || activeCommitters < 0) {
+    return { allowed: false, reason: 'invalid_committer_count', planId: null, committerCap: 0, activeCommitters };
+  }
+  const plan = await getActiveOrgPlan(sql, accountScope);
+  if (!plan) return { allowed: false, reason: 'no_active_org_plan', planId: null, committerCap: 0, activeCommitters };
+  if (activeCommitters > plan.committerCap) {
+    return { allowed: false, reason: 'committer_cap_exceeded', planId: plan.planId, committerCap: plan.committerCap, activeCommitters };
+  }
+  return { allowed: true, reason: null, planId: plan.planId, committerCap: plan.committerCap, activeCommitters };
 }
 
 /** Revocation epoch for an account's packs: { epoch, revokedSessions } derived from revoked rows in account_entitlements. */
@@ -126,9 +172,23 @@ function packsForSku(skuId, catalog) {
   return null;
 }
 
+function orgPlanSku(skuId, catalog) {
+  if (typeof skuId !== 'string' || !skuId || !catalog || !Array.isArray(catalog.ALL_SKUS)) return null;
+  return catalog.ALL_SKUS.find((x) => x.kind === 'org-subscription' && (x.id === skuId || x.checkoutTier === skuId)) || null;
+}
+
+function orgPlanPackId(planId) {
+  return `${ORG_PLAN_PREFIX}${planId}`;
+}
+
 function isPackSession(session) {
   const meta = session && session.metadata;
   return Boolean(meta && typeof meta === 'object' && meta.product === PACK_PRODUCT);
+}
+
+function isOrgPlanSession(session) {
+  const meta = session && session.metadata;
+  return Boolean(meta && typeof meta === 'object' && meta.product === ORG_PLAN_PRODUCT);
 }
 
 /** @returns {{ status: number, body: object }}; never throws. */
@@ -163,6 +223,44 @@ async function handlePackCheckout(session, sql, catalog) {
   if (!isPackSession(session)) return null;
   if (session.payment_status !== 'paid' && session.payment_status !== 'no_payment_required') return { status: 200, body: { received: true, note: 'awaiting_payment' } };
   return fulfilPackCheckout({ session, sql, catalog });
+}
+
+/** Fulfil a paid org-plan subscription checkout idempotently in account_entitlements; never throws. */
+async function fulfilOrgPlanCheckout({ session, sql, catalog, log = console }) {
+  const meta = session.metadata || {};
+  const account = normalizeAccountScope(String(meta.account || ''));
+  if (!account) return { status: 200, body: { received: true, note: 'missing_account' } };
+  const subscriptionId = typeof session.subscription === 'string' && session.subscription ? session.subscription : null;
+  if (!subscriptionId) return { status: 200, body: { received: true, note: 'missing_subscription_id' } };
+  const cat = typeof catalog === 'function' ? catalog() : catalog;
+  const s = orgPlanSku(String(meta.sku || meta.tier || ''), cat);
+  if (!s || s.sale !== 'checkout' || !Number.isInteger(s.committerCap) || s.committerCap <= 0) {
+    return { status: 200, body: { received: true, note: 'unknown_org_plan_sku' } };
+  }
+  const customerId = typeof session.customer === 'string' && session.customer ? session.customer : null;
+  const customerEmail = sessionCustomerEmail(session);
+  const licence = { kind: 'org-plan', planId: s.id, committerCap: s.committerCap };
+  try {
+    const row = await grantEntitlement(sql, {
+      accountScope: account, packId: orgPlanPackId(s.id), sourceSku: s.id,
+      stripeSessionId: session.id, stripeSubscriptionId: subscriptionId, stripeCustomerId: customerId, customerEmail, licence,
+    });
+    if (row && row.status === 'revoked') {
+      return { status: 200, body: { received: true, product: ORG_PLAN_PRODUCT, planId: s.id, committerCap: s.committerCap, revoked: true } };
+    }
+  } catch (err) {
+    log.error('[account-entitlements] org plan grant failed', { error: err instanceof Error ? err.message : 'unknown' });
+    return { status: 500, body: { error: 'entitlement_grant_failed' } };
+  }
+  return { status: 200, body: { received: true, product: ORG_PLAN_PRODUCT, planId: s.id, committerCap: s.committerCap } };
+}
+
+/** Webhook entry for an org-plan session; null for any other. Nothing is granted until paid. */
+async function handleOrgPlanCheckout(session, sql, catalog) {
+  if (!isOrgPlanSession(session)) return null;
+  const settled = session.payment_status === 'paid' || (session.mode !== 'payment' && session.payment_status === 'no_payment_required');
+  if (!settled) return { status: 200, body: { received: true, note: 'awaiting_payment' } };
+  return fulfilOrgPlanCheckout({ session, sql, catalog });
 }
 
 /** Webhook entry: true when revocation succeeded (or had nothing to revoke), false after a logged failure. */
@@ -208,9 +306,58 @@ function buildPackCheckoutParams({ skuId, account, baseUrl, catalog }) {
   return { ok: true, params: p.toString(), mode: recurring ? 'subscription' : 'payment', packs, scope };
 }
 
+/**
+ * Checkout parameters for a self-serve organisation plan (starter / growth / scale).
+ * Account comes from the signed session; contact plans (enterprise) fail closed (400).
+ */
+function buildOrgPlanCheckoutParams({ skuId, account, baseUrl, catalog }) {
+  const scope = normalizeAccountScope(typeof account === 'string' ? account : '');
+  if (!scope) return { ok: false, status: 401, error: 'Sign in to subscribe to an organisation plan: the subscription is recorded against your account.' };
+  const s = orgPlanSku(typeof skuId === 'string' ? skuId : '', catalog);
+  if (!s) return { ok: false, status: 400, error: 'Unknown organisation plan.' };
+  if (s.sale !== 'checkout') {
+    return { ok: false, status: 400, error: `This plan is not sold through self-serve checkout (sale mode: ${s.sale}).` };
+  }
+  if (!s.interval || !Number.isInteger(s.committerCap) || s.committerCap <= 0) {
+    return { ok: false, status: 400, error: 'Invalid organisation plan configuration.' };
+  }
+  const tierKey = s.checkoutTier || s.id;
+  const p = new URLSearchParams({
+    mode: 'subscription',
+    'metadata[product]': ORG_PLAN_PRODUCT,
+    'metadata[sku]': s.id,
+    'metadata[tier]': tierKey,
+    'metadata[account]': scope,
+    'metadata[committer_cap]': String(s.committerCap),
+    'line_items[0][price_data][currency]': 'usd',
+    'line_items[0][price_data][unit_amount]': String(s.priceCents),
+    'line_items[0][price_data][recurring][interval]': s.interval,
+    'line_items[0][price_data][product_data][name]': `GateTest ${s.name}`,
+    'line_items[0][quantity]': '1',
+    success_url: `${baseUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}&kind=subscription&tier=${encodeURIComponent(tierKey)}`,
+    cancel_url: `${baseUrl}/checkout/cancel`,
+  });
+  for (const [k, v] of [['product', ORG_PLAN_PRODUCT], ['sku', s.id], ['tier', tierKey], ['account', scope], ['committer_cap', String(s.committerCap)]]) {
+    p.set(`subscription_data[metadata][${k}]`, v);
+  }
+  return { ok: true, params: p.toString(), mode: 'subscription', scope, planId: s.id, committerCap: s.committerCap };
+}
+
+/** Unified builder for account-scoped SKUs (pack suites/packs and self-serve org plans). */
+function buildAccountSkuCheckoutParams({ skuId, account, baseUrl, catalog }) {
+  if (orgPlanSku(skuId, catalog)) return { kind: 'org-subscription', ...buildOrgPlanCheckoutParams({ skuId, account, baseUrl, catalog }) };
+  return { kind: 'pack', ...buildPackCheckoutParams({ skuId, account, baseUrl, catalog }) };
+}
+
 /** Consent tenant for a pack purchase (GT-C.7 receipts are logged under it), or a refusal like buildPackCheckoutParams. */
 function packConsentTenant({ skuId, account, catalog }) {
   const built = buildPackCheckoutParams({ skuId, account, baseUrl: '', catalog });
+  return built.ok ? { ok: true, tenantId: `checkout:${built.scope}` } : built;
+}
+
+/** Consent tenant for any account-scoped SKU (pack suite, pack, or org plan), fail-closed on contact/waitlist/unknown. */
+function accountConsentTenant({ skuId, account, catalog }) {
+  const built = buildAccountSkuCheckoutParams({ skuId, account, baseUrl: '', catalog });
   return built.ok ? { ok: true, tenantId: `checkout:${built.scope}` } : built;
 }
 
@@ -220,7 +367,11 @@ function refusalBody(refusal) {
 }
 
 module.exports = {
-  PACK_PRODUCT, SIGNING_ENV, normalizeAccountScope, normalizeEmail, sessionCustomerEmail, grantEntitlement, revokeBySubscription, listActivePacks, revocationEpoch, hasEntitlement,
-  packsForSku, isPackSession, fulfilPackCheckout, handlePackCheckout, revokeOnCancel,
-  buildPackCheckoutParams, packConsentTenant, refusalBody,
+  PACK_PRODUCT, ORG_PLAN_PRODUCT, ORG_PLAN_PREFIX, SIGNING_ENV,
+  normalizeAccountScope, normalizeEmail, sessionCustomerEmail,
+  grantEntitlement, revokeBySubscription, listActivePacks, getActiveOrgPlan, checkCommitterCap, revocationEpoch, hasEntitlement,
+  packsForSku, orgPlanSku, orgPlanPackId, isPackSession, isOrgPlanSession,
+  fulfilPackCheckout, handlePackCheckout, fulfilOrgPlanCheckout, handleOrgPlanCheckout, revokeOnCancel,
+  buildPackCheckoutParams, buildOrgPlanCheckoutParams, buildAccountSkuCheckoutParams,
+  packConsentTenant, accountConsentTenant, refusalBody,
 };

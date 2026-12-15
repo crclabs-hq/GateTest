@@ -13,7 +13,7 @@ import { NO_SLOP_GATE_USD_PER_MONTH, NO_SLOP_GATE_NAME, NO_SLOP_GATE_CHECKS } fr
  * Stripe charges.
  */
 export function Pricing({ state }: { state: ServerSalesState }) {
-  const rows = Object.entries(TIERS).map(([key, t]) => ({
+  const rows = Object.entries(TIERS).filter(([, t]) => t.target !== "account").map(([key, t]) => ({
     key,
     name: t.name,
     price: formatCents(t.priceInCents, t.recurring),

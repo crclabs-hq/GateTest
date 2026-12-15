@@ -127,6 +127,13 @@ function recordRow(resultsFile, row) {
   fs.writeFileSync(resultsFile, JSON.stringify([...all.filter((r) => r.sku !== row.sku), row]));
 }
 
+const CANCELED_STATUS = Object.freeze({
+  continuous_subscriptions: 'canceled',
+  mcp_subscriptions: 'canceled',
+  no_slop_gate_subscriptions: 'canceled',
+  account_entitlements: 'revoked',
+});
+
 /** Look up a subscription row's status using a fixed parameterized query per known subscription table. */
 async function subscriptionStatus(sql, table, subscriptionId) {
   let rows;
@@ -140,6 +147,12 @@ async function subscriptionStatus(sql, table, subscriptionId) {
     case 'no_slop_gate_subscriptions':
       rows = await sql.query('SELECT status FROM no_slop_gate_subscriptions WHERE stripe_subscription_id = $1', [subscriptionId]);
       break;
+    case 'account_entitlements':
+      rows = await sql.query('SELECT status FROM account_entitlements WHERE stripe_subscription_id = $1', [subscriptionId]);
+      if (!rows.length) return undefined;
+      if (rows.every((r) => r && r.status === 'active')) return 'active';
+      if (rows.every((r) => r && r.status === 'revoked')) return 'revoked';
+      return 'mixed';
     default:
       throw new Error(`unsupported subscription table "${String(table)}"`);
   }
@@ -147,8 +160,10 @@ async function subscriptionStatus(sql, table, subscriptionId) {
 }
 
 async function waitSubscriptionCanceled(sql, table, subscriptionId, delayMs = 1500) {
+  const expected = CANCELED_STATUS[table];
+  if (!expected) throw new Error(`unsupported subscription table "${String(table)}"`);
   let status = '';
-  for (let i = 0; i < 20 && status !== 'canceled'; i++) {
+  for (let i = 0; i < 20 && status !== expected; i++) {
     if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
     status = (await subscriptionStatus(sql, table, subscriptionId)) || '';
   }
@@ -304,6 +319,18 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
     } else if (p.fulfilment === 'subscription-row') {
       evidence.rowStatus = await subscriptionStatus(sql, p.table, session.subscription);
       expect(evidence.rowStatus, `${p.table} row`).toBe('active');
+      if (p.table === 'account_entitlements') {
+        const entRows = await sql.query('SELECT pack_id, licence FROM account_entitlements WHERE stripe_subscription_id = $1 AND status = $2 ORDER BY pack_id', [session.subscription, 'active']);
+        const packIds = entRows.map((r) => r.pack_id);
+        if (sku.kind === 'org-subscription') {
+          expect(packIds, 'org plan entitlement pack_id').toEqual([`org-plan-${sku.id}`]);
+          const lic = typeof entRows[0].licence === 'string' ? JSON.parse(entRows[0].licence) : entRows[0].licence;
+          expect(lic && lic.committerCap, 'org plan committer cap').toBe(sku.committerCap);
+        } else if (sku.kind === 'pack-suite') {
+          const expectedPacks = Object.keys(catalog.PACK_SUITE_OF).filter((id) => catalog.PACK_SUITE_OF[id] === sku.suite).sort();
+          expect(packIds, 'all suite packs active').toEqual(expectedPacks);
+        }
+      }
     } else if (p.fulfilment === 'paid-session') {
       const anon = await page.request.post(p.deliveryRoute, { data: { url: plan.TEST_SITE }, headers: { origin: baseURL }, timeout: 200_000 });
       const anonBody = anon.ok() ? await anon.json().catch(() => ({})) : {};
@@ -347,8 +374,9 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
       const portal = await stripe('POST', '/v1/billing_portal/sessions', { customer: session.customer, return_url: baseURL });
       expect(portal.url).toMatch(/^https:\/\/billing\.stripe\.com\//);
       await stripe('DELETE', `/v1/subscriptions/${session.subscription}`);
+      const expectedCanceled = p.cancelStatus || CANCELED_STATUS[p.table] || 'canceled';
       const status = await waitSubscriptionCanceled(sql, p.table, session.subscription);
-      expect(status, 'entitlement revoked after customer.subscription.deleted').toBe('canceled');
+      expect(status, 'entitlement revoked after customer.subscription.deleted').toBe(expectedCanceled);
       row.steps.portalCancel = 'portal opened; cancel revoked';
     }
     const final = finalizeSkuState({ verdict, keyGap, mailGap, refundGap });
@@ -362,4 +390,4 @@ async function runSkuTest(sku, { page, baseURL }, testInfo, expect) {
   }
 }
 
-module.exports = { KEY_PATTERN, KEY_PREFIX, captureGap, capturedKey, consentBodyFor, stripeApi, payHostedCheckout, doneCount, webhookDelivered, recordRow, subscriptionStatus, waitSubscriptionCanceled, selectedSkus, titleFor, formatFailureReason, verifyNoAutomaticRefund, finalizeSkuState, canFallbackMailGap, runSkuTest };
+module.exports = { KEY_PATTERN, KEY_PREFIX, CANCELED_STATUS, captureGap, capturedKey, consentBodyFor, stripeApi, payHostedCheckout, doneCount, webhookDelivered, recordRow, subscriptionStatus, waitSubscriptionCanceled, selectedSkus, titleFor, formatFailureReason, verifyNoAutomaticRefund, finalizeSkuState, canFallbackMailGap, runSkuTest };

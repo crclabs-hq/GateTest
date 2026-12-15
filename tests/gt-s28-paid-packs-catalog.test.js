@@ -46,19 +46,26 @@ describe('entitlement gate on the shipped registry (control pair)', () => {
 });
 
 describe('/packs renders from the canonical catalog without dead-end checkout links', () => {
-  it('page.tsx derives offers from product-catalog.ts and emits no /checkout?sku= link while packs are waitlist or contact', () => {
+  it('page.tsx derives offers from product-catalog.ts and emits ?tier= for checkout suites, mailto for contact M&A, and zero /checkout?sku= links', () => {
     const page = fs.readFileSync(path.join(ROOT, 'website/app/packs/page.tsx'), 'utf8');
     const plate = fs.readFileSync(path.join(ROOT, 'website/app/packs/PackPlate.tsx'), 'utf8');
     assert.match(page, /from "@\/app\/lib\/product-catalog\.ts"/, 'reads pack pricing and sale mode from the canonical catalog');
     assert.match(page, /suiteOfPack\(/);
     assert.match(page, /maPack\(/);
-    assert.doesNotMatch(page, /\/checkout\?sku=/, '/checkout reads ?tier=, not ?sku=; no dead-end ?sku= link until checkout supports pack SKUs and Boss Rule 1');
+    assert.doesNotMatch(page, /\/checkout\?sku=/, '/checkout reads ?tier=, not ?sku=');
     assert.doesNotMatch(plate, /\/checkout\?sku=/);
     for (const id of PACK_IDS) {
-      const target = cat.suiteOfPack(id) || cat.maPack(id);
+      const suite = cat.suiteOfPack(id);
+      const ma = cat.maPack(id);
+      const target = suite || ma;
       assert.ok(target, `${id} must resolve to a catalog suite or M&A SKU`);
-      assert.ok(target.sale === 'waitlist' || target.sale === 'contact', `${id} stays waitlist/contact until Boss Rule 1 (got ${target.sale})`);
+      if (suite) {
+        assert.equal(target.sale, 'checkout', `${id} suite is self-serve checkout`);
+        assert.ok(target.checkoutTier, `${id} suite has a checkoutTier`);
+      } else {
+        assert.equal(target.sale, 'contact', `${id} M&A pack stays contact-only`);
+      }
     }
-    assert.match(plate, /href=\{`mailto:\$\{contactEmail\}\?subject=/, 'waitlist and contact SKUs keep honest mailto CTAs');
+    assert.match(plate, /mailto:\$\{contactEmail\}\?subject=/, 'contact SKUs keep honest mailto CTAs');
   });
 });

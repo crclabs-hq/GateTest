@@ -38,7 +38,9 @@ async function ownsAllPacks(sql, accountScope, packs) {
 
 module.exports = {
   ownsAllPacks,
+  ORG_PLAN_PRODUCT: core.ORG_PLAN_PRODUCT, ORG_PLAN_PREFIX: core.ORG_PLAN_PREFIX, orgPlanPackId: core.orgPlanPackId,
   normalizeAccountScope: core.normalizeAccountScope, normalizeEmail: core.normalizeEmail, grantEntitlement: core.grantEntitlement,
   revokeBySubscription: core.revokeBySubscription, listActivePacks: core.listActivePacks,
+  getActiveOrgPlan: core.getActiveOrgPlan, checkCommitterCap: core.checkCommitterCap,
   revocationEpoch: core.revocationEpoch, hasEntitlement: core.hasEntitlement, listActiveSubscriptions, listOwnedActiveSubscriptions,
 };

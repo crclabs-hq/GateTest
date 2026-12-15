@@ -101,7 +101,7 @@ const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind,
 const { PATH_SINKS, blankDigests, digestApi, digestOnlyFunctions } = require('../core/digest-sanitisers');
 const { analyseEscapers, functionKinds, blankCalls, sinkContext, kindFits } = require('../core/escape-sanitisers');
 const { bindingScopes, lineOffsets } = require('../core/binding-scopes');
-const { resolveRelativeFile, selectIncrementalTaintFiles, readFileTextSafe } = require('../core/cross-file-taint-scope');
+const { resolveRelativeFile, extractLineImport, collectRelativeImports, selectIncrementalTaintFiles, readFileTextSafe } = require('../core/cross-file-taint-scope');
 // Only a `const` can be path-safe: any other binding can be written again.
 const CONST_DECL_RE = /^\s*(?:export\s+)?const\s+[\w$]+\s*=/;
 
@@ -114,36 +114,9 @@ const { WALK_EXCLUDE_SET: EXCLUDE_DIRS } = require('../core/walk-excludes');
 const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
 
-// Import/require regexes (top-level only)
-const IMPORT_FROM_RE = /^\s*import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/;
-const IMPORT_TYPE_ONLY_RE = /^\s*import\s+type\b/;
-const EXPORT_FROM_RE = /^\s*export\s+(?:type\s+)?(?:\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]/;
-const REQUIRE_INDENT_RE = /^(?:const|let|var)\s+.*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/;
+const DELIM_CANDIDATE_RE = /\b(?:req|request)\.(?:body|query|params|headers|cookies)\b/;
 
-// Named import bindings: import { foo, bar as baz } from './x'
-const NAMED_IMPORT_BINDINGS_RE = /import\s+(?:type\s+)?\{([^}]+)\}/;
-// Default import: import foo from './x'
-const DEFAULT_IMPORT_RE = /import\s+(?:type\s+)?(\w+)\s+from\s+/;
-// Namespace import: import * as foo from './x'
-const NAMESPACE_IMPORT_RE = /import\s+\*\s+as\s+(\w+)\s+from\s+/;
-// require destructure: const { foo, bar } = require('./x')
-const REQUIRE_DESTRUCT_RE = /(?:const|let|var)\s+\{([^}]+)\}\s*=\s*require\s*\(/;
-// require default: const foo = require('./x')
-const REQUIRE_DEFAULT_RE = /(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(/;
-
-// Taint source patterns — request body/query/params reads
-const TAINT_SOURCE_RES = [
-  /\breq(?:uest)?\.body\b/,
-  /\breq(?:uest)?\.query\b/,
-  /\breq(?:uest)?\.params\b/,
-  /\breq(?:uest)?\.headers\b/,
-  /\bctx\.request\.(?:body|query|params)\b/,
-  /\bevent\.body\b/,
-  /\bevt\.body\b/,
-  /\be\.body\b/,
-  /\bc\.req\.(?:body|query|param)\b/,   // Hono
-  /\bcontext\.request\.body\b/,
-];
+const ANY_TAINT_SOURCE_RE = /\b(?:req(?:uest)?\.(?:body|query|params|headers)|ctx\.request\.(?:body|query|params)|(?:event|evt|e)\.body|c\.req\.(?:body|query|param)|context\.request\.body)\b/;
 
 // Route parameters, and every other request source (for paramOnly).
 const ROUTE_PARAM_SOURCE_RE = /\breq(?:uest)?\.params\b|\bctx\.request\.params\b|\bc\.req\.param\b/;
@@ -168,7 +141,7 @@ const SINKS = [
     // `execute` / `run` / `all` are everyday method names (`tool.execute`,
     // `this.idempotency.run`, Tallrig 2026-10-03), so they count only on a
     // database-shaped receiver; `query` / `raw` keep the `not` list below.
-    re: /\.\s*(?:query|raw)\s*\(|(?<![\w$])[\w$]*(?:db|Db|DB|[Dd]atabase|[Cc]lient|[Pp]ool|[Cc]onn|[Cc]onnection|knex|[Ss]ql|SQL|prisma|tx|trx|[Ss]tmt|[Ss]tatement|sqlite|[Cc]ursor)\s*\.\s*(?:execute|run|all)\s*\(/,
+    re: /\.\s*(?:query|raw)\s*\(|(?:db|Db|DB|[Dd]atabase|[Cc]lient|[Pp]ool|[Cc]onn|[Cc]onnection|knex|[Ss]ql|SQL|prisma|tx|trx|[Ss]tmt|[Ss]tatement|sqlite|[Cc]ursor)\s*\.\s*(?:execute|run|all)\s*\(/,
     not: /\bPromise\s*\.\s*(?:all|allSettled|race|any)\s*\(|(?:^|[^.\w])(?:req|request|ctx|c)\s*\.\s*(?:req\s*\.\s*)?query\s*\(|\.\s*req\s*\.\s*query\s*\(/,
   },
   { name: 'eval',              re: /\beval\s*\(/ },
@@ -546,22 +519,24 @@ function memoScopes(scopes) {
   };
 }
 
-// `digestOnlyFunctions` proves, for every function the file declares, that it has
-// one binding: a whole-text rescan per function (O(functions x file size)). A
-// function can be digest-only only when the file imports a crypto digest API:
-// with none, blankDigests changes nothing and the proof can never succeed, so
-// the scan is skipped (same result, measured: Tallrig 6310 files, 79 s to 12 s).
+const EMPTY_DIGEST_API = { bare: new Set(), ns: new Set(), pathFns: new Set(), pathNs: new Set(), fns: new Set(), pure: new Set() };
+const hasDigestApi = (api) => Boolean(api && (api.bare.size > 0 || api.ns.size > 0 || api.fns.size > 0));
+
 function digestFunctionsFor(text, masked, joined) {
-  // A crypto import names the module as a string, so a file with no "crypto" in
-  // it has nothing for digestApi to find in `bare` / `ns`, the only two sets
-  // blankDigests reads besides `fns`, which stays empty on this path as it did
-  // before. digestApi's path-import proof (a whole-text rescan per name) is for
-  // digestOnlyFunctions alone, which was never reached here.
-  if (!text.includes('crypto')) {
-    return { bare: new Set(), ns: new Set(), pathFns: new Set(), pathNs: new Set(), fns: new Set(), pure: new Set() };
+  if (!text.includes('crypto') || !text.includes('digest') || (!text.includes('createHash') && !text.includes('createHmac'))) {
+    return EMPTY_DIGEST_API;
   }
   const api = digestApi(text, joined);
-  return api.bare.size === 0 && api.ns.size === 0 ? api : digestOnlyFunctions(masked, api);
+  return api.bare.size === 0 && api.ns.size === 0 ? api : digestOnlyFunctions(joined, api);
+}
+
+function selectFileSinks(text, joined) {
+  JQUERY_METHOD_RE.lastIndex = 0;
+  const jquery = JQUERY_METHOD_RE.test(joined) ? hasJqueryEvidence(text, joined) : null;
+  JQUERY_METHOD_RE.lastIndex = 0;
+  const hasDomExtra = Boolean(jquery) || DOM_EXTRA_SINKS.some((s) => { s.re.lastIndex = 0; return s.re.test(joined); });
+  const activeSinks = SINKS.filter((s) => s.re.test(joined) || (s.name === 'dom-inject' && hasDomExtra));
+  return { jquery, hasDomExtra, activeSinks };
 }
 
 // The wall-clock cut-off for this run, or null when the runner gave no budget
@@ -787,14 +762,12 @@ class CrossFileTaintModule extends BaseModule {
 
     // Phase 1: build import graph and per-file analysis
     const fileData = new Map();  // absPath → { taintedExports, importedBindings, sinkHits }
-    const importGraph = new Map(); // importer → Set<importee>
     const parseIndex = config && config._parseIndex ? config._parseIndex : null;
 
     for (const abs of filesToAnalyse) {
       if (pastAnalysis()) break;
-      const data = this._analyseFile(abs, projectRoot, this._runFiles, parseIndex);
+      const data = this._analyseFile(abs, projectRoot, this._runFiles, parseIndex, true);
       fileData.set(abs, data);
-      importGraph.set(abs, data.importedFrom);
     }
     const notAnalysed = filesToAnalyse.length - fileData.size;
 
@@ -815,7 +788,7 @@ class CrossFileTaintModule extends BaseModule {
       const rel = repoRelative(projectRoot, abs);
       const isTest = this._isTestPath(rel);
       const isChanged = !changedInRun || changedInRun.has(abs);
-      if (isChanged && !isTest) this._reportDelimiterInjection(rel, data.lines, result);
+      if (isChanged && !isTest && data.hasDelimCandidate !== false) this._reportDelimiterInjection(rel, data.lines, result);
 
       for (const hit of isChanged ? data.sinkHits : []) {
         if (SUPPRESS_TAINT_OK_RE.test(hit.rawLine)) continue;
@@ -890,7 +863,7 @@ class CrossFileTaintModule extends BaseModule {
       }
 
       // Phase 2b: cross-file — imported binding from a tainted-export file used at a sink here.
-      for (const [importee, bindings] of data.importedBindings) {
+      for (const [importee, bindings] of (data.hasReqSrc !== false || data.localTaintedVars.size > 0) ? data.importedBindings : []) {
         if (!isChanged && !changedInRun.has(importee)) continue;
         const importeeData = fileData.get(importee);
         if (!importeeData) continue;
@@ -940,10 +913,12 @@ class CrossFileTaintModule extends BaseModule {
       // VALUE — it misses the layered-architecture shape where file B
       // is a plain helper whose parameter simply happens to be dangerous
       // when called with attacker input (route handler -> db helper).
-      for (const [importee, bindings] of data.importedBindings) {
+      for (const [importee, bindings] of (data.hasReqSrc !== false || data.localTaintedVars.size > 0) ? data.importedBindings : []) {
         if (!isChanged && !changedInRun.has(importee)) continue;
         const importeeData = fileData.get(importee);
-        if (!importeeData || importeeData.paramTaintFunctions.size === 0) continue;
+        if (!importeeData) continue;
+        if (importeeData._lazyParamTaint) this._ensureParamTaint(importeeData);
+        if (importeeData.paramTaintFunctions.size === 0) continue;
 
         for (const binding of bindings) {
           const sinkDefs = importeeData.paramTaintFunctions.get(binding);
@@ -1068,18 +1043,46 @@ class CrossFileTaintModule extends BaseModule {
   // Per-file analysis
   // ---------------------------------------------------------------------------
 
-  _analyseFile(abs, projectRoot, allFiles, parseIndex = null) {
+  _ensureParamTaint(data) {
+    const abs = data._lazyParamTaint;
+    data._lazyParamTaint = null;
+    if (!abs) return;
+    const text = readFileTextSafe(abs);
+    if (!text) return;
+    if ((text.includes('require') || text.includes('from')) && PARAMETERISED_ORM_RE.test(text)) {
+      data.hasParameterisedOrm = true;
+    }
+    if (!text.includes('function') && !text.includes('exports.')) return;
+    const lines = data.lines.length > 0 ? data.lines : text.split(/\r?\n/);
+    const masked = this._maskedLines(text);
+    const joined = masked.join('\n');
+    const { jquery, hasDomExtra, activeSinks } = selectFileSinks(text, joined);
+    if (activeSinks.length === 0) return;
+    const needsDigest = activeSinks.some((s) => PATH_SINKS.has(s.name));
+    const digestFns = needsDigest ? digestFunctionsFor(text, masked, joined) : EMPTY_DIGEST_API;
+    const hasDigest = hasDigestApi(digestFns);
+    const scopes = hasDigest ? memoScopes(bindingScopes(joined)) : null;
+    const lineStart = hasDigest ? lineOffsets(masked) : null;
+    data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked, digestFns, {
+      joined, jquery, scopes, lineStart, activeSinks, hasDomExtra, hasDigest,
+    });
+  }
+
+  _analyseFile(abs, projectRoot, allFiles, parseIndex = null, lazyParamTaint = false) {
     const allFilesSet = allFiles instanceof Set ? allFiles : new Set(allFiles);
     const data = {
-      localTaintedVars: new Set(),  // vars tainted in THIS file
-      taintedExports: new Set(),    // exported names that carry taint
-      importedBindings: new Map(),  // importee absPath → Set<binding name>
-      importedFrom: new Set(),      // which files this file imports
-      sinkHits: [],                 // { line, rawLine, sink, contextLines }
-      cfgFindings: [],              // AST CFG / inter-procedural same-file findings
-      hasParameterisedOrm: false,   // file imports drizzle / prisma / kysely / ...
-      paramTaintFunctions: new Map(), // funcName → [{ paramIndex, paramName, sink, line, rawLine, contextLines }]
-      lines: [],                    // raw source lines, kept for call-site correlation (phase 2c)
+      localTaintedVars: new Set(),
+      taintedExports: new Set(),
+      importedBindings: new Map(),
+      importedFrom: new Set(),
+      sinkHits: [],
+      cfgFindings: [],
+      hasParameterisedOrm: false,
+      hasReqSrc: false,
+      hasDelimCandidate: false,
+      _lazyParamTaint: null,
+      paramTaintFunctions: new Map(),
+      lines: [],
     };
 
     let text;
@@ -1091,67 +1094,94 @@ class CrossFileTaintModule extends BaseModule {
     const maxBytes = (this._scanLimits && typeof this._scanLimits.maxFileSize === 'number')
       ? this._scanLimits.maxFileSize
       : MAX_FILE_SIZE;
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) return data;
+    if (text.length > maxBytes || (text.length * 3 > maxBytes && Buffer.byteLength(text, 'utf8') > maxBytes)) return data;
 
-    // One-time scan for parameterised-ORM imports — when present, downgrade
-    // any sql-query sink in this file from error to warning (Drizzle &c.
-    // auto-parameterise; raw-with-concat is still caught because the
-    // tagged-template sanitiser in SANITISE_RES is shape-specific).
-    if (PARAMETERISED_ORM_RE.test(text)) {
-      data.hasParameterisedOrm = true;
+    const hasReqSrc = ANY_TAINT_SOURCE_RE.test(text);
+    data.hasReqSrc = hasReqSrc;
+    data.hasDelimCandidate = DELIM_CANDIDATE_RE.test(text);
+
+    // Fast path: files with no request sources cannot populate localTaintedVars,
+    // taintedExports, or same-file sinkHits. When invoked from run() with
+    // lazyParamTaint, defer masking and parameter-taint scanning until Phase 2c
+    // actually imports this file from a caller with taint sources.
+    if (!hasReqSrc) {
+      if (lazyParamTaint) {
+        data._lazyParamTaint = abs;
+        if (hasCfgWebSinkCandidate(text)) {
+          if ((text.includes('require') || text.includes('from')) && PARAMETERISED_ORM_RE.test(text)) {
+            data.hasParameterisedOrm = true;
+          }
+          applyCfgTaintResult(data, analyzeJsTaint(text, abs, { parseIndex, webOnly: true }), false, repoRelative(projectRoot, abs));
+        }
+        if (data.hasDelimCandidate || data.cfgFindings.length > 0) data.lines = text.split(/\r?\n/);
+        return data;
+      }
+      if ((text.includes('require') || text.includes('from')) && PARAMETERISED_ORM_RE.test(text)) {
+        data.hasParameterisedOrm = true;
+      }
+      const lines = text.split(/\r?\n/);
+      collectRelativeImports(text, lines, path.dirname(abs), allFilesSet, data);
+      if (text.includes('function') || text.includes('exports.')) {
+        const masked = this._maskedLines(text);
+        const joined = masked.join('\n');
+        const { jquery, hasDomExtra, activeSinks } = selectFileSinks(text, joined);
+        if (activeSinks.length > 0) {
+          const needsDigest = activeSinks.some((s) => PATH_SINKS.has(s.name));
+          const digestFns = needsDigest ? digestFunctionsFor(text, masked, joined) : EMPTY_DIGEST_API;
+          const hasDigest = hasDigestApi(digestFns);
+          const scopes = hasDigest ? memoScopes(bindingScopes(joined)) : null;
+          const lineStart = hasDigest ? lineOffsets(masked) : null;
+          data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked, digestFns, {
+            joined, jquery, scopes, lineStart, activeSinks, hasDomExtra, hasDigest,
+          });
+        }
+      }
+      data.lines = lines;
+      if (hasCfgWebSinkCandidate(text)) {
+        applyCfgTaintResult(data, analyzeJsTaint(text, abs, { parseIndex, webOnly: true }), false, repoRelative(projectRoot, abs));
+      }
+      return data;
     }
 
+    if ((text.includes('require') || text.includes('from')) && PARAMETERISED_ORM_RE.test(text)) {
+      data.hasParameterisedOrm = true;
+    }
     const lines = text.split(/\r?\n/);
-    // The one stripper (BaseModule._maskedLines): string, template, regex and
-    // comment bodies blanked, offsets preserved, a `${…}` hole inside a
-    // template kept live because it IS code. A backtick fixture spanning
-    // multiple lines (e.g. `run({ 'index.js': \`...eval(code)...\` })` in a
-    // test file) reads as blank on every line inside it.
-    const masked = this._maskedLines(text);
-    const jquery = hasJqueryEvidence(text, masked.join('\n'));
     const dir = path.dirname(abs);
-
-    // Track tainted vars (grows as we parse)
-    const tainted = new Set();
-    // Tainted only through ROUTE PARAMETERS (`/:owner`) — the router hands
-    // them over one path segment at a time, so a redirect that starts `/`
-    // with one in a path segment can be a protocol-relative open redirect
-    // only through a backslash (`/\\evil.example`): real but low, so a
-    // warning (gluecron-src 2026-10-02: ~180 of these were blocking).
-    const paramOnly = new Set();
-    // Assigned straight from a same-origin redirect helper
-    // (`const redirect = safeRedirect(c.req.query("redirect"), "/")`).
-    const redirectSafe = new Set();
-    // Tainted names that went through a SQL sanitiser call (`const q =
-    // escapeIdentifier(input)`): still tainted for every other sink, not for
-    // the SQL one (src/core/sql-sanitizers.js, the one table).
-    const sqlSafe = new Map(); // name -> quoting kind its value may sit in
-    // Tainted names whose value is only a cryptographic DIGEST of the input
-    // (src/core/digest-sanitisers.js): not tainted for the path sinks.
+    const masked = this._maskedLines(text);
     const joined = masked.join('\n');
-    const digestFns = digestFunctionsFor(text, masked, joined);
-    const scopes = memoScopes(bindingScopes(joined));
-    const lineStart = lineOffsets(masked);
-    // name -> id of the callable scope it was proved in: the sets here are
-    // keyed by name for the whole file, a proof holds only in its own scope.
+    const { jquery, hasDomExtra, activeSinks } = selectFileSinks(text, joined);
+    const tainted = new Set();
+    const paramOnly = new Set();
+    const redirectSafe = new Set();
+    const sqlSafe = new Map();
+    const needsDigest = activeSinks.some((s) => PATH_SINKS.has(s.name));
+    const digestFns = needsDigest ? digestFunctionsFor(text, masked, joined) : EMPTY_DIGEST_API;
+    const hasDigest = hasDigestApi(digestFns);
+    const scopes = hasDigest ? memoScopes(bindingScopes(joined)) : null;
+    const lineStart = hasDigest ? lineOffsets(masked) : null;
     const pathSafe = new Map();
     let curLine = 0;
-    const safeHere = (name) => pathSafe.get(name) === scopes.idAt(lineStart[curLine]);
+    const safeHere = (name) => hasDigest && pathSafe.size > 0 && pathSafe.get(name) === scopes.idAt(lineStart[curLine]);
     const proveSafe = (name) => {
       const sc = scopes.sole(name, lineStart[curLine]);
       if (sc.ok) pathSafe.set(name, sc.id); else pathSafe.delete(name);
     };
-    let blankedLine = '';
+    let blankedLine = null;
+    let curSinkLine = '';
     let curRaw = '';
+    const getBlanked = () => {
+      if (blankedLine === null) blankedLine = blankSanitised(curSinkLine, curRaw);
+      return blankedLine;
+    };
     const markTainted = (name, line) => {
       tainted.add(name);
-      // Safe only on positive proof: a const whose right-hand side holds a
-      // digest and, behind it, no request source. A destructure, an
-      // unmatched line or a non-const never is.
-      const rhs0 = (TAINT_ASSIGN_RE.exec(line) || [])[2] || '';
-      const digestRhs = blankDigests(rhs0, digestFns);
-      if (CONST_DECL_RE.test(line) && digestRhs !== rhs0 && !TAINT_SOURCE_RES.some((re) => re.test(digestRhs))) proveSafe(name); else pathSafe.delete(name);
-      if (TAINT_SOURCE_RES.some((re) => re.test(blankedLine))) sqlSafe.delete(name);
+      if (hasDigest) {
+        const rhs0 = (TAINT_ASSIGN_RE.exec(line) || [])[2] || '';
+        const digestRhs = blankDigests(rhs0, digestFns);
+        if (CONST_DECL_RE.test(line) && digestRhs !== rhs0 && !ANY_TAINT_SOURCE_RE.test(digestRhs)) proveSafe(name); else pathSafe.delete(name);
+      }
+      if (ANY_TAINT_SOURCE_RE.test(getBlanked())) sqlSafe.delete(name);
       else sqlSafe.set(name, sanitisedKind(curRaw.slice(curRaw.length - ((TAINT_ASSIGN_RE.exec(line) || [])[2] || '').length)) || 'literal');
       if (ROUTE_PARAM_SOURCE_RE.test(line) && !NON_PARAM_SOURCE_RE.test(line)) paramOnly.add(name);
       else paramOnly.delete(name);
@@ -1161,161 +1191,64 @@ class CrossFileTaintModule extends BaseModule {
 
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i];
-      // Sink patterns only — text inside a string/template/regex literal
-      // isn't executable in the current file, so a sink match there is
-      // example/fixture data, not a live vulnerability (self-scan
-      // 2026-07-15: this module flagging its own test fixtures' eval()/
-      // exec() sample payloads as real findings). Left the taint-source /
-      // propagation / export tracking above untouched — narrowly scoping
-      // this to sink detection is enough to kill the false positive,
-      // since a hit requires a sink match AND a tainted-var reference on
-      // the SAME line. Before 2026-09-05 this was a per-line quote counter
-      // that also blanked `${…}` holes, so a tainted variable interpolated
-      // into a query template was invisible to the reference check.
       const sinkSafeLine = masked[i] || '';
-      blankedLine = blankSanitised(sinkSafeLine, raw);
+      blankedLine = null;
+      curSinkLine = sinkSafeLine;
       curRaw = raw;
       curLine = i;
-      // A re-assignment (`q = req.query.b`) ends a name's sanitised status.
-      for (const v of Array.from(sqlSafe.keys())) {
-        if (SQL_REASSIGN_RE(v).test(sinkSafeLine) && !SQL_DECL_RE(v).test(sinkSafeLine)) sqlSafe.delete(v);
-      }
-
-      // ----------------------------------------------------------------
-      // Collect imports (top-level only — stop at first blank-ish line
-      // after we've found at least one non-import statement, but we
-      // do a full pass for robustness)
-      // ----------------------------------------------------------------
-      if (!IMPORT_TYPE_ONLY_RE.test(raw)) {
-        const importMatch = IMPORT_FROM_RE.exec(raw) || EXPORT_FROM_RE.exec(raw);
-        if (importMatch) {
-          const spec = importMatch[1];
-          if (spec.startsWith('.')) {
-            const resolved = this._resolve(spec, dir, allFilesSet);
-            if (resolved) {
-              data.importedFrom.add(resolved);
-              if (!data.importedBindings.has(resolved)) {
-                data.importedBindings.set(resolved, new Set());
-              }
-              const bindings = data.importedBindings.get(resolved);
-              // Named bindings
-              const named = NAMED_IMPORT_BINDINGS_RE.exec(raw);
-              if (named) {
-                for (const part of named[1].split(',')) {
-                  const t = part.trim();
-                  if (!t) continue;
-                  // "foo as bar" → use local alias "bar"
-                  const alias = t.includes(' as ') ? t.split(' as ')[1].trim() : t;
-                  bindings.add(alias);
-                }
-              }
-              // Default import
-              const def = DEFAULT_IMPORT_RE.exec(raw);
-              if (def && !NAMESPACE_IMPORT_RE.exec(raw)) {
-                bindings.add(def[1]);
-              }
-              // Namespace import
-              const ns = NAMESPACE_IMPORT_RE.exec(raw);
-              if (ns) bindings.add(ns[1]);
-            }
-          }
-          continue; // import lines are not assignment/sink lines
-        }
-
-        // CJS require (top-level only, no indent)
-        const reqMatch = REQUIRE_INDENT_RE.exec(raw);
-        if (reqMatch) {
-          const spec = reqMatch[1];
-          if (spec.startsWith('.')) {
-            const resolved = this._resolve(spec, dir, allFilesSet);
-            if (resolved) {
-              data.importedFrom.add(resolved);
-              if (!data.importedBindings.has(resolved)) {
-                data.importedBindings.set(resolved, new Set());
-              }
-              const bindings = data.importedBindings.get(resolved);
-              const dest = REQUIRE_DESTRUCT_RE.exec(raw);
-              if (dest) {
-                for (const part of dest[1].split(',')) {
-                  const t = part.trim();
-                  if (!t) continue;
-                  const alias = t.includes(':') ? t.split(':')[1].trim() : t;
-                  bindings.add(alias);
-                }
-              } else {
-                const def = REQUIRE_DEFAULT_RE.exec(raw);
-                if (def) bindings.add(def[1]);
-              }
-            }
-          }
-          continue;
+      if (sqlSafe.size > 0) {
+        for (const v of Array.from(sqlSafe.keys())) {
+          if (SQL_REASSIGN_RE(v).test(sinkSafeLine) && !SQL_DECL_RE(v).test(sinkSafeLine)) sqlSafe.delete(v);
         }
       }
 
-      // ----------------------------------------------------------------
-      // Taint source detection
-      // ----------------------------------------------------------------
-      // Sources and the assignments that carry them are read on the masked
-      // line too (2026-09-05): a fixture such as
-      //     "const fs = require('fs'); … req.body.name …"
-      // quoted on one line tainted `fs` for the rest of the file, and every
-      // later `fs.writeFileSync(path.join(…))` became a finding. A `${…}`
-      // hole is code, so `\`…${req.query.q}\`` still taints.
-      const isTaintSource = TAINT_SOURCE_RES.some((re) => re.test(sinkSafeLine));
+      if ((raw.includes('import') || raw.includes('export') || raw.includes('require'))
+          && extractLineImport(raw, dir, allFilesSet, data)) continue;
 
+      const isTaintSource = ANY_TAINT_SOURCE_RE.test(sinkSafeLine);
       if (isTaintSource) {
-        // Destructure: const { id, name } = req.body
         const destruct = TAINT_DESTRUCT_RE.exec(sinkSafeLine);
         if (destruct && !this._isBoundQueryOutput(destruct[2])) {
           for (const part of destruct[1].split(',')) {
             const cleaned = part.trim().replace(/^\.{3}/, '');
             const colonIdx = cleaned.indexOf(':');
-            const t = (colonIdx >= 0 ? cleaned.slice(colonIdx + 1) : cleaned).split('=')[0].trim(); // handle { id: userId = '0' }
+            const t = (colonIdx >= 0 ? cleaned.slice(colonIdx + 1) : cleaned).split('=')[0].trim();
             if (t && /^\w+$/.test(t)) markTainted(t, sinkSafeLine);
           }
         }
-        // Direct assignment: const userId = req.params.id
         const assign = TAINT_ASSIGN_RE.exec(sinkSafeLine);
-        if (assign && isTaintSource && !this._isBoundQueryOutput(assign[2])) {
+        if (assign && !this._isBoundQueryOutput(assign[2])) {
           if (/^\w+$/.test(assign[1])) markTainted(assign[1], sinkSafeLine);
         }
-        // Parameter receives req directly: function foo(req, res) — we
-        // mark the function param if we see req.body inside the function
-        // body. For simplicity, just mark any assignment from taint source.
       }
 
-      // Also propagate taint: if rhs contains a known tainted var
-      const assignProp = TAINT_ASSIGN_RE.exec(sinkSafeLine);
-      // A lookup in a constant table (`POSTS.find((p) => p.slug === slug)`,
-      // `ROUTES[key]`) returns a row the code wrote, not the input that
-      // selected it — the table is the allowlist (Gluecron blog.tsx).
-      if (assignProp && !isTaintSource && !CONST_TABLE_LOOKUP_RE.test(assignProp[2] || '')) {
-        const rhs = assignProp[2] || '';
-        const carried = Array.from(tainted).filter((v) => this._lineReferencesVar(rhs, v));
-        if (carried.length > 0 && /^\w+$/.test(assignProp[1])) {
-          const name = assignProp[1];
-          tainted.add(name);
-          const digestRhs = blankDigests(rhs, digestFns);
-          if (CONST_DECL_RE.test(sinkSafeLine) && carried.every((v) => safeHere(v) || !this._lineReferencesVar(digestRhs, v))) proveSafe(name); else pathSafe.delete(name);
-          const blankRhs = (TAINT_ASSIGN_RE.exec(blankedLine) || [])[2] || '';
-          if (carried.every((v) => sqlSafe.has(v) || !this._lineReferencesVar(blankRhs, v))) sqlSafe.set(name, 'literal'); else sqlSafe.delete(name);
-          if (carried.every((v) => paramOnly.has(v))) paramOnly.add(name); else paramOnly.delete(name);
-          if (SAFE_REDIRECT_CALL_RE.test(rhs) || carried.every((v) => redirectSafe.has(v))) redirectSafe.add(name);
-          else redirectSafe.delete(name);
-        }
-      }
+      if (tainted.size === 0) continue;
 
-      // ----------------------------------------------------------------
-      // Detect exports of tainted values
-      // ----------------------------------------------------------------
-      // module.exports = { foo, bar } or module.exports.foo = x
-      if (/\bmodule\.exports\b/.test(raw) || /^export\s/.test(raw.trim())) {
-        for (const v of tainted) {
-          if (this._lineReferencesVar(raw, v)) {
-            data.taintedExports.add(v);
+      if (!isTaintSource) {
+        const assignProp = TAINT_ASSIGN_RE.exec(sinkSafeLine);
+        if (assignProp && !CONST_TABLE_LOOKUP_RE.test(assignProp[2] || '')) {
+          const rhs = assignProp[2] || '';
+          const carried = Array.from(tainted).filter((v) => this._lineReferencesVar(rhs, v));
+          if (carried.length > 0 && /^\w+$/.test(assignProp[1])) {
+            const name = assignProp[1];
+            tainted.add(name);
+            if (hasDigest) {
+              const digestRhs = blankDigests(rhs, digestFns);
+              if (CONST_DECL_RE.test(sinkSafeLine) && carried.every((v) => safeHere(v) || !this._lineReferencesVar(digestRhs, v))) proveSafe(name); else pathSafe.delete(name);
+            }
+            const blankRhs = (TAINT_ASSIGN_RE.exec(getBlanked()) || [])[2] || '';
+            if (carried.every((v) => sqlSafe.has(v) || !this._lineReferencesVar(blankRhs, v))) sqlSafe.set(name, 'literal'); else sqlSafe.delete(name);
+            if (carried.every((v) => paramOnly.has(v))) paramOnly.add(name); else paramOnly.delete(name);
+            if (SAFE_REDIRECT_CALL_RE.test(rhs) || carried.every((v) => redirectSafe.has(v))) redirectSafe.add(name);
+            else redirectSafe.delete(name);
           }
         }
-        // export default taintedVar
+      }
+
+      if (/\bmodule\.exports\b/.test(raw) || /^export\s/.test(raw.trim())) {
+        for (const v of tainted) {
+          if (this._lineReferencesVar(raw, v)) data.taintedExports.add(v);
+        }
         const expDefault = /^export\s+default\s+(\w+)/.exec(raw.trim());
         if (expDefault && tainted.has(expDefault[1])) {
           data.taintedExports.add('default');
@@ -1323,17 +1256,11 @@ class CrossFileTaintModule extends BaseModule {
         }
       }
 
-      // ----------------------------------------------------------------
-      // Sink detection — tainted variable used at a dangerous sink
-      // ----------------------------------------------------------------
-      if (SUPPRESS_TAINT_OK_RE.test(raw)) continue;
+      if (activeSinks.length === 0 || SUPPRESS_TAINT_OK_RE.test(raw)) continue;
 
-      for (const sink of SINKS) {
-        if (!sink.re.test(sinkSafeLine) && !(sink.name === 'dom-inject' && domExtraSinkOnLine(sinkSafeLine, raw, jquery))) continue;
+      for (const sink of activeSinks) {
+        if (!sink.re.test(sinkSafeLine) && !(sink.name === 'dom-inject' && hasDomExtra && domExtraSinkOnLine(sinkSafeLine, raw, jquery))) continue;
         if (sink.not && sink.not.test(sinkSafeLine)) continue;
-        // GT-03 (#771): a redirect whose tainted value can only land in the
-        // query string, or whose target was verified by a negated guard
-        // earlier in the same handler, is not an open redirect.
         let paramOnlyRedirect = false;
         const useLine = narrowDomInject(blankGuardHead(sinkSafeLine, sink), sink, raw, jquery);
         if (sink.name === 'redirect') {
@@ -1343,15 +1270,13 @@ class CrossFileTaintModule extends BaseModule {
           if (refs.length > 0 && this._redirectCannotBeOpen(raw, masked, i, refs)) continue;
           paramOnlyRedirect = refs.length > 0 && refs.every((v) => paramOnly.has(v));
         }
-        // Only bound values / sanitising calls reach the query: not an injection.
         const isSql = sink.name === 'sql-query';
         if (isSql) {
           const refs = Array.from(tainted).filter((v) => this._lineReferencesVar(sinkSafeLine, v) && !this._sqlSafeHere(raw, sinkSafeLine, sink, v, sqlSafe.get(v)));
           if (refs.length === 0 || this._sqlTaintIsBound(raw, sinkSafeLine, sink, refs)) continue;
         }
-        // Is a tainted var present on this line?
         const isPath = PATH_SINKS.has(sink.name);
-        const refLine = isPath ? blankDigests(useLine, digestFns) : useLine;
+        const refLine = isPath && hasDigest ? blankDigests(useLine, digestFns) : useLine;
         for (const v of tainted) {
           if (isSql && this._sqlSafeHere(raw, sinkSafeLine, sink, v, sqlSafe.get(v))) continue;
           if (isPath && safeHere(v)) continue;
@@ -1363,10 +1288,9 @@ class CrossFileTaintModule extends BaseModule {
               sink: sink.name,
               contextLines,
               paramOnly: paramOnlyRedirect,
-              // Set only when a guard head was blanked: the line to name the value from.
               refLine: useLine === sinkSafeLine ? null : useLine,
             });
-            break; // one hit per line per sink type is enough
+            break;
           }
         }
       }
@@ -1374,27 +1298,24 @@ class CrossFileTaintModule extends BaseModule {
 
     data.localTaintedVars = tainted;
     data.lines = lines;
-    data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked, digestFns);
-    // Run AST CFG dataflow analysis on request sources or web-sink candidates.
-    const hasReqSrc = TAINT_SOURCE_RES.some((re) => re.test(text));
-    if (hasReqSrc || hasCfgWebSinkCandidate(text)) applyCfgTaintResult(data, analyzeJsTaint(text, abs, { parseIndex }), hasReqSrc, repoRelative(projectRoot, abs));
+    if (activeSinks.length > 0) {
+      data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked, digestFns, {
+        joined, jquery, scopes, lineStart, activeSinks, hasDomExtra, hasDigest,
+      });
+    }
+    applyCfgTaintResult(data, analyzeJsTaint(text, abs, { parseIndex }), true, repoRelative(projectRoot, abs));
     return data;
   }
 
-  // ---------------------------------------------------------------------------
-  // Function-parameter taint (own pass over the same masked lines) — finds
-  // functions whose OWN parameter reaches a dangerous sink internally, e.g.
-  // `function findOrderById(orderId) { ...conn.query(\`...${orderId}\`)... }`.
-  // Consumed by phase 2c in run() to catch a caller in another file passing
-  // a tainted argument into that parameter.
-  // ---------------------------------------------------------------------------
-
-  _analyseFunctionParamTaint(lines, masked, digestFns) {
+  _analyseFunctionParamTaint(lines, masked, digestFns, pre = null) {
     const funcs = new Map();
-    const joined = masked.join('\n');
-    const jquery = hasJqueryEvidence(lines.join('\n'), joined);
-    const scopes = memoScopes(bindingScopes(joined));
-    const lineStart = lineOffsets(masked);
+    const joined = pre ? pre.joined : masked.join('\n');
+    const sinkInfo = pre || selectFileSinks(lines.join('\n'), joined);
+    const { jquery, hasDomExtra, activeSinks } = sinkInfo;
+    if (activeSinks.length === 0) return funcs;
+    const hasDigest = pre ? pre.hasDigest : hasDigestApi(digestFns);
+    const scopes = hasDigest ? ((pre && pre.scopes) || memoScopes(bindingScopes(joined))) : null;
+    const lineStart = hasDigest ? ((pre && pre.lineStart) || lineOffsets(masked)) : null;
 
     let activeFn = null;
     let depth = 0;
@@ -1402,16 +1323,6 @@ class CrossFileTaintModule extends BaseModule {
 
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i];
-      // Match against the masked line only — a function definition whose
-      // text sits entirely inside a multi-line template literal (test
-      // fixtures writing sample code as strings) is blanked to spaces there
-      // and can never match, so it can't start a phantom activeFn whose
-      // brace depth would never close. A `${...}` interpolation stays live
-      // on the masked line — it is an executable expression (`${orderId}`),
-      // not string content — so the reassignment-propagation and
-      // identifier-reference matches below see the names referenced there.
-      // Until 2026-09-05 that took a second, private stripper
-      // (_stripStringsKeepTemplateInterp) beside the fully-blanking one.
       const codeLine = masked[i] || '';
 
       if (!activeFn) {
@@ -1429,49 +1340,40 @@ class CrossFileTaintModule extends BaseModule {
         everOpened = false;
       }
 
-      // Propagate parameter taint through simple reassignment:
-      // const sql = `...${orderId}...` — 'sql' inherits orderId's origin index.
       const assign = TAINT_ASSIGN_RE.exec(codeLine);
       if (assign && /^\w+$/.test(assign[1]) && !activeFn.origin.has(assign[1])) {
         const rhs = assign[2] || '';
-        const digestRhs = blankDigests(rhs, digestFns);
+        const digestRhs = hasDigest ? blankDigests(rhs, digestFns) : rhs;
         for (const [name, idx] of activeFn.origin) {
           if (this._lineReferencesVar(rhs, name)) {
             activeFn.origin.set(assign[1], idx);
-            // Only a digest of the parameter: safe in a path, nowhere else.
-            const raw = Array.from(activeFn.origin.keys()).some((v) => this._lineReferencesVar(digestRhs, v) && activeFn.pathSafe.get(v) !== scopes.idAt(lineStart[i]));
-            const sc = !raw && CONST_DECL_RE.test(codeLine) ? scopes.sole(assign[1], lineStart[i]) : null;
-            if (sc && sc.ok) activeFn.pathSafe.set(assign[1], sc.id);
+            if (hasDigest) {
+              const hasRawRef = Array.from(activeFn.origin.keys()).some((v) => this._lineReferencesVar(digestRhs, v) && activeFn.pathSafe.get(v) !== scopes.idAt(lineStart[i]));
+              const sc = !hasRawRef && CONST_DECL_RE.test(codeLine) ? scopes.sole(assign[1], lineStart[i]) : null;
+              if (sc && sc.ok) activeFn.pathSafe.set(assign[1], sc.id);
+            }
             break;
           }
         }
       }
 
-      // Sink detection scoped to this function's tracked (param-derived) names.
-      // The sink pattern and the identifier reference are both matched on
-      // `codeLine`: string bodies are blanked so fixture strings can't fake
-      // a sink hit, and `${...}` holes stay live so the flagship inline-sink
-      // shape (`conn.query(\`...${orderId}\`)`) is seen.
       if (!SUPPRESS_TAINT_OK_RE.test(raw)) {
-        for (const sink of SINKS) {
-          if (!sink.re.test(codeLine) && !(sink.name === 'dom-inject' && domExtraSinkOnLine(codeLine, raw, jquery))) continue;
+        for (const sink of activeSinks) {
+          if (!sink.re.test(codeLine) && !(sink.name === 'dom-inject' && hasDomExtra && domExtraSinkOnLine(codeLine, raw, jquery))) continue;
           if (sink.not && sink.not.test(codeLine)) continue;
           if (sink.name === 'sql-query') {
             const refs = Array.from(activeFn.origin.keys()).filter((v) => this._lineReferencesVar(codeLine, v));
             if (refs.length > 0 && this._sqlTaintIsBound(raw, codeLine, sink, refs)) continue;
           }
           const isPath = PATH_SINKS.has(sink.name);
-          const refLine = isPath ? blankDigests(codeLine, digestFns) : domAttributeValue(codeLine, sink);
+          const refLine = isPath && hasDigest ? blankDigests(codeLine, digestFns) : domAttributeValue(codeLine, sink);
           for (const [name, idx] of activeFn.origin) {
-            if (isPath && activeFn.pathSafe.get(name) === scopes.idAt(lineStart[i])) continue;
+            if (isPath && hasDigest && activeFn.pathSafe.size > 0 && activeFn.pathSafe.get(name) === scopes.idAt(lineStart[i])) continue;
             if (!this._lineReferencesVar(refLine, name)) continue;
             const contextLines = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
             if (!this._hasSanitiser(raw, contextLines, sink.name)) {
               activeFn.hits.push({
                 paramIndex: idx,
-                // Report the ORIGINAL parameter name (not the derived local,
-                // e.g. `sql`), so "whose parameter `x`..." always names the
-                // thing the caller actually passed in.
                 paramName: activeFn.paramNames[idx] || name,
                 sink: sink.name,
                 line: i + 1,
@@ -1495,7 +1397,7 @@ class CrossFileTaintModule extends BaseModule {
       }
     }
 
-    this._addExportAliases(funcs, masked);
+    if (funcs.size > 0) this._addExportAliases(funcs, masked);
     return funcs;
   }
 
@@ -1513,7 +1415,7 @@ class CrossFileTaintModule extends BaseModule {
   // is a variable already known to be tainted in the calling file.
   _isArgTainted(argText, taintedVars) {
     const trimmed = argText.trim();
-    if (TAINT_SOURCE_RES.some((re) => re.test(trimmed))) return true;
+    if (ANY_TAINT_SOURCE_RE.test(trimmed)) return true;
     const rootMatch = /^([A-Za-z_$][\w$]*)/.exec(trimmed);
     return !!(rootMatch && taintedVars.has(rootMatch[1]));
   }
@@ -1550,7 +1452,7 @@ class CrossFileTaintModule extends BaseModule {
       else if (rhs[k] === ')' && --depth === 0) { close = k; break; }
     }
     if (close === -1) return false;
-    const hasSource = (text) => TAINT_SOURCE_RES.some((re) => re.test(text));
+    const hasSource = (text) => ANY_TAINT_SOURCE_RE.test(text);
     if (hasSource(rhs.slice(0, open)) || hasSource(rhs.slice(close + 1))) return false;
     const preparedStatement = /(?:[Ss]tmt|[Ss]tatement)\s*\.\s*(?:execute|run|all)\s*\($/.test(m[0]);
     const inner = rhs.slice(open + 1, close);
@@ -1719,7 +1621,7 @@ class CrossFileTaintModule extends BaseModule {
     this._escapeMemo = this._escapeMemo || new Map();
     if (!this._escapeMemo.has(abs)) {
       const d = fileData.get(abs);
-      const src = d ? d.lines.join('\n') : ((this._runFiles && this._runFiles.has(abs) && readFileTextSafe(abs)) || '');
+      const src = d && d.lines && d.lines.length > 0 ? d.lines.join('\n') : ((this._runFiles && this._runFiles.has(abs) && readFileTextSafe(abs)) || '');
       this._escapeMemo.set(abs, analyseEscapers(src));
     }
     return this._escapeMemo.get(abs);
@@ -1777,7 +1679,7 @@ class CrossFileTaintModule extends BaseModule {
     const list = Array.from(vars);
     // Every tainted operand is judged: a request source left on the line (a
     // second operand next to the escaped one) keeps the hit.
-    const left = list.some((v) => this._lineReferencesVar(blanked, v)) || TAINT_SOURCE_RES.some((re) => re.test(blanked));
+    const left = list.some((v) => this._lineReferencesVar(blanked, v)) || ANY_TAINT_SOURCE_RE.test(blanked);
     verdict.cleared = blanked !== hit.rawLine && list.length > 0 && !left;
     return verdict;
   }

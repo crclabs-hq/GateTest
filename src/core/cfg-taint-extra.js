@@ -253,16 +253,23 @@ function analyzeRegexAndBackrefPatterns(program, findings) {
   }, false);
 }
 
-function analyzeJsExtraPatterns(program) {
+const PATH_CONTAINMENT_JOIN_RE = /\b(?:join|resolve)\b/;
+const PATH_CONTAINMENT_SINK_RE = /\b(?:stat|lstat|open|readFile|readFileSync|createReadStream|sendFile|sendfile|stream|send)\b/;
+
+function analyzeJsExtraPatterns(program, code = null) {
   const findings = [];
-  inspectPathContainmentBody(program, 1, findings);
-  walkAst(program, (fnNode) => {
-    if (FN_TYPES.has(fnNode.type) && fnNode.body && fnNode.body.type === 'BlockStatement') {
-      inspectPathContainmentBody(fnNode.body, nodeLine(fnNode), findings);
-    }
-    return true;
-  }, false);
-  analyzeRegexAndBackrefPatterns(program, findings);
+  if (code === null || (PATH_CONTAINMENT_JOIN_RE.test(code) && PATH_CONTAINMENT_SINK_RE.test(code))) {
+    inspectPathContainmentBody(program, 1, findings);
+    walkAst(program, (fnNode) => {
+      if (FN_TYPES.has(fnNode.type) && fnNode.body && fnNode.body.type === 'BlockStatement') {
+        inspectPathContainmentBody(fnNode.body, nodeLine(fnNode), findings);
+      }
+      return true;
+    }, false);
+  }
+  if (code === null || code.includes('/') || code.includes('RegExp')) {
+    analyzeRegexAndBackrefPatterns(program, findings);
+  }
   return findings;
 }
 

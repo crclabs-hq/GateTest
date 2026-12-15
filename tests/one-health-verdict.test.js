@@ -109,7 +109,7 @@ describe('liveness is its own field and does not follow a provider', () => {
   });
   it('the unauthenticated body still names no secret, queue or platform pointing (GT-02)', async () => {
     const b = (await status(loadHealthReader(CASES['ai down']), false)).body;
-    assert.deepEqual(Object.keys(b).sort(), ['alive', 'checked_at', 'commit', 'healthNotes', 'healthReasons', 'healthy', 'ok', 'ready', 'version']);
+    assert.deepEqual(Object.keys(b).sort(), ['alive', 'checked_at', 'commit', 'healthNotes', 'healthReasons', 'healthy', 'ok', 'ready', 'salesPaused', 'version']);
   });
   it('the deploy smoke judges /api/status by HTTP status alone and never reads `healthy`', () => {
     const src = fs.readFileSync(path.join(ROOT, 'scripts/deploy/deploy-on-box.sh'), 'utf8');

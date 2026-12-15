@@ -9,14 +9,14 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
 const MIGRATED_FILES = Object.freeze([
   'src/core/ast-auth-exports.js', 'src/core/ast-cookie-security.js', 'src/core/ast-crypto-keys.js',
-  'src/core/ast-prompt-parse.js', 'src/core/ast-secret-literals.js', 'src/core/ast-ssrf-parse.js',
-  'src/core/ast-tls-parse.js', 'src/core/cfg-taint-domain.js', 'src/core/npm-import-extractor.js',
-  'src/core/parse-index.js', 'src/core/sca-reachability.js', 'src/core/syntax-ts-parse.js',
-  'src/core/unbounded-request-body.js',
+  'src/core/ast-prompt-parse.js', 'src/core/ast-secret-literals.js', 'src/core/ast-secrets.js',
+  'src/core/ast-ssrf-parse.js', 'src/core/ast-tls-parse.js', 'src/core/cfg-taint-domain.js',
+  'src/core/npm-import-extractor.js', 'src/core/parse-index.js', 'src/core/sca-reachability.js',
+  'src/core/syntax-ts-parse.js', 'src/core/unbounded-request-body.js',
 ]);
 
-describe('[GT-S.0] Canonical src/core/js-parser-loader.js (13 core modules)', () => {
-  it('enforces anti-accretion: zero local loadAcorn/loadTypeScript/loadTs duplicates across all 13 files', () => {
+describe('[GT-S.0] Canonical src/core/js-parser-loader.js (14 core modules)', () => {
+  it('enforces anti-accretion: zero local loadAcorn/loadTypeScript/loadTs duplicates across all 14 files', () => {
     for (const rel of MIGRATED_FILES) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       assert.doesNotMatch(src, /\bfunction\s+load(?:Acorn|TypeScript|Ts)\s*\(/, `${rel} must not declare local parser loader`);
@@ -25,7 +25,8 @@ describe('[GT-S.0] Canonical src/core/js-parser-loader.js (13 core modules)', ()
     }
     const loaderSrc = fs.readFileSync(path.join(ROOT, 'src/core/js-parser-loader.js'), 'utf8');
     assert.match(loaderSrc, /require\('acorn'\)/, 'loader must use static literal require(acorn)');
-    assert.match(loaderSrc, /require\('typescript'\)/, 'loader must use static literal require(typescript)');
+    assert.match(loaderSrc, /require\(\/\* webpackIgnore: true \*\/ 'typescript'\)/, 'loader must use static literal require(typescript) with webpackIgnore');
+    assert.doesNotMatch(loaderSrc, /require(?:\.resolve)?\(\s*['"]typescript['"]\s*\)/, 'loader must not have bare un-ignored require(typescript)');
   });
 
   it('resolves loadAcorn() and exposes loadTs === loadTypeScript and resetParserLoaderCache()', () => {
