@@ -13,8 +13,8 @@ export function HomeProofBar() {
   const clean = precision.repos.filter((r) => r.blocking === 0).length;
   const figures = [
     { big: String(CHECKS), text: "deterministic checks in one unified gate" },
-    { big: String(CORPUS_SIZE), text: "third-party open-source repos measured nightly" },
-    { big: String(clean), text: "pinned OSS frameworks at zero blocking false alarms" },
+    { big: String(CORPUS_SIZE), text: "public third-party repos measured nightly" },
+    { big: String(clean), text: "pinned public frameworks at zero blocking false alarms" },
     { big: String(proof.scan.blocking), text: `blocking findings caught in OWASP NodeGoat in ${SCAN_SECONDS} s` },
   ];
   return (

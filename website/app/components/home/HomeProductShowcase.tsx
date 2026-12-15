@@ -5,11 +5,12 @@ import Link from "next/link";
 import precision from "../../data/precision.json";
 import fakeFix from "../HeroFakeFixSample.json";
 import { CLI_QUICK_COMMAND } from "../../lib/distribution";
+import { moduleLabel } from "../../lib/module-label";
 import { CHECKS, CORPUS_SIZE, MEASURED_ON, NOT_CHECKED, QUICK_CHECKS, SCAN_SECONDS, proof, ticked } from "./home-data";
 
 const VIEWS = [
   { id: "pr", label: "1. PR Gate & Code Proof", url: "gatetest.io/pr/gate-verdict" },
-  { id: "corpus", label: "2. Public OSS Proof Board", url: "gatetest.io/precision" },
+  { id: "corpus", label: "2. Public Corpus Proof Board", url: "gatetest.io/precision" },
   { id: "mcp", label: "3. Local IDE & MCP", url: "gatetest.io/mcp" },
   { id: "signed", label: "4. Signed Evidence Pack", url: "gatetest.io/product/signed-reports" },
 ] as const;
@@ -46,7 +47,7 @@ export function HomeProductShowcase() {
             <span className="hfl-eyebrow">Live GateTest Product Interface</span>
             <h2 id="hfl-ui-h" className="hm-h2 hm-h2-wide">Inspect the exact evidence teams review before every merge.</h2>
           </div>
-          <p className="hm-lede">Switch across four real GateTest workflows below — from pinned blocking lines and fake-fix diff output to our public open-source corpus, local MCP loop, and signed compliance packs.</p>
+          <p className="hm-lede">Switch across four real GateTest workflows below — from pinned blocking lines and fake-fix diff output to our public third-party corpus, local MCP loop, and signed compliance packs.</p>
         </div>
 
         <div className="hfl-stage">
@@ -96,7 +97,7 @@ export function HomeProductShowcase() {
                     <div className="hfl-codebox">
                       <div className="hfl-codehead">
                         <span>{isFakeFix ? fakeFix.command : `${active.file}:${active.line}`}</span>
-                        <span>{isFakeFix ? "fakeFixDetector" : active.module}</span>
+                        <span>{isFakeFix ? "Fake-Fix Detector" : moduleLabel(active.module)}</span>
                       </div>
                       {isFakeFix ? (
                         <div className="hfl-code-lines">
@@ -130,7 +131,7 @@ export function HomeProductShowcase() {
                         <div><span>Rule ID</span><strong>{isFakeFix ? fakeFix.findings[0].ruleId : active.ruleId}</strong></div>
                         <div><span>Location</span><strong>{isFakeFix ? `${fakeFix.findings[0].file}:${fakeFix.findings[0].line}` : `${active.file}:${active.line}`}</strong></div>
                         <div><span>Suite run</span><strong>{QUICK_CHECKS} quick / {CHECKS} total</strong></div>
-                        <div><span>Not checked</span><strong>{NOT_CHECKED.module} (named)</strong></div>
+                        <div><span>Not checked</span><strong>{moduleLabel(NOT_CHECKED.module)} (named)</strong></div>
                       </div>
                       <div className="hfl-actions">
                         <Link className="btn-cta hm-btn min-h-11" href="/playground">Run a live scan</Link>
@@ -145,7 +146,7 @@ export function HomeProductShowcase() {
                 <>
                   <div className="hfl-panel-top">
                     <div>
-                      <h3>Public open-source precision board ({CORPUS_SIZE} pinned repositories)</h3>
+                      <h3>Public third-party precision board ({CORPUS_SIZE} pinned repositories)</h3>
                       <p className="hfl-mono">Measured {MEASURED_ON} · real third-party repositories we do not control</p>
                     </div>
                     <span className="hfl-pill hfl-pill-pass">
@@ -154,7 +155,7 @@ export function HomeProductShowcase() {
                     </span>
                   </div>
 
-                  <div className="hfl-oss-grid" role="group" aria-label="Pinned open-source repositories">
+                  <div className="hfl-oss-grid" role="group" aria-label="Pinned public third-party repositories">
                     {CORPUS_CARDS.map((repo, idx) => {
                       const hasBlock = repo.blocking > 0;
                       return (
