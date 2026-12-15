@@ -8,6 +8,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const PerformanceModule = require('../src/modules/performance');
+const { isNodeCliOutputDir } = require('../src/core/bundle-size-check');
 const { DEFAULT_CONFIG } = require('../src/core/config');
 
 /**
@@ -197,5 +198,72 @@ describe('PerformanceModule — Node.js CLI dist/ bundle budget control pairs', 
       'dist/app.js': OVERSIZED_JS,
     }, runBundleCheck);
     assert.equal(badJson.find((c) => c.name === 'perf:bundle-js')?.passed, false);
+  });
+
+  it('STRICT FAIL-CLOSED: symlink escapes on bin target or parent dir fail perf:bundle-js', () => {
+    const symlinkBinFile = withTempProject({
+      'package.json': JSON.stringify({ name: 'sym-bin', bin: './dist/cli.js' }),
+      'src/cli.js': '#!/usr/bin/env node\nconsole.log("outside");\n',
+      'dist/app.js': OVERSIZED_JS,
+    }, (root) => {
+      fs.symlinkSync(path.join(root, 'src', 'cli.js'), path.join(root, 'dist', 'cli.js'));
+      return runBundleCheck(root);
+    });
+    assert.equal(symlinkBinFile.find((c) => c.name === 'perf:bundle-js')?.passed, false);
+
+    const symlinkParentDir = withTempProject({
+      'package.json': JSON.stringify({ name: 'sym-parent', bin: './dist/sub/cli.js' }),
+      'scripts/cli.js': '#!/usr/bin/env node\nconsole.log("outside-dir");\n',
+      'dist/app.js': OVERSIZED_JS,
+    }, (root) => {
+      fs.symlinkSync(path.join(root, 'scripts'), path.join(root, 'dist', 'sub'));
+      return runBundleCheck(root);
+    });
+    assert.equal(symlinkParentDir.find((c) => c.name === 'perf:bundle-js')?.passed, false);
+  });
+
+  it('STRICT FAIL-CLOSED: symlinked subdirectory inside dist/ containing HTML or CSS fails perf:bundle-js', () => {
+    const symlinkHtmlDir = withTempProject({
+      'package.json': JSON.stringify({ name: 'sym-html-dir', bin: './dist/cli.js' }),
+      'dist/cli.js': OVERSIZED_JS,
+      'ui/index.html': '<!doctype html><html><body></body></html>',
+    }, (root) => {
+      fs.symlinkSync(path.join(root, 'ui'), path.join(root, 'dist', 'ui'));
+      return runBundleCheck(root);
+    });
+    assert.equal(symlinkHtmlDir.find((c) => c.name === 'perf:bundle-js')?.passed, false);
+
+    const symlinkCssDir = withTempProject({
+      'package.json': JSON.stringify({ name: 'sym-css-dir', bin: './dist/cli.js' }),
+      'dist/cli.js': OVERSIZED_JS,
+      'styles/app.css': 'body { color: #000; }',
+    }, (root) => {
+      fs.symlinkSync(path.join(root, 'styles'), path.join(root, 'dist', 'styles'));
+      return runBundleCheck(root);
+    });
+    assert.equal(symlinkCssDir.find((c) => c.name === 'perf:bundle-js')?.passed, false);
+  });
+
+  it('STRICT FAIL-CLOSED: empty bin variants, missing package.json, and invalid helper args fail closed', () => {
+    for (const binValue of ['', {}, [], { cli: '' }]) {
+      const checks = withTempProject({
+        'package.json': JSON.stringify({ name: 'empty-bin', bin: binValue }),
+        'dist/app.js': OVERSIZED_JS,
+      }, runBundleCheck);
+      assert.equal(
+        checks.find((c) => c.name === 'perf:bundle-js')?.passed,
+        false,
+        `expected perf:bundle-js failure for bin=${JSON.stringify(binValue)}`,
+      );
+    }
+
+    const noPkgJson = withTempProject({
+      'dist/app.js': OVERSIZED_JS,
+    }, runBundleCheck);
+    assert.equal(noPkgJson.find((c) => c.name === 'perf:bundle-js')?.passed, false);
+
+    assert.equal(isNodeCliOutputDir(null, 'dist', '/tmp/dist', [], []), false);
+    assert.equal(isNodeCliOutputDir('/tmp', '', '/tmp/dist', [], []), false);
+    assert.equal(isNodeCliOutputDir('/tmp', 'dist', null, [], []), false);
   });
 });

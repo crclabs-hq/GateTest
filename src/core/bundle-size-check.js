@@ -14,19 +14,37 @@ const DIST_DIRS = ['dist', 'build', 'out', '.next', 'public'];
 
 /**
  * True only when `distDir` is a Node.js CLI build output rather than a
- * browser bundle: `distDir` contains zero `.html`/`.htm`/`.css` files AND
- * `package.json` at `projectRoot` declares at least one `bin` path resolving
- * to a file inside `${dirName}/`. Fails closed (`false`) on missing or
- * malformed `package.json`, path-traversal `bin` entries, unreadable
- * directories, or any HTML/CSS asset anywhere in `distDir`.
+ * browser bundle: `distDir` is canonically contained within `projectRoot`,
+ * contains zero symlinks and zero `.html`/`.htm`/`.css` files, AND
+ * `package.json` at `projectRoot` declares at least one `bin` path whose
+ * canonical realpath resolves to a file inside `distDir`. Fails closed
+ * (`false`) on invalid arguments, missing or malformed `package.json`,
+ * path-traversal or symlink-escaping entries, unreadable directories, or any
+ * symlink/HTML/CSS asset anywhere in `distDir`.
  */
 function isNodeCliOutputDir(projectRoot, dirName, distDir, _jsFiles, cssFiles) {
-  if (!dirName || (Array.isArray(cssFiles) && cssFiles.length > 0)) return false;
+  if (
+    typeof projectRoot !== 'string' || !projectRoot
+    || typeof dirName !== 'string' || !dirName
+    || typeof distDir !== 'string' || !distDir
+    || (Array.isArray(cssFiles) && cssFiles.length > 0)
+  ) {
+    return false;
+  }
 
   const pkgPath = path.join(projectRoot, 'package.json');
+  let realProjectRoot;
+  let realDistDir;
   let pkg;
   try {
-    pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+    realProjectRoot = fs.realpathSync(projectRoot);
+    realDistDir = fs.realpathSync(distDir);
+    if (!realDistDir.startsWith(realProjectRoot + path.sep)) return false;
+
+    const realPkgPath = fs.realpathSync(pkgPath);
+    if (!realPkgPath.startsWith(realProjectRoot + path.sep)) return false;
+
+    pkg = JSON.parse(fs.readFileSync(realPkgPath, 'utf-8'));
   } catch {
     return false;
   }
@@ -37,7 +55,6 @@ function isNodeCliOutputDir(projectRoot, dirName, distDir, _jsFiles, cssFiles) {
     : (typeof pkg.bin === 'object' && !Array.isArray(pkg.bin) ? Object.values(pkg.bin) : []);
 
   const prefix = `${dirName}/`;
-  const resolvedDistDir = path.resolve(distDir);
   let hasBinInDistDir = false;
 
   for (const entry of rawBins) {
@@ -47,11 +64,13 @@ function isNodeCliOutputDir(projectRoot, dirName, distDir, _jsFiles, cssFiles) {
     const normalized = path.posix.normalize(trimmed);
     if (!normalized.startsWith(prefix) || normalized.length <= prefix.length) continue;
 
-    const resolvedTarget = path.resolve(projectRoot, normalized);
-    if (!resolvedTarget.startsWith(resolvedDistDir + path.sep)) continue;
+    const resolvedTarget = path.resolve(realProjectRoot, normalized);
+    if (!resolvedTarget.startsWith(realDistDir + path.sep)) continue;
 
     try {
-      const stat = fs.statSync(resolvedTarget, { throwIfNoEntry: false });
+      const realTarget = fs.realpathSync(resolvedTarget);
+      if (!realTarget.startsWith(realDistDir + path.sep)) continue;
+      const stat = fs.statSync(realTarget, { throwIfNoEntry: false });
       if (stat && stat.isFile()) {
         hasBinInDistDir = true;
         break;
@@ -63,9 +82,10 @@ function isNodeCliOutputDir(projectRoot, dirName, distDir, _jsFiles, cssFiles) {
 
   if (!hasBinInDistDir) return false;
 
-  // Walk distDir directly so incremental diff filters or file-size limits
-  // cannot hide an existing HTML/CSS browser asset. Fail closed on read error.
-  const stack = [distDir];
+  // Walk canonical distDir directly so incremental diff filters or file-size
+  // limits cannot hide an existing HTML/CSS browser asset. Fail closed on any
+  // symlink or unreadable directory.
+  const stack = [realDistDir];
   while (stack.length > 0) {
     const current = stack.pop();
     let entries;
@@ -75,6 +95,7 @@ function isNodeCliOutputDir(projectRoot, dirName, distDir, _jsFiles, cssFiles) {
       return false;
     }
     for (const entry of entries) {
+      if (entry.isSymbolicLink()) return false;
       if (entry.isDirectory()) {
         if (entry.name === 'node_modules' || entry.name === '.git') continue;
         stack.push(path.join(current, entry.name));
