@@ -31,22 +31,31 @@ export const T = {
   wp: TIERS.wp_health,
   continuous: TIERS.continuous,
   mcp: TIERS.mcp,
+  starter: TIERS.starter,
+  growth: TIERS.growth,
+  scale: TIERS.scale,
+  agency_wp: TIERS.agency_wp,
+  appsec_cloud: TIERS.appsec_cloud,
+  sovereign_compliance: TIERS.sovereign_compliance,
   /** Not a checkout tier: its price lives in lib/no-slop-gate-product.js, the one place it is typed. */
   noSlop: { name: NO_SLOP_GATE_NAME, priceInCents: NO_SLOP_GATE_USD_PER_MONTH * 100 },
 };
 
-const ORG_FLAT = "Monthly subscription covering every repository under one Git Host owner or organisation; renews until cancelled";
+export const ONE_TIME = "One-time, charged in full at checkout";
+export const ORG_FLAT = "Monthly subscription covering every repository under one Git Host owner or organisation; renews until cancelled";
 const ACCOUNT_PLAN = "Monthly account subscription; renews until cancelled";
 
-/** The price table, one row per thing we sell, every price read from the pricing data. */
-export const PRICE_ROWS: string[][] = [
-  ...[T.quick, T.full, T.fix, T.forensic, T.web, T.wp].map((t) => [`**${t.name}**`, usd(t.priceInCents), "One-time, charged in full at checkout"]),
-  [`**${T.continuous.name}**`, `${usd(T.continuous.priceInCents)} per month`, ORG_FLAT],
-  [`**${T.noSlop.name}**`, `${usd(T.noSlop.priceInCents)} per month`, ORG_FLAT],
-  [`**${T.mcp.name}**`, `${usd(T.mcp.priceInCents)} per month`, "Monthly subscription; renews until cancelled"],
-  ...[TIERS.starter, TIERS.growth, TIERS.scale, TIERS.agency_wp, TIERS.appsec_cloud, TIERS.sovereign_compliance]
-    .filter(Boolean)
-    .map((t) => [`**${t.name}**`, `${usd(t.priceInCents)} per month`, t.committerCap ? `Monthly organisation subscription (up to ${t.committerCap} active committers); renews until cancelled` : ACCOUNT_PLAN]),
+export function tierBilling(tier: { committerCap?: number }): string {
+  return tier.committerCap
+    ? `Monthly organisation subscription (up to ${tier.committerCap} active committers); renews until cancelled`
+    : ACCOUNT_PLAN;
+}
+
+/** No-Slop Gate row (not a Stripe checkout tier; priced in lib/no-slop-gate-product.js). */
+export const NO_SLOP_ROW: string[] = [
+  `**${T.noSlop.name}**`,
+  `${usd(T.noSlop.priceInCents)} per month`,
+  ORG_FLAT,
 ];
 
 /** "A, B and C" for the subscription Plans. */

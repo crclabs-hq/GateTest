@@ -41,8 +41,6 @@ const LEGAL_PAGES = [
 
   { slug: 'security', label: 'Security & Disclosure', group: 'Trust' },
   { slug: 'ai-transparency', label: 'AI Transparency', group: 'Trust' },
-  { slug: 'compliance', label: 'Corporate Compliance', group: 'Trust', requires: [...F.COMPANY_REQUIRED, 'complianceStatementApproved'] },
-  { slug: 'impressum', label: 'Impressum / Legal Notice', group: 'Trust', requires: F.COMPANY_REQUIRED },
 ].map((p) => ({ ...p, href: `/legal/${p.slug}` }));
 
 const LEGAL_GROUPS = ['Terms', 'Privacy', 'Trust'];

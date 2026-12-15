@@ -1,5 +1,5 @@
 import type { LegalDoc, LegalSection } from "../../components/legal/LegalDocument";
-import { F, HOST, SITE, T, PRICE_ROWS, SUBSCRIPTIONS, UNSAFE, AI, AI_SECOND, PAY, GH, GL, mailto } from "./terms-facts";
+import { F, HOST, SITE, T, usd, ONE_TIME, ORG_FLAT, NO_SLOP_ROW, tierBilling, SUBSCRIPTIONS, UNSAFE, AI, AI_SECOND, PAY, GH, GL, mailto } from "./terms-facts";
 import { SECTIONS_2 } from "./terms-content-2";
 import { SECTIONS_3 } from "./terms-content-3";
 
@@ -75,7 +75,21 @@ const SECTIONS_1: LegalSection[] = [
       { table: {
         headers: ["Plan", "Price", "Billing"],
         rows: [
-          ...PRICE_ROWS,
+          [`**${T.quick.name}**`, usd(T.quick.priceInCents), ONE_TIME],
+          [`**${T.full.name}**`, usd(T.full.priceInCents), ONE_TIME],
+          [`**${T.fix.name}**`, usd(T.fix.priceInCents), ONE_TIME],
+          [`**${T.forensic.name}**`, usd(T.forensic.priceInCents), ONE_TIME],
+          [`**${T.web.name}**`, usd(T.web.priceInCents), ONE_TIME],
+          [`**${T.wp.name}**`, usd(T.wp.priceInCents), ONE_TIME],
+          [`**${T.continuous.name}**`, `${usd(T.continuous.priceInCents)} per month`, ORG_FLAT],
+          NO_SLOP_ROW,
+          [`**${T.mcp.name}**`, `${usd(T.mcp.priceInCents)} per month`, "Monthly subscription; renews until cancelled"],
+          [`**${T.starter.name}**`, `${usd(T.starter.priceInCents)} per month`, tierBilling(T.starter)],
+          [`**${T.growth.name}**`, `${usd(T.growth.priceInCents)} per month`, tierBilling(T.growth)],
+          [`**${T.scale.name}**`, `${usd(T.scale.priceInCents)} per month`, tierBilling(T.scale)],
+          [`**${T.agency_wp.name}**`, `${usd(T.agency_wp.priceInCents)} per month`, tierBilling(T.agency_wp)],
+          [`**${T.appsec_cloud.name}**`, `${usd(T.appsec_cloud.priceInCents)} per month`, tierBilling(T.appsec_cloud)],
+          [`**${T.sovereign_compliance.name}**`, `${usd(T.sovereign_compliance.priceInCents)} per month`, tierBilling(T.sovereign_compliance)],
           ["**Enterprise**", "By agreement", `Negotiated per customer; contact ${mailto("Enterprise")}`],
         ],
       } },
