@@ -6,7 +6,7 @@
  * Flow (email-link, enumeration-safe):
  *   1. Customer POSTs their email to /api/billing/portal.
  *   2. We look up stripe_customer_id across ALL subscription stores
- *      (continuous + mcp + no-slop-gate) by customer email.
+ *      (continuous + mcp + no-slop-gate + account_entitlements) by customer email.
  *   3. For each distinct customer we create a Stripe billing-portal session
  *      and EMAIL the link — never return it in the HTTP response, so an
  *      attacker who knows a customer's email cannot open their portal.
@@ -81,6 +81,20 @@ async function findStripeCustomersByEmail(sql, email) {
       customers.push({ customerId: row.stripeCustomerId, source: 'no-slop-gate', status: row.status });
     }
   } catch { /* error-ok — table absent — treat as no matches */ }
+
+  try {
+    const rows = await sql`SELECT stripe_customer_id, status FROM account_entitlements
+      WHERE LOWER(customer_email) = ${normalized} AND stripe_customer_id IS NOT NULL
+      ORDER BY granted_at DESC, id DESC`;
+    for (const row of rows || []) {
+      if (!row || !row.stripe_customer_id || seen.has(row.stripe_customer_id)) continue;
+      seen.add(row.stripe_customer_id);
+      customers.push({ customerId: row.stripe_customer_id, source: 'account-entitlements', status: row.status });
+    }
+  } catch (err) {
+    const code = err && typeof err === 'object' ? err.code : '';
+    if (code !== '42P01' && code !== '42703') throw err;
+  }
 
   return customers;
 }

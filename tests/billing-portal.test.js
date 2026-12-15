@@ -54,12 +54,13 @@ describe('billing-portal — findStripeCustomersByEmail', () => {
       [{ stripe_customer_id: 'cus_A', status: 'active' }],
       [{ stripe_customer_id: 'cus_A', status: 'active' }, { stripe_customer_id: 'cus_B', status: 'past_due' }],
       [],
+      [{ stripe_customer_id: 'cus_B', status: 'active' }, { stripe_customer_id: 'cus_C', status: 'active' }],
     ]);
     const customers = await Portal.findStripeCustomersByEmail(sql, 'Craig@Example.COM');
-    assert.deepStrictEqual(customers.map((c) => c.customerId), ['cus_A', 'cus_B']);
-    assert.deepStrictEqual(customers.map((c) => c.source), ['continuous', 'mcp']);
+    assert.deepStrictEqual(customers.map((c) => c.customerId), ['cus_A', 'cus_B', 'cus_C']);
+    assert.deepStrictEqual(customers.map((c) => c.source), ['continuous', 'mcp', 'account-entitlements']);
     const dataQueries = sql.queries.filter((q) => q.text.startsWith('SELECT'));
-    assert.strictEqual(dataQueries.length, 3);
+    assert.strictEqual(dataQueries.length, 4);
     for (const q of dataQueries) {
       assert.match(q.text, /LOWER\((customer_)?email\)/);
       assert.ok(q.values.includes('craig@example.com'), 'email must be lowercased before the query');

@@ -101,8 +101,8 @@ function record(level, name, detail) {
   console.log(`  ${tag}  ${name}${detail ? `\n         ${detail}` : ''}`);
 }
 
-async function get(url) {
-  const res = await fetch(url, { redirect: 'follow', headers: { 'user-agent': 'gatetest-marketplace-preflight' } });
+async function get(url, extraHeaders = {}) {
+  const res = await fetch(url, { redirect: 'follow', headers: { 'user-agent': 'gatetest-marketplace-preflight', ...extraHeaders } });
   return { status: res.status, body: await res.text() };
 }
 
@@ -155,65 +155,55 @@ async function checkLegal() {
 
 // ---------------------------------------------------------------------------
 
-async function checkEnv() {
-  console.log('\nProduction environment (drives the functionality the listing promises)');
+async function checkEnvStatus({ base, fetchPage, emit, cronSecret = '' }) {
+  const headers = cronSecret ? { authorization: `Bearer ${cronSecret}` } : {};
   let r;
-  try {
-    r = await get(`${BASE}/api/status`);
-  } catch (err) {
-    record('NOT CHECKED', '/api/status unreachable', `${String(err && err.message)} — the production environment was not checked`);
+  try { r = await fetchPage(`${base}/api/status`, headers); } catch (err) {
+    emit('NOT CHECKED', '/api/status unreachable', `${String(err && err.message)} — the production environment was not checked`);
     return;
   }
-  if (UNREACHABLE_STATUSES.has(r.status)) {
-    record('NOT CHECKED', `/api/status could not be reached (HTTP ${r.status})`, 'the site did not answer, so the production environment was not checked');
+  if (r.status === 502 || r.status === 504) {
+    emit('NOT CHECKED', `/api/status could not be reached (HTTP ${r.status})`, 'the site did not answer, so the production environment was not checked');
     return;
   }
-  if (r.status !== 200) {
-    record('BLOCKER', `/api/status returned HTTP ${r.status}`);
+  let status = null;
+  try { status = JSON.parse(r.body); } catch {
+    if (r.status === 503) emit('NOT CHECKED', '/api/status could not be reached (HTTP 503)', 'the site did not answer, so the production environment was not checked');
+    else if (r.status !== 200) emit('BLOCKER', `/api/status returned HTTP ${r.status}`);
+    else emit('BLOCKER', '/api/status did not return JSON', 'cannot verify production env');
     return;
   }
-  // Parse the real shape rather than regexing the body. /api/status returns
-  // { missing_required: [...], missing_important: [{name, why}], ... } where
-  // entries are objects, not bare strings. An earlier regex-based version of
-  // this check silently reported "present" for vars that were in fact missing
-  // — a false NEGATIVE in the one tool whose job is to prevent a rejection.
-  let status;
-  try {
-    status = JSON.parse(r.body);
-  } catch {
-    record('BLOCKER', '/api/status did not return JSON', 'cannot verify production env');
+  if (r.status !== 200 && r.status !== 503) { emit('BLOCKER', `/api/status returned HTTP ${r.status}`); return; }
+  if (!status || typeof status !== 'object') { emit('BLOCKER', '/api/status did not return a JSON object', 'cannot verify production env'); return; }
+  // Three-state honesty: /api/status redacts operator arrays for unauthenticated callers (GT-02).
+  if (!Array.isArray(status.missing_required) || !Array.isArray(status.missing_important) || !Array.isArray(status.invalid_placeholders)) {
+    for (const key of Object.keys(REQUIRED_ENV)) {
+      emit('NOT CHECKED', `${key} not checked (/api/status returned redacted public response)`,
+        'missing_required/missing_important omitted — pass CRON_SECRET (Authorization: Bearer $CRON_SECRET) to inspect operator fields');
+    }
+    if (status.ready === false) emit('BLOCKER', '/api/status reports ready=false', 'required production env var(s) unset or placeholder — pass CRON_SECRET to inspect which');
     return;
   }
+  // Parse the real JSON shape + invalid_placeholders (placeholder values fail validation, never green).
   const nameOf = (e) => (typeof e === 'string' ? e : e && e.name);
-  const missing = new Set(
-    [...(status.missing_required || []), ...(status.missing_important || [])].map(nameOf).filter(Boolean),
-  );
-
-  // A variable that is SET TO FILLER is strictly worse than one that is unset,
-  // because every absence check reports it green. /api/status already detects
-  // this (src/core/env-placeholder.js) and returns `invalid_placeholders` — but
-  // this script used to read only the two "missing" lists, so it reproduced the
-  // very trap that detector exists to close.
-  //
-  // Found 2026-08-12: production's GATETEST_PRIVATE_KEY was the pasted setup-doc
-  // example, so GitHub App JWT auth could not work at all — no commit statuses,
-  // no PR comments, nothing the listing promises. The preflight said DO NOT
-  // SUBMIT for four other reasons and never mentioned the fatal one.
-  const placeholders = Array.isArray(status.invalid_placeholders) ? status.invalid_placeholders : [];
+  const missing = new Set([...status.missing_required, ...status.missing_important].map(nameOf).filter(Boolean));
+  const placeholders = status.invalid_placeholders;
   const fake = new Set(placeholders.map(nameOf).filter(Boolean));
   for (const p of placeholders) {
-    const name = nameOf(p);
-    record('BLOCKER', `${name} is set to a placeholder, not a real value`, `${p.reason || 'fails validation'} — "set" is not "valid"; every absence check reports this green while the feature is dead`);
+    emit('BLOCKER', `${nameOf(p)} is set to a placeholder, not a real value`, `${p.reason || 'fails validation'} — "set" is not "valid"; every absence check reports this green while the feature is dead`);
   }
-
   for (const [key, why] of Object.entries(REQUIRED_ENV)) {
-    if (missing.has(key)) record('BLOCKER', `${key} is not set in production`, why);
-    else if (fake.has(key)) { /* already reported above as a placeholder — do not also claim it is present */ }
-    else record('OK', `${key} present`);
+    if (missing.has(key)) emit('BLOCKER', `${key} is not set in production`, why);
+    else if (!fake.has(key)) emit('OK', `${key} present`);
   }
-  if ((status.missing_required || []).length) {
-    record('BLOCKER', `${status.missing_required.length} REQUIRED env var(s) unset`, status.missing_required.map(nameOf).join(', '));
+  if (status.missing_required.length) {
+    emit('BLOCKER', `${status.missing_required.length} REQUIRED env var(s) unset`, status.missing_required.map(nameOf).join(', '));
   }
+}
+
+async function checkEnv() {
+  console.log('\nProduction environment (drives the functionality the listing promises)');
+  await checkEnvStatus({ base: BASE, fetchPage: get, emit: record, cronSecret: process.env.CRON_SECRET || '' });
 }
 
 async function checkInstallUrl() {
@@ -526,4 +516,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { appPermissionRecords, legalRoutes, checkLegalPages, appUrls };
+module.exports = { appPermissionRecords, legalRoutes, checkLegalPages, checkEnvStatus, appUrls };
