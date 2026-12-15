@@ -4,6 +4,7 @@ import Link from "next/link";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
+import { price } from "@/app/lib/product-catalog.ts";
 
 const TARGET = "min-h-11 inline-flex items-center justify-center px-5 rounded-xl text-sm font-bold";
 
@@ -37,9 +38,9 @@ export function UpgradeCard({ repoUrl, upgradeNote, salesMessage }: { repoUrl: s
         }
       >
         <div className="flex flex-wrap gap-3">
-          <Link href={`/checkout?tier=full&repo=${repo}`} className={`btn-cta ${TARGET}`}>Full Scan — $99</Link>
-          <Link href={`/checkout?tier=scan_fix&repo=${repo}`} className={`btn-secondary ${TARGET}`}>Scan + Fix — $199</Link>
-          <Link href={`/checkout?tier=nuclear&repo=${repo}`} className={`btn-secondary ${TARGET}`}>Forensic — $399</Link>
+          <Link href={`/checkout?tier=full&repo=${repo}`} className={`btn-cta ${TARGET}`}>Full Scan — {price("full")}</Link>
+          <Link href={`/checkout?tier=scan_fix&repo=${repo}`} className={`btn-secondary ${TARGET}`}>Scan + Fix — {price("scan_fix")}</Link>
+          <Link href={`/checkout?tier=nuclear&repo=${repo}`} className={`btn-secondary ${TARGET}`}>Forensic — {price("nuclear")}</Link>
         </div>
         <p className="mt-3 text-xs text-muted">One-time payment · Never auto-renews · Results in minutes</p>
       </SalesGate>

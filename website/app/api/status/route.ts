@@ -61,6 +61,12 @@ const { isAuthorisedTick } = require("@/app/lib/scan-worker");
 // What the rate limiters count in (shared database / per instance / not
 // checked): one definition, next to the limiter wiring it describes (GT-F.85).
 const { limiterPosture } = require("@/app/lib/db-rate-limit");
+const { salesPaused } = require("@/app/lib/sales-pause") as {
+  salesPaused: (env?: Record<string, string | undefined>) => boolean;
+};
+
+const hasCriticalHealthFailure = (reasons: string[]): boolean =>
+  reasons.includes("deep_db_not_ok") || reasons.includes("deep_health_unreadable");
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -137,14 +143,18 @@ export async function GET(req: NextRequest) {
     // The same catalogue.ready() as the full body below (and as the
     // /admin/health self-test) — only the verdict is exposed, never which
     // variable or why.
-    const ready = catalogue.ready(process.env as Record<string, string | undefined>).ready;
+    const env = process.env as Record<string, string | undefined>;
+    const ready = catalogue.ready(env).ready;
+    const paused = salesPaused(env);
     const stamp = engineBuild.buildStamp();
     const { healthy, healthReasons, healthNotes } = await healthFields(stamp.commit, stamp.builtAt);
+    const statusOk = ready && !hasCriticalHealthFailure(healthReasons);
     return NextResponse.json(
       {
         ok: true,
         alive: true,
         ready,
+        salesPaused: paused,
         healthy,
         healthReasons,
         healthNotes,
@@ -152,7 +162,7 @@ export async function GET(req: NextRequest) {
         commit: stamp.commit,
         checked_at: new Date().toISOString(),
       },
-      { status: ready ? 200 : 503 },
+      { status: statusOk ? 200 : 503 },
     );
   }
 
@@ -193,26 +203,31 @@ export async function GET(req: NextRequest) {
     process.env as Record<string, string | undefined>,
   );
 
-  // Stripe mode — a live site running test keys means payments silently fail on
-  // real cards (ROADMAP #3). This is a common "not going" cause.
+  // Stripe mode — while sales are paused (Boss Rule 1, GATETEST_SALES_PAUSED !== "0"),
+  // checkout is off by design so report "paused" honestly without a false outage warning.
+  // When live sales are open, test keys in production mean real cards fail (ROADMAP #3).
+  const paused = salesPaused(process.env as Record<string, string | undefined>);
   const stripeKey = process.env.STRIPE_SECRET_KEY || "";
-  const stripeMode = stripeKey.startsWith("sk_live_")
-    ? "live"
-    : stripeKey.startsWith("sk_test_")
-      ? "test"
-      : stripeKey
-        ? "unknown"
-        : "unset";
+  const stripeMode = paused
+    ? "paused"
+    : stripeKey.startsWith("sk_live_")
+      ? "live"
+      : stripeKey.startsWith("sk_test_")
+        ? "test"
+        : stripeKey
+          ? "unknown"
+          : "unset";
   const inProduction =
     process.env.VERCEL_ENV === "production" || process.env.NODE_ENV === "production";
   const stripeWarning =
-    inProduction && stripeMode === "test"
+    !paused && inProduction && stripeMode === "test"
       ? "Stripe is in TEST mode in production — real customer cards will fail. Swap to sk_live_ keys."
       : null;
 
   const ready = verdict.ready;
   const stamp = engineBuild.buildStamp();
   const health = await healthFields(stamp.commit, stamp.builtAt);
+  const statusOk = ready && !hasCriticalHealthFailure(health.healthReasons);
 
   // Queue posture (advancement #11: "queue depth on /api/status") — the
   // number that says whether pushes are actually being scanned. Bounded:
@@ -250,6 +265,7 @@ export async function GET(req: NextRequest) {
     {
       alive: true,
       ready,
+      salesPaused: paused,
       ...health,
       queue,
       // GT-F.85: "per_instance" (degraded) when DATABASE_URL is empty — the
@@ -263,7 +279,7 @@ export async function GET(req: NextRequest) {
       // cannot be genuine.
       invalid_placeholders: placeholders.map((p: { name: string; reason: string }) => ({ ...p, name: publicName(p.name), function: catalogue.functionOf(p.name) })),
       missing_optional: optionalMissing,
-      stripe: { mode: stripeMode, warning: stripeWarning },
+      stripe: { mode: stripeMode, paused, warning: stripeWarning },
       // Brand each platform variable resolves from (tallrig / legacy),
       // independent of one another — no values, no pre-rename names.
       platform: platformPointing(process.env),
@@ -280,6 +296,6 @@ export async function GET(req: NextRequest) {
       note: "Booleans + variable names only — no secret values are ever returned.",
       generated_at: new Date().toISOString(),
     },
-    { status: ready ? 200 : 503 },
+    { status: statusOk ? 200 : 503 },
   );
 }

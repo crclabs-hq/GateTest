@@ -26,12 +26,13 @@
 
 'use strict';
 
-const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
+const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
+const { splitDiagnostics } = require('../core/diagnostic');
 
 const DEFAULT_MAX_PAGES = 5;
 const DEFAULT_MAX_ELEMENTS_PER_PAGE = 1500;
@@ -65,24 +66,6 @@ const THIRD_PARTY_WIDGET_SELECTORS = [
   '.goog-te-banner-frame', '#google_translate_element',
   'iframe', // cross-origin content anyway; explicit for same-origin widget iframes too
 ];
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
-}
 
 function parseRgb(value) {
   const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(String(value || '').trim());
@@ -148,16 +131,22 @@ class DesignSystemComplianceModule extends BaseModule {
     }
   }
 
-  async _crawl(browser, baseUrl, moduleCfg) {
+  async _crawl(browser, baseUrl, moduleCfg = {}) {
     const maxPages = moduleCfg.maxPages || DEFAULT_MAX_PAGES;
     const maxElementsPerPage = moduleCfg.maxElementsPerPage || DEFAULT_MAX_ELEMENTS_PER_PAGE;
-    const timeout = moduleCfg.timeout || 20000;
+    const rawTimeout = moduleCfg.timeout ?? moduleCfg.timeoutMs;
+    const timeout = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? rawTimeout
+      : 20000;
+    const evalTimeoutMs = Math.min(timeout, DEFAULT_PAGE_CALL_TIMEOUT_MS);
+    const retries = Number.isFinite(moduleCfg.retries) && moduleCfg.retries >= 1 ? Math.floor(moduleCfg.retries) : 2;
+    const backoffMs = Number.isFinite(moduleCfg.backoffMs) && moduleCfg.backoffMs >= 0 ? moduleCfg.backoffMs : 250;
+    const waitUntil = typeof moduleCfg.waitUntil === 'string' && moduleCfg.waitUntil ? moduleCfg.waitUntil : 'domcontentloaded';
 
     const context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
       userAgent: botUserAgent('DesignSystemCompliance'),
     });
-    const page = await context.newPage();
     const visited = new Set();
     const queue = [baseUrl];
 
@@ -166,57 +155,87 @@ class DesignSystemComplianceModule extends BaseModule {
     const fontFamilies = new Map();
     const radii = new Map();
     const spacingValues = new Map();
+    const styleCollectionErrors = [];
     let pagesVisited = 0;
     let start = null;
 
     try {
+      const page = await context.newPage();
+      if (moduleCfg.stubThirdParty !== false) {
+        await installThirdPartyStubs(page, { targetUrl: baseUrl });
+      }
+
       while (queue.length > 0 && visited.size < maxPages) {
         const url = queue.shift();
         if (!url || visited.has(url)) continue;
         visited.add(url);
 
-        let response;
+        let response = null;
         let navError = null;
         try {
-          response = await page.goto(url, { timeout, waitUntil: 'networkidle' });
-        } catch {
-          try {
-            response = await page.goto(url, { timeout, waitUntil: 'load' });
-          } catch (err) {
-            response = null;
-            navError = err && err.message ? err.message : String(err);
-          }
+          response = await stableGoto(page, url, {
+            timeout,
+            budgetMs: timeout,
+            retries,
+            backoffMs,
+            waitUntil,
+          });
+        } catch (err) {
+          response = null;
+          navError = err && err.message ? err.message : String(err);
         }
+        const title = response
+          ? await withPageTimeout(() => pageTitle(page), evalTimeoutMs, 'design-system-compliance.page-title')
+            .catch(() => '') // error-ok: title is only a hint for challenge-page detection
+          : '';
         const blocked = response ? accessBlock({
           status: response.status(),
           headers: typeof response.headers === 'function' ? response.headers() : {},
-          title: await pageTitle(page),
+          title,
         }) : null;
         if (!response || blocked || response.status() >= 400) {
           if (url === baseUrl) start = blocked ? { refused: blocked } : (response ? { status: response.status() } : { error: navError });
           continue;
         }
-        pagesVisited++;
 
-        const links = await page.$$eval('a[href]', (anchors, base) =>
-          anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
-        ).catch(() => []);
-        for (const link of links) {
-          if (!visited.has(link) && !queue.includes(link)) queue.push(link);
+        let styles;
+        try {
+          styles = await this._collectStyles(page, maxElementsPerPage, evalTimeoutMs);
+        } catch (err) {
+          const message = err && err.message ? err.message : String(err);
+          styleCollectionErrors.push({ url, error: message });
+          if (url === baseUrl && pagesVisited === 0) {
+            start = { error: message };
+          }
+          continue;
         }
-
-        const styles = await this._collectStyles(page, maxElementsPerPage);
+        pagesVisited++;
         this._merge(colors, styles.colors);
         this._merge(fontSizes, styles.fontSizes);
         this._merge(fontFamilies, styles.fontFamilies);
         this._merge(radii, styles.radii);
         this._merge(spacingValues, styles.spacingValues);
+
+        const links = await withPageTimeout(
+          () => page.evaluate((base) =>
+            Array.from(document.querySelectorAll('a[href]')).map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
+          ),
+          evalTimeoutMs,
+          'design-system-compliance.links',
+        ).catch(() => []); // error-ok: link discovery is best-effort; style audit on this page is already captured
+        for (const link of links) {
+          if (!visited.has(link) && !queue.includes(link)) queue.push(link);
+        }
       }
     } finally {
-      await context.close().catch(() => {}); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
+      try {
+        if (context && typeof context.close === 'function') await context.close();
+      } catch {
+        /* error-ok — teardown of a context we are discarding; stats are already collected */
+      }
     }
 
-    return { colors, fontSizes, fontFamilies, radii, spacingValues, pagesVisited, start };
+    return { colors, fontSizes, fontFamilies, radii, spacingValues, pagesVisited, start, styleCollectionErrors };
   }
 
   _merge(target, source) {
@@ -225,8 +244,9 @@ class DesignSystemComplianceModule extends BaseModule {
     }
   }
 
-  async _collectStyles(page, maxElements) {
-    return page.evaluate(({ cap, widgetSelectors }) => {
+  async _collectStyles(page, maxElements, evalTimeoutMs = DEFAULT_PAGE_CALL_TIMEOUT_MS) {
+    return withPageTimeout(
+      () => page.evaluate(({ cap, widgetSelectors }) => {
       const colors = {};
       const fontSizes = {};
       const fontFamilies = {};
@@ -265,7 +285,7 @@ class DesignSystemComplianceModule extends BaseModule {
       }
 
       return { colors, fontSizes, fontFamilies, radii, spacingValues };
-    }, { cap: maxElements, widgetSelectors: THIRD_PARTY_WIDGET_SELECTORS });
+    }, { cap: maxElements, widgetSelectors: THIRD_PARTY_WIDGET_SELECTORS }), evalTimeoutMs, 'design-system-compliance.collect-styles');
   }
 
   _findColorDuplicateClusters(colors) {
@@ -315,6 +335,16 @@ class DesignSystemComplianceModule extends BaseModule {
     if (stats.pagesVisited === 0) {
       this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — the design system was not checked`, stats.start && stats.start.error);
       return;
+    }
+
+    const styleErrors = Array.isArray(stats.styleCollectionErrors) ? stats.styleCollectionErrors : [];
+    if (styleErrors.length > 0) {
+      result.addCheck('design-system-compliance:style-collection-errors', false, {
+        severity: 'warning',
+        message: `Style collection failed or timed out on ${styleErrors.length} page(s) crawled at ${baseUrl}`,
+        ...splitDiagnostics(styleErrors.slice(0, 20)),
+        suggestion: 'Inspect pages that stalled during computed-style evaluation or increase modules.designSystemCompliance.timeout.',
+      });
     }
 
     const colorClusters = this._findColorDuplicateClusters(stats.colors);

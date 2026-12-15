@@ -16,11 +16,12 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { getComplianceMapping, hasExplicitMapping } = require('./compliance-mappings');
 const { TSC_CRITERIA, criterionById } = require('./soc2-tsc-catalog');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_HASH_BYTES = 64 * 1024 * 1024;
@@ -28,7 +29,6 @@ const MAX_WALK_DEPTH = 6;
 const MAX_WALK_FILES = 15000;
 const DEFAULT_LIVE_AUDIT_PATH = '/var/lib/gatetest/audit/latest.json';
 const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-const WR_EXCL_NF = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 
@@ -83,28 +83,10 @@ const hashRegularFileNoFollow = (filePath, rootPrefix = null, maxBytes = MAX_HAS
   return r.ok ? { ok: true, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : r;
 };
 
-function atomicWriteNoFollow(targetPath, content) {
-  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) return { ok: false, reason: 'Invalid output path' };
-  const resolved = path.resolve(targetPath); const parentDir = path.dirname(resolved);
-  let dirFd = null; let probeFd = null; let fd = null;
-  try { fs.mkdirSync(parentDir, { recursive: true, mode: 0o755 }); dirFd = fs.openSync(parentDir, RDONLY_NF); if (!fs.fstatSync(dirFd).isDirectory()) return { ok: false, reason: `Parent path is not a directory: ${parentDir}` }; }
-  catch (err) { return { ok: false, reason: err && err.code === 'ELOOP' ? `Refused symlinked parent dir: ${parentDir}` : `Cannot access parent dir: ${err.message}` }; }
-  finally { closeQuiet(dirFd); }
-  try { probeFd = fs.openSync(resolved, RDONLY_NF); if (!fs.fstatSync(probeFd).isFile()) return { ok: false, reason: `Refused non-regular output file: ${resolved}` }; }
-  catch (err) { if (err && err.code === 'ELOOP') return { ok: false, reason: `Refused symlinked output file: ${resolved}` }; if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Cannot inspect output file: ${err.message}` }; }
-  finally { closeQuiet(probeFd); }
-  const tmpPath = `${resolved}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fd = fs.openSync(tmpPath, WR_EXCL_NF, 0o644);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, resolved);
-    return { ok: true, path: resolved };
-  } catch (err) {
-    closeQuiet(fd);
-    try { fs.unlinkSync(tmpPath); } catch (e) { void e; /* error-ok: temp cleanup */ }
-    return { ok: false, reason: `Atomic write failed: ${err.message}` };
-  }
-}
+const atomicWriteNoFollow = (targetPath, content) => {
+  try { return { ok: true, path: writeFileAtomic(targetPath, content, { mode: 0o644, ensureDir: true, dirMode: 0o755 }) }; }
+  catch (err) { return { ok: false, code: (err && err.code) || 'EIO', reason: (err && err.message) || String(err) }; }
+};
 
 function classifyRepoFile(rel) {
   const lower = rel.toLowerCase();
@@ -333,8 +315,8 @@ function collectHostEvidence(hostEvidenceOpt, repoRoot, opts = {}) {
     let gitInfo = null;
     if (repoRoot) {
       try {
-        const gitOpts = { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], hosted: Boolean(opts.hosted) };
-        gitInfo = { head: gitSync(['rev-parse', 'HEAD'], gitOpts).trim(), branch: gitSync(['rev-parse', '--abbrev-ref', 'HEAD'], gitOpts).trim() };
+        const gitOpts = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], hosted: Boolean(opts.hosted) };
+        gitInfo = { head: safeGitSync(['rev-parse', 'HEAD'], repoRoot, gitOpts).trim(), branch: safeGitSync(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot, gitOpts).trim() };
       } catch (err) {
         notChecked.push({ source: 'host-evidence:auto', path: '.git', reason: `git-unavailable:${err && err.code ? err.code : 'not-a-git-repo'}` });
       }

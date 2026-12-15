@@ -34,6 +34,7 @@ const os = require('node:os');
 const path = require('node:path');
 const lib = require('./npm-release-lib');
 const pkgAudit = require('../../src/core/proprietary-pkg-audit');
+const releaseIntegrity = require('./generate-release-integrity');
 
 const WIN = process.platform === 'win32';
 const NPM_TIMEOUT_MS = 300_000;
@@ -359,6 +360,9 @@ function preflight(decision, dir) {
 }
 
 async function main(argv) {
+  if (Array.isArray(argv) && argv[0] === 'integrity') {
+    return releaseIntegrity.main(argv.slice(1));
+  }
   const parsed = parseArgs(argv);
   const { command, dir } = parsed;
   if (command === 'audit') {
@@ -395,14 +399,24 @@ async function main(argv) {
       ? await runPublish({ ...common, env: { ...process.env } })
       : await runVerify({ ...common, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
   } else {
-    out('usage: npm-release.js preflight | publish [--dir <pkg>] | verify [--dir <pkg>] | audit [--dir <pkg>] [--allow-uncompiled] [--json]');
+    out('usage: npm-release.js preflight | publish [--dir <pkg>] | verify [--dir <pkg>] | audit [--dir <pkg>] [--allow-uncompiled] [--json] | integrity [--dir <pkg>] [--artifact-dir <dir>] [--out-dir <dir>] [--sign --key <pem>] [--json]');
     return 2;
   }
   if (result.state === 'failed') out(`FAILED: ${result.reason}`);
   return lib.exitCodeFor(result.state);
 }
 
-module.exports = { ...lib, runPublish, runVerify, runAudit, parsePackDryRunJson, main, VERIFY_BUDGET_MS };
+module.exports = {
+  ...lib,
+  runPublish,
+  runVerify,
+  runAudit,
+  runIntegrity: releaseIntegrity.generateReleaseIntegrity,
+  generateReleaseIntegrity: releaseIntegrity.generateReleaseIntegrity,
+  parsePackDryRunJson,
+  main,
+  VERIFY_BUDGET_MS,
+};
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(

@@ -6,7 +6,6 @@
 import { tierPrice } from "@/app/lib/format-price";
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES, HOSTED_FORENSIC_SCAN_MODULES } from "@/app/lib/module-count";
 import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
-import siteStats from "@/app/data/site-stats.json";
 
 type Row = {
   feature: string;

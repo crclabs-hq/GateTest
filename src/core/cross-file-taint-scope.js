@@ -23,6 +23,92 @@ const RESOLVE_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.ct
 // would resolve.
 const RELATIVE_IMPORT_SPEC_RE = /(?:from\s+|import\s+|require\s*\(\s*)(?:'(\.[^'\r\n]{0,256})'|"(\.[^"\r\n]{0,256})")/g;
 
+// Top-level import/export/require matchers shared with CrossFileTaintModule.
+const IMPORT_FROM_RE = /^\s*import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/;
+const IMPORT_TYPE_ONLY_RE = /^\s*import\s+type\b/;
+const EXPORT_FROM_RE = /^\s*export\s+(?:type\s+)?(?:\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]/;
+const REQUIRE_INDENT_RE = /^(?:const|let|var)\s+.*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/;
+const NAMED_IMPORT_BINDINGS_RE = /import\s+(?:type\s+)?\{([^}]+)\}/;
+const DEFAULT_IMPORT_RE = /import\s+(?:type\s+)?(\w+)\s+from\s+/;
+const NAMESPACE_IMPORT_RE = /import\s+\*\s+as\s+(\w+)\s+from\s+/;
+const REQUIRE_DESTRUCT_RE = /(?:const|let|var)\s+\{([^}]+)\}\s*=\s*require\s*\(/;
+const REQUIRE_DEFAULT_RE = /(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(/;
+
+function recordBindingTarget(resolved, data) {
+  data.importedFrom.add(resolved);
+  let bindings = data.importedBindings.get(resolved);
+  if (!bindings) {
+    bindings = new Set();
+    data.importedBindings.set(resolved, bindings);
+  }
+  return bindings;
+}
+
+/**
+ * Parse one source line for top-level ESM import/re-export or CJS require.
+ * Populates `data.importedFrom` and `data.importedBindings` for relative specs.
+ * @returns {boolean} true when the line was an import/require statement.
+ */
+function extractLineImport(raw, dir, allFilesSet, data) {
+  if (IMPORT_TYPE_ONLY_RE.test(raw)) return false;
+  const importMatch = IMPORT_FROM_RE.exec(raw) || EXPORT_FROM_RE.exec(raw);
+  if (importMatch) {
+    const spec = importMatch[1];
+    if (spec.startsWith('.')) {
+      const resolved = resolveRelativeFile(spec, dir, allFilesSet);
+      if (resolved) {
+        const bindings = recordBindingTarget(resolved, data);
+        const named = NAMED_IMPORT_BINDINGS_RE.exec(raw);
+        if (named) {
+          for (const part of named[1].split(',')) {
+            const t = part.trim();
+            if (!t) continue;
+            bindings.add(t.includes(' as ') ? t.split(' as ')[1].trim() : t);
+          }
+        }
+        const def = DEFAULT_IMPORT_RE.exec(raw);
+        if (def && !NAMESPACE_IMPORT_RE.exec(raw)) bindings.add(def[1]);
+        const ns = NAMESPACE_IMPORT_RE.exec(raw);
+        if (ns) bindings.add(ns[1]);
+      }
+    }
+    return true;
+  }
+
+  const reqMatch = REQUIRE_INDENT_RE.exec(raw);
+  if (!reqMatch) return false;
+  const spec = reqMatch[1];
+  if (spec.startsWith('.')) {
+    const resolved = resolveRelativeFile(spec, dir, allFilesSet);
+    if (resolved) {
+      const bindings = recordBindingTarget(resolved, data);
+      const dest = REQUIRE_DESTRUCT_RE.exec(raw);
+      if (dest) {
+        for (const part of dest[1].split(',')) {
+          const t = part.trim();
+          if (!t) continue;
+          bindings.add(t.includes(':') ? t.split(':')[1].trim() : t);
+        }
+      } else {
+        const def = REQUIRE_DEFAULT_RE.exec(raw);
+        if (def) bindings.add(def[1]);
+      }
+    }
+  }
+  return true;
+}
+
+/** Fast-path relative import collection for files with no local request sources. */
+function collectRelativeImports(text, lines, dir, allFilesSet, data) {
+  if (!text.includes('import') && !text.includes('export') && !text.includes('require')) return;
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+    if (!raw.includes('.')) continue;
+    if (!raw.includes('import') && !raw.includes('export') && !raw.includes('require')) continue;
+    extractLineImport(raw, dir, allFilesSet, data);
+  }
+}
+
 /**
  * Read a UTF-8 source file, returning null when it cannot be read.
  * @param {string} absPath
@@ -112,5 +198,7 @@ module.exports = {
   RESOLVE_EXTS,
   readFileTextSafe,
   resolveRelativeFile,
+  extractLineImport,
+  collectRelativeImports,
   selectIncrementalTaintFiles,
 };

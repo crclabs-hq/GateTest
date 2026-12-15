@@ -1,0 +1,13 @@
+{
+  "owner": "community triage (GT-C.38)",
+  "actions": [
+    {
+      "name": "community.mark",
+      "test": "tests/gt-c38-community-stage3.test.js"
+    },
+    {
+      "name": "community.replied",
+      "test": "tests/gt-c38-community-stage3.test.js"
+    }
+  ]
+}

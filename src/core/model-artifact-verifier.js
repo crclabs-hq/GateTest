@@ -8,15 +8,14 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { verifyDsseEnvelope } = require('./evidence-chain-verifier');
 
 const MODEL_VERIFY_PREDICATE_TYPE = 'https://gatetest.io/schemas/model-artifact-verification/v1';
 const PICKLE_EXTS = new Set(['.pkl', '.pickle', '.pt', '.pth', '.ckpt', '.bin']);
 const SUPPORTED_EXTS = new Set([...PICKLE_EXTS, '.safetensors', '.gguf']);
 const DANGEROUS_MODS = new Set(['os', 'posix', 'nt', 'subprocess', 'builtins', '__builtin__', 'importlib', 'socket', 'webbrowser', 'ctypes', 'marshal', 'shutil', 'http', 'urllib']);
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SKIP_BYTES = { 0x80: 1, 0x4b: 1, 0x82: 1, 0x4d: 2, 0x83: 2, 0x4a: 4, 0x84: 4, 0x47: 8, 0x95: 8 };
 const LEN_OPS = { 0x8c: [1, 'utf8'], 0x55: [1, 'latin1'], 0x43: [1, null], 0x8a: [1, null], 0x58: [4, 'utf8'], 0x54: [4, 'latin1'], 0x42: [4, null], 0x8b: [4, null], 0x8d: [8, 'utf8'], 0x8e: [8, null], 0x96: [8, null] };
 const LINE_OPS = new Set([0x49, 0x4c, 0x46, 0x50, 0x53, 0x56, 0x67, 0x70]);
@@ -27,24 +26,11 @@ const RULE_META = Object.freeze({
   'ai:invalid-gguf-header': { cwe: 'CWE-20', text: 'GGUF binary header has invalid magic bytes, unsupported version, or truncated header.' },
   'ai:manifest-digest-or-sig-mismatch': { cwe: 'CWE-354', text: 'Model manifest signature verification failed or artifact SHA-256 digest mismatches.' },
 });
-const sha256Buf = (x) => crypto.createHash('sha256').update(x).digest('hex');
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
 const addFinding = (out, ruleId, severity, file, message) => out.push({ ruleId, severity, cwe: RULE_META[ruleId].cwe, file, message });
 const errReason = (err) => (err && err.code === 'ELOOP' ? 'symlink-refused' : (err && err.code === 'ENOENT' ? 'missing' : `read-error:${(err && err.code) || 'unknown'}`));
 const isDangerousMod = (m) => typeof m === 'string' && DANGEROUS_MODS.has(m.split('.')[0].trim());
 const readLine = (buf, pos) => { const nl = buf.indexOf(0x0a, pos); return nl === -1 ? null : { text: buf.subarray(pos, nl).toString('utf8').replace(/\r$/, ''), next: nl + 1 }; };
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function safeEqualText(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8');
-  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
 
 function atomicWriteFile(outPath, content) {
   const resolved = path.resolve(outPath); const dir = path.dirname(resolved);
@@ -173,43 +159,28 @@ function inspectGgufFd(fd, fileSize) {
   return ver === 2 || ver === 3 ? null : `unsupported GGUF version ${ver} (supported: 2, 3)`;
 }
 
-function verifyDsseRaw(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return { ok: false, reason: 'DSSE envelope must be a JSON object' };
-  if (!publicKeyPem) return { ok: false, reason: 'Ed25519 public key PEM is required to verify signed DSSE envelope' };
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, reason: `Unsupported payloadType "${envelope.payloadType}"` };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return { ok: false, reason: 'Invalid DSSE payload or missing signatures' };
-  let pubKey; let keyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Unsupported key type "${pubKey.asymmetricKeyType}"` };
-    keyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return { ok: false, reason: `Invalid public key: ${err.message}` }; }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, keyId));
-  if (matching.length === 0) return { ok: false, reason: 'No DSSE signature matches trusted public keyId' };
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((e) => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) return { ok: false, reason: 'Ed25519 DSSE signature verification failed' };
-  try { return { ok: true, keyId, payload: JSON.parse(payloadBuf.toString('utf8')) }; } catch (err) { return { ok: false, reason: `Invalid DSSE payload JSON: ${err.message}` }; }
-}
-
 function signModelVerificationReport(report, privateKeyPem, keyId) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const derivedKeyId = keyId || keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const subjects = (report.artifacts || []).length > 0 ? report.artifacts.map((a) => ({ name: a.path, digest: { sha256: a.sha256 } })) : [{ name: 'model-artifacts', digest: { sha256: report.reportDigestSha256 || sha256Buf(canonicalJson(report)) } }];
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: MODEL_VERIFY_PREDICATE_TYPE, predicate: { auditedAt: report.auditedAt, verdict: report.verdict, exitCode: report.exitCode, reportDigestSha256: report.reportDigestSha256, artifacts: report.artifacts, findings: report.findings, notChecked: report.notChecked, manifestVerified: report.manifestVerified } };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: derivedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: MODEL_VERIFY_PREDICATE_TYPE,
+    keyId,
+    buildSubjects: (r) => ((r.artifacts || []).length > 0
+      ? r.artifacts.map((a) => ({ name: a.path, digest: { sha256: a.sha256 } }))
+      : [{ name: 'model-artifacts', digest: { sha256: r.reportDigestSha256 || sha256Hex(canonicalJson(r)) } }]),
+    buildPredicate: (r) => ({
+      auditedAt: r.auditedAt, verdict: r.verdict, exitCode: r.exitCode, reportDigestSha256: r.reportDigestSha256,
+      artifacts: r.artifacts, findings: r.findings, notChecked: r.notChecked, manifestVerified: r.manifestVerified,
+    }),
+  });
 }
 
-function verifyModelVerificationEnvelope(envelope, publicKeyPem) {
-  const res = verifyDsseRaw(envelope, publicKeyPem);
-  if (!res.ok) return { verified: false, ok: false, reason: res.reason };
-  const st = res.payload; const pred = st && st.predicate;
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== MODEL_VERIFY_PREDICATE_TYPE || !pred || !VALID_VERDICTS.has(pred.verdict)) return { verified: false, ok: false, reason: 'Unexpected in-toto statement, predicateType, or verdict' };
+function verifyModelVerificationEnvelope(envelope, publicKeyPem, opts = {}) {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: MODEL_VERIFY_PREDICATE_TYPE, requireKeyIdMatch: opts.requireKeyIdMatch });
+  if (!res.ok) return { verified: false, ok: false, status: res.status, reason: res.reason };
+  const st = res.statement; const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict)) return { verified: false, ok: false, status: 'tampered', reason: 'Unexpected in-toto statement, predicateType, or verdict' };
   const blocked = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
-  if (pred.verdict === 'PASSED' && (!Array.isArray(pred.artifacts) || pred.artifacts.length === 0 || blocked || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return { verified: false, ok: false, reason: 'Honesty violation in PASSED attestation' };
-  return { verified: true, ok: true, keyId: res.keyId, verdict: pred.verdict, predicateType: st.predicateType, reportDigestSha256: pred.reportDigestSha256 || null, statement: st, reason: `Verified Ed25519 DSSE model verification attestation (verdict=${pred.verdict})` };
+  if (pred.verdict === 'PASSED' && (!Array.isArray(pred.artifacts) || pred.artifacts.length === 0 || blocked || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return { verified: false, ok: false, status: 'tampered', reason: 'Honesty violation in PASSED attestation' };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, predicateType: st.predicateType, reportDigestSha256: pred.reportDigestSha256 || null, statement: st, reason: `Verified Ed25519 DSSE model verification attestation (verdict=${pred.verdict})` };
 }
 
 function verifyManifestAgainstArtifacts(manifestPath, publicKeyPem, artifacts, findings) {
@@ -221,7 +192,19 @@ function verifyManifestAgainstArtifacts(manifestPath, publicKeyPem, artifacts, f
   try { parsed = JSON.parse(read.buf.toString('utf8')); } catch (err) { return fail(`Invalid manifest JSON: ${err.message}`); }
   let body = parsed;
   if (parsed && typeof parsed === 'object' && typeof parsed.payloadType === 'string' && typeof parsed.payload === 'string' && Array.isArray(parsed.signatures)) {
-    const v = verifyDsseRaw(parsed, publicKeyPem); if (!v.ok) return fail(v.reason); body = v.payload;
+    if (!publicKeyPem) return fail('Ed25519 public key PEM is required to verify signed DSSE envelope');
+    if (parsed.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${parsed.payloadType}"`);
+    let pem;
+    try {
+      if (typeof publicKeyPem === 'string') pem = publicKeyPem;
+      else if (Buffer.isBuffer(publicKeyPem)) pem = publicKeyPem.toString('utf8');
+      else if (publicKeyPem instanceof Uint8Array) pem = Buffer.from(publicKeyPem).toString('utf8');
+      else if (typeof publicKeyPem === 'object' && publicKeyPem.type === 'public' && typeof publicKeyPem.export === 'function') pem = publicKeyPem.export({ type: 'spki', format: 'pem' });
+      else return fail('Invalid Ed25519 public key input');
+    } catch (err) { return fail(`Invalid public key: ${err.message}`); }
+    const v = verifyDsseEnvelope(parsed, [{ publicKeyPem: pem }]);
+    if (!v.ok) return fail((v.issues && v.issues[0] && v.issues[0].message) || v.reason || 'Ed25519 DSSE signature verification failed');
+    body = v.payload;
   } else if (publicKeyPem) { return fail('Unsigned manifest rejected because --pubkey requires a signed DSSE envelope'); }
   const expected = new Map(); const src = body && body.predicate && typeof body.predicate === 'object' ? body.predicate : body;
   if (src && src.files && typeof src.files === 'object' && !Array.isArray(src.files)) { for (const [k, v] of Object.entries(src.files)) expected.set(toPosix(k), String(v || '')); }
@@ -232,7 +215,7 @@ function verifyManifestAgainstArtifacts(manifestPath, publicKeyPem, artifacts, f
   for (const [rel, expSha] of expected.entries()) {
     const hit = byPath.get(rel) || byBase.get(rel);
     if (!hit) { allOk = false; addFinding(findings, 'ai:manifest-digest-or-sig-mismatch', 'BLOCKED', rel, `Pinned model artifact "${rel}" is missing on disk`); }
-    else if (!safeEqualText(hit.sha256, expSha.toLowerCase())) { allOk = false; addFinding(findings, 'ai:manifest-digest-or-sig-mismatch', 'BLOCKED', rel, `SHA-256 digest mismatch for "${rel}"`); }
+    else if (!safeHexEqual(hit.sha256, expSha)) { allOk = false; addFinding(findings, 'ai:manifest-digest-or-sig-mismatch', 'BLOCKED', rel, `SHA-256 digest mismatch for "${rel}"`); }
   }
   return allOk;
 }
@@ -308,7 +291,7 @@ function verifyModelArtifacts(targetInput, opts = {}) {
   const manifestVerified = manifestPath ? verifyManifestAgainstArtifacts(manifestPath, opts.publicKeyPem || null, artifacts, findings) : null;
   const verdict = findings.some((f) => f.severity === 'BLOCKED') ? 'BLOCKED' : (artifacts.length === 0 || notChecked.length > 0 ? 'NOT CHECKED' : (findings.some((f) => f.severity === 'ADVISORY') ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
-  const reportDigestSha256 = sha256Buf(canonicalJson({ artifacts, findings, notChecked, manifestVerified }));
+  const reportDigestSha256 = sha256Hex(canonicalJson({ artifacts, findings, notChecked, manifestVerified }));
   const report = { verdict, exitCode, auditedAt, reportDigestSha256, manifestVerified, artifacts, findings, notChecked };
   report.dsse = opts.privateKeyPem ? signModelVerificationReport(report, opts.privateKeyPem, opts.keyId) : null;
   return report;

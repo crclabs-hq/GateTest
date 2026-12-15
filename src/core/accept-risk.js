@@ -289,6 +289,7 @@ module.exports = {
   ACCEPTED_RISKS_RELPATH,
   DEFAULT_OVERRIDE_DAYS,
   UNTIL_SOURCES,
+  addDays,
   isValidUntil,
   resolveExpiry,
   expiryNotices,

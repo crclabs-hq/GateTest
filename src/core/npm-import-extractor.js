@@ -12,7 +12,9 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
 const { repoRelative } = require('./repo-path');
 const { neutralizeJsx } = require('./jsx-neutralize');
+const { loadAcorn } = require('./js-parser-loader');
 const { stripTypeScriptWithSourceMap, remapAstLocations } = require('./ts-strip-sourcemap');
+const { walkAst } = require('./ast-walk');
 
 const SOURCE_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
@@ -25,8 +27,6 @@ const NON_REF_DECL = new Set(['ImportSpecifier', 'ImportDefaultSpecifier', 'Impo
 const NON_REF_ID = new Set(['FunctionDeclaration', 'FunctionExpression', 'ClassDeclaration', 'ClassExpression']);
 const NON_REF_LABEL = new Set(['LabeledStatement', 'BreakStatement', 'ContinueStatement']);
 
-let _acorn;
-function loadAcorn() { if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } } return _acorn; }
 function parsePackageSpec(spec) {
   if (typeof spec !== 'string') return null;
   const t = spec.trim();
@@ -79,16 +79,6 @@ function parseFileToEstree(code, ext) {
   if (!ast) return { ok: false, reason: 'parse_error', ast: null };
   remapAstLocations(ast, stripped.sourceMap, prepared, { strippedCode: stripped.code, remapRanges: false });
   return { ok: true, ast, reason: null };
-}
-function walkAst(node, parent, parentKey, visit) {
-  if (!node || typeof node !== 'object') return;
-  visit(node, parent, parentKey);
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range' || key === 'start' || key === 'end') continue;
-    const val = node[key];
-    if (Array.isArray(val)) for (const item of val) walkAst(item, node, key, visit);
-    else if (val && typeof val === 'object' && val.type) walkAst(val, node, key, visit);
-  }
 }
 function staticPropName(member) {
   if (!member || member.type !== 'MemberExpression') return null;
@@ -159,7 +149,7 @@ function isNonRefId(parent, key) {
 }
 function resolveBindingUsages(ast, bindings, relFile) {
   if (bindings.size === 0) return;
-  walkAst(ast, null, null, (node, parent, parentKey) => {
+  walkAst(ast, (node, parent, parentKey) => {
     if (node.type !== 'Identifier' || !bindings.has(node.name) || isNonRefId(parent, parentKey)) return;
     const b = bindings.get(node.name);
     const line = (node.loc && node.loc.start && node.loc.start.line) || b.line;
@@ -175,14 +165,14 @@ function resolveBindingUsages(ast, bindings, relFile) {
       b.hasMemberAccess = true;
       if (extractPatternKeys(parent.id, b.rec.memberAccesses, b.rec, relFile, line, 'member-destructure')) b.escaped = true;
     } else b.escaped = true;
-  });
+  }, { pruneOnFalse: false });
   for (const b of bindings.values()) {
     if (b.kind !== 'subpath' && (b.escaped || ((b.kind === 'default' || b.kind === 'cjs') && !b.hasMemberAccess))) b.rec.opaque = true;
   }
 }
 function analyseEstreeFile(ast, relFile, packages) {
   const bindings = new Map();
-  walkAst(ast, null, null, (node, parent, parentKey) => {
+  walkAst(ast, (node, parent, parentKey) => {
     const line = (node.loc && node.loc.start && node.loc.start.line) || 1;
     if (node.type === 'ImportDeclaration') handleImportDecl(node, relFile, packages, bindings);
     else if (node.type === 'ImportExpression') recordOpaqueOrSubpath(packages, node.source, relFile, line, 'dynamic');
@@ -199,7 +189,7 @@ function analyseEstreeFile(ast, relFile, packages) {
     } else if (node.type === 'CallExpression' && node.callee && node.callee.type === 'Identifier' && node.callee.name === 'require') {
       handleRequireCall(node, parent, parentKey, relFile, packages, bindings);
     }
-  });
+  }, { pruneOnFalse: false });
   resolveBindingUsages(ast, bindings, relFile);
 }
 function walkSourceFiles(projectRoot, options) {

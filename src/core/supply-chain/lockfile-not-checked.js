@@ -23,7 +23,7 @@ function collectLockfileNotChecked({ root, files, deps, lockProblems, config }) 
     const rp = path.relative(root, abs).split(path.sep).join('/');
     const eco = lockfileEcosystem(path.basename(abs));
     if (eco) broken.add(eco);
-    lockIssues.push({ kind: p.kind, rp, reasonKind: 'lockfile-unreadable', why: p.why });
+    lockIssues.push({ kind: p.kind, rp, reasonKind: 'lockfile-unreadable', why: p.why, ...(p.diagnostic ? { diagnostic: p.diagnostic } : {}) });
   }
   const handedOver = new Set(files.map((f) => path.relative(root, f).split(path.sep).join('/')));
   for (const [rp, why] of unreadReasonsOf(config)) {

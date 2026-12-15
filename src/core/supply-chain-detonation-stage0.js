@@ -6,6 +6,7 @@
 'use strict';
 
 const acorn = require('acorn');
+const { walkAst } = require('./ast-walk');
 
 const STAGE0_SCORER_VERSION = 'stage0.v1';
 const SUPPORTED_ECOSYSTEMS = new Set(['npm', 'pypi']);
@@ -94,17 +95,6 @@ function createDetonationCache(store) {
     clear() { if (typeof backing.clear === 'function') backing.clear(); hits = 0; misses = 0; },
     stats() { return { hits, misses, size: typeof backing.size === 'number' ? backing.size : null }; },
   };
-}
-
-function walkAst(node, visit) {
-  if (!node || typeof node !== 'object') return;
-  visit(node);
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end') continue;
-    const val = node[key];
-    if (Array.isArray(val)) { for (const c of val) walkAst(c, visit); }
-    else if (val && typeof val.type === 'string') walkAst(val, visit);
-  }
 }
 
 function parseJsAst(code) {
@@ -201,7 +191,7 @@ function containsDecoder(node, decodedVars) {
       const enc = literalStr(n.arguments[1]);
       if (enc === 'base64' || enc === 'hex') found = true;
     }
-  });
+  }, { pruneOnFalse: false });
   return found;
 }
 
@@ -317,7 +307,7 @@ function analyzeJsAst(ast, sourceName) {
     if (node.type === 'CallExpression' || node.type === 'NewExpression') {
       inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, cpNamespaces, cpFuncs, state, signals);
     }
-  });
+  }, { pruneOnFalse: false });
   if (state.credRead && state.netEgress) signals.push(makeSignal('cred-env-exfil', sourceName, 'reads credentials or sensitive env and performs network egress'));
   return signals;
 }

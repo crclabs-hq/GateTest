@@ -7,8 +7,10 @@
  * refusal, and `O_NOFOLLOW` + `fstatSync` safe file I/O.
  */
 
-const fs = require('node:fs');
-const path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
+const { hasStaticCoreLoader, loadStaticCore } = require('./sovereign-engine-loaders');
 
 const MAX_INPUT_BYTES = 16 * 1024 * 1024;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -72,42 +74,39 @@ function validatePathArg(rawPath, label, baseDir) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) return { ok: false, error: `Missing required path for ${label}` };
   if (rawPath.includes('\0') || rawPath.includes('\r') || rawPath.includes('\n')) return { ok: false, error: `Unsafe control character in ${label} path` };
   if (rawPath.split('/').includes('..') || rawPath.split('\\').includes('..')) return { ok: false, error: `Path traversal segment ".." rejected in ${label}: ${rawPath}` };
+  if (baseDir !== undefined && (typeof baseDir !== 'string' || !baseDir.trim() || baseDir.includes('\0'))) return { ok: false, error: `Invalid base directory for ${label}` };
   const resolved = path.resolve(baseDir || process.cwd(), rawPath);
-  if (baseDir) {
+  if (baseDir !== undefined) {
     const rel = path.relative(path.resolve(baseDir), resolved);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, error: `Path escapes base directory for ${label}: ${rawPath}` };
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return { ok: false, error: `Path escapes base directory for ${label}: ${rawPath}` };
   }
   return { ok: true, resolved };
 }
 
-function openNoFollow(targetPath, flags, mode, label, checkFn) {
-  let fd = null;
-  try {
-    fd = mode !== undefined ? fs.openSync(targetPath, flags | O_NOFOLLOW, mode) : fs.openSync(targetPath, flags | O_NOFOLLOW);
-    return checkFn(fd, fs.fstatSync(fd));
-  } catch (err) {
-    const code = (err && err.code) || 'ERR_IO';
-    return { ok: false, error: code === 'ELOOP' ? `${label} symlink refused (O_NOFOLLOW)` : `Failed ${label} (${code}): ${err.message}` };
-  } finally { if (fd !== null) fs.closeSync(fd); }
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
+function readFileSafe(fp, label, baseDir) {
+  const r = readRegularFileNoFollow(normDarwin(fp), MAX_INPUT_BYTES, baseDir === undefined ? null : (baseDir === null ? '' : normDarwin(baseDir)));
+  if (r.ok) return { ok: true, content: r.content };
+  const errMap = { 'symlink-refused': `${label} symlink refused (O_NOFOLLOW)`, 'not-regular-file': `${label} is not a regular file: ${fp}`, 'file-too-large': `${label} exceeds ${MAX_INPUT_BYTES} byte limit`, 'path-escape-refused': `Path escapes base directory for ${label}: ${fp}` };
+  return { ok: false, error: errMap[r.reason] || `Failed ${label} (${r.code || 'ERR_IO'}): ${r.reason || 'read error'}` };
 }
 
-const readFileSafe = (fp, label) => openNoFollow(fp, fs.constants.O_RDONLY, undefined, label, (fd, st) => (
-  !st.isFile() ? { ok: false, error: `${label} is not a regular file: ${fp}` }
-    : st.size > MAX_INPUT_BYTES ? { ok: false, error: `${label} exceeds ${MAX_INPUT_BYTES} byte limit` }
-      : { ok: true, content: fs.readFileSync(fd, 'utf8') }
-));
-const writeFileSafe = (fp, text, label) => openNoFollow(fp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC, 0o600, label, (fd, st) => {
-  if (!st.isFile()) return { ok: false, error: `${label} output target is not a regular file` };
-  fs.writeFileSync(fd, text, 'utf8');
-  return { ok: true };
-});
-const validateDirNoFollow = (dp, label) => openNoFollow(dp, fs.constants.O_RDONLY, undefined, label, (_fd, st) => (
-  st.isDirectory() ? { ok: true } : { ok: false, error: `${label} is not a directory: ${dp}` }
-));
+function writeFileSafe(fp, text, label, baseDir) {
+  try { writeFileAtomic(fp, text, { mode: 0o600, label, ...(baseDir !== undefined ? { realRoot: baseDir } : {}) }); return { ok: true }; }
+  catch (err) { const c = (err && err.code) || 'ERR_IO'; return { ok: false, error: c === 'ELOOP' ? `${label} symlink refused (O_NOFOLLOW)` : (c === 'EISDIR' || c === 'ERR_NON_REGULAR_FILE') ? `${label} output target is not a regular file` : `Failed ${label} (${c}): ${err.message}` }; }
+}
+
+function validateDirNoFollow(dp, label) {
+  let fd = null;
+  try { fd = fs.openSync(dp, fs.constants.O_RDONLY | O_NOFOLLOW | (fs.constants.O_DIRECTORY || 0)); return fs.fstatSync(fd).isDirectory() ? { ok: true } : { ok: false, error: `${label} is not a directory: ${dp}` }; }
+  catch (err) { const c = (err && err.code) || 'ERR_IO'; return { ok: false, error: (c === 'ELOOP' || c === 'EMLINK') ? `${label} symlink refused (O_NOFOLLOW)` : c === 'ENOTDIR' ? `${label} is not a directory: ${dp}` : `Failed ${label} (${c}): ${err.message}` }; }
+  finally { if (fd !== null) fs.closeSync(fd); }
+}
 
 function readFlagFile(raw, label, baseDir, parseJson) {
   const p = must(validatePathArg(raw, label, baseDir));
-  const r = must(readFileSafe(p.resolved, label));
+  const r = must(readFileSafe(p.resolved, label, baseDir));
   if (!parseJson) return { path: p.resolved, data: r.content };
   try { return { path: p.resolved, data: JSON.parse(r.content) }; } catch (err) { throw new CliFail(`Invalid JSON in ${label}: ${err.message}`); }
 }
@@ -115,7 +114,7 @@ function readFlagFile(raw, label, baseDir, parseJson) {
 const writeOptText = (raw, label, text, baseDir) => {
   if (!raw) return null;
   const p = must(validatePathArg(raw, label, baseDir));
-  must(writeFileSafe(p.resolved, text, label));
+  must(writeFileSafe(p.resolved, text, label, baseDir));
   return p.resolved;
 };
 const writeOptJson = (raw, label, data, baseDir) => writeOptText(raw, label, `${JSON.stringify(data, null, 2)}\n`, baseDir);
@@ -148,7 +147,7 @@ function loadEngineSafe(moduleName, io) {
     try { const m = io.loader(moduleName); return isPlainObject(m) ? { ok: true, mod: m } : { ok: false, error: `Engine "${moduleName}" is not available` }; }
     catch (err) { return { ok: false, error: `Failed to load engine "${moduleName}": ${err.message}` }; }
   }
-  try { return { ok: true, mod: require(path.join(__dirname, `${moduleName}.js`)) }; }
+  try { return { ok: true, mod: hasStaticCoreLoader(moduleName) ? loadStaticCore(moduleName) : require(path.join(__dirname, `${moduleName}.js`)) }; }
   catch (err) { return { ok: false, error: `Failed to initialize compliance engine "${moduleName}": ${err.message}` }; }
 }
 
@@ -210,7 +209,7 @@ const HANDLERS = {
     }
     const autoWp = path.join(dir.resolved, 'wp-config.php');
     if (flags['wp-config'] || fs.existsSync(autoWp)) {
-      const wpSrc = flags['wp-config'] ? readFlagFile(flags['wp-config'], '--wp-config', io.baseDir, false).data : must(readFileSafe(autoWp, 'wp-config.php')).content;
+      const wpSrc = flags['wp-config'] ? readFlagFile(flags['wp-config'], '--wp-config', io.baseDir, false).data : must(readFileSafe(autoWp, 'wp-config.php', io.baseDir)).content;
       result.wpConfig = getFn(mod, 'auditWpConfigHardening', 'staging-integrity-verifier')(wpSrc, { strict: Boolean(flags.strict) });
       statuses.push(result.wpConfig.status);
     }

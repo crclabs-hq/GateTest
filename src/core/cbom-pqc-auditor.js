@@ -13,6 +13,7 @@ const { isExcludedDirAt } = require('./walk-excludes');
 const { maskSource, literalKindAt } = require('./source-strip');
 const { standingFor } = require('./rule-standing');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const PKG_VERSION = require('../../package.json').version;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -340,18 +341,11 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const rulesMap = new Map();
-  const results = (report.findings || []).map((f) => {
-    const level = f.blocking ? 'error' : 'warning';
-    if (!rulesMap.has(f.rule)) rulesMap.set(f.rule, { id: f.rule, shortDescription: { text: f.rule }, defaultConfiguration: { level }, help: { text: f.guidance } });
-    return { ruleId: f.rule, level, message: { text: `${f.message}. ${f.guidance}` }, locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: f.line || 1 } } }] };
-  });
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0',
-    runs: [{ tool: { driver: { name: 'GateTest CBOM Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesMap.values()].sort((a, b) => a.id.localeCompare(b.id)) } }, results, properties: { status: report.status, summary: report.summary } }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest CBOM Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'locale',
+  runProperties: { status: report.status, summary: report.summary },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.blocking ? 'error' : 'warning', message: `${f.message}. ${f.guidance}`, uri: f.file, line: f.line || 1, ruleDefaultLevel: true, ruleHelp: f.guidance }),
+});
 
 const signDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
   predicateType: PREDICATE_TYPE,

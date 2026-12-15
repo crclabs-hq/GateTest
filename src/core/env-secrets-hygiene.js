@@ -6,11 +6,11 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isTestPath } = require('./test-paths');
+const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic, isWithinRealRoot } = require('./atomic-write');
 
 const ENV_HYGIENE_PREDICATE_TYPE = 'https://gatetest.io/attestations/env-secrets-hygiene/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -19,7 +19,6 @@ const MAX_FILE_BYTES = 512 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const DEFAULT_MAX_KEY_AGE_DAYS = 90;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TEMPLATE_ENV_SUFFIXES = new Set(['example', 'sample', 'template', 'dist', 'defaults', 'schema']);
 const EXAMPLE_ENV_NAMES = new Set(['.env.example', '.env.sample', '.env.template']);
 const KEY_EXTS = new Set(['.pem', '.key', '.p8', '.pkcs8', '.pub']);
@@ -30,48 +29,40 @@ const PEM_END = '-----';
 const PRIV_MARKER = ['PRIVATE', 'KEY'].join(' ');
 const PUB_MARKER = ['PUBLIC', 'KEY'].join(' ');
 const PRIV_KEY_ALGOS = new Set(['', 'RSA', 'EC', 'OPENSSH', 'ED25519', 'DSA', 'PGP', 'ENCRYPTED']);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
 const isDotenvSecretName = (n) => n === '.env' || (n.startsWith('.env.') && n.length > 5 && !TEMPLATE_ENV_SUFFIXES.has(n.slice(5).toLowerCase()));
 const makeFinding = (ruleId, verdict, cwe, file, key, line, message, extra) => ({ ruleId, verdict, severity: verdict === 'BLOCKED' ? 'error' : 'warning', cwe, file, key, line, message, ...extra });
-const safeStrEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64.length > 0 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? (() => { const b = Buffer.from(b64, 'base64'); return b.toString('base64') === b64 ? b : null; })() : null);
+const safeTextEq = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 
-function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES) {
+function openDirNoFollow(targetPath) {
   let fd;
-  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW | (isDir ? O_DIRECTORY : 0)); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'ELOOP', reason: `${isDir ? 'symlinked directory' : 'symlink'} refused by O_NOFOLLOW` };
+  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_DIRECTORY); } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return { ok: false, code: 'ELOOP', reason: 'symlinked directory refused by O_NOFOLLOW' };
     return { ok: false, code: (err && err.code) || 'ERR_OPEN', reason: `open failed: ${(err && (err.code || err.message)) || 'unknown'}` };
   }
-  try {
-    const st = fs.fstatSync(fd);
-    if (isDir) return st.isDirectory() ? { ok: true, realPath: fs.realpathSync(targetPath) } : { ok: false, code: 'ENOTDIR', reason: 'target is not a directory' };
-    if (!st.isFile()) return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${st.size} > ${maxBytes} bytes)` };
-    return { ok: true, buf: fs.readFileSync(fd), size: st.size };
-  } finally { fs.closeSync(fd); }
+  try { return fs.fstatSync(fd).isDirectory() ? { ok: true, realPath: fs.realpathSync(targetPath) } : { ok: false, code: 'ENOTDIR', reason: 'target is not a directory' }; }
+  finally { fs.closeSync(fd); }
 }
-const readRegularFileNoFollow = (filePath, maxBytes = MAX_FILE_BYTES) => openNoFollow(filePath, false, maxBytes);
 
-function writeJsonAtomicNoFollow(destPath, payload) {
-  const resolved = path.resolve(String(destPath));
-  let checkFd;
-  try {
-    checkFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
-    if (!fs.fstatSync(checkFd).isFile()) { const e = new Error(`Refusing non-regular output path: ${resolved}`); e.code = 'EINVAL'; throw e; }
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) { const e = new Error(`Symlink refused by O_NOFOLLOW: ${resolved}`); e.code = 'ELOOP'; throw e; }
-    if (!err || err.code !== 'ENOENT') throw err;
-  } finally { if (checkFd !== undefined) fs.closeSync(checkFd); }
-  const parent = path.dirname(resolved);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o755 });
-  const tmp = path.join(fs.realpathSync(parent), `.gt-env-audit-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8')); fs.fsyncSync(fd); }
-  catch (err) { fs.closeSync(fd); try { fs.unlinkSync(tmp); } catch (uErr) { throw new Error(`Write failed (${err.message}); cleanup failed (${uErr.message})`); } throw err; }
-  fs.closeSync(fd);
-  fs.renameSync(tmp, resolved);
-  return resolved;
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+
+function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) {
+  const r = readFileNoFollowCore(normDarwin(filePath), maxBytes, rootPrefix === null || rootPrefix === undefined ? rootPrefix : normDarwin(rootPrefix));
+  if (r.ok) return { ok: true, buf: r.buffer, buffer: r.buffer, content: r.content, size: r.size };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'ELOOP', reason: 'symlink refused by O_NOFOLLOW' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: r.code === 'EISDIR' ? 'EISDIR' : 'EINVAL', reason: 'not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'EFBIG', reason: `file exceeds size ceiling (${r.size} > ${maxBytes} bytes)` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'EACCES', reason: 'file escapes root containment' };
+  return { ok: false, code: r.code || 'ERR_OPEN', reason: `open failed: ${r.code || r.reason || 'unknown'}` };
+}
+
+function writeJsonAtomicNoFollow(destPath, payload, opts = {}) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const rootOpt = {};
+  for (const k of ['realRoot', 'rootReal', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { rootOpt.realRoot = o[k]; break; }
+  return writeFileAtomic(destPath, `${JSON.stringify(payload, null, 2)}\n`, {
+    mode: o.mode !== undefined ? o.mode : 0o600, dirMode: o.dirMode !== undefined ? o.dirMode : 0o755,
+    ensureDir: o.ensureDir !== undefined ? o.ensureDir : true, label: o.label || 'env-audit', ...rootOpt,
+  });
 }
 
 function globMatches(pattern, text) {
@@ -165,45 +156,29 @@ function scanRotationManifest(rel, text, nowMs, strictRotation, findings, notChe
   }
 }
 
-const computeHygieneDigest = (b) => sha256(canonicalJson({ predicateType: ENV_HYGIENE_PREDICATE_TYPE, verdict: b.verdict, strictRotation: Boolean(b.strictRotation), auditedFiles: b.auditedFiles, findings: b.findings, notChecked: b.notChecked }));
+const computeHygieneDigest = (b) => sha256Hex(canonicalJson({ predicateType: ENV_HYGIENE_PREDICATE_TYPE, verdict: b.verdict, strictRotation: Boolean(b.strictRotation), auditedFiles: b.auditedFiles, findings: b.findings, notChecked: b.notChecked }));
 
-function signEnvHygieneDsse(report, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: path.basename(report.targetDir || 'workspace') || 'workspace', digest: { sha256: report.hygieneDigestSha256 } }],
-    predicateType: ENV_HYGIENE_PREDICATE_TYPE,
-    predicate: { schemaVersion: report.schemaVersion, verdict: report.verdict, nowIso: report.nowIso, strictRotation: report.strictRotation, summary: report.summary, auditedFiles: report.auditedFiles, findings: report.findings, notChecked: report.notChecked, hygieneDigestSha256: report.hygieneDigestSha256 },
-  };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
+const signEnvHygieneDsse = (report, privateKeyPem, opts = {}) => signDsseStatement(report, privateKeyPem, {
+  predicateType: ENV_HYGIENE_PREDICATE_TYPE,
+  keyId: typeof opts === 'string' ? opts : (opts && opts.keyId),
+  buildSubjects: (r) => [{ name: path.basename(r.targetDir || 'workspace') || 'workspace', digest: { sha256: r.hygieneDigestSha256 } }],
+  buildPredicate: (r) => ({ schemaVersion: r.schemaVersion, verdict: r.verdict, nowIso: r.nowIso, strictRotation: r.strictRotation, summary: r.summary, auditedFiles: r.auditedFiles, findings: r.findings, notChecked: r.notChecked, hygieneDigestSha256: r.hygieneDigestSha256 }),
+});
 
-function verifyEnvHygieneDsse(dsseEnvelope, publicKeyPem) {
-  const fail = (reason) => ({ verified: false, ok: false, reason });
-  if (!dsseEnvelope || typeof dsseEnvelope !== 'object' || Array.isArray(dsseEnvelope) || !publicKeyPem) return fail('Invalid DSSE envelope or missing public key');
-  if (dsseEnvelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType "${dsseEnvelope.payloadType}"`);
-  const payloadBuf = decodeStrictBase64(dsseEnvelope.payload);
-  if (!payloadBuf || !Array.isArray(dsseEnvelope.signatures) || !dsseEnvelope.signatures.length) return fail('Invalid DSSE payload or missing signatures');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
-  const sigOk = dsseEnvelope.signatures.some((s) => s && typeof s === 'object' && safeStrEqual(s.keyid, expectedKeyId) && (() => { const sb = decodeStrictBase64(s.sig); return Boolean(sb && sb.length === 64 && crypto.verify(null, pae, pubKey, sb)); })());
-  if (!sigOk) return fail('Ed25519 DSSE signature verification failed');
-  let st;
-  try { st = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  const p = st && st.predicate;
-  if (!st || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== ENV_HYGIENE_PREDICATE_TYPE || !p || !VALID_VERDICTS.has(p.verdict) || !Array.isArray(p.auditedFiles) || !Array.isArray(p.findings) || !Array.isArray(p.notChecked)) return fail('Invalid in-toto statement or predicate structure');
+function verifyEnvHygieneDsse(dsseEnvelope, publicKeyPem, opts = {}) {
+  const fail = (reason, status = 'tampered') => ({ verified: false, ok: false, status, reason });
+  const wantedKeyId = opts && typeof opts === 'object' ? opts.keyId : null;
+  const target = wantedKeyId && dsseEnvelope && typeof dsseEnvelope === 'object' && !Array.isArray(dsseEnvelope) && Array.isArray(dsseEnvelope.signatures)
+    ? { ...dsseEnvelope, signatures: dsseEnvelope.signatures.filter((s) => s && typeof s === 'object' && safeTextEq(s.keyid, wantedKeyId)) }
+    : dsseEnvelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: ENV_HYGIENE_PREDICATE_TYPE, requireKeyIdMatch: !wantedKeyId });
+  if (!res.ok) return fail(res.reason, res.status);
+  const p = res.predicate;
+  if (!VALID_VERDICTS.has(p.verdict) || !Array.isArray(p.auditedFiles) || !Array.isArray(p.findings) || !Array.isArray(p.notChecked)) return fail('Invalid in-toto statement or predicate structure');
   const recomputed = computeHygieneDigest(p);
-  const subjDigest = Array.isArray(st.subject) && st.subject[0] && st.subject[0].digest && st.subject[0].digest.sha256;
-  if (!safeStrEqual(recomputed, p.hygieneDigestSha256) || !safeStrEqual(recomputed, subjDigest)) return fail('Hygiene digest mismatch');
-  return { verified: true, ok: true, keyId: expectedKeyId, verdict: p.verdict, hygieneDigestSha256: recomputed, statement: st, reason: `Verified Ed25519 DSSE env-secrets-hygiene attestation (${p.verdict})` };
+  const subjDigest = res.statement.subject[0] && res.statement.subject[0].digest && res.statement.subject[0].digest.sha256;
+  if (!safeHexEqual(recomputed, p.hygieneDigestSha256) || !safeHexEqual(recomputed, subjDigest)) return fail('Hygiene digest mismatch');
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: p.verdict, hygieneDigestSha256: recomputed, statement: res.statement, reason: `Verified Ed25519 DSSE env-secrets-hygiene attestation (${p.verdict})` };
 }
 
 function finalizeReport(targetDir, nowIso, strictRotation, auditedFiles, findings, notChecked, privateKeyPem) {
@@ -235,13 +210,13 @@ function walkWorkspace(realRoot, state) {
       if (entry.isSymbolicLink()) { state.notChecked.push({ file: rel, reason: 'symlink refused by O_NOFOLLOW' }); continue; }
       if (entry.isDirectory()) {
         if (isExcludedDirAt(ancestors, entry.name)) continue;
-        const sub = openNoFollow(abs, true);
-        if (!sub.ok || !isContained(realRoot, sub.realPath)) { state.notChecked.push({ file: rel, reason: sub.ok ? 'directory escapes root containment' : sub.reason }); continue; }
+        const sub = openDirNoFollow(abs);
+        if (!sub.ok || !isWithinRealRoot(realRoot, sub.realPath)) { state.notChecked.push({ file: rel, reason: sub.ok ? 'directory escapes root containment' : sub.reason }); continue; }
         visit(sub.realPath, [...ancestors, entry.name]); continue;
       }
       if (!entry.isFile()) continue;
-      const readRes = readRegularFileNoFollow(abs, MAX_FILE_BYTES);
-      if (!readRes.ok || !isContained(realRoot, fs.realpathSync(abs))) { state.notChecked.push({ file: rel, reason: readRes.ok ? 'file escapes root containment' : readRes.reason }); continue; }
+      const readRes = readRegularFileNoFollow(abs, MAX_FILE_BYTES, realRoot);
+      if (!readRes.ok) { state.notChecked.push({ file: rel, reason: readRes.reason }); continue; }
       if (readRes.buf.subarray(0, 512).includes(0)) continue;
       const text = readRes.buf.toString('utf8');
       if (entry.name === '.gitignore') { state.audited.add(rel); state.gitignores.set(ancestors.join('/'), parseGitignoreRules(text)); }
@@ -267,7 +242,7 @@ function auditEnvSecretsHygiene(targetDir, opts = {}) {
   }
   if (typeof targetDir !== 'string' || !targetDir.trim()) return finalizeReport('', nowIso, strictRotation, [], [], [{ file: '.', reason: 'targetDir is required' }], privateKeyPem);
   const resolved = path.resolve(targetDir.trim());
-  const rootOpen = openNoFollow(resolved, true);
+  const rootOpen = openDirNoFollow(resolved);
   if (!rootOpen.ok) return finalizeReport(resolved, nowIso, strictRotation, [], [], [{ file: '.', reason: rootOpen.reason }], privateKeyPem);
   const state = { audited: new Set(), findings: [], notChecked: [], gitignores: new Map(), dotenvs: [], rotations: [] };
   walkWorkspace(rootOpen.realPath, state);
@@ -275,7 +250,7 @@ function auditEnvSecretsHygiene(targetDir, opts = {}) {
   if (opts.rotationManifestPath) {
     const mPath = path.resolve(opts.rotationManifestPath);
     const mRes = readRegularFileNoFollow(mPath, MAX_FILE_BYTES);
-    const mRel = isContained(rootOpen.realPath, mPath) ? path.relative(rootOpen.realPath, mPath).split(path.sep).join('/') : path.basename(mPath);
+    const mRel = isWithinRealRoot(rootOpen.realPath, mPath) ? path.relative(rootOpen.realPath, mPath).split(path.sep).join('/') : path.basename(mPath);
     if (!mRes.ok) state.notChecked.push({ file: mRel, reason: mRes.reason });
     else { state.audited.add(mRel); scanRotationManifest(mRel, mRes.buf.toString('utf8'), nowMs, strictRotation, state.findings, state.notChecked); }
   } else for (const rf of state.rotations) scanRotationManifest(rf.rel, rf.text, nowMs, strictRotation, state.findings, state.notChecked);

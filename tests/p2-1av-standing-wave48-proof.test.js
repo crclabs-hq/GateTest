@@ -24,6 +24,8 @@ const HONESTLY_HELD_RULES = [
   'wp-php:unauth-state-mutation',
   'wp-php:wpdb-sqli',
 ];
+// php:eval earned proven standing in Wave 50 (P2.1ax, 163/165 across 101 repos, lb 0.9569).
+const GRADUATED_IN_LATER_WAVES = new Set(['php:eval']);
 
 function normSlug(s) {
   const m = String(s || '').match(/github\.com\/([^/\s]+\/[^/\s#?]+)/i);
@@ -39,7 +41,11 @@ describe('P2.1av Wave 48 standing proof — php:mysql-legacy strengthening & hon
     assert.equal(webRaw, libRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json byte-for-byte');
     assert.ok(!webRaw.includes('(undefined)'), 'rule-standing.json must not contain (undefined) provenance');
     const ledger = JSON.parse(webRaw);
-    assert.ok(ledger.counts.proven >= 103, `expected >= 103 proven rules, got ${ledger.counts.proven}`);
+    // Floor is 102: GT-S.14 corpus verdicts measured 3 live ruby:eval false positives on rails (fixRef GT-S.14:fp-ruby-eval-cli-runner),
+    // so ruby:eval is honestly warning (WLB 0.9154 < 0.95). Same floor as p2-1aw. Control: that demotion is asserted below.
+    assert.ok(ledger.counts.proven >= 102, `expected >= 102 proven rules, got ${ledger.counts.proven}`);
+    const rubyEval = ledger.rules.find((r) => r.ruleId === 'ruby:eval');
+    assert.ok(rubyEval && rubyEval.standing === 'warning' && rubyEval.fp >= 3 && rubyEval.lowerBound < 0.95, `ruby:eval demotion must be backed by measured FPs: ${JSON.stringify(rubyEval)}`);
     const byId = new Map(ledger.rules.map((r) => [r.ruleId, r]));
 
     for (const ruleId of STRENGTHENED_PROVEN_RULES) {
@@ -61,10 +67,17 @@ describe('P2.1av Wave 48 standing proof — php:mysql-legacy strengthening & hon
 
     for (const ruleId of HONESTLY_HELD_RULES) {
       const entry = byId.get(ruleId);
-      assert.ok(
-        !entry || entry.standing !== 'proven',
-        `${ruleId} must stay honestly held (not proven): ${JSON.stringify(entry)}`,
-      );
+      if (GRADUATED_IN_LATER_WAVES.has(ruleId)) {
+        assert.ok(
+          entry && entry.standing === 'proven' && entry.lowerBound >= 0.95,
+          `${ruleId} graduated to proven in a later wave: ${JSON.stringify(entry)}`,
+        );
+      } else {
+        assert.ok(
+          !entry || entry.standing !== 'proven',
+          `${ruleId} must stay honestly held (not proven): ${JSON.stringify(entry)}`,
+        );
+      }
     }
   });
 

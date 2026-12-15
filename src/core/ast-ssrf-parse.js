@@ -8,24 +8,11 @@
  */
 
 const path = require('path');
+const { loadAcorn, loadTypeScript } = require('./js-parser-loader');
 const { normalizeTsControlFlow, declKind } = require('./ast-ssrf-ts-loops');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
-
-let _acornCached;
-function loadAcorn() {
-  if (_acornCached !== undefined) return _acornCached;
-  try { _acornCached = require('acorn'); } catch { _acornCached = null; }
-  return _acornCached;
-}
-
-let _tsCached;
-function loadTypeScript() {
-  if (_tsCached !== undefined) return _tsCached;
-  try { _tsCached = require('typescript'); } catch { _tsCached = null; }
-  return _tsCached;
-}
 
 function tsLoc(sf, node) {
   const pos = typeof node.getStart === 'function' ? node.getStart(sf) : node.pos;

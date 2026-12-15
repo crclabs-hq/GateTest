@@ -8,6 +8,7 @@ const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { readRegularFileNoFollow } = require('./safe-fs');
 const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { buildSarifReport } = require('./sarif-builder');
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILES = 2000;
@@ -194,20 +195,12 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
-    version: '2.1.0',
-    runs: [{
-      tool: { driver: { name: 'GateTest Data Retention Policy Auditor', version: '1.0.0', rules: Object.values(RULES).map((id) => ({ id, shortDescription: { text: id } })) } },
-      results: report.findings.map((f) => ({
-        ruleId: f.rule, level: f.blocking ? 'error' : 'warning',
-        message: { text: `${f.message} (${f.remediation})` },
-        locations: [{ physicalLocation: { artifactLocation: { uri: f.file } } }],
-      })),
-    }],
-  };
-}
+const formatSarif = (report) => buildSarifReport({
+  toolName: 'GateTest Data Retention Policy Auditor', toolVersion: '1.0.0', informationUri: null,
+  rules: Object.values(RULES).map((id) => ({ id, shortDescription: { text: id } })),
+  items: report.findings,
+  mapItem: (f) => ({ ruleId: f.rule, level: f.blocking ? 'error' : 'warning', message: `${f.message} (${f.remediation})`, uri: f.file }),
+});
 
 const signDsse = (report, privateKeyPem, opts = {}) => {
   const clean = report && typeof report === 'object' ? { ...report } : report;

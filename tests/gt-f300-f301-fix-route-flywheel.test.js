@@ -166,8 +166,10 @@ const makeReq = (body, key = MCP_KEY_A) => ({
 });
 
 beforeEach(() => {
-  savedEnv = { ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY, DATABASE_URL: process.env.DATABASE_URL };
+  require('../src/core/guarded-fetch');
+  savedEnv = { ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL, DATABASE_URL: process.env.DATABASE_URL };
   process.env.ANTHROPIC_API_KEY = 'sk-ant-fake-never-sent-0123456789';
+  process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
   process.env.DATABASE_URL = 'postgres://stub.invalid/none';
   ledger.at(3);
   recipeRows = new Map();

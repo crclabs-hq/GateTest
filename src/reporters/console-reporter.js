@@ -12,6 +12,7 @@ const { suggestLine, formatWarning: formatIgnoreWarning, formatNotJudged } = req
 const { untrustedDisclosure, foreignMarkerNote } = require('../core/trust-context');
 const { describeNotChecked } = require('../core/scan-limits');
 const { reproduceHint } = require('../core/ci-run-url');
+const { chainLines } = require('../core/attack-chain');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
 const { budgetBannerLines, modulesLine, emptyScanVerdictLine, licensedNotRunSentence } = require('../core/gate-status');
@@ -113,15 +114,14 @@ class ConsoleReporter {
     const blockingHidden = blocking.length - blockingShown.length;
 
     console.log('');
+    for (const l of chainLines(rootCause, COLORS)) console.log(l);
     if (blocking.length > 0 || rootCause) {
       console.log(`${COLORS.bold}  What's blocking you${COLORS.reset}${blocking.length > BLOCKING_SHOWN ? ` ${COLORS.dim}(worst ${BLOCKING_SHOWN} of ${blocking.length})${COLORS.reset}` : ''}`);
       for (const f of blockingShown) line(f, `${COLORS.red}✗${COLORS.reset}`);
       if (blockingHidden > 0) {
         console.log(`      ${COLORS.dim}…and ${blockingHidden} more blocking finding(s).${COLORS.reset}`);
       }
-      // The fixed three-line block every BLOCKED verdict ends with (move 12):
-      // classifier verdict, the commit git blame resolves it to (or an
-      // honest "not checked"), and the exact command to reproduce it.
+      // Move 12: why / since (git blame or honest not-checked) / replay.
       if (rootCause) {
         console.log('');
         console.log(`      ${COLORS.bold}why:${COLORS.reset}     ${rootCause.why}`);

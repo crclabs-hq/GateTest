@@ -35,16 +35,26 @@ export function HomeHero({ scan, install }: { scan: ReactNode; install: ReactNod
             fetchPriority="high"
             decoding="async"
           />
-          <video className="hm-film" data-film data-poster={HERO} muted loop playsInline preload="none" hidden />
+          <video
+            className="hm-film"
+            data-film
+            poster={HERO}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="auto"
+          >
+            <source src="/hero/gate-arch-loop.mp4" type="video/mp4" />
+          </video>
         </div>
         <div className="hm-hero-scrim" aria-hidden="true" />
         <div className="hm-in hm-hero-in">
-          <h1 id="hm-h1">Scan your code. Read the report.</h1>
+          <h1 id="hm-h1">Did the fix fix it, or hide it?</h1>
           <div className="hm-hero-b">
             <div className="hm-hero-l">
               <p>
-                The quality and security gate for engineering teams, agencies and anyone shipping AI-written code.
-                {" "}{CHECKS} checks, one verdict, and a plain list of anything it could not check.
+                The fake-fix detector reads the diff and flags a skipped test, a weakened assertion or an empty catch standing in for a fix. It is one of {CHECKS} checks in the quality and security gate for teams shipping AI-written code, with one verdict and a plain list of anything it could not check.
               </p>
               <div className="hm-hero-ctas">
                 <a className="btn-secondary hm-btn" href="#held">See the NodeGoat scan</a>

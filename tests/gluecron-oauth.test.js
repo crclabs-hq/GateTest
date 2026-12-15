@@ -205,13 +205,17 @@ describe('route wiring (source level)', () => {
   const cb = read('app/api/auth/gluecron/callback/route.ts');
 
   it('initiate: PKCE pair, S256 challenge in the redirect, verifier + state + next in httpOnly cookies (600 s)', () => {
+    // The shared initiate flow (lib/oauth-start.ts) sets `<prefix>_oauth_state`, each extra
+    // cookie (here `pkce`) and `next`, all httpOnly for 600 s; tests/oauth-start-routes.test.js
+    // runs it and checks the names glc_oauth_state / glc_oauth_pkce / glc_oauth_next.
+    const start = read('app/lib/oauth-start.ts');
     assert.match(init, /pkcePair\(\)/);
     assert.match(init, /authorizeUrl\(endpoints, \{ clientId, redirectUri, state, challenge \}\)/);
-    for (const cookie of ['glc_oauth_state', 'glc_oauth_pkce', 'glc_oauth_next']) {
-      assert.match(init, new RegExp(`cookieStore\\.set\\("${cookie}", \\w+, \\{\\s*httpOnly: true`), `${cookie} is httpOnly`);
-    }
-    assert.match(init, /const COOKIE_MAX_AGE = 600;/);
-    assert.match(init, /authUnavailable\("Merjax"\)/);
+    assert.match(init, /prefix: "glc"/);
+    assert.match(init, /cookies: \{ pkce: verifier \}/);
+    assert.match(start, /cookieStore\s*\.set\(`\$\{prefix\}_oauth_\$\{name\}`, value, \{\s*httpOnly: true/);
+    assert.match(start, /const COOKIE_MAX_AGE = 600;/);
+    assert.match(init, /label: "Merjax"/);
     assert.match(init, /discoverEndpoints\(gluecronBaseUrl\)/);
   });
 

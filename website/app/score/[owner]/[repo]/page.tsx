@@ -11,6 +11,7 @@ import { cache } from "react";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
+import { price } from "@/app/lib/product-catalog.ts";
 import { GLUECRON_DOOR_PATH } from "@/app/lib/gluecron-door";
 import { publicScoreFor, noPublicScore } from "@/app/lib/public-score";
 import { canonicalScanHost, repoUrlFor, SCAN_HOSTS } from "@/app/lib/scan-history-store";
@@ -143,10 +144,10 @@ export default async function ScorePage({
   const pageHost = canonicalScanHost(host || "github.com");
   const freeScanUrl = pageHost === "github.com" ? repoUrlFor(pageHost, `${owner}/${repo}`) : null;
   const tierLabel: Record<string, string> = {
-    quick: "Quick Scan ($29)",
-    full: "Full Scan ($99)",
-    scan_fix: "Scan + Fix ($199)",
-    nuclear: "Forensic Scan ($399)",
+    quick: `Quick Scan (${price("quick")})`,
+    full: `Full Scan (${price("full")})`,
+    scan_fix: `Scan + Fix (${price("scan_fix")})`,
+    nuclear: `Forensic Scan (${price("nuclear")})`,
   };
 
   return (

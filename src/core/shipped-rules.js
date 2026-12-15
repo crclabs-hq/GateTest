@@ -42,10 +42,13 @@
 
 const fs = require('fs');
 const path = require('path');
+const { PACKAGE_ROOT, isBundledDist } = require('./package-root');
 
 const SUPPORTED_SCHEMA_VERSIONS = new Set([1]);
 const SUPPORTED_TRANSFORM_KINDS = new Set(['regex-replace']);
-const DEFAULT_RULES_DIR = path.join(__dirname, '..', 'shipped-rules');
+const DEFAULT_RULES_DIR = !isBundledDist(__dirname) && fs.existsSync(path.join(PACKAGE_ROOT, 'src', 'shipped-rules'))
+  ? path.join(PACKAGE_ROOT, 'src', 'shipped-rules')
+  : path.join(PACKAGE_ROOT, 'dist', 'shipped-rules');
 
 // stderr-only warning helper — never pollutes stdout, never throws.
 function warn(msg) {

@@ -53,8 +53,8 @@ function loadFindings(file) {
   throw new Error(`${file}: not SARIF, a GateTest JSON report, or a finding array`);
 }
 
-/** One definition of a finding's identity: rule, file, line and message. */
-const findingIdentity = (f) => sha256([f.ruleId, f.file, f.line, f.message].join('\u0000')).slice(0, 24);
+/** One definition of a finding's identity: rule, file, line and message (plus repo when multi-repo). */
+const findingIdentity = (f) => sha256((f.repo ? [f.repo, f.ruleId, f.file, f.line, f.message] : [f.ruleId, f.file, f.line, f.message]).join('\u0000')).slice(0, 24);
 
 /** The smallest function (ESTree) containing a 1-based line, or null when no AST. */
 function enclosingFunction(root, rel, text, line) {

@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PACK_DIR = path.join(REPO_ROOT, 'packs', 'compliance-posture');
-const AUDIT_BIN = path.join(REPO_ROOT, 'bin', 'gatetest-audit.js');
+const AUDIT_BIN = path.join(REPO_ROOT, 'scripts', 'lib', 'first-party-audit-cli.js');
 
 const { validatePackDirectory, validateAllPacks, loadValidatedPack } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');

@@ -1,0 +1,75 @@
+{
+  "_comment": "Dated, sourced list prices of incumbent tool categories, USD, as listed publicly. Every entry carries a source and an asOf date; tests/cost-calculator.test.js fails on one without. Read from docs/plans/PRICING-PROPOSAL-2026-12-10.md, which cites each URL. List prices only: no negotiated discount is modelled. Labels are categories, not vendor names.",
+  "currency": "USD",
+  "asOf": "2026-12-10",
+  "incumbents": [
+    {
+      "id": "security-scanner-team",
+      "category": "Security scanner, team plan",
+      "model": "per_seat_month",
+      "unitUsd": 25,
+      "maxSeats": 10,
+      "source": { "label": "Vendor pricing page and a 2026 pricing breakdown", "url": "https://dev.to/rahulxsingh/is-snyk-worth-the-cost-complete-pricing-breakdown-for-2026-39m1" },
+      "asOf": "2026-12-10",
+      "note": "$25 per developer a month; the plan is capped at 10 developers per organisation."
+    },
+    {
+      "id": "security-scanner-midsize",
+      "category": "Security scanner, mid-size plan",
+      "model": "per_seat_year",
+      "unitUsd": 1260,
+      "source": { "label": "Vendor pricing page and a 2026 pricing explainer", "url": "https://cipherssecurity.com/snyk-pricing-explained-2026/" },
+      "asOf": "2026-12-10",
+      "note": "$1,260 per developer a year."
+    },
+    {
+      "id": "code-host-security-bundle",
+      "category": "Code-host security bundle (secrets plus code scanning)",
+      "model": "per_seat_month",
+      "unitUsd": 49,
+      "source": { "label": "Vendor changelog, April 2025", "url": "https://github.blog/changelog/2025-04-01-github-advanced-security-is-here-for-github-team-organizations" },
+      "asOf": "2026-12-10",
+      "note": "$19 secrets plus $30 code scanning per active committer a month. No quality, accessibility or performance checks."
+    },
+    {
+      "id": "rules-scanner-suite",
+      "category": "Rules-based scanner, code, dependencies and secrets",
+      "model": "per_seat_month",
+      "unitUsd": 75,
+      "source": { "label": "Third-party price tracker", "url": "https://toolradar.com/tools/semgrep/pricing" },
+      "asOf": "2026-12-10",
+      "note": "$30 + $30 + $15 per contributor a month for all three products."
+    },
+    {
+      "id": "all-in-one-platform",
+      "category": "All-in-one security platform, entry plan",
+      "model": "flat_month",
+      "unitUsd": 350,
+      "includedSeats": 10,
+      "source": { "label": "Third-party pricing review", "url": "https://www.codeant.ai/blogs/aikido-security-pricing" },
+      "asOf": "2026-12-10",
+      "note": "$350 a month with 10 users included; higher plans are $700 and $1,050."
+    },
+    {
+      "id": "ai-review-only",
+      "category": "AI code review only",
+      "model": "per_seat_month",
+      "unitUsd": 24,
+      "source": { "label": "Third-party review, annual billing", "url": "https://academy.techpresso.co/reviews/is-coderabbit-worth-it" },
+      "asOf": "2026-12-10",
+      "note": "$24 per developer a month on annual billing. Reviews pull requests only; it is not a security gate."
+    }
+  ],
+  "gatetest": {
+    "source": { "label": "Approved price ladder, decision D-C1 (docs/plans/build-plan.json)", "url": "/pricing" },
+    "asOf": "2026-12-09",
+    "status": "approved, not yet live",
+    "model": "flat_month",
+    "tiers": [
+      { "id": "starter", "name": "Starter", "monthlyUsd": 149 },
+      { "id": "growth", "name": "Growth", "monthlyUsd": 399 },
+      { "id": "scale", "name": "Scale", "monthlyUsd": 899 }
+    ],
+    "defaultTier": "growth"
+  }
+}

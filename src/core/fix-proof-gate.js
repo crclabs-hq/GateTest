@@ -17,6 +17,9 @@ const { repoRelative, toPosix } = require('./repo-path');
 const { ruleIdentity } = require('./rule-identity');
 const { diagnosticText } = require('./diagnostic');
 const { tailOutput, scrubLocalPaths } = require('./fix-proof');
+const { checkPatchSyntax } = require('./fix-guard');
+const { screenPatchContent } = require('./patch-security-screen');
+const { buildMicroVmScanJobSpec, verifyMicroVmDispatchResult } = require('./microvm-job-contract');
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -58,7 +61,7 @@ function resolveContainedPath(sandboxRoot, rawPath) {
   return { ok: true, absPath: resolved, relPath: toPosix(rel) };
 }
 
-function applyPatchesInSandbox(sandboxRoot, patches) {
+function applyPatchesInSandbox(sandboxRoot, patches, screenOpts = {}) {
   if (!Array.isArray(patches) || patches.length === 0) return { ok: false, reason: 'No candidate patches were provided' };
   const items = [];
   for (const patch of patches) {
@@ -66,15 +69,35 @@ function applyPatchesInSandbox(sandboxRoot, patches) {
     if (typeof content !== 'string') return { ok: false, reason: 'Patch rejected: patch content must be a string' };
     const check = resolveContainedPath(sandboxRoot, patch && (patch.file ?? patch.path));
     if (!check.ok) return check;
+    let before = '';
+    try {
+      const st = fs.lstatSync(check.absPath);
+      if (st.isSymbolicLink() || !st.isFile()) return { ok: false, reason: `Patch path rejected: ${check.relPath} is not a regular file` };
+      before = fs.readFileSync(check.absPath, 'utf8');
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Patch path rejected: ${check.relPath} unreadable (${(err && err.code) || 'error'})` };
+    }
+    const screen = screenPatchContent(before, content, check.relPath, screenOpts);
+    if (!screen.ok) {
+      return {
+        ok: false,
+        reason: `Security screen rejected patch for ${check.relPath}: ${screen.reason}`,
+        securityCheck: { status: screen.state === 'not_checked' ? CHECK_STATUS.NOT_CHECKED : CHECK_STATUS.FAILED, passed: false, state: screen.state, reason: screen.reason, classes: screen.classes },
+      };
+    }
     items.push({ absPath: check.absPath, relPath: check.relPath, content });
   }
   for (const item of items) {
-    const dir = path.dirname(item.absPath);
-    fs.mkdirSync(dir, { recursive: true });
-    if (!isInsideRoot(sandboxRoot, fs.realpathSync(dir))) return { ok: false, reason: 'Patch path rejected: target directory resolves outside sandbox root' };
-    fs.writeFileSync(item.absPath, item.content, 'utf8');
+    try {
+      const dir = path.dirname(item.absPath);
+      fs.mkdirSync(dir, { recursive: true });
+      if (!isInsideRoot(sandboxRoot, fs.realpathSync(dir))) return { ok: false, reason: 'Patch path rejected: target directory resolves outside sandbox root' };
+      fs.writeFileSync(item.absPath, item.content, 'utf8');
+    } catch (err) {
+      return { ok: false, reason: `Patch path rejected: ${item.relPath} could not be written (${(err && err.code) || 'error'})` };
+    }
   }
-  return { ok: true, patchedFiles: [...new Set(items.map((i) => i.relPath))] };
+  return { ok: true, patchedFiles: [...new Set(items.map((i) => i.relPath))], securityCheck: { status: CHECK_STATUS.PASSED, passed: true, state: 'clean', reason: null, classes: [] } };
 }
 
 function normalizeFinding(raw, sandboxRoot) {
@@ -198,35 +221,112 @@ async function runTestStep({ sandboxRoot, testCommand, timeoutMs, runTestCommand
   }
 }
 
+// GT-C.32: customer tests never run on the GateTest host. The test step is a
+// microVM job built through microvm-job-contract (zero egress, no host secrets,
+// bounded). No compute tier or an unverifiable run is NOT_CHECKED, never a pass.
+const vmNotChecked = (command, reason, vm) => ({ status: CHECK_STATUS.NOT_CHECKED, passed: false, command, exitCode: null, timedOut: false, counts: null, output: '', reason, vm: vm || null });
+
+async function runMicroVmTestStep({ sandboxRoot, testCommand, timeoutMs, microvm }) {
+  const command = cmdLabelOf(testCommand);
+  if (!command) return vmNotChecked(null, 'No test command configured or provided');
+  if (!microvm || typeof microvm.dispatch !== 'function' || typeof microvm.prepareSnapshot !== 'function') {
+    return { ...vmNotChecked(command, 'No compute tier is configured or reachable for isolated test runs'), noTier: true };
+  }
+  try {
+    const snap = await microvm.prepareSnapshot({ sandboxDir: sandboxRoot });
+    const built = buildMicroVmScanJobSpec({ scanId: microvm.scanId, tenantId: microvm.tenantId, suite: 'fix-proof', tier: microvm.tier || 'small', networkPolicy: 'none', env: {}, timeoutMs: Math.max(1000, Math.min(timeoutMs, 600000)), snapshotSha256: snap && snap.snapshotSha256, snapshotUri: snap && snap.snapshotUri });
+    if (!built.ok) return vmNotChecked(command, `MicroVM job spec rejected: ${built.violations.map((v) => v.code).join(', ')}`);
+    const result = await microvm.dispatch(built.spec, { testCommand });
+    const runId = result && typeof result.runId === 'string' && result.runId.trim() ? result.runId.trim() : null;
+    const verified = verifyMicroVmDispatchResult(result);
+    if (!verified.ok) return vmNotChecked(command, `MicroVM test run could not be verified: ${verified.reason}`, runId ? { runId } : null);
+    if (!runId) return vmNotChecked(command, 'MicroVM test run returned no run id', null);
+    const p = verified.payload;
+    const output = scrubLocalPaths(tailOutput(String(p.output || '')), sandboxRoot);
+    const counts = p.counts && typeof p.counts === 'object' ? { passed: Number.isFinite(p.counts.passed) ? p.counts.passed : null, failed: Number.isFinite(p.counts.failed) ? p.counts.failed : null } : parseTestCounts(output);
+    const vm = { runId, tier: built.spec.tier, specDigestSha256: built.spec.specDigestSha256 };
+    if (!Number.isInteger(p.testExitCode)) return vmNotChecked(command, 'MicroVM test run reported no test exit code', vm);
+    const failedCount = counts && Number.isFinite(counts.failed) ? counts.failed : 0;
+    const passed = p.testExitCode === 0 && failedCount === 0 && !p.testTimedOut;
+    return { status: passed ? CHECK_STATUS.PASSED : CHECK_STATUS.FAILED, passed, command, exitCode: p.testExitCode, timedOut: Boolean(p.testTimedOut), counts, output, reason: passed ? null : `Test command failed in the isolated VM (exit code ${p.testExitCode}${failedCount ? `, ${failedCount} failing` : ''})`, vm };
+  } catch (err) {
+    return vmNotChecked(command, 'MicroVM test run failed to execute', null);
+  }
+}
+
 function formatFixProofMarkdown(proof) {
   const proven = Boolean(proof && proof.proven === true);
   const rc = (proof && proof.ruleCheck) || { status: CHECK_STATUS.NOT_CHECKED };
   const tc = (proof && proof.testCheck) || { status: CHECK_STATUS.NOT_CHECKED };
+  const pc = (proof && proof.parseCheck) || { status: CHECK_STATUS.NOT_CHECKED };
+  const lc = (proof && proof.lintCheck) || { status: CHECK_STATUS.NOT_CHECKED };
   const ruleMeta = [rc.moduleId && `module: \`${rc.moduleId}\``, rc.ruleId && `rule: \`${rc.ruleId}\``].filter(Boolean).join(', ');
-  const testMeta = [tc.command && `command: \`${tc.command}\``, tc.timedOut ? 'timed out' : (typeof tc.exitCode === 'number' ? `exit code: ${tc.exitCode}` : ''), tc.counts ? `pass: ${tc.counts.passed ?? '?'}, fail: ${tc.counts.failed ?? '?'}` : ''].filter(Boolean).join(', ');
+  const testMeta = [tc.command && `command: \`${tc.command}\``, tc.timedOut ? 'timed out' : (typeof tc.exitCode === 'number' ? `exit code: ${tc.exitCode}` : ''), tc.counts ? `pass: ${tc.counts.passed ?? '?'}, fail: ${tc.counts.failed ?? '?'}` : '', tc.vm && tc.vm.runId && `VM run id: \`${tc.vm.runId}\``].filter(Boolean).join(', ');
   const lines = [
-    proven ? '### Fix Verification Proof — PROVEN' : '### Fix Verification Proof — NOT PROVEN (withheld)',
+    proven ? '### Fix Verification Proof — PROVEN' : (proof && proof.testsNotChecked ? '### Fix Verification Proof — TESTS NOT CHECKED' : '### Fix Verification Proof — NOT PROVEN (withheld)'),
     '',
     `- **Rule re-run:** \`${rc.status}\`${ruleMeta ? ` (${ruleMeta})` : ''}${rc.targetFile ? ` on \`${rc.targetFile}\`` : ''}`,
     rc.status === CHECK_STATUS.PASSED ? '  - Original finding cleared; 0 new blocking findings on patched files.' : (rc.reason ? `  - ${rc.reason}` : ''),
     `- **Test suite re-run:** \`${tc.status}\`${testMeta ? ` (${testMeta})` : ''}`,
     tc.status !== CHECK_STATUS.PASSED && tc.reason ? `  - ${tc.reason}` : '',
+    tc.status === CHECK_STATUS.NOT_CHECKED ? '  - NOT CHECKED: no tests were run, so this change makes no claim that your tests pass.' : '',
+    `- **Syntax check:** \`${pc.status}\`${pc.reason ? ` (${pc.reason})` : ''}`,
+    `- **Lint:** \`${lc.status}\`${lc.reason ? ` (${lc.reason})` : ''}`,
     !proven && proof && proof.reason ? `- **Verdict:** NOT PROVEN — ${proof.reason}` : '',
   ].filter(Boolean);
   if (tc.output) lines.push('', '<details><summary>Test re-run output</summary>', '', '```text', tc.output, '```', '</details>');
   return lines.join('\n');
 }
 
-function buildProofResult({ moduleId, ruleId, targetFile, patchedFiles, ruleCheck, testCheck, overrideReason }) {
-  const proven = !overrideReason && ruleCheck.status === CHECK_STATUS.PASSED && testCheck.status === CHECK_STATUS.PASSED;
-  const reasons = overrideReason ? [overrideReason] : [ruleCheck.status !== CHECK_STATUS.PASSED ? (ruleCheck.reason || `Rule re-run ${ruleCheck.status}`) : '', testCheck.status !== CHECK_STATUS.PASSED ? (testCheck.reason || `Test suite ${testCheck.status}`) : ''].filter(Boolean);
-  const proof = { proven, status: proven ? PROOF_STATUS.PROVEN : PROOF_STATUS.NOT_PROVEN, withhold: !proven, reason: proven ? null : reasons.join('; '), moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, patchedFiles: patchedFiles || [], ruleCheck, testCheck };
+const LINT_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx']);
+const ESLINT_CONFIGS = ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs', 'eslint.config.ts', '.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.json', '.eslintrc.yml', '.eslintrc.yaml'];
+
+// GT-C.17: lint the patched files with the repo's own ESLint when configured.
+// No config / no binary / no lintable file -> NOT_CHECKED (recorded, never a silent pass).
+async function runLintStep({ sandboxRoot, projectRoot, patchedFiles, timeoutMs, runLint }) {
+  const files = patchedFiles.filter((f) => LINT_EXTS.has(path.extname(f).toLowerCase()));
+  const nc = (reason) => ({ status: CHECK_STATUS.NOT_CHECKED, passed: false, reason });
+  if (typeof runLint === 'function') {
+    try {
+      const res = await runLint({ sandboxDir: sandboxRoot, files, timeoutMs });
+      if (!res || res.status === CHECK_STATUS.NOT_CHECKED) return nc((res && res.reason) || 'Linter was not checked');
+      const passed = res.status === CHECK_STATUS.PASSED || res.passed === true;
+      return { status: passed ? CHECK_STATUS.PASSED : CHECK_STATUS.FAILED, passed, reason: passed ? null : (res.reason || 'Lint failed') };
+    } catch (err) { return { status: CHECK_STATUS.FAILED, passed: false, reason: 'Lint execution failed unexpectedly', diagnostic: diagnosticText(err) }; }
+  }
+  if (files.length === 0) return nc('No lintable (JS/TS) files changed');
+  if (!ESLINT_CONFIGS.some((c) => fs.existsSync(path.join(sandboxRoot, c)))) return nc('No linter configured for this repository');
+  const bin = path.join(projectRoot, 'node_modules', '.bin', 'eslint');
+  if (!fs.existsSync(bin)) return nc('Configured linter (eslint) is not installed');
+  return new Promise((resolve) => {
+    execFile(bin, ['--no-warn-ignored', ...files], { cwd: sandboxRoot, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MAX_BUFFER_BYTES, windowsHide: true }, (err, stdout, stderr) => {
+      if (!err) return resolve({ status: CHECK_STATUS.PASSED, passed: true, reason: null });
+      const out = scrubLocalPaths(tailOutput([stdout, stderr].filter(Boolean).join('\n')), sandboxRoot);
+      resolve({ status: CHECK_STATUS.FAILED, passed: false, reason: `Lint failed: ${out.slice(0, 500)}` });
+    });
+  });
+}
+
+function buildProofResult({ moduleId, ruleId, targetFile, patchedFiles, ruleCheck, testCheck, parseCheck, lintCheck, securityCheck, overrideReason, vmMode }) {
+  const parseC = parseCheck || { status: CHECK_STATUS.NOT_CHECKED, reason: 'Syntax check did not execute' };
+  const lintC = lintCheck || { status: CHECK_STATUS.NOT_CHECKED, reason: 'Lint did not execute' };
+  const secC = securityCheck || { status: CHECK_STATUS.NOT_CHECKED, reason: 'Security screen did not execute' };
+  const hardFail = parseC.status === CHECK_STATUS.FAILED || lintC.status === CHECK_STATUS.FAILED || secC.status === CHECK_STATUS.FAILED || secC.status === CHECK_STATUS.NOT_CHECKED;
+  const proven = !overrideReason && !hardFail && ruleCheck.status === CHECK_STATUS.PASSED && testCheck.status === CHECK_STATUS.PASSED;
+  const reasons = overrideReason ? [overrideReason] : [parseC.status === CHECK_STATUS.FAILED ? `Syntax check failed: ${parseC.reason}` : '', lintC.status === CHECK_STATUS.FAILED ? lintC.reason : '', ruleCheck.status !== CHECK_STATUS.PASSED ? (ruleCheck.reason || `Rule re-run ${ruleCheck.status}`) : '', testCheck.status !== CHECK_STATUS.PASSED ? (testCheck.reason || `Test suite ${testCheck.status}`) : ''].filter(Boolean);
+  if (!overrideReason && secC.status !== CHECK_STATUS.PASSED) reasons.unshift(secC.reason || `Security screen ${secC.status}`);
+  const proof = { proven, status: proven ? PROOF_STATUS.PROVEN : PROOF_STATUS.NOT_PROVEN, withhold: !proven, reason: proven ? null : reasons.join('; '), moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, patchedFiles: patchedFiles || [], ruleCheck, testCheck, parseCheck: parseC, lintCheck: lintC, securityCheck: secC };
+  // Only the isolated-VM path may open a PR without a test result, and only when
+  // nothing else failed; a failing test is never openable.
+  proof.testsNotChecked = Boolean(vmMode && !proven && !overrideReason && !hardFail && ruleCheck.status === CHECK_STATUS.PASSED && testCheck.status === CHECK_STATUS.NOT_CHECKED && testCheck.noTier === true);
+  proof.vm = (testCheck && testCheck.vm) || null;
   proof.evidenceMarkdown = formatFixProofMarkdown(proof);
   return proof;
 }
 
 async function proveFix(options = {}) {
-  const { projectRoot, patches, moduleId, ruleId, targetFile, testCommand, runModuleCheck, runTestCommand, timeoutMs } = options || {};
+  const { projectRoot, patches, moduleId, ruleId, targetFile, testCommand, runModuleCheck, runTestCommand, runLint, timeoutMs, requireMicroVm, microvm, screenPatch, screenTimeoutMs } = options || {};
+  const vmMode = requireMicroVm === true;
   const boundedTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS;
   const ruleCheck0 = { status: CHECK_STATUS.NOT_CHECKED, passed: false, moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, originalFindingGone: null, remainingMatches: [], newBlockingFindings: [], reason: 'Rule re-run did not execute' };
   const testCheck0 = { status: CHECK_STATUS.NOT_CHECKED, passed: false, command: cmdLabelOf(testCommand), exitCode: null, timedOut: false, counts: null, output: '', reason: 'Test suite did not execute' };
@@ -235,11 +335,16 @@ async function proveFix(options = {}) {
   if (sandbox.error) return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: [], ruleCheck: ruleCheck0, testCheck: testCheck0, overrideReason: 'Could not create an isolated sandbox copy of the project' });
   try {
     const sandboxRoot = fs.realpathSync(sandbox.dir);
-    const applied = applyPatchesInSandbox(sandboxRoot, patches);
-    if (!applied.ok) return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: [], ruleCheck: ruleCheck0, testCheck: testCheck0, overrideReason: applied.reason });
+    const applied = applyPatchesInSandbox(sandboxRoot, patches, { screenFn: screenPatch, timeoutMs: screenTimeoutMs });
+    if (!applied.ok) return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: [], ruleCheck: ruleCheck0, testCheck: testCheck0, securityCheck: applied.securityCheck, overrideReason: applied.reason });
+    const parseCheck = checkPatchSyntax(patches.map((p) => ({ file: normRelPath(p.file ?? p.path), content: p.content ?? p.fixed })));
+    if (parseCheck.status === CHECK_STATUS.FAILED) {
+      return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck: ruleCheck0, testCheck: testCheck0, parseCheck, securityCheck: applied.securityCheck, overrideReason: `Syntax check failed: ${parseCheck.reason}` });
+    }
+    const lintCheck = await runLintStep({ sandboxRoot, projectRoot, patchedFiles: applied.patchedFiles, timeoutMs: boundedTimeout, runLint });
     const ruleCheck = await runRuleStep({ sandboxRoot, projectRoot, moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, runModuleCheck });
-    const testCheck = await runTestStep({ sandboxRoot, testCommand, timeoutMs: boundedTimeout, runTestCommand });
-    return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck, testCheck });
+    const testCheck = vmMode ? await runMicroVmTestStep({ sandboxRoot, testCommand, timeoutMs: boundedTimeout, microvm }) : await runTestStep({ sandboxRoot, testCommand, timeoutMs: boundedTimeout, runTestCommand });
+    return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck, testCheck, parseCheck, lintCheck, securityCheck: applied.securityCheck, vmMode });
   } finally {
     removeTree(sandbox.dir);
   }
@@ -252,7 +357,16 @@ function gateFixProposal(proposal, proof) {
     const prBody = baseBody ? (baseBody.includes(evidenceMarkdown) ? baseBody : `${baseBody}\n\n${evidenceMarkdown}`) : evidenceMarkdown;
     return { allowed: true, prBody };
   }
+  // GT-C.32: no compute tier -> the PR may open, stating plainly that no tests ran.
+  if (proof && proof.testsNotChecked === true && proof.proven === false) {
+    const baseBody = String((proposal && (proposal.prBody ?? proposal.body)) || '').trim();
+    return { allowed: true, testsNotChecked: true, prBody: baseBody ? `${baseBody}\n\n${evidenceMarkdown}` : evidenceMarkdown };
+  }
   return { allowed: false, withheld: true, status: 'not_proven', reason: (proof && proof.reason) || 'Fix was not proven by rule and test re-run', evidenceMarkdown };
 }
 
-module.exports = { PROOF_STATUS, CHECK_STATUS, proveFix, formatFixProofMarkdown, gateFixProposal };
+function proveFixInMicroVm(options) {
+  return proveFix({ ...(options || {}), requireMicroVm: true });
+}
+
+module.exports = { PROOF_STATUS, CHECK_STATUS, proveFix, proveFixInMicroVm, formatFixProofMarkdown, gateFixProposal };

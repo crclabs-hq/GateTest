@@ -851,12 +851,12 @@ describe('an empty free run is never an ok:true answer', () => {
     assert.strictEqual(free.emptyRunReasonOf(real), null);
   });
 
-  it('the preview answers 503 not_checked with Retry-After; the playground sends the busy error; the page sentence exists', () => {
-    const preview = fs.readFileSync(path.resolve(__dirname, '..', 'website/app/api/scan/preview/route.ts'), 'utf8');
-    assert.match(preview, /emptyRunReasonOf\(scanResult\)/);
-    assert.match(preview, /status: 503, headers: \{ "Retry-After": "30" \}/);
+  it('the preview poll answers 503 not_checked with Retry-After; the playground sends the busy error; the page sentence exists', () => {
+    const at = (rel) => fs.readFileSync(path.resolve(__dirname, '..', rel), 'utf8'), preview = at('website/app/lib/preview-result-shape.ts');
+    assert.match(preview, /emptyRunReasonOf\(result\)[\s\S]*status: 503[\s\S]*code: "not_checked"[\s\S]*scanErrorView\("busy"\)\.sentence/);
+    assert.match(at('website/app/api/scan/request/[id]/route.ts'), /"Retry-After": "30"/);
     assert.match(preview, /code: "not_checked"/);
-    assert.match(preview, /interactive: true/);
+    assert.doesNotMatch(at('website/app/api/scan/preview/route.ts'), /runEngineForTier|interactive: true/);  // the door only enqueues (GT-F.116): the visitor lane is the playground's
     const stream = fs.readFileSync(path.resolve(__dirname, '..', 'website/app/api/playground/scan/stream/route.ts'), 'utf8');
     assert.match(stream, /emptyRunReasonOf\(engine\)/);
     assert.match(stream, /scanErrorEvent\("busy"\)/);

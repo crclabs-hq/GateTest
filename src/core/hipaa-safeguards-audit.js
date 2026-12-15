@@ -5,24 +5,22 @@
  * Deterministic SHA-256 digests, O_NOFOLLOW atomic I/O, four-state honesty, safeguardsMatrix[], SARIF 2.1.0, Markdown, Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
 const { stripJsonc } = require('./jsonc');
 const { readRegularFileNoFollow: readFileNoFollowCore } = require('./safe-fs');
+const { writeFileAtomic } = require('./atomic-write');
+const { buildSarifReport } = require('./sarif-builder');
 const PKG_VERSION = require('../../package.json').version;
 
 const HIPAA_SAFEGUARDS_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/hipaa-safeguards-audit/v1';
 const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
 const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
 const MODULE_NAME = 'hipaaSafeguards';
-const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_EVIDENCE_BYTES = 4 * 1024 * 1024;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const EVIDENCE_FILE_RE = /\.(?:json|ya?ml|toml|ini|conf|cfg|env|properties)$/i;
@@ -31,7 +29,6 @@ const CLINICAL_HINT_RE = /(?:fhir|hl7|e?phi|ehr|emr|clinical|patient|dicom|hipaa
 const CLEARTEXT_SCHEME_RE = /^(?:http|ftp):\/\//i;
 const NUM_LITERAL_RE = /^-?\d+(?:\.\d+)?$/;
 const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-const WR_EXCL_NF = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
 
 // Citations per 45 CFR 164.312: (a)(2)(i) unique user identification, (ii) emergency access procedure,
 // (iii) automatic logoff, (iv) encryption and decryption; (b) audit controls; (c)(1) integrity; (e)(1) transmission security.
@@ -53,14 +50,12 @@ const ENCRYPTION_KEYS = new Set(['ephiencrypted', 'phiencrypted', 'backupencrypt
 const INTEGRITY_KEYS = new Set(['integritychecksums', 'phiintegritycheck']);
 const TLS_KEYS = new Set(['tlsverify', 'verifytls', 'rejectunauthorized']);
 
-const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const normKey = (v) => String(v || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\/+/, '');
 const isEvidenceFilename = (n) => n !== 'package-lock.json' && (EVIDENCE_FILE_RE.test(n) || DOTENV_FILE_RE.test(n));
 const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; /* error-ok: best-effort close */ } } };
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? ((buf) => (buf.toString('base64') === b64 ? buf : null))(Buffer.from(b64, 'base64')) : null);
-const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && safeHexEqual(sha256Hex(a), sha256Hex(b));
 const asBool = (v) => (typeof v === 'boolean' ? v : (typeof v === 'string' ? (/^true$/i.test(v.trim()) ? true : (/^false$/i.test(v.trim()) ? false : null)) : null));
 const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && NUM_LITERAL_RE.test(v.trim()) ? Number(v.trim()) : null));
 
@@ -69,25 +64,10 @@ const readRegularFileNoFollow = (filePath, maxBytes = MAX_EVIDENCE_BYTES, rootPr
   return r.ok ? { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) } : r;
 };
 
-/** Atomically write a file via O_CREAT | O_EXCL | O_NOFOLLOW temp file + fsync + rename. */
-function atomicWriteNoFollow(targetPath, content) {
-  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) return { ok: false, reason: 'Invalid output path' };
-  const resolved = path.resolve(targetPath); const parentDir = path.dirname(resolved);
-  let dirFd = null; let probeFd = null; let fd = null;
-  try { fs.mkdirSync(parentDir, { recursive: true, mode: 0o755 }); dirFd = fs.openSync(parentDir, RDONLY_NF); if (!fs.fstatSync(dirFd).isDirectory()) return { ok: false, reason: `Parent path is not a directory: ${parentDir}` }; }
-  catch (err) { return { ok: false, reason: err && err.code === 'ELOOP' ? `Refused symlinked parent dir: ${parentDir}` : `Cannot access parent dir: ${err.message}` }; }
-  finally { closeQuiet(dirFd); }
-  try { probeFd = fs.openSync(resolved, RDONLY_NF); if (!fs.fstatSync(probeFd).isFile()) return { ok: false, reason: `Refused non-regular output file: ${resolved}` }; }
-  catch (err) { if (err && err.code === 'ELOOP') return { ok: false, reason: `Refused symlinked output file: ${resolved}` }; if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Cannot inspect output file: ${err.message}` }; }
-  finally { closeQuiet(probeFd); }
-  const tmpPath = `${resolved}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fd = fs.openSync(tmpPath, WR_EXCL_NF, 0o644);
-    fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
-    fs.renameSync(tmpPath, resolved);
-    return { ok: true, path: resolved };
-  } catch (err) { closeQuiet(fd); try { fs.unlinkSync(tmpPath); } catch (e) { void e; /* error-ok: best-effort temp cleanup */ } return { ok: false, reason: `Atomic write failed: ${err.message}` }; }
-}
+const atomicWriteNoFollow = (targetPath, content) => {
+  try { return { ok: true, path: writeFileAtomic(targetPath, content, { mode: 0o644, ensureDir: true, dirMode: 0o755 }) }; }
+  catch (err) { return { ok: false, code: (err && err.code) || 'EIO', reason: (err && err.message) || String(err) }; }
+};
 
 function parseJsonEvidence(content) {
   let doc;
@@ -214,53 +194,37 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function toSarif(report) {
-  const rulesById = new Map();
-  const results = (report.findings || []).map((f) => {
-    const level = f.severity === 'BLOCKED' ? 'error' : 'warning';
-    if (!rulesById.has(f.ruleId)) rulesById.set(f.ruleId, { id: f.ruleId, shortDescription: { text: `HIPAA ${f.citation} rule ${f.ruleId}` }, defaultConfiguration: { level }, properties: { citation: f.citation, cwe: f.cwe } });
-    return { ruleId: f.ruleId, level, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: toPosix(f.file) }, region: { startLine: f.line > 0 ? f.line : 1 } } }], properties: { severity: f.severity, citation: f.citation, cwe: f.cwe, setting: f.setting || null } };
-  });
-  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest HIPAA Safeguards Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { disclaimer: DISCLAIMER, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, safeguardsMatrix: report.safeguardsMatrix, notCheckedCount: (report.notChecked || []).length } }] };
-}
+const toSarif = (report) => buildSarifReport({
+  name: 'GateTest HIPAA Safeguards Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'codepoint',
+  runProperties: { disclaimer: DISCLAIMER, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, safeguardsMatrix: report.safeguardsMatrix, notCheckedCount: (report.notChecked || []).length },
+  mapItem: (f) => ({ ruleId: f.ruleId, level: f.severity === 'BLOCKED' ? 'error' : 'warning', message: f.message, uri: toPosix(f.file), line: f.line > 0 ? f.line : 1, properties: { severity: f.severity, citation: f.citation, cwe: f.cwe, setting: f.setting || null }, ruleText: `HIPAA ${f.citation} rule ${f.ruleId}`, ruleDefaultLevel: true, ruleProperties: { citation: f.citation, cwe: f.cwe } }),
+});
 
 function signHipaaAuditReport(report, privateKeyPem, keyId) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'hipaa-safeguards-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: HIPAA_SAFEGUARDS_PREDICATE_TYPE, predicate: { disclaimer: DISCLAIMER, verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, safeguardsMatrix: report.safeguardsMatrix, filesAudited: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: HIPAA_SAFEGUARDS_PREDICATE_TYPE,
+    keyId,
+    buildSubjects: (r) => [{ name: r.subjectName || 'hipaa-safeguards-audit', digest: { sha256: r.evidenceDigestSha256 } }],
+    buildPredicate: (r) => ({ disclaimer: DISCLAIMER, verdict: r.verdict, exitCode: r.exitCode, evidenceDigestSha256: r.evidenceDigestSha256, reportDigestSha256: r.reportDigestSha256, safeguardsMatrix: r.safeguardsMatrix, filesAudited: r.inspectedFiles, findings: r.findings, notChecked: r.notChecked }),
+  });
 }
 
 function verifyHipaaAuditEnvelope(envelope, publicKeyPem, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported DSSE payloadType "${String(envelope.payloadType || '')}"`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return fail('DSSE payload is missing or invalid canonical base64');
-  if (!Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope has no signatures');
-  let pubKey; let expectedKeyId;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`); expectedKeyId = opts.keyId || keyIdForPublicKey(pubKey); }
-  catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const candidates = opts.keyId ? envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId)) : envelope.signatures;
-  let matchedKeyId = null;
-  for (const entry of candidates) {
-    const sigBuf = entry && typeof entry === 'object' ? decodeStrictBase64(entry.sig) : null;
-    if (sigBuf && sigBuf.length === 64 && crypto.verify(null, pae, pubKey, sigBuf)) { matchedKeyId = entry.keyid || expectedKeyId; break; }
-  }
-  if (!matchedKeyId) return fail('Ed25519 DSSE signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== HIPAA_SAFEGUARDS_PREDICATE_TYPE) return fail('Unexpected in-toto statement or predicateType');
-  const pred = statement.predicate;
-  if (!pred || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.safeguardsMatrix)) return fail('Invalid HIPAA safeguards predicate');
+  const target = safeOpts.keyId && envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray(envelope.signatures)
+    ? { ...envelope, signatures: envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, safeOpts.keyId)) }
+    : envelope;
+  const res = verifyDsseStatement(target, publicKeyPem, { predicateType: HIPAA_SAFEGUARDS_PREDICATE_TYPE, requireKeyIdMatch: false });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const pred = res.predicate;
+  if (!VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.safeguardsMatrix)) return fail('Invalid HIPAA safeguards predicate');
   if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, evidenceDigestSha256: pred.evidenceDigestSha256, safeguardsMatrix: pred.safeguardsMatrix, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
   const hasBlocking = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
   if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
   if (pred.verdict === 'BLOCKED' && !hasBlocking) return fail('Predicate verdict contradicts findings/coverage');
   if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.filesAudited) || pred.filesAudited.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0) || pred.safeguardsMatrix.some((m) => m.status !== 'PASSED'))) return fail('Predicate verdict contradicts findings/coverage');
-  return { verified: true, ok: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, safeguardsMatrix: pred.safeguardsMatrix, statement, reason: `Verified Ed25519 DSSE HIPAA safeguards audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, safeguardsMatrix: pred.safeguardsMatrix, statement: res.statement, reason: `Verified Ed25519 DSSE HIPAA safeguards audit (keyid=${res.keyId}, verdict=${pred.verdict})` };
 }
 
 function auditHipaaSafeguards(opts = {}) {

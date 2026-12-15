@@ -53,7 +53,7 @@ const { SWIFT_SPEC } = require('./language-rules/swift');
 // Proofs for the raw-line specs below (ruby, php). The extracted languages
 // import theirs inside src/core/language-rules/.
 const idioms = require('./language-idioms');
-const { shellInterpDowngrade, isRubyEvalDecl, isShadowedRubyEval } = require('./language-rules/ruby-shell');
+const { shellInterpDowngrade, isRubyEvalDecl, isShadowedRubyEval, rubyEvalLoaderDowngrade } = require('./language-rules/ruby-shell');
 
 /**
  * Skip these files & directories entirely.
@@ -74,7 +74,11 @@ const LANGUAGE_SPECS = {
     name: 'ruby',
     displayName: 'Ruby',
     extensions: ['.rb'],
-    testFilePattern: /(^|\/)(spec|test)\/|_(spec|test)\.rb$/,
+    // `lib/<gem>/testing/` is a gem's test-support namespace (e.g. Rails'
+    // ActiveSupport::Testing in activesupport/lib/active_support/testing/):
+    // errors downgrade to warning like spec/ and test/. Requires >=1 gem
+    // namespace segment between `lib/` and exact `testing/`.
+    testFilePattern: /(^|\/)(spec|test)\/|_(spec|test)\.rb$|(^|\/)lib\/(?:[\w-]+\/)+testing\//,
     patterns: [
       // eval of a STRING LITERAL is the one safe form (nothing external
       // reaches it); the risk is eval of an expression/variable. The old
@@ -112,7 +116,8 @@ const LANGUAGE_SPECS = {
       // operator input, and is not this question. The ten review inputs
       // that broke the enumerated proof are pinned as blocking in
       // tests/precision-operator-cli-eval-blocks.test.js.
-      { name: 'eval', pattern: /(?<![.\w])(?<!(?<!:):)(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"]|&|(?:do|if|unless|while|until|end|and|or|then|rescue|else|elsif|when|in)\b)[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error', quietIf: isRubyEvalDecl, exempt: isShadowedRubyEval,
+      // `downgrade`: source-file loader idiom (`instance_eval(File.read(p), p.to_s)`).
+      { name: 'eval', pattern: /(?<![.\w])(?<!(?<!:):)(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"]|&|(?:do|if|unless|while|until|end|and|or|then|rescue|else|elsif|when|in)\b)[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error', quietIf: isRubyEvalDecl, exempt: isShadowedRubyEval, downgrade: rubyEvalLoaderDowngrade,
         message: 'eval() of a non-literal expression — arbitrary code execution risk',
         suggestion: 'Refactor to call the target method directly; never eval user-controlled strings.' },
       // `exec` only when bare or on Kernel — `pg_conn.exec("NOTIFY #{...}")`
@@ -352,6 +357,7 @@ function isTestFile(spec, relPath) {
  * kept) for a spec that matches on code only; null for the raw-line specs.
  */
 function maskedLinesFor(spec, content, relPath) {
+  if (typeof spec.maskSource === 'function') return spec.maskSource(content).split('\n');
   // Ruby, PHP, C#, Kotlin and Swift have literal syntax the C-like stripper
   // does not know (heredocs, %q, verbatim and interpolated strings); their
   // own masker keeps interpolated code and blanks the rest.
@@ -374,15 +380,15 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
   let issues = 0;
   let infoNotes = 0;
   let quieted = 0;
-  // Rust keeps its unit tests INSIDE the source file, under
-  // `#[cfg(test)] mod tests { … }` at the bottom. The path pattern cannot
-  // see that; the file's own text can. From that attribute to EOF the
-  // rules run at test severity — axum's `todo!()` / `unimplemented!()`
-  // inside `mod tests` were 13 of its 28 blocking findings (2026-09-05).
-  let inTestScope = isTestFile(spec, relPath);
+  // Rust keeps its unit tests INSIDE the source file (`#[cfg(test)] mod tests { … }`
+  // and standalone `#[test]` / `#[tokio::test]` functions). A spec's optional
+  // `testScopeLines(content)` marks exact brace-scoped test lines without leaking
+  // test scope past closing `}` into subsequent production items.
+  const fileIsTest = isTestFile(spec, relPath);
+  const lineTestScopes = !fileIsTest && typeof spec.testScopeLines === 'function' ? spec.testScopeLines(content) : null;
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
-    if (spec.name === 'rust' && !inTestScope && /^\s*#\[cfg\(test\)\]/.test(line)) inTestScope = true;
+    const inTestScope = fileIsTest || Boolean(lineTestScopes && lineTestScopes[i]);
     // Masked specs skip what the mask blanked (comments, docstrings, blank
     // lines). The raw-line specs keep the old heuristic: we prefer missing a
     // genuine issue to burning trust on a bad warning.

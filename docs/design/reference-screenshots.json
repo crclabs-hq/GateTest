@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "planRow": "GT-F.136",
+  "status": "not_captured_in_ci",
+  "note": "Canonical UI reference screenshot manifest for GT-F.136. Desktop (1440x900) and mobile (390x844) captures stay honestly marked not_captured_in_ci (NOT CHECKED) until verified against a live loopback browser target with scripts/ops/ui-screenshot-verify.js.",
+  "viewports": [
+    {
+      "name": "desktop",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "name": "mobile",
+      "width": 390,
+      "height": 844
+    }
+  ],
+  "routes": [
+    {
+      "route": "/",
+      "slug": "home",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "home-1440.png",
+        "mobile": "home-390.png"
+      }
+    },
+    {
+      "route": "/product",
+      "slug": "product",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "product-1440.png",
+        "mobile": "product-390.png"
+      }
+    },
+    {
+      "route": "/how-it-works",
+      "slug": "how-it-works",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "how-it-works-1440.png",
+        "mobile": "how-it-works-390.png"
+      }
+    },
+    {
+      "route": "/docs",
+      "slug": "docs",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "docs-1440.png",
+        "mobile": "docs-390.png"
+      }
+    },
+    {
+      "route": "/packs",
+      "slug": "packs",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "designFrames": {
+        "desktop": "docs/design/frames/packs/shot-1440.webp",
+        "mobile": "docs/design/frames/packs/shot-390.webp"
+      },
+      "expectedCaptures": {
+        "desktop": "packs-1440.png",
+        "mobile": "packs-390.png"
+      }
+    },
+    {
+      "route": "/pricing",
+      "slug": "pricing",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "pricing-1440.png",
+        "mobile": "pricing-390.png"
+      }
+    },
+    {
+      "route": "/security",
+      "slug": "security",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "security-1440.png",
+        "mobile": "security-390.png"
+      }
+    },
+    {
+      "route": "/integrations",
+      "slug": "integrations",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "integrations-1440.png",
+        "mobile": "integrations-390.png"
+      }
+    },
+    {
+      "route": "/enterprise",
+      "slug": "enterprise",
+      "surface": "customer",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "enterprise-1440.png",
+        "mobile": "enterprise-390.png"
+      }
+    },
+    {
+      "route": "/admin",
+      "slug": "admin",
+      "surface": "admin",
+      "status": "not_captured_in_ci",
+      "expectedCaptures": {
+        "desktop": "admin-1440.png",
+        "mobile": "admin-390.png"
+      }
+    }
+  ]
+}

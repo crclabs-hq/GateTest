@@ -10,6 +10,12 @@
 const { SQL_SHAPE_RE, codeMatches, stringLiteralAt, sqlView, splitCallArgs, verbIsSqlIdentifier } = require('./shared');
 const { isInsideQuoteMacro } = require('../language-idioms');
 const { refcellDoubleBorrow } = require('../rust-borrow-scope');
+const { maskRustSource } = require('../rust-ast-lexer');
+const {
+  rustTestScopeLines,
+  isRustUnimplementedExempt,
+  rustUnimplementedDowngrade,
+} = require('../rust-unimplemented-scope');
 
 /**
  * `.unwrap()` on a lock guard is the documented idiom — the std::sync::Mutex
@@ -184,26 +190,13 @@ function rustSqlFormatKind(ctx) {
 const sqlFormat = (ctx) => rustSqlFormatKind(ctx) === 'value';
 const sqlFormatIdentifier = (ctx) => rustSqlFormatKind(ctx) === 'identifier';
 
-/**
- * Deliberate unsupported-feature `unimplemented!("... not supported ...")`:
- * exempt only when the message explicitly states the feature is unsupported or
- * unavailable and does not admit it is unfinished ("not yet", "later", "for now").
- */
-function isUnsupportedFeatureUnimplemented(line, lines, index, m) {
-  const start = m ? m.index : line.indexOf('unimplemented!');
-  if (start < 0) return false;
-  const msg = /^unimplemented!\s*\(\s*"((?:[^"\\]|\\.)+)"/.exec(line.slice(start));
-  if (!msg) return false;
-  const text = msg[1];
-  if (/\b(?:not\s+yet|later|for\s+now|implement|unimplemented|not\s+implemented|todo|fixme|temporar(?:y|ily))\b/i.test(text)) return false;
-  return /\bunsupported\b|\bnot\s+supported\b|\b(?:does|do|did)(?:n't|\s+not)\s+support\b|\bnot\s+available\b|\bonly\s+[\w\s]{1,30}\s+(?:is|are)\s+supported\b/i.test(text);
-}
-
 const RUST_SPEC = {
   name: 'rust',
   displayName: 'Rust',
   extensions: ['.rs'],
   mask: true,
+  maskSource: maskRustSource,
+  testScopeLines: rustTestScopeLines,
   patterns: [
     { name: 'unwrap', detect: unwrapNotOnLock, severity: 'warning',
       message: '.unwrap() panics on error — production code should handle Result explicitly',
@@ -223,7 +216,8 @@ const RUST_SPEC = {
       message: 'todo!() placeholder left in code — will panic at runtime',
       suggestion: 'Replace with real implementation before merging.' },
     { name: 'unimplemented', pattern: /\bunimplemented!\s*\(/, severity: 'error',
-      exempt: (...args) => isInsideQuoteMacro(...args) || isUnsupportedFeatureUnimplemented(...args),
+      exempt: isRustUnimplementedExempt,
+      downgrade: rustUnimplementedDowngrade,
       message: 'unimplemented!() left in code — runtime panic',
       suggestion: 'Implement, or return an explicit error.' },
     // Was an always-passing info line on every unsafe block, documented or

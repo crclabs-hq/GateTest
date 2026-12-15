@@ -9,6 +9,8 @@ const path = require('node:path');
 const { maskHcl, matchDelim, lineIndex, evalHclExpr, skipString } = require('./ast-hcl-lexer');
 const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { buildSarifReport } = require('./sarif-builder');
 const PKG_VERSION = require('../../package.json').version;
 
 const PREDICATE_TYPE = 'https://gatetest.io/attestations/firewall-perimeter/v1';
@@ -34,20 +36,25 @@ const isAllProto = (p) => p !== undefined && p !== null && ALL_PROTOS.has(String
 const attrVal = (attrs, ...names) => { for (const n of names) if (attrs[n] && attrs[n].value !== undefined) return attrs[n].value; return undefined; };
 const addFinding = (findings, rule, file, line, resource, message) => { const m = RULES[rule]; findings.push({ rule, severity: m.severity, cwe: m.cwe, file, line: line || 1, resource, message, remediation: m.remediation }); };
 
-function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES) {
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p)) : p);
+const pickRoot = (a) => (a === null || a === undefined ? null : (typeof a === 'object' && !Array.isArray(a) ? ((k) => (k ? (a[k] === null ? '' : normDarwin(a[k])) : null))(['rootDir', 'rootReal', 'realRoot'].find((k) => Object.prototype.hasOwnProperty.call(a, k) && a[k] !== undefined)) : normDarwin(a)));
+
+function openNoFollow(targetPath, isDir, maxBytes = MAX_FILE_BYTES, rootDir = null) {
+  if (!isDir) {
+    const r = readRegularFileNoFollow(normDarwin(targetPath), maxBytes, pickRoot(rootDir));
+    if (r.ok) return { ok: true, text: r.content, size: r.size };
+    const errs = { 'symlink-refused': ['ELOOP', 'symlink refused by O_NOFOLLOW'], 'not-regular-file': ['EINVAL', 'not a regular file'], 'file-too-large': ['EFBIG', `file exceeds ${maxBytes} byte ceiling`], 'path-escape-refused': ['EACCES', 'file escapes root'] };
+    const [code, reason] = Object.prototype.hasOwnProperty.call(errs, r.reason) ? errs[r.reason] : [r.code || 'ERR_OPEN', `open failed: ${r.code || r.reason || 'unknown'}`];
+    return { ok: false, code, reason };
+  }
   let fd;
-  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW | (isDir ? O_DIRECTORY : 0)); } catch (err) {
+  try { fd = fs.openSync(targetPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_DIRECTORY); } catch (err) {
     return { ok: false, code: (err && err.code) || 'ERR_OPEN', reason: err && (err.code === 'ELOOP' || err.code === 'EMLINK') ? 'symlink refused by O_NOFOLLOW' : `open failed: ${(err && (err.code || err.message)) || 'unknown'}` };
   }
-  try {
-    const st = fs.fstatSync(fd);
-    if (isDir) return st.isDirectory() ? { ok: true, realPath: fs.realpathSync(targetPath) } : { ok: false, code: 'ENOTDIR', reason: 'not a directory' };
-    if (!st.isFile()) return { ok: false, code: 'EINVAL', reason: 'not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'EFBIG', reason: `file exceeds ${maxBytes} byte ceiling` };
-    return { ok: true, text: fs.readFileSync(fd, 'utf8'), size: st.size };
-  } finally { fs.closeSync(fd); }
+  try { return fs.fstatSync(fd).isDirectory() ? { ok: true, realPath: fs.realpathSync(targetPath) } : { ok: false, code: 'ENOTDIR', reason: 'not a directory' }; }
+  finally { fs.closeSync(fd); }
 }
-const readBoundedNoFollow = (filePath, maxBytes = MAX_FILE_BYTES) => openNoFollow(filePath, false, maxBytes);
+const readBoundedNoFollow = (filePath, maxBytes = MAX_FILE_BYTES, rootDir = null) => openNoFollow(filePath, false, maxBytes, rootDir);
 
 function parsePortRanges(spec) {
   const ranges = [];
@@ -215,8 +222,8 @@ function classifyFile(baseName) {
   return l.includes('firewall') && l.endsWith('.json') ? 'json' : null;
 }
 
-function processMatchedFile(abs, rel, kind, state) {
-  const rd = readBoundedNoFollow(abs, MAX_FILE_BYTES);
+function processMatchedFile(abs, rel, kind, state, rootDir = null) {
+  const rd = readBoundedNoFollow(abs, MAX_FILE_BYTES, rootDir);
   if (!rd.ok) { state.notChecked.push({ file: rel, reason: rd.reason }); return; }
   if (kind === 'tf') { if (auditTerraformFile(rel, rd.text, state.findings, state.summary)) state.summary.filesAudited += 1; }
   else if (kind === 'iptables') { auditIptables(rel, rd.text, state.findings, state.summary); state.summary.filesAudited += 1; }
@@ -242,7 +249,7 @@ function auditFirewallPerimeter(targetPath, opts = {}) {
         if (!sub.ok || !isContained(rootOpen.realPath, sub.realPath)) { state.notChecked.push({ file: rel, reason: sub.ok ? 'directory escapes root' : sub.reason }); continue; }
         walk(sub.realPath, [...ancestors, ent.name]); continue;
       }
-      if (ent.isFile()) { const k = classifyFile(ent.name); if (k) processMatchedFile(abs, rel, k, state); }
+      if (ent.isFile()) { const k = classifyFile(ent.name); if (k) processMatchedFile(abs, rel, k, state, rootOpen.realPath); }
     }
   };
   walk(rootOpen.realPath, []);
@@ -273,11 +280,12 @@ function formatMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-function formatSarif(report) {
-  const rules = Object.entries(RULES).sort((a, b) => a[0].localeCompare(b[0])).map(([ruleKey, m]) => ({ id: ruleKey, shortDescription: { text: m.remediation }, defaultConfiguration: { level: m.severity === 'BLOCKING' ? 'error' : 'warning' }, properties: { cwe: m.cwe } }));
-  const results = (report.findings || []).map((f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: String(f.file || '').replace(/\\/g, '/') }, region: { startLine: Math.max(1, Number(f.line) || 1) } } }] }));
-  return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest Firewall Perimeter Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules } }, results, properties: { status: report.status, summary: report.summary } }] };
-}
+const formatSarif = (report) => buildSarifReport({
+  name: 'GateTest Firewall Perimeter Auditor', toolVersion: PKG_VERSION, items: report.findings, sortRules: 'locale',
+  rules: Object.entries(RULES).map(([ruleKey, m]) => ({ id: ruleKey, shortDescription: { text: m.remediation }, defaultConfiguration: { level: m.severity === 'BLOCKING' ? 'error' : 'warning' }, properties: { cwe: m.cwe } })),
+  runProperties: { status: report.status, summary: report.summary },
+  mapItem: (f) => ({ ruleId: f.rule, level: f.severity === 'BLOCKING' ? 'error' : 'warning', message: f.message, uri: String(f.file || '').replace(/\\/g, '/'), line: Math.max(1, Number(f.line) || 1) }),
+});
 
 const signDsse = (report, privateKeyPem) => signDsseStatement(report, privateKeyPem, {
   predicateType: PREDICATE_TYPE,

@@ -6,15 +6,14 @@
  * Wrangler (wrangler.toml), and Vercel (vercel.json) with Ed25519 DSSE v1.
  */
 
-const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments, stripYamlComment } = require('./k8s-yaml-parse');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const FAAS_PREDICATE_TYPE = 'https://gatetest.io/schemas/serverless-faas-audit/v1';
 const MAX_MANIFEST_BYTES = 1024 * 1024, MAX_WALK_DEPTH = 16;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SECRET_KEY_RE = /(?:^|_)(?:API_?KEY|SECRET(?:_?KEY)?|PASSWORD|PASSWD|TOKEN|PRIVATE_?KEY|AUTH_?TOKEN|ACCESS_?KEY|SIGNING_?KEY|CLIENT_?SECRET)(?:$|_)/i;
 const CONN_KEY_RE = /(?:^|_)(?:DATABASE_URL|DB_URL|CONNECTION_STRING|REDIS_URL|MONGO(?:DB)?_URI)(?:$|_)/i;
 const CRED_URL_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/\s:@${}]+:[^/\s@${}]+@[^\s]+$/i;
@@ -30,27 +29,22 @@ const RULES = Object.freeze({
   'auth-bypass:faas-unauthenticated-function-url': defRule('auth-bypass:faas-unauthenticated-function-url', 'FaasUnauthenticatedFunctionUrl', 'BLOCKING', 'Unauthenticated function URL, unprotected write/admin route, or credentialed wildcard CORS', 'Enforce AWS_IAM or explicit authorizers and restrict CORS origins when credentials are enabled.'),
   'security:faas-eol-runtime': defRule('security:faas-eol-runtime', 'FaasEolRuntime', 'ADVISORY', 'Serverless function targets an end-of-life runtime', 'Upgrade function runtime to an actively maintained LTS release (e.g. nodejs22.x or python3.12).'),
 });
-const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const addFinding = (out, rule, file, line, message) => out.push({ rule, severity: RULES[rule].severity, file, line: Math.max(1, line || 1), message, remediation: RULES[rule].remediation });
-const fail = (reason, status = 'invalid') => ({ ok: false, status, reason });
-const decodeStrictBase64 = (b64) => (typeof b64 === 'string' && b64 && b64.length % 4 === 0 && STRICT_B64_RE.test(b64) ? ((buf) => (buf.toString('base64') === b64 ? buf : null))(Buffer.from(b64, 'base64')) : null);
+
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
 
 function readTextSafe(filePath, opts = {}) {
-  const maxBytes = opts.maxBytes || MAX_MANIFEST_BYTES;
-  let fd;
-  try { fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    const sym = err && (err.code === 'ELOOP' || err.code === 'EMLINK');
-    return { ok: false, code: sym ? 'SYMLINK_REJECTED' : (err && err.code) || 'READ_ERROR', reason: sym ? 'Symlink rejected (O_NOFOLLOW)' : (err && err.message) || 'Unreadable file' };
-  }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
-    if (st.size > maxBytes) return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
-    if (opts.rootReal) { const real = fs.realpathSync(filePath); if (real !== opts.rootReal && !real.startsWith(`${opts.rootReal}${path.sep}`)) return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' }; }
-    const buf = fs.readFileSync(fd);
-    return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { return { ok: false, code: (err && err.code) || 'READ_ERROR', reason: (err && err.message) || 'Unreadable file' }; }
-  finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let root;
+  for (const k of ['rootReal', 'realRoot', 'rootDir']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { root = o[k]; break; }
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_MANIFEST_BYTES;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, root === undefined ? null : (root === null ? '' : normDarwin(root)));
+  if (r.ok) return { ok: true, content: r.content, bytes: r.bytes, sha256: sha256Hex(r.buffer) };
+  if (r.reason === 'symlink-refused') return { ok: false, code: 'SYMLINK_REJECTED', reason: 'Symlink rejected (O_NOFOLLOW)' };
+  if (r.reason === 'not-regular-file') return { ok: false, code: 'NOT_A_FILE', reason: 'Target path is not a regular file' };
+  if (r.reason === 'file-too-large') return { ok: false, code: 'FILE_TOO_LARGE', reason: `File exceeds ${maxBytes} byte limit` };
+  if (r.reason === 'path-escape-refused') return { ok: false, code: 'PATH_ESCAPE', reason: 'Resolved path escapes target root' };
+  return { ok: false, code: r.code || 'READ_ERROR', reason: r.reason || 'Unreadable file' };
 }
 
 const mapGet = (node, key) => (node && node.type === 'map' && Object.prototype.hasOwnProperty.call(node.map, key) ? node.map[key] : null);
@@ -218,7 +212,7 @@ function auditServerless(targetOrOpts, maybeOpts = {}) {
   const target = opts.target || opts.dir || '.', disc = discoverTargets(target);
   const files = [], findings = [], notChecked = [...disc.notChecked], counts = { serverless: 0, sam: 0, wrangler: 0, vercel: 0 };
   for (const item of disc.entries) {
-    const read = readTextSafe(item.absPath, { rootReal: disc.rootReal });
+    const read = readTextSafe(item.absPath, disc.rootReal !== null ? { rootReal: disc.rootReal } : {});
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
     if (item.kind === 'sam' && !/AWS::Serverless\b/.test(read.content)) continue;
     if (item.kind === 'serverless' || item.kind === 'sam') for (const doc of parseYamlDocuments(read.content)) (item.kind === 'serverless' ? auditServerlessYaml : auditSamYaml)(doc, item.relPath, findings);
@@ -254,31 +248,16 @@ const formatSarif = (report) => ({
   }],
 });
 
-function signDsse(report, privateKeyPem, keyId) {
-  if (!report || typeof report !== 'object') throw new TypeError('report must be an object');
-  if (!privateKeyPem) throw new TypeError('Ed25519 private key PEM is required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 private key, got ${privKey.asymmetricKeyType}`);
-  const subjects = (report.files || []).length ? report.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } })) : [{ name: report.target || 'serverless-target', digest: { sha256: sha256Hex(canonicalJson(report)) } }];
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: subjects, predicateType: FAAS_PREDICATE_TYPE, predicate: report }), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
-}
-function verifyDsse(envelope, publicKeyPem) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('Invalid DSSE envelope');
-  if (!publicKeyPem) return fail('No public key provided', 'not-checked');
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return fail(`Unsupported payloadType: ${envelope.payloadType}`);
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || !envelope.signatures.length) return fail(!payloadBuf ? 'Malformed base64 DSSE payload' : 'Missing DSSE signatures');
-  let pubKey;
-  try { pubKey = crypto.createPublicKey(publicKeyPem); if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got ${pubKey.asymmetricKeyType}`); } catch (err) { return fail(`Invalid public key: ${err.message}`); }
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  const matched = envelope.signatures.find((e) => { const b = e && decodeStrictBase64(e.sig); if (!b || b.length !== 64) return false; try { return crypto.verify(null, pae, pubKey, b); } catch { return false; /* error-ok: signature rejected */ } });
-  if (!matched) return fail('DSSE Ed25519 signature verification failed');
-  let statement;
-  try { statement = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid statement JSON: ${err.message}`); }
-  if (!statement || statement._type !== IN_TOTO_STATEMENT_TYPE || statement.predicateType !== FAAS_PREDICATE_TYPE) return fail('Statement type or predicateType mismatch');
-  const report = statement.predicate;
-  return !report || typeof report.status !== 'string' ? fail('Statement missing audit status') : { ok: true, status: 'verified', auditStatus: report.status, keyId: matched.keyid || keyIdForPublicKey(pubKey), statement, report };
-}
+const signDsse = (report, privateKeyPem, keyId) => signDsseStatement(report, privateKeyPem, {
+  predicateType: FAAS_PREDICATE_TYPE,
+  keyId,
+  buildSubjects: (r) => ((r.files || []).length
+    ? r.files.map((f) => ({ name: f.path, digest: { sha256: f.sha256 } }))
+    : [{ name: r.target || 'serverless-target', digest: { sha256: sha256Hex(canonicalJson(r)) } }]),
+});
+const verifyDsse = (envelope, publicKeyPem) => {
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: FAAS_PREDICATE_TYPE, requireKeyIdMatch: false, requireStatus: true });
+  return res.ok ? { ...res, auditStatus: res.report.status } : res;
+};
 
 module.exports = { FAAS_PREDICATE_TYPE, RULES, readTextSafe, auditServerless, formatMarkdown, formatSarif, signDsse, verifyDsse };

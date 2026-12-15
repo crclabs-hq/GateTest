@@ -63,15 +63,17 @@ describe('LintModule — markdown findings are INFO (not error/warning noise)', 
 // GT-14a (issue #771): a full scan of the AlecRae monorepo counted lint
 // errors inside a GITIGNORED build directory — `_runEslint` handed ESLint
 // the bare `.` directory instead of the same in-scope file set `_collectFiles`
-// already honours (issue #767 / #776's `getScanIgnoreMatcher`). Fixture root
-// is placed INSIDE this repo (not os.tmpdir()) so `_resolveEslintBin`'s
-// `../node_modules/.bin/eslint` fallback finds this repo's real ESLint.
+// already honours (issue #767 / #776's `getScanIgnoreMatcher`).
+// GT-1.2: fixture root lives in `os.tmpdir()` (never inside the repo root) so
+// parallel tree-walking tests (e.g. `tests/model-centralisation.test.js`) cannot
+// race with creation/deletion and crash with ENOENT; `_resolveEslintBin` resolves
+// GateTest's bundled ESLint (`cli_bundled`) offline without needing a repo-root dir.
 describe('LintModule — ESLint does not count gitignored / build-output directories (#771 GT-14a)', () => {
   let tmp;
   const ESLINT_CONFIG = "module.exports = [\n  { languageOptions: { ecmaVersion: 2022, sourceType: 'script' }, rules: { 'no-unused-vars': 'error' } },\n];\n";
 
   beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(__dirname, '..', '.gt-lint-fixture-'));
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-lint-fixture-'));
   });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 

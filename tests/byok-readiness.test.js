@@ -14,6 +14,7 @@ const path = require('node:path');
 const { loadTsTree } = require('./helpers/load-ts-tree');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const catalogue = require('../website/app/lib/env-catalogue');
+const dbFreshConnect = require('../website/app/lib/db-fresh-connect');
 
 const KEY = 'sk-ant-api03-' + 'x7Kq'.repeat(20); // gluecron:allow-secret — fake fixture value retired-ok
 const BASE = {
@@ -21,6 +22,7 @@ const BASE = {
   SESSION_SECRET: 'q8Zr2vLm4Tn6Yp1Wc3Xb5Kd7Hf9Js0Ga', // gluecron:allow-secret — fake fixture value retired-ok
   STRIPE_SECRET_KEY: 'sk_test_' + '51HxQ2kLmN3pR4sT5uV6wX7yZ8aB9cD0eF', // gluecron:allow-secret — fake fixture value retired-ok
   NEXT_PUBLIC_BASE_URL: 'https://gatetest.example',
+  GATETEST_SALES_PAUSED: '0', // sales open: the payment key is required, as the counts below assume
   CRON_SECRET: 'q8Zr2vLm4Tn6Yp1Wc3Xb5Kd7Hf9Js0Gb', // gluecron:allow-secret — fake fixture value retired-ok
 };
 const BYOK = { ...BASE, GATETEST_AI_MODE: 'byok' };
@@ -41,6 +43,7 @@ const MOCKS = {
   'next/server': { NextRequest, NextResponse },
   'next/cache': { unstable_cache: (fn) => fn },
   '@/app/lib/db': { getDb: () => async () => [{ one: 1 }] },
+  '@/app/lib/db-fresh-connect': { probeFreshConnection: async () => ({ ok: true }), redactDbError: dbFreshConnect.redactDbError },
   '@/app/lib/admin-auth': { isAdminRequestAsync: async () => false },
   '@/app/lib/admin-signin-posture': { adminSigninPosture: () => ({ note: 'fixture' }) },
   '@/app/lib/engine-build': { buildStamp: () => ({ version: '1.0.0', commit: 'a'.repeat(40), builtAt: new Date().toISOString() }) },
@@ -71,6 +74,7 @@ describe('byok + no key', () => {
     assert.ok(s.full.body.missing_optional.includes(catalogue.catalogueId('ANTHROPIC_API_KEY')), 'said as optional, not hidden');
     assert.deepEqual([s.full.body.summary.required_set, s.full.body.summary.required_total], [4, 4]);
     assert.ok(s.anon.body.healthNotes.includes('ai_byok') && !s.anon.body.healthReasons.includes('deep_ai_not_ok'), JSON.stringify(s.anon.body));
+    assert.ok(!s.anon.body.healthReasons.includes('deep_db_not_ok'), JSON.stringify(s.anon.body));
     assert.notEqual(s.api, 'down');
     assert.equal(s.aiState, 'paused');
     assert.doesNotMatch(s.pub.headline, /outage/i);
@@ -136,8 +140,11 @@ describe('one definition and the tier it shows', () => {
 
 describe('server AI call sites without a key say so (the watch tick: tests/watch-tick-honest-states.test.js)', () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', f), 'utf8');
-  it('the reply drafter answers 503, the forensic fallback says the diagnosis did not run', () => {
-    assert.match(src('admin/hn-launch/draft/route.ts'), /if \(!process\.env\.ANTHROPIC_API_KEY\)[\s\S]{0,200}status: 503/);
+  it('the reply drafter is not checked (503), the forensic fallback says the diagnosis did not run', () => {
+    // community.draft (renamed from launch.draft in ADR-038 Stage 5 / GT-C.40) refuses before queueing a job without a key.
+    const draft = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'control', 'actions', 'community.ts'), 'utf8');
+    assert.match(draft, /process\.env\.ANTHROPIC_API_KEY[\s\S]{0,200}notChecked\("Not checked: no server AI key is configured"\)/);
+    assert.match(draft, /name:\s*COMMUNITY_DRAFT_ACTION[\s\S]{0,120}stepUp:\s*true,\s*effects:\s*\["spends"\]/);
     assert.match(src('scan/server-fix/route.ts'), /forensicAllowed \? \{ notChecked:/);
   });
 });

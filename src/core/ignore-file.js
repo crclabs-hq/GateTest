@@ -16,6 +16,13 @@
  *   module:a:b  OR  a:b:c  a rule id that itself contains colons (ignore-rule-id.js)
  *   path/glob/**         suppress any finding whose file matches the glob
  *
+ * Any rule may end with a mute expiry and a reason (GT-C.15):
+ *   module:rule@glob until=2027-01-31 reason="vendored, tracked in #42"
+ * `until=YYYY-MM-DD` is inclusive (UTC). Once the day has passed the line stops
+ * suppressing, the finding reappears, and usage() says the mute expired. A line
+ * with no `until` never expires. An unreadable date makes the line match NOTHING
+ * and is returned in `warnings`. `reason` is carried on the rule for reports.
+ *
  * A line that does not parse into a valid, non-empty pattern (`[[[`, `:::`,
  * `@@@`, `*:*:*@`) matches NOTHING and is returned in `warnings`
  * (`{file, line, text, reason}`) so every reporter can say the line did
@@ -23,7 +30,7 @@
  *
  * Matching is case-insensitive on module/rule; globs use a bounded matcher, no
  * regular expression (`*` = any non-slash run, `**` = any run incl. slashes, `?` = one
- * non-slash char). A glob longer than 1,024 characters is not applied and is
+ * non-slash char; a whole-segment double-star followed by a slash also matches zero directories, as in gitignore). A glob longer than 1,024 characters is not applied and is
  * returned in `warnings`.
  * Pure — no I/O beyond the single file read in load(); parse() takes text.
  */
@@ -41,7 +48,30 @@ const IGNORE_FILENAME = '.gatetestignore';
  * from the scanned repo: `a*a*a*a*b` stalled the regex engine). The matcher is
  * glob-match.js `compileIgnoreGlob`, bounded by pattern length x path length.
  */
-const _compileGlob = (glob) => compileIgnoreGlob(glob);
+const MAX_GLOBSTAR_VARIANTS = 6;
+
+/**
+ * An ignore glob plus its zero-directory forms. gitignore lets a whole-segment `**` followed by `/`
+ * match zero directories (`**\/x/**` selects `x/a.js`, `a/**\/b` selects `a/b`); the bounded matcher's
+ * `**` needs the slashes, so each such segment is also tried dropped. Segments, not substrings:
+ * `a**\/b` and a trailing `/**` are left alone. Over six such segments the line is refused (capped).
+ */
+function _compileGlob(glob) {
+  const segs = String(glob).split('/');
+  const idx = segs.map((s, i) => (s === '**' && i < segs.length - 1 ? i : -1)).filter((i) => i >= 0);
+  const tooMany = idx.length > MAX_GLOBSTAR_VARIANTS;
+  const variants = [];
+  for (let mask = 0; mask < (tooMany ? 1 : 1 << idx.length); mask += 1) {
+    const kept = segs.filter((_, i) => !idx.some((x, b) => x === i && mask & (1 << b))).join('/');
+    if (kept) variants.push(compileIgnoreGlob(kept));
+  }
+  const long = variants.some((c) => c.capped);
+  return {
+    capped: long || tooMany,
+    capReason: long ? `pattern is longer than ${MAX_PATTERN.toLocaleString('en-US')} characters and was not applied` : `pattern has more than ${MAX_GLOBSTAR_VARIANTS} "**/" segments and was not applied`,
+    test: (p, budget) => variants.some((c) => c.test(p, budget)),
+  };
+}
 
 function _normPath(p) {
   return typeof p === 'string' ? toPosix(p) : '';
@@ -152,7 +182,40 @@ function _clip(text) {
 }
 
 /**
- * Parse ignore lines into rules + warnings.
+ * Split the optional trailing `until=DATE` / `reason="text"` mute options off a line.
+ * Only a token preceded by whitespace counts, so a glob or rule id is never cut.
+ * @returns {{body:string, until:(string|null), reason:(string|null), error:(string|null)}}
+ */
+function _splitMute(line) {
+  let body = line;
+  let until = null;
+  let reason = null;
+  let error = null;
+  for (let n = 0; n < 2; n++) {
+    const q = /\s+reason=(?:"([^"]*)"|(\S*))\s*$/.exec(body);
+    if (q) { reason = q[1] !== undefined ? q[1] : q[2]; body = body.slice(0, q.index); continue; }
+    const u = /\s+until=(\S*)\s*$/.exec(body);
+    if (u) { until = u[1]; body = body.slice(0, u.index); continue; }
+    break;
+  }
+  body = body.trim();
+  let expiresMs = null;
+  if (until !== null) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(until);
+    const d = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+    if (!d || d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) {
+      error = `unreadable mute expiry "until=${until}" (expected YYYY-MM-DD)`;
+    } else expiresMs = d.getTime() + 86400000; // valid through the end of that UTC day
+  }
+  return { body, until, reason, expiresMs, error };
+}
+
+/** A line is expired once `now` is past the end of its `until` day. */
+function _isExpired(rule, now) {
+  return !!(rule.mute && rule.mute.expiresMs !== null && now >= rule.mute.expiresMs);
+}
+
+/** Parse ignore lines into rules + warnings.
  * @param {{text:string, file:string, line:number}[]} entries
  */
 function _parseEntries(entries) {
@@ -161,10 +224,14 @@ function _parseEntries(entries) {
   for (const { text, file, line } of entries) {
     const trimmed = text.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const parsed = _parseLine(trimmed);
+    const opt = _splitMute(trimmed);
+    const parsed = opt.error ? { reason: opt.error } : _parseLine(opt.body);
+    if (parsed.rule && (opt.until !== null || opt.reason !== null)) {
+      parsed.rule.mute = { until: opt.until, reason: opt.reason, expiresMs: opt.expiresMs, spec: opt.body };
+    }
     if (parsed.rule) parsed.rule.source = { file, line, text: _clip(trimmed) };
     if (parsed.rule && _overCap(parsed.rule)) {
-      warnings.push({ file, line, text: _clip(trimmed), reason: `pattern is longer than ${MAX_PATTERN.toLocaleString('en-US')} characters and was not applied` });
+      warnings.push({ file, line, text: _clip(trimmed), reason: parsed.rule.fileRe.capReason });
     } else if (parsed.rule) rules.push(parsed.rule);
     else warnings.push({ file, line, text: trimmed, reason: parsed.reason });
   }
@@ -182,11 +249,13 @@ function _parseEntries(entries) {
 function parse(text, opts) {
   const file = (opts && opts.file) || IGNORE_FILENAME;
   const entries = String(text || '').split(/\r?\n/).map((t, i) => ({ text: t, file, line: i + 1 }));
-  return _buildMatcher(_parseEntries(entries));
+  return _buildMatcher(_parseEntries(entries), opts && opts.now);
 }
 
-function _buildMatcher({ rules, warnings }) {
+function _buildMatcher({ rules, warnings }, nowOpt) {
   const hits = new Set();
+  const expiredHits = new Set();
+  const now = typeof nowOpt === 'number' ? nowOpt : (nowOpt instanceof Date ? nowOpt.getTime() : Date.now());
 
   function ruleKeyMatches(rule, finding, mod) {
     // A finding's rule identity is its ruleKey (may be "module:rule") or name.
@@ -223,16 +292,23 @@ function _buildMatcher({ rules, warnings }) {
    * `codeQuality`, `deadCode` and more, purely because two of those lines
    * were directory excludes (found 2026-07-28).
    */
-  function matchKind(finding) {
+  function matchKind(finding, wantExpired) {
     if (!finding) return null;
     const mod = _normToken(finding.module);
     const file = _normPath(finding.file || finding.filePath);
     let kind = null;
     // Every rule is tried (not first-hit) so `hits` can say which lines did
     // something this run; the answer is still the first matching kind.
+    // An expired mute never suppresses; it is remembered (expiredHits) so usage() can say it expired.
+    // With wantExpired the walk instead returns the first EXPIRED line that would have matched.
+    const take = (r, k) => {
+      if (_isExpired(r, now)) { expiredHits.add(r); if (wantExpired && !kind) kind = r; return; }
+      if (wantExpired) return;
+      hits.add(r); kind = kind || k;
+    };
     for (const r of rules) {
       if (r.kind === 'path') {
-        if (file && r.fileRe.test(file)) { hits.add(r); kind = kind || 'path'; }
+        if (file && r.fileRe.test(file)) take(r, 'path');
         continue;
       }
       // moduleRule
@@ -248,13 +324,20 @@ function _buildMatcher({ rules, warnings }) {
       } else if (r.segmented && !segmentedRuleMatches(r.segmented, mod, finding.ruleKey || finding.name)) continue;
       if (!r.segmented && !ruleKeyMatches(r.rule, finding, mod)) continue;
       if (r.fileRe && !(file && r.fileRe.test(file))) continue;
-      hits.add(r);
-      kind = kind || 'moduleRule';
+      take(r, 'moduleRule');
     }
     return kind;
   }
 
   const matches = (finding) => matchKind(finding) !== null;
+
+  /** The note for a finding whose mute has expired (it is NOT suppressed), or null. */
+  function expiredNote(finding) {
+    const r = matchKind(finding, true);
+    if (!r) return null;
+    const why = r.mute.reason ? ` (reason was: ${r.mute.reason})` : '';
+    return `mute expired on ${r.mute.until}${why}: ${r.source.file} line ${r.source.line}`;
+  }
 
   /**
    * What the lines did in THIS run, in three states (Doctrine #1/#6):
@@ -283,6 +366,11 @@ function _buildMatcher({ rules, warnings }) {
     for (const r of rules) {
       if (!r.source) continue;
       if (hits.has(r)) continue;
+      if (_isExpired(r, now)) {
+        const shown = expiredHits.has(r) ? 'its findings are visible again' : 'it suppresses nothing';
+        extra.push({ ...r.source, reason: `mute expired on ${r.mute.until} — ${shown}` });
+        continue;
+      }
       const unknown = r.module && knownModules && !knownModules.has(r.module);
       if (unknown) { extra.push({ ...r.source, reason: `unknown module "${r.module}" — it suppresses nothing` }); continue; }
       if (r.asRuleId) { extra.push({ ...r.source, reason: `unknown module "${r.segmented.segments[0]}" — read as a rule id it matched no finding in this run, so it suppresses nothing` }); continue; }
@@ -299,7 +387,8 @@ function _buildMatcher({ rules, warnings }) {
     return { lines: rules.length + warnings.length, applied: hits.size, warnings: all, notApplied, notJudged };
   }
 
-  return { matches, matchKind, usage, rules, warnings, isEmpty: rules.length === 0 };
+  const isExpired = (rule) => _isExpired(rule, now);
+  return { matches, matchKind, expiredNote, usage, isExpired, rules, warnings, isEmpty: rules.length === 0 };
 }
 
 /**
@@ -320,7 +409,7 @@ function _buildMatcher({ rules, warnings }) {
  * @param {string[]} [extraLines] — additional suppression lines (from
  *   `.gatetest.json`'s `ignore` array), applied IN ADDITION to the file.
  */
-function load(projectRoot, extraLines) {
+function load(projectRoot, extraLines, opts) {
   let text = '';
   try {
     text = fs.readFileSync(path.join(projectRoot || process.cwd(), IGNORE_FILENAME), 'utf-8');
@@ -334,7 +423,7 @@ function load(projectRoot, extraLines) {
       if (typeof l === 'string' && l.trim()) entries.push({ text: l, file: '.gatetest.json', line: i + 1 });
     });
   }
-  return _buildMatcher(_parseEntries(entries));
+  return _buildMatcher(_parseEntries(entries), opts && opts.now);
 }
 
 /**
@@ -400,4 +489,4 @@ function formatWarning(w) {
 // lives in foreign-markers.js and is re-exported here, the ignore line's home.
 const foreign = require('./foreign-markers');
 
-module.exports = { parse, load, suggestLine, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };
+module.exports = { parse, load, suggestLine, splitMute: _splitMute, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };

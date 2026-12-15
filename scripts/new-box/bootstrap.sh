@@ -319,7 +319,7 @@ install -m 0755 "$APP_DIR/scripts/new-box/offbox-enroll.sh" /usr/local/sbin/gate
 serving_state_save   # before any installer touches caddy or the timers (lib-serving.sh)
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-pull-deploy.sh"
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-secrets.sh"
-for u in tick watches estate-sweep self-scan patch-floors; do
+for u in tick watches estate-sweep self-scan patch-floors retention; do
   cp "$APP_DIR/scripts/deploy/systemd/gatetest-$u.service" "$APP_DIR/scripts/deploy/systemd/gatetest-$u.timer" "$SD/"
 done
 # The queue drain (GT-F.120) is a long-lived service, not a timer: installed here,
@@ -357,12 +357,20 @@ if [ "$nft_files" -gt 0 ]; then
   systemctl enable gatetest-nftables.service >/dev/null
   systemctl restart gatetest-nftables.service
 fi
-systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer gatetest-audit.timer >/dev/null
+systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer gatetest-audit.timer gatetest-retention.timer >/dev/null
 # The tick timers and the pull-deploy timer start only after the app is
 # serving (ADR-009 stage 3); install-pull-deploy.sh enabled the deploy timer, so
 # put it back to what it was before this run (off on a first install, on if it was).
 serving_state_settle_timers
+# A box that was already serving (its deploy timer was on) gets the nightly sweep and the patch-floors
+# timer enabled here, idempotently; a first install leaves every tick timer off until the app serves.
+# Existing boxes without a re-bootstrap: sudo bash scripts/audit/enable-timers.sh
+# Ownership first: a refusal here must not leave the checkout root-owned or skip the preflight below.
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+if [ "${SERVING_DEPLOY_TIMER_ENABLED:-0}" = 1 ]; then
+  GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/audit/enable-timers.sh" \
+    || echo "[bootstrap] WARNING: the audit, estate-sweep and patch-floors timers were NOT all enabled (exit $?); fix the cause above, then: sudo bash $APP_DIR/scripts/audit/enable-timers.sh" >&2
+fi
 
 step "app: preflight"
 if bash "$APP_DIR/scripts/new-box/env-preflight.sh" "$ENV_FILE"; then

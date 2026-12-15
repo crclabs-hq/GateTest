@@ -196,13 +196,14 @@ describe('plain product questions stay answered when they confidently match a no
     }
   });
 
-  it('the amount template reads the amount as a tier\'s own price: $99 is the Full Scan, $29 is each tier priced $29', async () => {
-    assert.deepEqual(dd.retrievalQuestions('what is included in the $99 plan'), ['what is included in the Full Scan']);
-    assert.ok(dd.retrievalQuestions('what does the $29 scan do').length >= 2);
-    const body = await stateless('what is included in the $99 plan');
+  it('the amount template reads the amount as a tier\'s own price: $149 is Full Scan and Starter, $599 is Forensic Scan, $39 is each tier priced $39', async () => {
+    assert.deepEqual(dd.retrievalQuestions('what is included in the $149 plan'), ['what is included in the Full Scan', 'what is included in the Starter']);
+    assert.deepEqual(dd.retrievalQuestions('what is included in the $599 plan'), ['what is included in the Forensic Scan']);
+    assert.ok(dd.retrievalQuestions('what does the $39 scan do').length >= 2);
+    const body = await stateless('what is included in the $149 plan');
     assert.ok(body.citations.some((c) => c.id === 'tier.full'));
     // the same shape with a complaint, a second clause, or an amount that is no tier's price is not the template and is not automated
-    for (const m of ['what is included in the $99 plan, I was charged twice', 'what is included in the $99 plan and refund me', 'I want my $99 back, what is included in the $99 plan', 'what does the $7 scan do']) {
+    for (const m of ['what is included in the $149 plan, I was charged twice', 'what is included in the $149 plan and refund me', 'I want my $149 back, what is included in the $149 plan', 'what does the $7 scan do']) {
       assert.equal(dd.unlockingTemplate(m), null, m);
       assert.ok(!automated(await stateless(m)), m);
     }
@@ -243,7 +244,7 @@ describe('the new answer-templates are whole-message, closed grammars', () => {
   const POSITIVE = [
     ['priceBare', 'pricing?'], ['priceHowMuch', 'how much is a quick scan?'], ['priceWhatCost', 'what does a full scan cost'],
     ['priceOf', 'forensic scan price'], ['priceCheapest', 'what is the cheapest plan?'], ['priceDiff', 'difference in price between full and scan + fix?'],
-    ['freeTool', 'is the mcp server free'], ['licence', 'what license is the cli under'], ['amountTier', 'what does the $29 scan do'],
+    ['freeTool', 'is the mcp server free'], ['licence', 'what license is the cli under'], ['amountTier', 'what does the $39 scan do'],
     ['aboutCodeIs', 'what is the billing module'],
   ];
   const APPENDS = [' and refund me', ', I was charged', ' i paid twice', ' for my card', ' 💰', ' $5', ' twenty nine', ' stole', ' pls refund', ' - thief'];

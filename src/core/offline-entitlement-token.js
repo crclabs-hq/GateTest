@@ -7,6 +7,7 @@
  */
 
 const crypto = require('crypto');
+const { canonicalJson } = require('./dsse-envelope');
 
 const TOKEN_PREFIX = 'gtent1';
 const TOKEN_VERSION = 1;
@@ -33,20 +34,6 @@ function parseTimestampMs(value) {
     return Number.isFinite(ms) && ms >= 0 ? ms : null;
   }
   return null;
-}
-
-function canonicalJson(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(',')}]`;
-  }
-  if (value !== null && typeof value === 'object') {
-    const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
-  }
-  if (typeof value === 'number' && !Number.isFinite(value)) {
-    throw new TypeError('Canonical JSON does not allow non-finite numbers');
-  }
-  return JSON.stringify(value === undefined ? null : value);
 }
 
 function decodeStrictBase64Url(segment) {

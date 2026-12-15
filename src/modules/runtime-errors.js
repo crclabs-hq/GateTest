@@ -33,7 +33,7 @@ const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { launchBrowser } = require('../core/browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 const { accessBlock, pageTitle } = require('./live-access');
 
@@ -72,34 +72,12 @@ class RuntimeErrorsModule extends BaseModule {
       return;
     }
 
-    let playwright;
-    try {
-      playwright = require('playwright');
-    } catch {
-      // Fallback: Playwright is installed in website/node_modules in
-      // this monorepo (workspace-scoped). Customers running the CLI
-      // from a project root that has Playwright installed via the
-      // website workspace need this fallback or runtime-errors will
-      // falsely report playwright-missing while the binary is actually
-      // available a directory level deeper.
-      const path = require('node:path');
-      const candidates = [
-        path.join(__dirname, '..', '..', 'website'),
-        path.join(process.cwd(), 'website'),
-      ];
-      for (const fromDir of candidates) {
-        try {
-          const resolved = require.resolve('playwright', { paths: [fromDir] });
-          playwright = require(resolved);
-          break;
-        } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-      }
-      if (!playwright) {
-        this._notChecked(result,
-          'Playwright not available in this environment — runtime checks skipped. ' +
-          'Install playwright + chromium to enable live error capture: npm install playwright && npx playwright install chromium');
-        return;
-      }
+    const playwright = resolvePlaywright();
+    if (!playwright) {
+      this._notChecked(result,
+        'Playwright not available in this environment — runtime checks skipped. ' +
+        'Install playwright + chromium to enable live error capture: npm install playwright && npx playwright install chromium');
+      return;
     }
 
     let browser;

@@ -16,25 +16,10 @@
 const { nodeLine, memberPath } = require('./cfg-taint-domain');
 const { analyzeRegex } = require('./regex-ambiguity');
 const { countCaptures } = require('./regex-ast');
+const { FN_TYPES, walkAst } = require('./ast-walk');
 
-const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const ROOT_NAME_RE = /(?:^|\.)_?(?:root|rootPath|rootDir|base|baseDir|basePath|dir|from)$/i;
 const FS_SINK_RE = /^(?:stat|lstat|open|readFile|readFileSync|createReadStream|sendFile|sendfile|stream|send)$/;
-
-function walkAst(node, visitor, skipNestedFns = false, isRoot = true) {
-  if (!node || typeof node !== 'object') return;
-  if (!isRoot && skipNestedFns && FN_TYPES.has(node.type)) return;
-  if (visitor(node) === false) return;
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      for (const item of val) walkAst(item, visitor, skipNestedFns, false);
-    } else if (val && typeof val === 'object' && val.type) {
-      walkAst(val, visitor, skipNestedFns, false);
-    }
-  }
-}
 
 function exprMentionsRoot(expr, rootNames) {
   let hit = false;
@@ -268,16 +253,23 @@ function analyzeRegexAndBackrefPatterns(program, findings) {
   }, false);
 }
 
-function analyzeJsExtraPatterns(program) {
+const PATH_CONTAINMENT_JOIN_RE = /\b(?:join|resolve)\b/;
+const PATH_CONTAINMENT_SINK_RE = /\b(?:stat|lstat|open|readFile|readFileSync|createReadStream|sendFile|sendfile|stream|send)\b/;
+
+function analyzeJsExtraPatterns(program, code = null) {
   const findings = [];
-  inspectPathContainmentBody(program, 1, findings);
-  walkAst(program, (fnNode) => {
-    if (FN_TYPES.has(fnNode.type) && fnNode.body && fnNode.body.type === 'BlockStatement') {
-      inspectPathContainmentBody(fnNode.body, nodeLine(fnNode), findings);
-    }
-    return true;
-  }, false);
-  analyzeRegexAndBackrefPatterns(program, findings);
+  if (code === null || (PATH_CONTAINMENT_JOIN_RE.test(code) && PATH_CONTAINMENT_SINK_RE.test(code))) {
+    inspectPathContainmentBody(program, 1, findings);
+    walkAst(program, (fnNode) => {
+      if (FN_TYPES.has(fnNode.type) && fnNode.body && fnNode.body.type === 'BlockStatement') {
+        inspectPathContainmentBody(fnNode.body, nodeLine(fnNode), findings);
+      }
+      return true;
+    }, false);
+  }
+  if (code === null || code.includes('/') || code.includes('RegExp')) {
+    analyzeRegexAndBackrefPatterns(program, findings);
+  }
   return findings;
 }
 

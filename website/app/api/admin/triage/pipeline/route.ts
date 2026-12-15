@@ -35,60 +35,19 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-// ----------------------------------------------------------------------------
-// Types — mirror the correlator's public surface. Replicated here as TS
-// interfaces because the correlator ships as a .js module; keeping them
-// local avoids a typedef-chasing dependency at build time. Kept verbatim
-// in sync with the correlator's spec.
-// ----------------------------------------------------------------------------
-
 type StageState = "ok" | "stale" | "behind" | "failing" | "missing" | "unknown";
-
 interface StageReport {
-  stage: "source" | "ci" | "deploy" | "live";
-  ok: boolean;
-  state?: StageState;
-  sha: string | null;
-  shortSha: string | null;
-  timestamp: string | null;
-  ageMinutes: number | null;
-  conclusion?: string | null;
-  url?: string | null;
-  error?: string;
-  details?: string[];
+  stage: "source" | "ci" | "deploy" | "live"; ok: boolean; state?: StageState;
+  sha: string | null; shortSha: string | null; timestamp: string | null; ageMinutes: number | null;
+  conclusion?: string | null; url?: string | null; error?: string; details?: string[];
 }
-
-interface PipelineVerdict {
-  stuckAt: "source" | "ci" | "deploy" | "live" | "none" | "unknown";
-  confidence: "low" | "medium" | "high";
-  summary: string;
-  reasons: string[];
-}
-
-interface CommitDelta {
-  behind: number;
-  commits: Array<{ sha: string; message: string; author?: string }>;
-}
-
-interface TraceInput {
-  source: StageReport;
-  ci: StageReport;
-  deploy: StageReport;
-  live: StageReport;
-}
-
-// ----------------------------------------------------------------------------
-// Correlator import — .js module loaded via require. eslint config
-// already exempts app/api/**/route.ts from no-require-imports, so no
-// inline disable directive is needed.
-// ----------------------------------------------------------------------------
+interface PipelineVerdict { stuckAt: "source" | "ci" | "deploy" | "live" | "none" | "unknown"; confidence: "low" | "medium" | "high"; summary: string; reasons: string[]; }
+interface CommitDelta { behind: number; commits: Array<{ sha: string; message: string; author?: string }>; }
+interface TraceInput { source: StageReport; ci: StageReport; deploy: StageReport; live: StageReport; }
 
 const { trace, renderTraceMarkdown } = require("@/app/lib/pipeline-trace/correlator.js") as {
   trace: (input: TraceInput) => { verdict: PipelineVerdict; stages: StageReport[] };
-  renderTraceMarkdown: (
-    verdict: PipelineVerdict,
-    stages: StageReport[]
-  ) => string;
+  renderTraceMarkdown: (verdict: PipelineVerdict, stages: StageReport[]) => string;
 };
 
 // Token selection delegated to getBestGitHubToken(owner) from admin-github-profiles.
@@ -176,272 +135,86 @@ function ageMinutesFrom(iso: string | null | undefined, now: number): number | n
   return Math.max(0, Math.floor((now - t) / 60_000));
 }
 
-// ----------------------------------------------------------------------------
-// Stage 1 — Source HEAD
-// ----------------------------------------------------------------------------
+const emptyStage = (stage: StageReport["stage"], extra: Partial<StageReport> = {}): StageReport => ({
+  stage, ok: false, sha: null, shortSha: null, timestamp: null, ageMinutes: null, ...extra,
+});
+const repoSlug = (p: RepoParts) => `${encodeURIComponent(p.owner)}/${encodeURIComponent(p.repo)}`;
 
-interface SourceCtx {
-  defaultBranch: string;
-}
+interface SourceCtx { defaultBranch: string; }
 
-async function gatherSource(
-  parts: RepoParts,
-  token: string,
-  now: number
-): Promise<{ stage: StageReport; ctx: SourceCtx | null }> {
-  const baseFail: StageReport = {
-    stage: "source",
-    ok: false,
-    sha: null,
-    shortSha: null,
-    timestamp: null,
-    ageMinutes: null,
-  };
-
-  // Resolve default branch
-  const repoRes = await githubFetch(
-    `/repos/${encodeURIComponent(parts.owner)}/${encodeURIComponent(parts.repo)}`,
-    token
-  );
-  if (!repoRes.ok) {
-    return {
-      stage: { ...baseFail, error: repoRes.error || `repo lookup failed (HTTP ${repoRes.status})` },
-      ctx: null,
-    };
-  }
-  const repoData = repoRes.data as { default_branch?: string } | null;
-  const defaultBranch = repoData?.default_branch || "main";
-
-  const branchRes = await githubFetch(
-    `/repos/${encodeURIComponent(parts.owner)}/${encodeURIComponent(parts.repo)}/branches/${encodeURIComponent(defaultBranch)}`,
-    token
-  );
-  if (!branchRes.ok) {
-    return {
-      stage: { ...baseFail, error: branchRes.error || `branch lookup failed (HTTP ${branchRes.status})` },
-      ctx: { defaultBranch },
-    };
-  }
-  const branchData = branchRes.data as
-    | {
-        commit?: {
-          sha?: string;
-          html_url?: string;
-          commit?: { committer?: { date?: string } };
-        };
-      }
-    | null;
-
-  const sha = branchData?.commit?.sha || null;
-  const timestamp = branchData?.commit?.commit?.committer?.date || null;
-  const url = branchData?.commit?.html_url || null;
-
+async function gatherSource(parts: RepoParts, token: string, now: number): Promise<{ stage: StageReport; ctx: SourceCtx | null }> {
+  const slug = repoSlug(parts);
+  const repoRes = await githubFetch(`/repos/${slug}`, token);
+  if (!repoRes.ok) return { stage: emptyStage("source", { error: repoRes.error || `repo lookup failed (HTTP ${repoRes.status})` }), ctx: null };
+  const defaultBranch = (repoRes.data as { default_branch?: string } | null)?.default_branch || "main";
+  const branchRes = await githubFetch(`/repos/${slug}/branches/${encodeURIComponent(defaultBranch)}`, token);
+  if (!branchRes.ok) return { stage: emptyStage("source", { error: branchRes.error || `branch lookup failed (HTTP ${branchRes.status})` }), ctx: { defaultBranch } };
+  const commit = (branchRes.data as { commit?: { sha?: string; html_url?: string; commit?: { committer?: { date?: string } } } } | null)?.commit;
+  const sha = commit?.sha || null;
+  const timestamp = commit?.commit?.committer?.date || null;
   return {
-    stage: {
-      stage: "source",
-      ok: true,
-      sha,
-      shortSha: sha ? sha.slice(0, 7) : null,
-      timestamp,
-      ageMinutes: ageMinutesFrom(timestamp, now),
-      url,
-      details: [`branch: ${defaultBranch}`],
-    },
+    stage: emptyStage("source", { ok: true, sha, shortSha: sha ? sha.slice(0, 7) : null, timestamp, ageMinutes: ageMinutesFrom(timestamp, now), url: commit?.html_url || null, details: [`branch: ${defaultBranch}`] }),
     ctx: { defaultBranch },
   };
 }
 
-// ----------------------------------------------------------------------------
-// Stage 2 — CI (with failed-job peek when conclusion = failure)
-// ----------------------------------------------------------------------------
-
-type CIRun = {
-  id?: number;
-  head_sha?: string;
-  created_at?: string;
-  conclusion?: string | null;
-  status?: string;
-  html_url?: string;
-  name?: string;
-};
-
-type CIJob = {
-  name?: string;
-  conclusion?: string;
-  steps?: Array<{ name?: string; conclusion?: string }>;
-};
-
-async function gatherCI(
-  parts: RepoParts,
-  defaultBranch: string,
-  token: string,
-  now: number
-): Promise<StageReport> {
-  const baseFail: StageReport = {
-    stage: "ci",
-    ok: false,
-    sha: null,
-    shortSha: null,
-    timestamp: null,
-    ageMinutes: null,
-  };
-
-  const branch = encodeURIComponent(defaultBranch);
-  const res = await githubFetch(
-    `/repos/${encodeURIComponent(parts.owner)}/${encodeURIComponent(parts.repo)}/actions/runs?branch=${branch}&per_page=1`,
-    token
-  );
-  if (!res.ok) {
-    return { ...baseFail, error: res.error || `HTTP ${res.status}` };
-  }
-  const data = res.data as { workflow_runs?: CIRun[] } | null;
-  const runs = Array.isArray(data?.workflow_runs) ? data!.workflow_runs : [];
-  if (runs.length === 0) {
-    return {
-      stage: "ci",
-      ok: true,
-      sha: null,
-      shortSha: null,
-      timestamp: null,
-      ageMinutes: null,
-      details: ["no workflow runs found"],
-    };
-  }
+async function gatherCI(parts: RepoParts, defaultBranch: string, token: string, now: number): Promise<StageReport> {
+  const slug = repoSlug(parts);
+  const res = await githubFetch(`/repos/${slug}/actions/runs?branch=${encodeURIComponent(defaultBranch)}&per_page=1`, token);
+  if (!res.ok) return emptyStage("ci", { error: res.error || `HTTP ${res.status}` });
+  const runs = (res.data as { workflow_runs?: Array<{ id?: number; head_sha?: string; created_at?: string; conclusion?: string | null; status?: string; html_url?: string; name?: string }> } | null)?.workflow_runs;
+  if (!Array.isArray(runs) || runs.length === 0) return emptyStage("ci", { ok: true, details: ["no workflow runs found"] });
   const run = runs[0];
   const sha = run.head_sha || null;
   const timestamp = run.created_at || null;
   const details: string[] = run.name ? [`workflow: ${run.name}`] : [];
-
-  // When CI failed, fetch the first few failed job names + their failed step.
   if (run.conclusion === "failure" && typeof run.id === "number") {
-    const jobsRes = await githubFetch(
-      `/repos/${encodeURIComponent(parts.owner)}/${encodeURIComponent(parts.repo)}/actions/runs/${run.id}/jobs?filter=latest&per_page=10`,
-      token
-    );
+    const jobsRes = await githubFetch(`/repos/${slug}/actions/runs/${run.id}/jobs?filter=latest&per_page=10`, token);
     if (jobsRes.ok) {
-      const jobsData = jobsRes.data as { jobs?: CIJob[] } | null;
-      const failedJobs = (jobsData?.jobs || []).filter((j) => j.conclusion === "failure");
-      for (const job of failedJobs.slice(0, 3)) {
+      const jobs = ((jobsRes.data as { jobs?: Array<{ name?: string; conclusion?: string; steps?: Array<{ name?: string; conclusion?: string }> }> } | null)?.jobs || [])
+        .filter((j) => j.conclusion === "failure");
+      for (const job of jobs.slice(0, 3)) {
         details.push(`✗ job: ${job.name || "unknown"}`);
         const failedStep = (job.steps || []).find((s) => s.conclusion === "failure");
         if (failedStep?.name) details.push(`  step: ${failedStep.name}`);
       }
     }
   }
-
-  return {
-    stage: "ci",
-    ok: true,
-    sha,
-    shortSha: sha ? sha.slice(0, 7) : null,
-    timestamp,
-    ageMinutes: ageMinutesFrom(timestamp, now),
-    conclusion: run.conclusion ?? null,
-    state: (run.status as StageState | undefined) ?? undefined,
-    url: run.html_url || null,
-    details,
-  };
+  return emptyStage("ci", {
+    ok: true, sha, shortSha: sha ? sha.slice(0, 7) : null, timestamp, ageMinutes: ageMinutesFrom(timestamp, now),
+    conclusion: run.conclusion ?? null, state: (run.status as StageState | undefined) ?? undefined, url: run.html_url || null, details,
+  });
 }
 
-// ----------------------------------------------------------------------------
-// Stage 3 — Deploy
-// ----------------------------------------------------------------------------
+async function gatherDeploy(parts: RepoParts, defaultBranch: string, token: string, now: number): Promise<StageReport> {
+  const slug = repoSlug(parts);
+  const res = await githubFetch(`/repos/${slug}/deployments?ref=${encodeURIComponent(defaultBranch)}&per_page=5`, token);
+  if (!res.ok) return emptyStage("deploy", { error: res.error || `HTTP ${res.status}` });
+  const deployments = (Array.isArray(res.data) ? res.data : []) as Array<{ id?: number; sha?: string; created_at?: string; environment?: string }>;
+  if (deployments.length === 0) return emptyStage("deploy", { ok: true, details: ["no deployments registered on default branch"] });
 
-async function gatherDeploy(
-  parts: RepoParts,
-  defaultBranch: string,
-  token: string,
-  now: number
-): Promise<StageReport> {
-  const baseFail: StageReport = {
-    stage: "deploy",
-    ok: false,
-    sha: null,
-    shortSha: null,
-    timestamp: null,
-    ageMinutes: null,
-  };
-
-  const ref = encodeURIComponent(defaultBranch);
-  const res = await githubFetch(
-    `/repos/${encodeURIComponent(parts.owner)}/${encodeURIComponent(parts.repo)}/deployments?ref=${ref}&per_page=5`,
-    token
-  );
-  if (!res.ok) {
-    return { ...baseFail, error: res.error || `HTTP ${res.status}` };
-  }
-  const deployments = (Array.isArray(res.data) ? res.data : []) as Array<{
-    id?: number;
-    sha?: string;
-    created_at?: string;
-    environment?: string;
-  }>;
-  if (deployments.length === 0) {
-    return {
-      stage: "deploy",
-      ok: true,
-      sha: null,
-      shortSha: null,
-      timestamp: null,
-      ageMinutes: null,
-      details: ["no deployments registered on default branch"],
-    };
-  }
-
-  // Pull latest status for each deployment in parallel
   const statusFetches = await Promise.all(
-    deployments.map((d) =>
-      typeof d.id === "number"
-        ? githubFetch(
-            `/repos/${encodeURIComponent(parts.owner)}/${encodeURIComponent(parts.repo)}/deployments/${d.id}/statuses?per_page=1`,
-            token
-          )
-        : Promise.resolve({ ok: false, status: 0, data: null })
-    )
+    deployments.map((d) => typeof d.id === "number"
+      ? githubFetch(`/repos/${slug}/deployments/${d.id}/statuses?per_page=1`, token)
+      : Promise.resolve({ ok: false, status: 0, data: null }))
   );
-
-  type DeploymentStatus = {
-    state?: string;
-    environment_url?: string;
-    target_url?: string;
-    log_url?: string;
-  };
-
-  const enriched = deployments.map((d, i) => {
-    const sf = statusFetches[i];
-    const statusList = sf.ok && Array.isArray(sf.data) ? (sf.data as DeploymentStatus[]) : [];
-    const latestStatus = statusList[0] || null;
-    return { deployment: d, latestStatus };
-  });
-
-  // Pick most recent successful, else most recent overall.
-  const successful = enriched.filter(
-    (e) => (e.latestStatus?.state || "").toLowerCase() === "success"
-  );
-  const chosen = successful[0] || enriched[0];
-
+  type DepStatus = { state?: string; environment_url?: string; target_url?: string };
+  const enriched = deployments.map((d, i) => ({
+    deployment: d,
+    latestStatus: statusFetches[i].ok && Array.isArray(statusFetches[i].data) ? (statusFetches[i].data as DepStatus[])[0] || null : null,
+  }));
+  const chosen = enriched.find((e) => (e.latestStatus?.state || "").toLowerCase() === "success") || enriched[0];
   const sha = chosen.deployment.sha || null;
   const timestamp = chosen.deployment.created_at || null;
   const state = chosen.latestStatus?.state || null;
-  const envUrl = chosen.latestStatus?.environment_url || null;
-  const targetUrl = chosen.latestStatus?.target_url || null;
   const environment = chosen.deployment.environment || null;
-
-  const details: string[] = [];
-  if (environment) details.push(`environment: ${environment}`);
-  if (state) details.push(`status: ${state}`);
-
-  return {
-    stage: "deploy",
-    ok: true,
-    sha,
-    shortSha: sha ? sha.slice(0, 7) : null,
-    timestamp,
-    ageMinutes: ageMinutesFrom(timestamp, now),
+  const details = [environment && `environment: ${environment}`, state && `status: ${state}`].filter(Boolean) as string[];
+  return emptyStage("deploy", {
+    ok: true, sha, shortSha: sha ? sha.slice(0, 7) : null, timestamp, ageMinutes: ageMinutesFrom(timestamp, now),
     state: (state as StageState | null) || undefined,
-    url: envUrl || targetUrl || environment || null,
+    url: chosen.latestStatus?.environment_url || chosen.latestStatus?.target_url || environment || null,
     details,
-  };
+  });
 }
 
 // ----------------------------------------------------------------------------
@@ -498,37 +271,26 @@ function diagnoseCacheHeaders(headers: Headers): string[] {
   return diagnoses;
 }
 
-const SHA_RE_40 = /\b([a-f0-9]{40})\b/i;
+const SHA_PATTERNS = [
+  /<meta\s+name=["']commit["']\s+content=["']([a-f0-9]{40})["']/i,
+  /<meta\s+name=["']git-sha["']\s+content=["']([a-f0-9]{40})["']/i,
+  /<meta\s+name=["']version["']\s+content=["']([a-f0-9]{40})["']/i,
+  /<!--\s*commit:\s*([a-f0-9]{40})\s*-->/i,
+  // JSON keys in priority order, one pattern each: an alternation would take whichever key comes first in the body.
+  /"commit"\s*:\s*"([a-f0-9]{40})"/i,
+  /"buildId"\s*:\s*"([a-f0-9]{40})"/i,
+  /"version"\s*:\s*"([a-f0-9]{40})"/i,
+];
 
 function extractSha(body: string): { sha: string | null; nextBuildId: string | null } {
-  // Priority 1: <meta name="commit" content="<40-hex>">
-  const meta1 = body.match(/<meta\s+name=["']commit["']\s+content=["']([a-f0-9]{40})["']/i);
-  if (meta1) return { sha: meta1[1], nextBuildId: null };
-  // Priority 2: <meta name="git-sha" content="<40-hex>">
-  const meta2 = body.match(/<meta\s+name=["']git-sha["']\s+content=["']([a-f0-9]{40})["']/i);
-  if (meta2) return { sha: meta2[1], nextBuildId: null };
-  // Priority 3: <meta name="version" content="<40-hex>">
-  const meta3 = body.match(/<meta\s+name=["']version["']\s+content=["']([a-f0-9]{40})["']/i);
-  if (meta3) return { sha: meta3[1], nextBuildId: null };
-  // Priority 5: <!-- commit: <sha> -->
-  const comment = body.match(/<!--\s*commit:\s*([a-f0-9]{40})\s*-->/i);
-  if (comment) return { sha: comment[1], nextBuildId: null };
-  // Priority 6: JSON-shaped "commit":"...", "buildId":"...", "version":"..."
-  const jsonCommit = body.match(/"commit"\s*:\s*"([a-f0-9]{40})"/i);
-  if (jsonCommit) return { sha: jsonCommit[1], nextBuildId: null };
-  const jsonBuildId40 = body.match(/"buildId"\s*:\s*"([a-f0-9]{40})"/i);
-  if (jsonBuildId40) return { sha: jsonBuildId40[1], nextBuildId: null };
-  const jsonVersion = body.match(/"version"\s*:\s*"([a-f0-9]{40})"/i);
-  if (jsonVersion) return { sha: jsonVersion[1], nextBuildId: null };
-  // Priority 4: Next.js build ID (NOT a commit SHA, but the closest available)
-  const nextBuild = body.match(/_next\/static\/([A-Za-z0-9_-]+)\//);
-  if (nextBuild && nextBuild[1] !== "chunks" && nextBuild[1] !== "css" && nextBuild[1] !== "media") {
-    return { sha: null, nextBuildId: nextBuild[1] };
+  for (const re of SHA_PATTERNS) {
+    const m = body.match(re);
+    if (m) return { sha: m[1], nextBuildId: null };
   }
-  // Last-ditch JSON buildId of any shape
+  const nextBuild = body.match(/_next\/static\/([A-Za-z0-9_-]+)\//);
+  if (nextBuild && !["chunks", "css", "media"].includes(nextBuild[1])) return { sha: null, nextBuildId: nextBuild[1] };
   const jsonBuildIdAny = body.match(/"buildId"\s*:\s*"([A-Za-z0-9_-]+)"/i);
-  if (jsonBuildIdAny) return { sha: null, nextBuildId: jsonBuildIdAny[1] };
-  return { sha: null, nextBuildId: null };
+  return { sha: null, nextBuildId: jsonBuildIdAny ? jsonBuildIdAny[1] : null };
 }
 
 function formatAgeHuman(seconds: number): string {

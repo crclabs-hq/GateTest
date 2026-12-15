@@ -1,0 +1,281 @@
+{
+  "schema": 1,
+  "week": "2026-W49",
+  "generatedAt": "2026-12-14T12:17:13.381Z",
+  "elapsedMs": 132914,
+  "repoCount": 15,
+  "blockingTotal": 5,
+  "status": "NOT CHECKED",
+  "completeCoverage": false,
+  "reason": "incomplete coverage: 5 unparsed file(s) prevent PASSED status",
+  "seed": "adr034-2026-W49",
+  "maxPerRepoPerRule": 5,
+  "unparsedFiles": 5,
+  "totalFindings": 5,
+  "sampled": [
+    {
+      "rule": "secrets",
+      "repo": "labstack_echo",
+      "commit": "59aacddc4a13904b8a80a76f1ec838c495b5feca",
+      "file": "_fixture/certs/key.pem",
+      "line": 1,
+      "severity": "error",
+      "message": "Private key material is committed in this file"
+    },
+    {
+      "rule": "ci-security:branch-pin",
+      "repo": "gorilla_mux",
+      "commit": "db9d1d0073d27a0a2d9a8c1bc52aa0af4374d265",
+      "file": ".github/workflows/security.yml",
+      "line": 29,
+      "severity": "error",
+      "message": "\"securego/gosec@master\" pinned to a branch/non-version ref — the action can change under you at any time (supply-chain risk)"
+    },
+    {
+      "rule": "web-headers:cors-wildcard-with-credentials",
+      "repo": "encode_starlette",
+      "commit": "c150aac30f5933b51147745f7810363676076db8",
+      "file": "starlette/middleware/cors.py",
+      "line": 41,
+      "severity": "error",
+      "message": "`Access-Control-Allow-Origin: *` co-occurs with `Access-Control-Allow-Credentials: true` — cross-site credential theft surface, and browsers should (but don't always) reject it"
+    },
+    {
+      "rule": "ci-security:branch-pin",
+      "repo": "WordPress_wordpress-importer",
+      "commit": "2fd6589b4db2e1551ea7826f1ebe2dcc3db9f362",
+      "file": ".github/workflows/deploy.yml",
+      "line": 14,
+      "severity": "error",
+      "message": "\"10up/action-wordpress-plugin-deploy@stable\" pinned to a branch/non-version ref — the action can change under you at any time (supply-chain risk)"
+    },
+    {
+      "rule": "ci-security:branch-pin",
+      "repo": "WordPress_wordpress-importer",
+      "commit": "2fd6589b4db2e1551ea7826f1ebe2dcc3db9f362",
+      "file": ".github/workflows/deploy.yml",
+      "line": 12,
+      "severity": "error",
+      "message": "\"actions/checkout@master\" pinned to a branch/non-version ref — the action can change under you at any time (supply-chain risk)"
+    }
+  ],
+  "byRule": {
+    "secrets": 1,
+    "ci-security:branch-pin": 3,
+    "web-headers:cors-wildcard-with-credentials": 1
+  },
+  "sampledBlockingFindings": [
+    {
+      "rule": "secrets",
+      "repo": "labstack_echo",
+      "commit": "59aacddc4a13904b8a80a76f1ec838c495b5feca",
+      "file": "_fixture/certs/key.pem",
+      "line": 1,
+      "severity": "error",
+      "message": "Private key material is committed in this file"
+    },
+    {
+      "rule": "ci-security:branch-pin",
+      "repo": "gorilla_mux",
+      "commit": "db9d1d0073d27a0a2d9a8c1bc52aa0af4374d265",
+      "file": ".github/workflows/security.yml",
+      "line": 29,
+      "severity": "error",
+      "message": "\"securego/gosec@master\" pinned to a branch/non-version ref — the action can change under you at any time (supply-chain risk)"
+    },
+    {
+      "rule": "web-headers:cors-wildcard-with-credentials",
+      "repo": "encode_starlette",
+      "commit": "c150aac30f5933b51147745f7810363676076db8",
+      "file": "starlette/middleware/cors.py",
+      "line": 41,
+      "severity": "error",
+      "message": "`Access-Control-Allow-Origin: *` co-occurs with `Access-Control-Allow-Credentials: true` — cross-site credential theft surface, and browsers should (but don't always) reject it"
+    },
+    {
+      "rule": "ci-security:branch-pin",
+      "repo": "WordPress_wordpress-importer",
+      "commit": "2fd6589b4db2e1551ea7826f1ebe2dcc3db9f362",
+      "file": ".github/workflows/deploy.yml",
+      "line": 14,
+      "severity": "error",
+      "message": "\"10up/action-wordpress-plugin-deploy@stable\" pinned to a branch/non-version ref — the action can change under you at any time (supply-chain risk)"
+    },
+    {
+      "rule": "ci-security:branch-pin",
+      "repo": "WordPress_wordpress-importer",
+      "commit": "2fd6589b4db2e1551ea7826f1ebe2dcc3db9f362",
+      "file": ".github/workflows/deploy.yml",
+      "line": 12,
+      "severity": "error",
+      "message": "\"actions/checkout@master\" pinned to a branch/non-version ref — the action can change under you at any time (supply-chain risk)"
+    }
+  ],
+  "repos": [
+    {
+      "id": "lodash_lodash",
+      "url": "https://github.com/lodash/lodash",
+      "sha": "2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8",
+      "language": "js-ts",
+      "status": "scanned",
+      "elapsedMs": 12535,
+      "gateStatus": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "yargs_yargs",
+      "url": "https://github.com/yargs/yargs",
+      "sha": "9588a764365c0fd9a6b5dd2f76f2e1be805c5426",
+      "language": "js-ts",
+      "status": "scanned",
+      "elapsedMs": 6425,
+      "gateStatus": "NOT CHECKED",
+      "blockingTotal": 0,
+      "unparsedFiles": 1
+    },
+    {
+      "id": "chalk_chalk",
+      "url": "https://github.com/chalk/chalk",
+      "sha": "72110019e147683f60e13fa0ff5c14a0c27cd9fe",
+      "language": "js-ts",
+      "status": "scanned",
+      "elapsedMs": 16040,
+      "gateStatus": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "psf_requests",
+      "url": "https://github.com/psf/requests",
+      "sha": "3c7baaa05ab4aa49cc819ce3a819d260de19c157",
+      "language": "python",
+      "status": "scanned",
+      "elapsedMs": 1453,
+      "gateStatus": "NOT CHECKED",
+      "blockingTotal": 0,
+      "unparsedFiles": 1
+    },
+    {
+      "id": "pallets_jinja",
+      "url": "https://github.com/pallets/jinja",
+      "sha": "5ef70112a1ff19c05324ff889dd30405b1002044",
+      "language": "python",
+      "status": "scanned",
+      "elapsedMs": 1505,
+      "gateStatus": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "encode_starlette",
+      "url": "https://github.com/encode/starlette",
+      "sha": "c150aac30f5933b51147745f7810363676076db8",
+      "language": "python",
+      "status": "scanned",
+      "elapsedMs": 1619,
+      "gateStatus": "BLOCKED",
+      "blockingTotal": 1,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "spf13_cobra",
+      "url": "https://github.com/spf13/cobra",
+      "sha": "adbc8813901bba65827259daa8e22ff94ec1f30e",
+      "language": "go",
+      "status": "scanned",
+      "elapsedMs": 1254,
+      "gateStatus": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "gorilla_mux",
+      "url": "https://github.com/gorilla/mux",
+      "sha": "db9d1d0073d27a0a2d9a8c1bc52aa0af4374d265",
+      "language": "go",
+      "status": "scanned",
+      "elapsedMs": 1428,
+      "gateStatus": "BLOCKED",
+      "blockingTotal": 1,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "labstack_echo",
+      "url": "https://github.com/labstack/echo",
+      "sha": "59aacddc4a13904b8a80a76f1ec838c495b5feca",
+      "language": "go",
+      "status": "scanned",
+      "elapsedMs": 1559,
+      "gateStatus": "BLOCKED",
+      "blockingTotal": 1,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "square_retrofit",
+      "url": "https://github.com/square/retrofit",
+      "sha": "6efc1df84565b7e2f9fcf65c5b186137d7a44a65",
+      "language": "java",
+      "status": "scanned",
+      "elapsedMs": 75680,
+      "gateStatus": "NOT CHECKED",
+      "blockingTotal": 0,
+      "unparsedFiles": 1
+    },
+    {
+      "id": "FasterXML_jackson-core",
+      "url": "https://github.com/FasterXML/jackson-core",
+      "sha": "61fe015fcaf7cf842a976d37dbb39b2f1db295f3",
+      "language": "java",
+      "status": "scanned",
+      "elapsedMs": 4317,
+      "gateStatus": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "WordPress_classic-editor",
+      "url": "https://github.com/WordPress/classic-editor",
+      "sha": "bb8d0cc7bfafa7458d90503c44e3c7723cb7324c",
+      "language": "php-wordpress",
+      "status": "scanned",
+      "elapsedMs": 1355,
+      "gateStatus": "NOT CHECKED",
+      "blockingTotal": 0,
+      "unparsedFiles": 1
+    },
+    {
+      "id": "WordPress_wordpress-importer",
+      "url": "https://github.com/WordPress/wordpress-importer",
+      "sha": "2fd6589b4db2e1551ea7826f1ebe2dcc3db9f362",
+      "language": "php-wordpress",
+      "status": "scanned",
+      "elapsedMs": 4680,
+      "gateStatus": "BLOCKED",
+      "blockingTotal": 2,
+      "unparsedFiles": 1
+    },
+    {
+      "id": "terraform-aws-modules_terraform-aws-vpc",
+      "url": "https://github.com/terraform-aws-modules/terraform-aws-vpc",
+      "sha": "de96717ffa9ef9315ea14687055c0d53f85db5c6",
+      "language": "terraform",
+      "status": "scanned",
+      "elapsedMs": 1216,
+      "gateStatus": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0
+    },
+    {
+      "id": "terraform-aws-modules_terraform-aws-security-group",
+      "url": "https://github.com/terraform-aws-modules/terraform-aws-security-group",
+      "sha": "b3c1b2e8beff9671960f874f5569d77c803b0127",
+      "language": "terraform",
+      "status": "scanned",
+      "elapsedMs": 1744,
+      "gateStatus": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0
+    }
+  ]
+}

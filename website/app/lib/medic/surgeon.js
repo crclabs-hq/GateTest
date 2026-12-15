@@ -48,10 +48,12 @@
 
 const healStore = require('../heal/store');
 const { diagnoseWithClaude, sourceExcerpt } = require('../heal/diagnose');
+const { screenDiagnosisText, screenSecurityRegressions } = require('../fix-security-regression');
+const { checkServerSpend } = require('../server-spend-guard');
 const budget = require('./budget');
 const {
-  REASON_STORE_UNAVAILABLE, draftPrSentence, slugify,
-  resolveHost, readSource, bookDiagnosis, proposeDraftPr, recordStoreFailure,
+  REASON_STORE_UNAVAILABLE, draftPrSentence, slugify, resolveHost, readSource, bookDiagnosis,
+  proposeDraftPr, recordStoreFailure, buildMedicPrBody, finalizeRowProposal, formatStopReasons,
 } = require('./propose');
 
 const SURGEON_BRANCH_PREFIX = 'medic/surgeon/';
@@ -84,25 +86,19 @@ function targetOf(row) {
 }
 
 function prBody({ row, target, diag, evidence, runId, repoPath }) {
-  return [
-    `## Production error — diagnosed by the GateTest medic`,
-    '',
-    `- Sentry issue: ${target.issueUrl ? `${target.issueUrl} ` : ''}(id \`${row.sentryId}\`)`,
-    `- File: \`${repoPath}${target.lineno ? `:${target.lineno}` : ''}\``,
-    `- Function: \`${target.functionName || '?'}\``,
-    `- Confidence: ${diag.confidence}`,
-    `- Medic run: ${runId ?? 'n/a'} · heal_log row ${row.id}`,
-    '',
-    '### Diagnosis',
-    diag.diagnosis,
-    '',
-    '### Evidence',
-    '```json',
-    JSON.stringify(evidence ?? null, null, 2),
-    '```',
-    '',
-    DRAFT_PR_SENTENCE,
-  ].join('\n');
+  return buildMedicPrBody({
+    heading: '## Production error — diagnosed by the GateTest medic',
+    metaLines: [
+      `- Sentry issue: ${target.issueUrl ? `${target.issueUrl} ` : ''}(id \`${row.sentryId}\`)`,
+      `- File: \`${repoPath}${target.lineno ? `:${target.lineno}` : ''}\``,
+      `- Function: \`${target.functionName || '?'}\``,
+      `- Confidence: ${diag.confidence}`,
+      `- Medic run: ${runId ?? 'n/a'} · heal_log row ${row.id}`,
+    ],
+    diagnosis: diag.diagnosis,
+    evidence,
+    sentence: DRAFT_PR_SENTENCE,
+  });
 }
 
 /** One observed row, start to finish. Never throws; returns the row's outcome. */
@@ -115,9 +111,11 @@ async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
   const source = await readSource(host, repoCfg, mapped);
   const t0 = Date.now();
 
+  const spendCheck = (deps.spendGuard && deps.spendGuard.checkServerSpend) || checkServerSpend;
   const diag = await diagnoseWithClaude(target, {
     fetch: deps.fetch || globalThis.fetch,
     env: deps.env,
+    meter: { check: () => spendCheck({ sql: deps.sql, now: deps.now }) },
     source: source.ok ? { path: repoPath, excerpt: sourceExcerpt(source.content, target.lineno) } : null,
   });
   // Booked onto the caller's object the moment it is known (reviews A10,
@@ -129,41 +127,48 @@ async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
     return { id: row.id, status: 'failed', reason, ...booking };
   }
 
+  let safeDiagnosis;
+  try {
+    const screenText = deps.screenDiagnosisText || screenDiagnosisText;
+    safeDiagnosis = await screenText(diag.diagnosis);
+  } catch (err) {
+    const reason = `security screen failed on diagnosis: ${err instanceof Error ? err.message : String(err)}`;
+    await healStore.markFailed(deps.sql, { id: row.id, reason, medicRunId: ctx.runId });
+    return { id: row.id, status: 'failed', reason, ...booking };
+  }
+  const screenedDiag = { ...diag, diagnosis: safeDiagnosis };
+
   await healStore.markDiagnosed(deps.sql, {
     id: row.id,
-    diagnosis: diag.diagnosis,
-    patch: diag.patch,
-    confidence: diag.confidence,
+    diagnosis: screenedDiag.diagnosis,
+    patch: screenedDiag.patch,
+    confidence: screenedDiag.confidence,
     medicRunId: ctx.runId,
     durationMs: Date.now() - t0,
   });
-  const summary = { id: row.id, confidence: diag.confidence, diagnosis: diag.diagnosis, ...booking };
+  const summary = { id: row.id, confidence: screenedDiag.confidence, diagnosis: screenedDiag.diagnosis, ...booking };
 
   let proposal;
   if (!source.ok) proposal = { ok: false, reason: source.reason };
-  else if (!diag.patch) proposal = { ok: false, reason: 'the diagnosis carries no patch' };
+  else if (!screenedDiag.patch) proposal = { ok: false, reason: 'the diagnosis carries no patch' };
   else {
     try {
       const title = `medic(surgeon): ${row.errorType} in ${repoPath}`;
       proposal = await proposeDraftPr(host, repoCfg, {
         repoPath,
         content: source.content,
-        patch: diag.patch,
+        patch: screenedDiag.patch,
         branch: `${SURGEON_BRANCH_PREFIX}${row.id}-${slugFor(row)}`,
         title,
         commitMessage: `${title}\n\nSentry issue ${row.sentryId}; heal_log row ${row.id}; medic run ${ctx.runId ?? 'n/a'}.`,
-        body: prBody({ row, target, diag, evidence: ctx.evidence, runId: ctx.runId, repoPath }),
+        body: prBody({ row, target, diag: screenedDiag, evidence: ctx.evidence, runId: ctx.runId, repoPath }),
+        screenPatch: deps.screenSecurityRegressions || screenSecurityRegressions,
       });
     } catch (err) {
       proposal = { ok: false, reason: `proposal threw: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
-  if (!proposal.ok) {
-    await healStore.markFailed(deps.sql, { id: row.id, reason: proposal.reason, medicRunId: ctx.runId });
-    return { ...summary, status: 'failed', reason: proposal.reason };
-  }
-  await healStore.markProposed(deps.sql, { id: row.id, proposalUrl: proposal.url });
-  return { ...summary, status: 'proposed', proposalUrl: proposal.url, branch: proposal.branch };
+  return finalizeRowProposal(deps, ctx, row, summary, proposal);
 }
 
 /** The registry action. */
@@ -243,11 +248,7 @@ async function executeSurgeon(deps, ctx) {
       storeWriteFailed,
       reason: allProposed
         ? `${proposed} draft PR(s) proposed`
-        : [
-            ledgerWriteFailed ? 'spend could not be booked in the usage ledger — rung stopped' : null,
-            storeWriteFailed ? 'a heal_log write failed — rung stopped' : null,
-            ...notProposed,
-          ].filter(Boolean).join('; '),
+        : formatStopReasons({ ledgerWriteFailed, storeWriteFailed, notProposed }),
       rows: results,
     };
     return { status: allProposed ? 'done' : 'failed', detail, verdict, settled: allProposed };

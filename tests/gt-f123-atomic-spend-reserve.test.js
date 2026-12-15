@@ -9,16 +9,16 @@
  *   2. Settle with lower actualCostUsd refunds unused headroom immediately.
  *   3. Handler throw or explicit release returns headroom (zero budget leak).
  *   4. Unreadable ledger / misconfigured ceiling fails closed with notChecked: true.
- *   5. BYOK is a zero-DB no-op; unset ceiling allows AND still meters usage.
+ *   5. BYOK is a zero-DB no-op; an unset ceiling is refused (D-C).
  *   6. Real production callers (aiReview, hn-reply drafter, forensic second-opinion)
  *      serialize concurrently under the ceiling and release on failure.
  */
 
 const { describe, it, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
-const https = require('node:https');
 const Module = require('node:module');
-const { EventEmitter } = require('node:events');
+// Pre-load guarded-fetch before mocking globalThis.fetch so NATIVE_FETCH captures real fetch.
+require('../src/core/guarded-fetch');
 
 const guard = require('../website/app/lib/server-spend-guard');
 const { usdFor } = require('../src/core/budget-tracker');
@@ -29,7 +29,7 @@ const { loadRoute } = require('./helpers/route-harness');
 const schemaLedger = require('./helpers/schema-ledger');
 
 const T0 = new Date('2026-12-07T03:00:00Z');
-const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY'];
+const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'];
 
 function makeGate() {
   let release;
@@ -233,7 +233,7 @@ describe('[GT-F.123] Atomic server spend reservation primitives', () => {
       assert.equal(paidSql.queries.length, 0, 'paid run never touches DB');
     }
 
-    // Negative controls: unpaid server key fails closed on "0" and meters on unset ceiling.
+    // Negative controls: unpaid server key fails closed on "0" and is refused on an unset ceiling (D-C).
     process.env.GATETEST_DAILY_API_BUDGET_USD = '0';
     const unpaidBad = await guard.reserveServerSpend({ sql: makeLedgerSql(), feature: '/api/chat', estimatedCostUsd: 1, now: T0 });
     assert.equal(unpaidBad.allowed, false);
@@ -245,10 +245,23 @@ describe('[GT-F.123] Atomic server spend reservation primitives', () => {
       { sql: uncfgSql, feature: '/api/chat', model: CHEAP_MODEL, estimatedCostUsd: 1, now: T0, extractUsage: () => ({ inputTokens: 1000, outputTokens: 200 }) },
       async () => 'uncfg-ok',
     );
-    assert.equal(uncfg.allowed, true);
-    assert.equal(uncfg.reservation.reason, 'not-configured');
-    assert.equal(uncfg.settlement.recorded, true, 'unset ceiling still records spend in usage_events');
-    assert.equal(uncfgSql.rows.length, 1);
+    assert.equal(uncfg.allowed, false, 'D-C: an unset ceiling is not checked, never unlimited');
+    assert.equal(uncfg.reservation.reason, 'ceiling-unset');
+    assert.equal(uncfgSql.rows.length, 0);
+    assert.equal(uncfg.settlement, null, 'a refused run settles nothing');
+    assert.equal(uncfg.result, null, 'a refused run never executes the callback');
+
+    // Positive control: with the ceiling set the same call runs, settles, and books one row.
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '1';
+    const cfgSql = makeLedgerSql();
+    const cfg = await guard.withServerSpendReservation(
+      { sql: cfgSql, feature: '/api/chat', model: CHEAP_MODEL, estimatedCostUsd: 0.1, now: T0, extractUsage: () => ({ inputTokens: 1000, outputTokens: 200 }) },
+      async () => 'cfg-ok',
+    );
+    assert.equal(cfg.allowed, true);
+    assert.equal(cfg.result, 'cfg-ok');
+    assert.equal(cfg.settlement.recorded !== false, true, 'ceiling set: the run is settled and recorded');
+    assert.equal(cfgSql.rows.length, 1);
   });
 
   it('ACTUAL COST PARSING & MEMORY SETTLE RETRY: null/""/false never coerce to $0; failed settle preserves reservation', async () => {
@@ -299,6 +312,7 @@ describe('[GT-F.123] Real production callers serialize concurrently under daily 
     process.env.GATETEST_DAILY_API_BUDGET_USD = (perCallEst * 3.5).toFixed(6);
     process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
     neonState.sql = makeLedgerSql();
 
     let modelCalls = 0;
@@ -419,25 +433,16 @@ describe('[GT-F.123] Real production callers serialize concurrently under daily 
     process.env.GATETEST_DAILY_API_BUDGET_USD = (perCallEst * 3.5).toFixed(6);
     process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
     neonState.sql = makeLedgerSql();
 
     let modelCalls = 0;
     const gate = makeGate();
-    mock.method(https, 'request', (_opts, cb) => {
+    mock.method(globalThis, 'fetch', async () => {
       modelCalls += 1;
       if (modelCalls > 3) gate.release();
-      const req = new EventEmitter();
-      req.setTimeout = () => {}; req.write = () => {};
-      req.end = () => {
-        gate.promise.then(() => {
-          const res = new EventEmitter();
-          res.statusCode = 200;
-          cb(res);
-          res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 500, output_tokens: 100 }, content: [{ type: 'text', text: '[]' }] })));
-          res.emit('end');
-        });
-      };
-      return req;
+      await gate.promise;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ usage: { input_tokens: 500, output_tokens: 100 }, content: [{ type: 'text', text: '[]' }] }) };
     });
     const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
     const pending = [0, 1, 2, 3].map(() => aiReview(ctx));

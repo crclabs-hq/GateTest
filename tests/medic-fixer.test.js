@@ -191,14 +191,14 @@ function fakeGluecron({ runs = [restRun(2782, { id: RUN_ID })], runsStatus = 200
 const FORBIDDEN_CALLS = /merge|dispatch|cancel|rerun|approve|review/i;
 
 const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL'];
-let savedEnv;
+const { allowServerSpend } = require('./helpers/server-ceiling'); let restoreCeiling; let savedEnv;
 beforeEach(() => {
   ledger.at(1); // the medic tables are the migration runner's (ADR-003)
   savedEnv = {};
-  for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
+  for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }  restoreCeiling = allowServerSpend(); // D-C: blank is not checked
 });
 afterEach(() => {
-  ledger.reset();
+  restoreCeiling(); ledger.reset();
   for (const k of ENV_KEYS) {
     if (savedEnv[k] === undefined) delete process.env[k];
     else process.env[k] = savedEnv[k];
@@ -980,8 +980,8 @@ describe('diagnose.js — the CI diagnosis shares the surgeon\'s model path', ()
 
   it('one model path: diagnoseWithClaude and diagnoseCiFailure both go through askModel (source pin)', () => {
     const src = read('website/app/lib/heal/diagnose.js');
-    assert.equal((src.match(/'x-api-key'/g) || []).length, 1, 'the secret is attached in exactly one place');
-    assert.equal((src.match(/fetchImpl\(/g) || []).length, 1, 'exactly one fetch of the model API');
+    assert.equal((src.match(/\bcallModel\(/g) || []).length, 1, 'exactly one canonical ai-gateway call');
+    assert.equal((src.match(/'x-api-key'/g) || []).length, 0, 'API key is attached only inside canonical ai-gateway');
     assert.match(src, /async function askModel\(/);
   });
 });

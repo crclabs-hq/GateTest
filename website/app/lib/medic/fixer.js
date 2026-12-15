@@ -80,6 +80,7 @@ const { diagnoseCiFailure, sourceExcerpt } = require('../heal/diagnose');
 const { repoPathFor } = require('../heal/repo-path');
 const ciLog = require('../heal/ci-log');
 const { logsFromAnswer } = require('../heal/ci-run');
+const { checkServerSpend } = require('../server-spend-guard');
 const budget = require('./budget');
 const { CONTROL_FIXER } = require('./store');
 // The secrets scanner's own redaction (one pattern table for the scanner
@@ -87,8 +88,8 @@ const { CONTROL_FIXER } = require('./store');
 // lib/trainers/hacker-news-monitor.js uses to reach the engine.
 const { redactSecrets } = require('../../../../src/modules/secrets');
 const {
-  draftPrSentence, slugify,
-  resolveHost, readSource, bookDiagnosis, proposeDraftPr, recordStoreFailure,
+  draftPrSentence, slugify, resolveHost, readSource, bookDiagnosis, proposeDraftPr,
+  recordStoreFailure, buildMedicPrBody, finalizeRowProposal, formatStopReasons,
 } = require('./propose');
 
 const FIXER_BRANCH_PREFIX = 'medic/fixer/';
@@ -135,26 +136,20 @@ function summaryOf(run, failedSteps) {
 }
 
 function prBody({ run, failedSteps, diag, evidence, runId, repoPath, healLogId }) {
-  return [
-    '## Merge gate red on main — diagnosed by the GateTest medic',
-    '',
-    `- Run: #${run.runNumber ?? '?'} (id \`${run.runId}\`)${run.htmlUrl ? ` ${run.htmlUrl}` : ''}`,
-    `- Commit: \`${run.sha || '?'}\``,
-    `- Failed steps: ${failedSteps.length > 0 ? failedSteps.map((s) => `\`${s}\``).join(', ') : '(not reported)'}`,
-    `- File: \`${repoPath}\``,
-    `- Confidence: ${diag.confidence}`,
-    `- Medic run: ${runId ?? 'n/a'} · heal_log row ${healLogId}`,
-    '',
-    '### Diagnosis',
-    diag.diagnosis,
-    '',
-    '### Evidence',
-    '```json',
-    JSON.stringify(evidence ?? null, null, 2),
-    '```',
-    '',
-    DRAFT_PR_SENTENCE,
-  ].join('\n');
+  return buildMedicPrBody({
+    heading: '## Merge gate red on main — diagnosed by the GateTest medic',
+    metaLines: [
+      `- Run: #${run.runNumber ?? '?'} (id \`${run.runId}\`)${run.htmlUrl ? ` ${run.htmlUrl}` : ''}`,
+      `- Commit: \`${run.sha || '?'}\``,
+      `- Failed steps: ${failedSteps.length > 0 ? failedSteps.map((s) => `\`${s}\``).join(', ') : '(not reported)'}`,
+      `- File: \`${repoPath}\``,
+      `- Confidence: ${diag.confidence}`,
+      `- Medic run: ${runId ?? 'n/a'} · heal_log row ${healLogId}`,
+    ],
+    diagnosis: diag.diagnosis,
+    evidence,
+    sentence: DRAFT_PR_SENTENCE,
+  });
 }
 
 /** The failed jobs' log tail, or the reason there is none. Reads only. */
@@ -202,9 +197,10 @@ async function treatRun(deps, ctx, row, { repoCfg, host, booking, run }) {
   }
   const sourced = await sourceFromLog(host, repoCfg, logs.logTail);
 
+  const spendCheck = (deps.spendGuard && deps.spendGuard.checkServerSpend) || checkServerSpend;
   const diag = await diagnoseCiFailure(
     { workflow: logs.workflow || run.workflow, runNumber: run.runNumber, sha: run.sha, failedSteps: logs.failedSteps, logTail: logs.logTail },
-    { fetch: deps.fetch || globalThis.fetch, env: deps.env, source: sourced ? { path: sourced.path, excerpt: sourced.excerpt } : null },
+    { fetch: deps.fetch || globalThis.fetch, env: deps.env, meter: { check: () => spendCheck({ sql: deps.sql, now: deps.now }) }, source: sourced ? { path: sourced.path, excerpt: sourced.excerpt } : null },
   );
   await bookDiagnosis(deps, { route: budget.FIXER_ROUTE, diag, booking });
   if (!diag.ok) {
@@ -255,12 +251,7 @@ async function treatRun(deps, ctx, row, { repoCfg, host, booking, run }) {
       proposal = { ok: false, reason: `proposal threw: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
-  if (!proposal.ok) {
-    await healStore.markFailed(deps.sql, { id: row.id, reason: proposal.reason, medicRunId: ctx.runId });
-    return { ...summary, status: 'failed', reason: proposal.reason };
-  }
-  await healStore.markProposed(deps.sql, { id: row.id, proposalUrl: proposal.url });
-  return { ...summary, status: 'proposed', proposalUrl: proposal.url, branch: proposal.branch };
+  return finalizeRowProposal(deps, ctx, row, summary, proposal);
 }
 
 /** The registry action. */
@@ -322,11 +313,11 @@ async function executeFixer(deps, ctx) {
       storeWriteFailed,
       reason: proposed
         ? `draft PR proposed: ${result.proposalUrl}`
-        : [
-            ledgerWriteFailed ? 'spend could not be booked in the usage ledger — rung stopped' : null,
-            storeWriteFailed ? 'a heal_log write failed — rung stopped' : null,
-            result.status !== 'proposed' ? `row ${result.id}: ${result.reason}` : null,
-          ].filter(Boolean).join('; '),
+        : formatStopReasons({
+            ledgerWriteFailed,
+            storeWriteFailed,
+            notProposed: result.status !== 'proposed' ? [`row ${result.id}: ${result.reason}`] : [],
+          }),
       rows: [result],
     };
     // No re-probe: main stays red until the draft PR merges through the

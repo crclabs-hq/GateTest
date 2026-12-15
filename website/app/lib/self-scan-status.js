@@ -63,6 +63,7 @@
  */
 
 const crypto = require('crypto');
+const { safeEqual } = require('./github-signature');
 
 const HISTORY_LIMIT = 30;
 
@@ -97,22 +98,6 @@ let _history = [];
  * @property {string} commitSha        7-40 hex chars
  * @property {number} receivedAt       epoch ms — when WE accepted the publish
  */
-
-/**
- * Timing-safe compare of two equal-length strings. Returns false on
- * length mismatch or missing inputs — never throws.
- */
-function safeEqual(a, b) {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  try {
-    return crypto.timingSafeEqual(bufA, bufB);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Verify the X-Internal-Signature header against the raw body using
@@ -434,99 +419,6 @@ function _resetForTests() {
   _history = [];
 }
 
-/**
- * Pure derivation: turn the JSON the GET endpoint returns — the stored
- * status object (`{ ok, blocking, warnings, ... }`) or null / fetch error —
- * into the three semantic UI states the badge renders. Lives here so
- * the badge component's rendering logic is unit-testable.
- *
- * @param {unknown} data            — value returned by the API, or null
- * @param {boolean} [fetchError]    — true if the fetch itself failed
- * @returns {{
- *   variant: 'passed'|'blocked'|'awaiting',
- *   labelText: string,
- *   metricLine: string|null,
- *   commitShaShort: string|null,
- *   ariaLabel: string,
- * }}
- */
-function deriveBadgeState(data, fetchError, publication) {
-  const isAwaiting =
-    Boolean(fetchError) ||
-    !data ||
-    (typeof data === 'object' &&
-      data !== null &&
-      'status' in data &&
-      /** @type {Record<string, unknown>} */ (data).status === 'no-data');
-
-  if (isAwaiting) {
-    let message = 'Awaiting first scan';
-    if (
-      data &&
-      typeof data === 'object' &&
-      'message' in data &&
-      typeof /** @type {Record<string, unknown>} */ (data).message === 'string'
-    ) {
-      // not used as primary label but available
-    }
-    return {
-      variant: 'awaiting',
-      labelText: 'Awaiting first scan',
-      metricLine: null,
-      commitShaShort: null,
-      ariaLabel: 'Self-scan status: awaiting first scan',
-      _message: message,
-    };
-  }
-
-  const d = /** @type {Record<string, unknown>} */ (data);
-  let variant = d.gateStatus === 'PASSED' ? 'passed' : 'blocked';
-  let labelText = variant === 'passed' ? 'GREEN' : 'BLOCKED';
-  // Currency (describePublication): a green tick says "the commit running now passed". A pass of
-  // an older commit, or one whose currency cannot be judged, is shown neutral and says so.
-  // `publication` omitted keeps the old two-state behaviour for callers that do not know the commit.
-  const pubStatus = publication && typeof publication === 'object' ? publication.status : null;
-  const neutralNote = pubStatus === 'stale' ? 'the live commit has not been scanned yet'
-    : pubStatus === 'not_checked' ? 'whether this is the live commit is not checked' : null;
-  if (variant === 'passed' && neutralNote) {
-    variant = pubStatus === 'stale' ? 'stale' : 'unverified';
-    labelText = 'PASSED';
-  }
-
-  const minutes = Number(d.ageMinutes);
-  const ageText = _formatAge(Number.isFinite(minutes) ? minutes : 0);
-  const sha = typeof d.commitSha === 'string' ? d.commitSha : '';
-
-  let metricLine =
-    `${d.modulesPassedCount}/${d.modulesTotalCount} modules (${SELF_SCAN_SUITE_LABEL}) · ` +
-    `${d.errorCount} errors · ${d.warningCount} warnings · ${ageText}`;
-  if (variant === 'stale' || variant === 'unverified') {
-    metricLine = `passed on ${sha.slice(0, 7)}, ${ageText}; ${neutralNote}`;
-  } else if (variant === 'blocked' && pubStatus === 'stale') {
-    metricLine += ` · of an older commit than the live one`;
-  }
-
-  return {
-    variant,
-    labelText,
-    metricLine,
-    commitShaShort: sha ? (sha.length > 7 ? sha.slice(0, 7) : sha) : null,
-    ariaLabel: `Self-scan status: ${labelText}. ${metricLine}`,
-  };
-}
-
-function _formatAge(minutes) {
-  if (minutes < 1) return 'just now';
-  if (minutes === 1) return '1 min ago';
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours === 1) return '1 hr ago';
-  if (hours < 24) return `${hours} hr ago`;
-  const days = Math.floor(hours / 24);
-  if (days === 1) return '1 day ago';
-  return `${days} days ago`;
-}
-
 module.exports = {
   HISTORY_LIMIT,
   SELF_SCAN_SUITE_LABEL,
@@ -540,6 +432,5 @@ module.exports = {
   getLatestStatusDurable,
   getHistoryDurable,
   describePublication,
-  deriveBadgeState,
   _resetForTests,
 };

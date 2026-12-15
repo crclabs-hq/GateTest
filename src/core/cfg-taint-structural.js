@@ -21,28 +21,13 @@
 
 const { nodeLine, memberPath } = require('./cfg-taint-domain');
 const { analyzeRegex } = require('./regex-ambiguity');
+const { FN_TYPES, walkAst } = require('./ast-walk');
 
-const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const LOOP_TYPES = new Set(['ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForOfStatement']);
 const POSIX_SHELL_META = new Set([';', '|', '&', '$', '>', '<', '(', ')', '\\', '\n']);
 const COPY_CALLEE_RE = /(?:shallowCopy|deepCopy|copy|merge|assign|extend|clone)$/i;
 const HTTP_RESPONSE_MODULES = new Set(['http', 'https', 'http2', 'node:http', 'node:https', 'node:http2', 'encodeurl']);
 const IGNORED_HANDLER_PARAMS = new Set(['req', 'request', 'res', 'response', 'next', 'err', 'error', 'ctx', 'c']);
-
-function walkAst(node, visitor, skipNestedFns = false, isRoot = true) {
-  if (!node || typeof node !== 'object') return;
-  if (!isRoot && skipNestedFns && FN_TYPES.has(node.type)) return;
-  if (visitor(node) === false) return;
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      for (const item of val) walkAst(item, visitor, skipNestedFns, false);
-    } else if (val && typeof val === 'object' && val.type) {
-      walkAst(val, visitor, skipNestedFns, false);
-    }
-  }
-}
 
 const isEmptyObjectLiteral = (node) => Boolean(
   node && node.type === 'ObjectExpression' && Array.isArray(node.properties) && node.properties.length === 0,
@@ -297,12 +282,25 @@ function analyzeComposedRegexReDoS(program, findings) {
   }, false);
 }
 
-function analyzeJsStructuralProvers(program) {
+const APPLY_COPY_HINT_RE = /(?:copy|merge|assign|extend|clone)/i;
+
+function analyzeJsStructuralProvers(program, code = null, opts = null) {
   const findings = [];
-  analyzeIncompleteShellDenylist(program, findings);
-  analyzePrototypeBearingApplyContext(program, findings);
-  analyzeLegacyUrlParseInHttpResponse(program, findings);
-  analyzeComposedRegexReDoS(program, findings);
+  const webOnly = Boolean(opts && opts.webOnly);
+  if (!webOnly) {
+    if (code === null || (code.includes('$') && code.includes(';') && code.includes('|') && code.includes('&'))) {
+      analyzeIncompleteShellDenylist(program, findings);
+    }
+    if (code === null || (code.includes('apply') && APPLY_COPY_HINT_RE.test(code))) {
+      analyzePrototypeBearingApplyContext(program, findings);
+    }
+    if (code === null || code.includes('RegExp')) {
+      analyzeComposedRegexReDoS(program, findings);
+    }
+  }
+  if (code === null || (code.includes('url') && code.includes('parse') && (code.includes('http') || code.includes('encodeurl')))) {
+    analyzeLegacyUrlParseInHttpResponse(program, findings);
+  }
   return findings;
 }
 

@@ -28,6 +28,7 @@ const { maskSource } = require('../core/source-strip');
 const { judgeTestIntegrity } = require('../core/test-integrity-rules');
 const { judgeTestIntegrityConfig } = require('../core/test-integrity-config');
 const { TEST_INTEGRITY_RULES } = require('../core/test-integrity-catalog');
+const { EXTRA_TEST_INTEGRITY_RULES, judgeExtraTestIntegrity } = require('../core/test-integrity-extra');
 const { callModel, untrusted, scrubError } = require('../core/ai-gateway');
 const MODEL_SONNET = 'claude-sonnet-5';
 // The cheap model the cost ledger downgrades to at 80% of the ceiling. This
@@ -754,7 +755,7 @@ class FakeFixDetectorModule extends BaseModule {
       // matches. src/core/guarded-catch.js carries six, and this rule
       // reported all six as symptom patches on the commit that added it.
       // Same reason fake-fix-detector already exempts itself.
-      || /(?:^|\/)src\/core\/(?:guarded-catch|test-integrity-(?:lang|rules|config|catalog))\.js$/.test(file)
+      || /(?:^|\/)src\/core\/(?:guarded-catch|test-integrity-(?:lang|rules|config|catalog|extra))\.js$/.test(file)
       // tests/fix-proof.test.js drives THIS engine through judgeFix with
       // the symptom-patch shapes as string fixtures (`"it.skip('"`); the
       // quick self-scan blocked the MOVE 8 commit on its own control pair
@@ -832,7 +833,8 @@ class FakeFixDetectorModule extends BaseModule {
     };
     const code = judgeTestIntegrity(judged, ctx);
     const config = judgeTestIntegrityConfig(judged, ctx);
-    return { findings: [...code.findings, ...config.findings], claimed: code.claimed, escalate: code.escalate };
+    const extra = judgeExtraTestIntegrity(judged, ctx);
+    return { findings: [...code.findings, ...config.findings, ...extra.findings], claimed: code.claimed, escalate: code.escalate };
   }
 
   _runPatternEngine(diff) {
@@ -1344,15 +1346,10 @@ module.exports.judgeDiffPatterns = function judgeDiffPatterns(diff) {
  * @returns {{ withholds: string[], notes: string[] }}
  */
 module.exports.describePatternRules = function describePatternRules() {
+  const all = [...PATTERN_RULES, ...TEST_INTEGRITY_RULES, ...EXTRA_TEST_INTEGRITY_RULES];
   return {
-    withholds: [
-      ...PATTERN_RULES.filter((r) => r.severity === 'error').map((r) => r.title),
-      ...TEST_INTEGRITY_RULES.filter((r) => r.severity === 'error').map((r) => r.title),
-    ],
-    notes: [
-      ...PATTERN_RULES.filter((r) => r.severity !== 'error').map((r) => r.title),
-      ...TEST_INTEGRITY_RULES.filter((r) => r.severity !== 'error').map((r) => r.title),
-    ],
+    withholds: all.filter((r) => r.severity === 'error').map((r) => r.title),
+    notes: all.filter((r) => r.severity !== 'error').map((r) => r.title),
   };
 };
 /** The file set the detector reads — fix PR paths say "not checked" for the rest. */

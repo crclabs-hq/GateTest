@@ -27,7 +27,8 @@
  */
 
 const { CHEAP_MODEL } = require('../engine-models');
-const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('../anthropic-config');
+const { callModel, untrusted, scrubError } = require('../../../../src/core/ai-gateway');
+const { checkServerSpend } = require('../server-spend-guard');
 const { classifyAnthropicError, formatAnthropicError } = require('../anthropic-error');
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('../prompt-injection-guard');
 // The secrets scanner's own redaction — one pattern table (review of PR
@@ -35,6 +36,8 @@ const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('../prompt-injection-
 // a PR body and an escalation email, so a credential it echoes or invents
 // is redacted here, the one place both prompts' answers are parsed.
 const { redactSecrets } = require('../../../../src/modules/secrets');
+const { screenDiagnosisText } = require('../fix-security-regression');
+const { screenPatchDiff } = require('../../../../src/core/patch-security-screen');
 
 const DIAGNOSE_MAX_TOKENS = 1024;
 const DIAGNOSE_TIMEOUT_MS = 45_000;
@@ -191,88 +194,96 @@ function buildCiPrompt(ci, source) {
  * @param {string} prompt
  * @param {{ fetch: Function, env: Record<string, string|undefined> }} deps
  */
-async function askModel(prompt, { fetch: fetchImpl, env }) {
+async function askModel(prompt, { fetch: fetchImpl, env, meter, timeoutMs } = {}) {
   const apiKey = env && typeof env.ANTHROPIC_API_KEY === 'string' ? env.ANTHROPIC_API_KEY : '';
   const none = { inputTokens: 0, outputTokens: 0, model: CHEAP_MODEL };
-  if (!apiKey) return { ok: false, reason: 'ANTHROPIC_API_KEY not set', ...none };
+  if (!apiKey.trim()) return { ok: false, reason: 'ANTHROPIC_API_KEY not set', ...none };
   if (typeof fetchImpl !== 'function') return { ok: false, reason: 'no fetch available', ...none };
 
-  const body = JSON.stringify({
+  const resolvedMeter = meter === undefined ? { check: () => checkServerSpend({}) } : meter;
+  const gw = await callModel({
     model: CHEAP_MODEL,
-    max_tokens: DIAGNOSE_MAX_TOKENS,
-    messages: [{ role: 'user', content: prompt }],
+    maxTokens: DIAGNOSE_MAX_TOKENS,
+    timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : DIAGNOSE_TIMEOUT_MS,
+    apiKey,
+    keySource: 'server',
+    meter: resolvedMeter,
+    fetchImpl,
+    messages: [{ role: 'user', content: untrusted('diagnose_prompt', prompt) }],
   });
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DIAGNOSE_TIMEOUT_MS);
-  try {
-    const res = await fetchImpl(anthropicApiUrl(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'anthropic-version': anthropicVersion(),
-        'x-api-key': apiKey,
-      },
-      body,
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      let errBody = '';
-      if (typeof res.text === 'function') {
-        try { errBody = await res.text(); } catch { /* error-ok — status alone still classifies */ }
-      } else if (typeof res.json === 'function') {
-        try { errBody = JSON.stringify(await res.json()); } catch { /* error-ok — status alone still classifies */ }
-      }
-      const classified = classifyAnthropicError(res.status, errBody);
+  if (!gw.ok) {
+    if (gw.code === 'PROVIDER_ERROR') {
+      const classified = classifyAnthropicError(gw.httpStatus, gw.reason || '');
       return {
         ok: false,
-        reason: `model API answered HTTP ${res.status}: ${formatAnthropicError(classified)}`,
+        reason: `model API answered HTTP ${gw.httpStatus}: ${formatAnthropicError(classified)}`,
         errorKind: classified.kind,
         status: classified.status,
         ...none,
       };
     }
-    const json = await res.json();
-    const content = json && Array.isArray(json.content) ? json.content : [];
-    const text = content.filter((b) => b && b.type === 'text').map((b) => b.text).join('');
-    const usage = json && json.usage ? json.usage : {};
-    return {
-      ok: true,
-      text,
-      inputTokens: Number(usage.input_tokens) || 0,
-      outputTokens: Number(usage.output_tokens) || 0,
-      model: CHEAP_MODEL,
-    };
-  } catch (err) {
-    return { ok: false, reason: `model call threw: ${err instanceof Error ? err.message : String(err)}`, ...none };
-  } finally {
-    clearTimeout(timer);
+    const prefix = gw.code === 'NETWORK_ERROR' || gw.code === 'TIMEOUT' ? 'model call threw' : `model call refused (${gw.code})`;
+    return { ok: false, reason: `${prefix}: ${scrubError(gw.reason || gw.code, apiKey)}`, ...none };
   }
+  if (gw.data && gw.data.error) {
+    const errMsg = typeof gw.data.error === 'string' ? gw.data.error : (gw.data.error.message || gw.data.error.type || 'model error');
+    return { ok: false, reason: `model API error: ${scrubError(errMsg, apiKey)}`, ...none };
+  }
+  const usage = gw.data && gw.data.usage ? gw.data.usage : {};
+  return {
+    ok: true,
+    text: gw.text || '',
+    inputTokens: Number(usage.input_tokens) || 0,
+    outputTokens: Number(usage.output_tokens) || 0,
+    model: CHEAP_MODEL,
+  };
 }
 
-function parsedOrRefused(answer) {
+async function parsedOrRefused(answer, { filePath = '', screenText, screenPatch } = {}) {
   if (!answer.ok) return answer;
   const { text, ...rest } = answer;
   const parsed = parseDiagnosis(text);
-  return { ...rest, ...parsed, diagnosis: redactSecrets(parsed.diagnosis) };
+  let diagnosis;
+  try {
+    const textScreener = typeof screenText === 'function' ? screenText : screenDiagnosisText;
+    diagnosis = await textScreener(redactSecrets(parsed.diagnosis));
+  } catch (err) {
+    return { ...rest, ok: false, reason: `security screen failed on diagnosis: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (parsed.patch) {
+    let verdict;
+    try {
+      const patchScreener = typeof screenPatch === 'function' ? screenPatch : screenPatchDiff;
+      verdict = await patchScreener(parsed.patch, parsed.file || filePath || 'patch.js');
+    } catch (err) {
+      return { ...rest, ok: false, reason: `security screen failed on patch: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (!verdict || verdict.ok !== true) {
+      return { ...rest, ok: false, reason: `security screen refused patch: ${(verdict && verdict.reason) || 'not checked'}` };
+    }
+  }
+  return { ...rest, ...parsed, diagnosis };
 }
 
 /**
  * One diagnosis call for a Sentry production error (the surgeon rung).
  * @param {import('./store').HealTarget} target
- * @param {{ fetch: Function, env: Record<string, string|undefined>, source?: object|null }} deps
+ * @param {{ fetch: Function, env: Record<string, string|undefined>, source?: object|null, meter?: object|null, timeoutMs?: number }} deps
  * @returns {Promise<{ ok: true, diagnosis: string, file: string, patch: string, confidence: string, inputTokens: number, outputTokens: number, model: string }
  *          | { ok: false, reason: string, inputTokens: number, outputTokens: number, model: string }>}
  */
-async function diagnoseWithClaude(target, { fetch: fetchImpl, env, source = null }) {
-  return parsedOrRefused(await askModel(buildPrompt(target, source), { fetch: fetchImpl, env }));
+async function diagnoseWithClaude(target, { fetch: fetchImpl, env, source = null, meter, timeoutMs, screenText, screenPatch }) {
+  const filePath = (source && source.path) || (target && target.file) || '';
+  return parsedOrRefused(await askModel(buildPrompt(target, source), { fetch: fetchImpl, env, meter, timeoutMs }), { filePath, screenText, screenPatch });
 }
 
 /**
  * One diagnosis call for a red merge-gate run (the fixer rung). Same
  * result shape as diagnoseWithClaude; `file` is the path the model named.
  */
-async function diagnoseCiFailure(ci, { fetch: fetchImpl, env, source = null }) {
-  return parsedOrRefused(await askModel(buildCiPrompt(ci, source), { fetch: fetchImpl, env }));
+async function diagnoseCiFailure(ci, { fetch: fetchImpl, env, source = null, meter, timeoutMs, screenText, screenPatch }) {
+  const filePath = (source && source.path) || '';
+  return parsedOrRefused(await askModel(buildCiPrompt(ci, source), { fetch: fetchImpl, env, meter, timeoutMs }), { filePath, screenText, screenPatch });
 }
 
 module.exports = {

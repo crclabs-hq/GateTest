@@ -23,6 +23,7 @@ const TIMERS = Object.freeze([
   { unit: 'gatetest-db-verify.timer', staleMs: 8 * 24 * 60 * MIN, severity: 'P1' },
   { unit: 'gatetest-estate-sweep.timer', staleMs: 36 * 60 * MIN, severity: 'P2' },
   { unit: 'gatetest-patch-floors.timer', staleMs: 36 * 60 * MIN, severity: 'P2' },
+  { unit: 'gatetest-retention.timer', staleMs: 36 * 60 * MIN, severity: 'P2' },
 ]);
 /** Timer units in the repo this probe does not watch, each with why (tests/audit-timer-coverage.test.js fails on one in neither list). */
 const UNWATCHED = Object.freeze({

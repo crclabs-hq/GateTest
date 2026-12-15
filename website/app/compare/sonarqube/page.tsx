@@ -1,20 +1,13 @@
 import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "GateTest vs SonarQube: where each one fits",
   description: "SonarQube is a self-managed code analysis platform with quality gates. GateTest is a gate you can run from the CLI with a three-state report. Sourced, fair, and when to use both.",
-  alternates: { canonical: "/compare/sonarqube" },
-  openGraph: {
-    title: "GateTest vs SonarQube: where each one fits",
-    description: "SonarQube is a self-managed code analysis platform with quality gates. GateTest is a gate you can run from the CLI with a three-state report. Sourced, fair, and when to use both.",
-    url: "/compare/sonarqube",
-    siteName: "GateTest",
-    type: "website",
-  },
+  path: "/compare/sonarqube",
 });
 
 // Every statement about SonarQube below carries the vendor documentation URL it was read from

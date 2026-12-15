@@ -124,8 +124,7 @@ function _configIgnoreLines(config) {
 }
 
 function _loadIgnoreMatcher(projectRoot, config) {
-  try { return _ignoreFile ? _ignoreFile.load(projectRoot, _configIgnoreLines(config)) : null; }
-  catch { return null; }
+  try { return _ignoreFile ? _ignoreFile.load(projectRoot, _configIgnoreLines(config)) : null; } catch { return null; }
 }
 
 function _noiseModelStatus(projectRoot) {
@@ -815,7 +814,7 @@ class GateTestRunner extends EventEmitter {
     // baseline the old one must NOT suppress anything — the snapshot has to
     // see the full current state.
     this._captureBaseline = options.captureBaseline === true;
-    const baselineLoaded = this._captureBaseline ? null : _baseline.loadActive(projectRoot);
+    const baselineLoaded = this._captureBaseline ? null : _baseline.loadActive(projectRoot, process.env, { hosted: this._hosted });
     const trusted = !this._trust.untrusted;
     this._notApplied = trusted ? null : {
       ignore: ignoreLoaded && Array.isArray(ignoreLoaded.rules) ? ignoreLoaded.rules.length : 0,
@@ -825,6 +824,7 @@ class GateTestRunner extends EventEmitter {
       ...configCounts([...this._configWithheld, ...this._customWithheld]),
     };
     this._ignoreMatcher = trusted ? ignoreLoaded : null;
+    this._muteAudit = trusted && ignoreLoaded && !this._hosted ? require('./mute-audit').recordForScan(ignoreLoaded, projectRoot) : null; // GT-C.15
     this._confidencePenalties = trusted ? penaltiesLoaded : null;
     this._acceptRiskOverrides = trusted ? overridesLoaded : [];
     this._acceptRiskMatcher = _acceptRisk ? _acceptRisk.buildOverrideMatcher(this._acceptRiskOverrides) : null;
@@ -1671,12 +1671,12 @@ class GateTestRunner extends EventEmitter {
    * Get list of files changed relative to the merge-base with the default branch.
    */
   _getChangedFiles() {
-    const { gitSync, isHosted } = require('./hosted-mode');
+    const { isHosted } = require('./hosted-mode'); const { safeGitSync } = require('./safe-git');
     const { resolveDiffBase } = require('./diff-base');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
-    // GT-3.11: every git call here goes through the hosted guard, `hosted` explicit.
+    // GT-3.11 / KI #219: every git call routes through safe-git + hosted guard, `hosted` explicit.
     const hosted = isHosted(this.options);
-    const opts = { hosted, encoding: 'utf-8', cwd: projectRoot, stdio: ['pipe', 'pipe', 'pipe'] };
+    const opts = { hosted, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] };
     try {
       // The base is ONE decision shared with prSize and fakeFixDetector
       // (src/core/diff-base.js): explicit, --since/--pr, a merge-queue
@@ -1684,12 +1684,12 @@ class GateTestRunner extends EventEmitter {
       // origin exists. Before this the runner asked for local `main` first
       // and fell back to HEAD~1 on CI, where a PR checkout has no `main`.
       const base = resolveDiffBase({ projectRoot, incrementalSince: this.options.incrementalSince, hosted });
-      const diff = gitSync(['diff', '--name-only', base ? base.mergeBase : 'HEAD~1'], opts).trim();
+      const diff = safeGitSync(['diff', '--name-only', base ? base.mergeBase : 'HEAD~1'], projectRoot, opts).trim();
 
       // Also include staged and unstaged changes
-      const staged = gitSync(['diff', '--cached', '--name-only'], opts).trim();
+      const staged = safeGitSync(['diff', '--cached', '--name-only'], projectRoot, opts).trim();
 
-      const unstaged = gitSync(['diff', '--name-only'], opts).trim();
+      const unstaged = safeGitSync(['diff', '--name-only'], projectRoot, opts).trim();
 
       const allChanged = new Set([
         ...diff.split('\n').filter(Boolean),
@@ -1709,16 +1709,15 @@ class GateTestRunner extends EventEmitter {
    * on failure (bad ref, not a git repo, etc.).
    */
   _resolveIncrementalFiles(ref) {
-    const { gitSync, isHosted } = require('./hosted-mode');
+    const { isHosted } = require('./hosted-mode'); const { safeGitSync } = require('./safe-git');
     const { isSafeRevision } = require('./diff-base');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
     // A ref from --since/--pr that git would read as an option (`--output=…`).
     if (!isSafeRevision(ref)) return { error: `unsafe ref ignored: ${JSON.stringify(String(ref).slice(0, 60))} is not a plain branch, tag or sha` };
     try {
-      const raw = gitSync(['diff', '--name-only', ref, 'HEAD'], {
+      const raw = safeGitSync(['diff', '--name-only', ref, 'HEAD'], projectRoot, {
         hosted: isHosted(this.options),
         encoding: 'utf-8',
-        cwd: projectRoot,
         stdio: ['pipe', 'pipe', 'pipe'],
       }).trim();
 
@@ -2267,7 +2266,7 @@ class GateTestRunner extends EventEmitter {
       // to every reporter; null when the scan did not apply the file.
       ignoreWarnings: ignoreUsage ? ignoreUsage.warnings : [],
       ignoreNotJudged: ignoreUsage ? ignoreUsage.notJudged : [],
-      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notApplied: ignoreUsage.notApplied, notJudged: ignoreUsage.notJudged } : null,
+      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notApplied: ignoreUsage.notApplied, notJudged: ignoreUsage.notJudged, muteAudit: this._muteAudit || null } : null,
       overrides: acceptedRiskOverrides,
       flaky,
       flake,

@@ -14,6 +14,7 @@ const { makeTempDir } = require('./helpers/tmp-dir');
 const { AUDITORS, EXCLUDED, FORMATS, formatsFor } = require('../src/core/audit-registry');
 const door = require('../src/core/audit-front-door');
 const { entitlementForPackId } = require('../src/core/paid-packs');
+const { entitledEnv } = require('./helpers/entitled-env');
 
 const ROOT = path.join(__dirname, '..');
 const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
@@ -185,13 +186,17 @@ describe('paid-pack gate (PAID_PACKS)', () => {
   });
 
   it('CONTROL: the same pack with the entitlement runs and prints a report', async () => {
-    const r = await capture(() => door.runAudit([PACK, dir], { paidPacks: paid, entitlements: new Set([paid[PACK]]) }));
+    const saved = { ...process.env };
+    Object.assign(process.env, entitledEnv(PACK)); // the pack's own child CLI re-checks the entitlement from the environment
+    let r;
+    try { r = await capture(() => door.runAudit([PACK, dir], { paidPacks: paid, entitlements: new Set([paid[PACK]]) })); } finally { for (const k of Object.keys(entitledEnv(PACK))) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
     assert.notStrictEqual(r.code, 3, r.err);
     assert.strictEqual(JSON.parse(r.out).verdict, 'NOT_CHECKED', 'the pack ran (no posture artifacts in the fixture) and printed its own report');
   });
 
-  it('CONTROL: a pack that is not paid (the shipped registry is empty) is never gated', async () => {
-    assert.deepStrictEqual(await door.checkPaidGate(PACK), { ok: true });
+  it('CONTROL: a pack that is not in the registry is never gated; a listed pack with no entitlement is NOT CHECKED', async () => {
+    assert.deepStrictEqual(await door.checkPaidGate('no-such-pack'), { ok: true });
+    assert.strictEqual((await door.checkPaidGate(PACK, { env: {} })).ok, false);
   });
 
   it('a key that could not be verified leaves the pack NOT CHECKED', async () => {
@@ -322,6 +327,7 @@ describe('pack cyclonedx format and --out / --out-dir handling', () => {
   });
 
   it('writes sbom.cdx.json, dossier.md, dossier.html, and dossier.json into --out <dir> and --out-dir <dir>', () => {
+    const ENV = { ...process.env, ...entitledEnv('tech-dd-license') };
     const repo = techDdFixture();
     const parent = makeTempDir('gt-techdd-out-');
     const newDir = path.join(parent, 'dd-new');
@@ -337,7 +343,7 @@ describe('pack cyclonedx format and --out / --out-dir handling', () => {
       [['audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out', existingDir], existingDir],
       [['audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out-dir', outDirFlag], outDirFlag],
     ]) {
-      const r = spawnSync(process.execPath, [GATETEST, ...args], { encoding: 'utf8', timeout: 30000 });
+      const r = spawnSync(process.execPath, [GATETEST, ...args], { encoding: 'utf8', timeout: 30000, env: ENV });
       assert.strictEqual(r.status, 0, `${args.join(' ')}: ${r.stderr}\n${r.stdout}`);
       for (const name of ['sbom.cdx.json', 'dossier.md', 'dossier.html', 'dossier.json']) {
         const full = path.join(targetDir, name);
@@ -349,28 +355,28 @@ describe('pack cyclonedx format and --out / --out-dir handling', () => {
       assert.strictEqual(sbom.specVersion, '1.6');
     }
 
-    const rFile = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out', fileTarget], { encoding: 'utf8', timeout: 30000 });
+    const rFile = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out', fileTarget], { encoding: 'utf8', timeout: 30000, env: ENV });
     assert.strictEqual(rFile.status, 0, `${rFile.stderr}\n${rFile.stdout}`);
     assert.strictEqual(JSON.parse(fs.readFileSync(fileTarget, 'utf8')).specVersion, '1.6');
 
-    const rStdout = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx'], { encoding: 'utf8', timeout: 30000 });
+    const rStdout = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx'], { encoding: 'utf8', timeout: 30000, env: ENV });
     assert.strictEqual(rStdout.status, 0, `${rStdout.stderr}\n${rStdout.stdout}`);
     assert.strictEqual(JSON.parse(rStdout.stdout).bomFormat, 'CycloneDX');
     assert.strictEqual(JSON.parse(rStdout.stdout).specVersion, '1.6');
 
-    const rJsonDir = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=json', '--out', jsonDir], { encoding: 'utf8', timeout: 30000 });
+    const rJsonDir = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=json', '--out', jsonDir], { encoding: 'utf8', timeout: 30000, env: ENV });
     assert.strictEqual(rJsonDir.status, 0, `${rJsonDir.stderr}\n${rJsonDir.stdout}`);
     assert.ok(fs.existsSync(path.join(jsonDir, 'report.json')), 'expected report.json in existing directory without EISDIR');
 
     const trailingDir = path.join(parent, 'json-trailing');
-    const rJsonTrail = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=json', '--out', `${trailingDir}${path.sep}`], { encoding: 'utf8', timeout: 30000 });
+    const rJsonTrail = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=json', '--out', `${trailingDir}${path.sep}`], { encoding: 'utf8', timeout: 30000, env: ENV });
     assert.strictEqual(rJsonTrail.status, 0, `${rJsonTrail.stderr}\n${rJsonTrail.stdout}`);
     assert.ok(fs.existsSync(path.join(trailingDir, 'report.json')), 'expected report.json in trailing-sep dir without EISDIR');
 
     // CONTROL: --out-dir pointing at an existing regular file exits 3 (NOT CHECKED)
     const badOutDir = path.join(parent, 'not-a-dir.txt');
     fs.writeFileSync(badOutDir, 'x');
-    const rBad = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out-dir', badOutDir], { encoding: 'utf8', timeout: 30000 });
+    const rBad = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out-dir', badOutDir], { encoding: 'utf8', timeout: 30000, env: ENV });
     assert.strictEqual(rBad.status, 3);
     assert.match(rBad.stderr, /^NOT CHECKED:/);
   });

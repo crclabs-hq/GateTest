@@ -178,6 +178,33 @@ function rubyPercentLiteral(src, i, prevSig) {
   return { len: m[0].length, close, esc: '\\', multi: true, nest: CLOSERS[open] ? open : null, hole: /[QWIrx]|^$/.test(m[1]) ? 'ruby' : null };
 }
 
+const RUBY_HEREDOC_CALL_BEFORE = /(?:\.|::)[A-Za-z_]\w*[?!]?[ \t]+$|(?:^|[^\w.@$:])(?:return|yield|raise|puts|print|warn|eval|instance_eval|class_eval|module_eval)[ \t]+$/;
+
+let termSrc = null;
+let termLastPos = null;
+
+/** True when a matching unindented heredoc closing line (`^ID\r?$`) exists after the current line (O(n) once per file). */
+function hasUnindentedHeredocTerminator(src, from, id) {
+  const nl = src.indexOf('\n', from);
+  if (nl === -1) return false;
+  if (termSrc !== src) {
+    termSrc = src;
+    termLastPos = new Map();
+    let p = 0;
+    while (p < src.length) {
+      let e = src.indexOf('\n', p);
+      if (e === -1) e = src.length;
+      const lineEnd = e > p && src[e - 1] === '\r' ? e - 1 : e;
+      if (lineEnd > p && IDENT_CHAR.test(src[p]) && lineEnd - p <= 64) {
+        const tok = src.slice(p, lineEnd);
+        if (/^\w+$/.test(tok)) termLastPos.set(tok, p);
+      }
+      p = e + 1;
+    }
+  }
+  return (termLastPos.get(id) ?? -1) > nl;
+}
+
 /** A heredoc introducer at `i` — `<<<ID` (php) or `<<~ID` / `<<-ID` / `<<ID` (ruby) — as { end, id, hole, indented }, or null. */
 function heredocAt(lang, src, i, prevSig) {
   const head = src.slice(i, i + 80);
@@ -186,8 +213,21 @@ function heredocAt(lang, src, i, prevSig) {
     return m ? { end: i + m[0].length - 1, id: m[2] || m[3], hole: m[1] === "'" ? null : 'php', indented: true } : null;
   }
   const m = /^<<([~-]?)(?:(['"`])(\w+)\2|([A-Z_]\w*))/.exec(head);
-  if (!m || (!m[1] && /[\w)\]}]/.test(prevSig))) return null;
-  return { end: i + m[0].length, id: m[3] || m[4], hole: m[2] === "'" ? null : 'ruby', indented: Boolean(m[1]) };
+  if (!m) return null;
+  const id = m[3] || m[4];
+  if (!m[1] && /[\w)\]}]/.test(prevSig)) {
+    // Unindented `<<ID` after a word character is a heredoc argument (not the
+    // `<<` append/shift operator) when separated by horizontal whitespace after
+    // a dotted/scoped method call (`interp._eval <<EOS`) or Ruby keyword/command
+    // (`puts <<EOS`), AND its exact closing terminator line exists later in the
+    // file (fail-closed so a stray `<<` never blanks to EOF).
+    const prev = i > 0 ? src[i - 1] : '';
+    if ((prev !== ' ' && prev !== '\t') || /[)\]}]/.test(prevSig)) return null;
+    const lineStart = src.lastIndexOf('\n', i - 1) + 1;
+    if (!RUBY_HEREDOC_CALL_BEFORE.test(src.slice(lineStart, i))) return null;
+    if (!hasUnindentedHeredocTerminator(src, i + m[0].length, id)) return null;
+  }
+  return { end: i + m[0].length, id, hole: m[2] === "'" ? null : 'ruby', indented: Boolean(m[1]) };
 }
 
 /** Blank a heredoc body that starts at `from`; returns the offset of its terminator line. */

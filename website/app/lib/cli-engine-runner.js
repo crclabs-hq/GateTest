@@ -52,7 +52,6 @@ const { stripWorkRoot } = require('./not-checked-copy'); const { skipFieldsOf } 
 
 const DEFAULT_SUITE = 'full';
 // HOSTED_UNSAFE_MODULES is imported from src/core/hosted-mode.js (single definition) and re-exported below.
-const DEFAULT_TIME_BUDGET_MS = 240_000;
 const DETAIL_CAP_PER_MODULE = 200;
 const MESSAGE_CAP = 300;
 
@@ -1575,9 +1574,6 @@ module.exports = {
   hostedParallelOptions,
   runFullEngineOffThread,
   runFullEngineInChild,
-  runFullEngineInChildOnce,
-  oomNotCheckedEnvelope,
-  OOM_NOT_CHECKED_REASON,
   resolveEngineChildScript,
   engineChildEnv,
   readBoundedResult,
@@ -1589,8 +1585,6 @@ module.exports = {
   writeFilesToWorkspace,
   engineChildCount,
   laneChildCount,
-  ENGINE_CHILD_ENV_NAMES,
-  ENGINE_CHILD_AI_ENV_NAMES,
   resolveEngineThreadScript,
   engineThreadCountsPerProcess,
   engineWorkerHeapMb,

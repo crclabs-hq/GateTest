@@ -4,7 +4,9 @@
 
 When the primary git host (Merjax) is unavailable, production keeps serving the last deployed build: `scripts/deploy/pull-deploy.sh` fails closed on fetch or CI-status errors and never deploys an unverified commit. This runbook covers the offline verification, mirror-origin hotfix deploy, and local last-known-good (LKG) rollback path when a production change cannot wait for the primary host to recover.
 
-> **Owner gate:** Executing a break-glass deploy or rollback against the live production box is an operator action by Craig (Boss Rule 5). Agents may run `scripts/ops/break-glass-deploy-verify.js` and `--verify-only` locally for verification and drills only.
+> **Owner gate:** Executing a break-glass deploy or rollback against the live production box runs the documented path below on the box. Agents run verification and drills (`scripts/ops/break-glass-deploy-verify.js`, `--verify-only`) locally. A real hotfix deploy to production follows this runbook; it is not gated by a Boss Rule of its own (CLAUDE.md lists three: live money and billing, live production DNS/secrets/public registry publishing, final legal copy).
+
+> **Mirror hazard (read before any mirror deploy):** the fallback mirror must contain the target commit. The GitHub repo `https://github.com/crclabs-hq/GateTest` is frozen at `9b42cb60` since 2026-10-12, so deploying from it ships stale code. Check first with `git ls-remote <mirror> | grep <sha>`, or `git fetch <mirror>` followed by `git cat-file -e <sha>`; stop if the commit is absent. A current mirror depends on Merjax's read-only outage mode (Merjax capability CAP-0.8). Until it exists, the live drill is blocked. The GitHub URLs in the example below are an example of a frozen mirror only.
 
 ## Three-state exit contract
 
@@ -40,7 +42,7 @@ What `src/core/break-glass-deploy-verify.js` enforces before returning `PASSED` 
 
 ## 2. Break-glass hotfix deploy from a fallback mirror
 
-Once the offline bundle verification passes (`exit 0`), deploy the verified commit from the fallback mirror (for example GitHub) through `scripts/ops/break-glass-deploy.sh`. The wrapper validates `--mirror-origin` (`https://<host>/<path>` or `git@<host>:<path>` only), requires the `verify` subcommand, runs `scripts/ops/break-glass-deploy-verify.js` **first**, and refuses fail-closed without invoking `scripts/deploy/pull-deploy.sh` if verification exits `1` (`BLOCKED`) or `2` (`NOT CHECKED`).
+Once the offline bundle verification passes (`exit 0`), deploy the verified commit from the fallback mirror (for example GitHub, which is frozen and therefore only valid if it contains the target commit: see the mirror hazard above) through `scripts/ops/break-glass-deploy.sh`. The wrapper validates `--mirror-origin` (`https://<host>/<path>` or `git@<host>:<path>` only), requires the `verify` subcommand, runs `scripts/ops/break-glass-deploy-verify.js` **first**, and refuses fail-closed without invoking `scripts/deploy/pull-deploy.sh` if verification exits `1` (`BLOCKED`) or `2` (`NOT CHECKED`).
 
 Because `scripts/deploy/pull-deploy.sh` checks `git remote get-url origin` against `PULL_DEPLOY_EXPECTED_ORIGIN`, record the box's current primary `origin` URL and point `origin` at the mirror URL before running `--run-pull-deploy`:
 
@@ -54,7 +56,8 @@ scripts/ops/break-glass-deploy.sh --verify-only verify \
   --signature-file /path/to/manifest.json.sig \
   --require-signature
 
-# Verified break-glass deploy on the production box (owner-run):
+# Verified break-glass deploy on the production box (operator-run).
+# Example mirror URL is the FROZEN GitHub repo; use a mirror that contains the target sha.
 sudo systemctl disable --now gatetest-pull-deploy.timer
 PRIMARY_ORIGIN="$(sudo git -C /opt/gatetest remote get-url origin)"
 sudo git -C /opt/gatetest remote set-url origin https://github.com/crclabs-hq/GateTest

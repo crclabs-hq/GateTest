@@ -1,20 +1,13 @@
 import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "GateTest vs Semgrep: where each one fits",
   description: "Semgrep is a rules-based code scanner you write rules for. GateTest is one gate of maintained checks that reports passed, found and not checked. Sourced, fair, and when to run both.",
-  alternates: { canonical: "/compare/semgrep" },
-  openGraph: {
-    title: "GateTest vs Semgrep: where each one fits",
-    description: "Semgrep is a rules-based code scanner you write rules for. GateTest is one gate of maintained checks that reports passed, found and not checked. Sourced, fair, and when to run both.",
-    url: "/compare/semgrep",
-    siteName: "GateTest",
-    type: "website",
-  },
+  path: "/compare/semgrep",
 });
 
 // Every statement about Semgrep below carries the vendor documentation URL it was read from

@@ -5,12 +5,19 @@
  * verification, CycloneDX SBOM validation, and unified release bundle checks.
  */
 const crypto = require('crypto');
-const fs = require('fs');
 const path = require('path');
+const { readRegularFileNoFollow } = require('./safe-fs');
+const { safeHexEqual, decodeStrictBase64 } = require('./dsse-envelope');
+
+const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
+const STRONG_HASH_RE = Object.freeze({
+  'SHA-256': HEX64_RE,
+  'SHA-384': /^[0-9a-f]{96}$/i,
+  'SHA-512': /^[0-9a-f]{128}$/i,
+});
 const SUM_LINE_RE = /^([0-9a-f]{64}) {2}([^\r\n]+)$/i;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const PURL_RE = /^pkg:[a-z0-9.+-]+\/.+$/i;
 const WIN_DRIVE_RE = /^[A-Za-z]:/;
 const SBOM_FILE_RE = /(?:^|\/)(?:bom|sbom|[^/]*cyclonedx[^/]*|[^/]*\.cdx)\.json$/i;
@@ -25,32 +32,14 @@ const isNonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
 const isSafeRelPath = (rel) => typeof rel === 'string' && Boolean(rel) && !rel.startsWith('/') && !WIN_DRIVE_RE.test(rel)
   && !rel.includes('\\') && !rel.includes('\0') && !rel.includes('\r') && !rel.includes('\n')
   && !rel.split('/').some((seg) => !seg || seg === '.' || seg === '..');
-function safeHexEqual(a, b) {
-  const ba = typeof a === 'string' ? Buffer.from(a.toLowerCase(), 'utf8') : null;
-  const bb = typeof b === 'string' ? Buffer.from(b.toLowerCase(), 'utf8') : null;
-  return Boolean(ba && bb && ba.length === bb.length && crypto.timingSafeEqual(ba, bb));
-}
 const isPrivateKeyInput = (v) => Boolean(v) && (typeof v === 'string'
   ? PRIVATE_KEY_MARKER_RE.test(v)
   : (Buffer.isBuffer(v) ? PRIVATE_KEY_MARKER_RE.test(v.toString('utf8')) : (typeof v === 'object' && v.type === 'private')));
 
-function decodeStrictBase64(raw) {
-  if (typeof raw !== 'string') return null;
-  const s = raw.trim();
-  if (!s || s.length % 4 !== 0 || !STRICT_B64_RE.test(s)) return null;
-  const buf = Buffer.from(s, 'base64');
-  return buf.toString('base64') === s ? buf : null;
-}
-
-function readFileNoFollow(filePath) {
-  let fd;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    if (!fs.fstatSync(fd).isFile()) return { ok: false, reason: 'not a regular file' };
-    return { ok: true, buf: fs.readFileSync(fd) };
-  } catch (err) {
-    return { ok: false, reason: err && err.code ? `${err.code}: ${err.message}` : String(err) };
-  } finally { if (fd !== undefined) fs.closeSync(fd); }
+function readFileNoFollow(filePath, rootDir = null) {
+  const res = readRegularFileNoFollow(filePath, MAX_ARTIFACT_BYTES, rootDir);
+  if (!res.ok) return { ok: false, reason: res.reason === 'not-regular-file' ? 'not a regular file' : `${res.code || 'EIO'}: ${res.reason}` };
+  return { ok: true, buf: res.buffer };
 }
 
 function hashFileSha256(filePath) {
@@ -66,7 +55,7 @@ function resolveActualFile(spec) {
   if (typeof spec === 'object') {
     if (spec.unreadable) return { ok: false, reason: 'artifact is unreadable' };
     if (typeof spec.filePath === 'string') {
-      const read = readFileNoFollow(spec.filePath);
+      const read = readFileNoFollow(spec.filePath, spec.rootDir === undefined ? null : spec.rootDir);
       return read.ok ? { ok: true, sha256: sha256Hex(read.buf), raw: read.buf } : { ok: false, reason: read.reason };
     }
     if (spec.content !== undefined) {
@@ -130,7 +119,7 @@ function toActualMap(actualFiles, rootDir, entries) {
   const base = path.resolve(rootDir);
   for (const e of entries) {
     const target = path.resolve(base, e.path);
-    if (target !== base && target.startsWith(`${base}${path.sep}`)) map.set(e.path, { filePath: target });
+    if (target !== base && target.startsWith(`${base}${path.sep}`)) map.set(e.path, { filePath: target, rootDir: base });
   }
   return map;
 }
@@ -148,7 +137,7 @@ function verifyDetachedSignature(manifestText, signatureBase64, publicKeyPem, pr
     pubKey = crypto.createPublicKey(publicKeyPem);
     if (pubKey.type !== 'public' || pubKey.asymmetricKeyType !== 'ed25519') return fail('BLOCKED', 'invalid-public-key', 'Public key must be Ed25519');
   } catch (err) { return fail('BLOCKED', 'invalid-public-key', `Invalid public key: ${err.message}`); }
-  const sigBuf = decodeStrictBase64(signatureBase64);
+  const sigBuf = decodeStrictBase64(signatureBase64.trim());
   if (!sigBuf || sigBuf.length !== 64) return fail('BLOCKED', 'malformed-signature', 'Ed25519 signature must be valid 64-byte base64');
   if (!crypto.verify(null, Buffer.from(manifestText, 'utf8'), pubKey, sigBuf)) return fail('BLOCKED', 'invalid-signature', 'Ed25519 signature verification failed');
   return { ok: true };
@@ -191,9 +180,13 @@ function validateSbomComponent(comp, idx, seenRefs, requireHashes, violations) {
     else if (seenRefs.has(ref)) violations.push(issue('sbom-duplicate-bom-ref', 'BLOCKED', loc, `Duplicate bom-ref "${ref}"`));
     else seenRefs.add(ref);
   }
-  const sha = (Array.isArray(comp.hashes) ? comp.hashes : []).filter((h) => h && typeof h === 'object' && String(h.alg || '').toUpperCase() === 'SHA-256');
-  if (sha.some((h) => typeof h.content !== 'string' || !HEX64_RE.test(h.content))) violations.push(issue('sbom-invalid-component-hash', 'BLOCKED', loc, `${loc} has malformed SHA-256 hash`));
-  else if (requireHashes && !sha.length) violations.push(issue('sbom-missing-component-hash', 'BLOCKED', loc, `${loc} missing required SHA-256 hash`));
+  const strong = (Array.isArray(comp.hashes) ? comp.hashes : [])
+    .filter((h) => h && typeof h === 'object' && Object.prototype.hasOwnProperty.call(STRONG_HASH_RE, String(h.alg || '').toUpperCase()));
+  if (strong.some((h) => typeof h.content !== 'string' || !STRONG_HASH_RE[String(h.alg).toUpperCase()].test(h.content))) {
+    violations.push(issue('sbom-invalid-component-hash', 'BLOCKED', loc, `${loc} has malformed SHA-256/384/512 hash`));
+  } else if (requireHashes && !strong.length) {
+    violations.push(issue('sbom-missing-component-hash', 'BLOCKED', loc, `${loc} missing required SHA-256/384/512 hash`));
+  }
 }
 
 function validateCycloneDxSbom(sbom, options = {}) {

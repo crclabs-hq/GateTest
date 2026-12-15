@@ -1,10 +1,8 @@
 'use strict';
 /** Offline NTIA Minimum Elements, EU CRA Art. 13 & CycloneDX 1.6 / SPDX 2.3 SBOM/AIBOM Validator. */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { canonicalJson } = require('./report-provenance');
+const { canonicalJson, sha256Hex, safeHexEqual, signDsseStatement, verifyDsseStatement } = require('./dsse-envelope');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { writeFileAtomic } = require('./atomic-write');
 
@@ -13,7 +11,7 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_READ_BYTES = 16 * 1024 * 1024;
 const CDX_SPECS = new Set(['1.4', '1.5', '1.6']); const SPDX_SPECS = new Set(['SPDX-2.2', 'SPDX-2.3']); const SPDX_SENTINELS = new Set(['NONE', 'NOASSERTION']);
 const STRONG_HASHES = new Set(['SHA256', 'SHA384', 'SHA512', 'SHA3256', 'SHA3384', 'SHA3512', 'BLAKE2B256', 'BLAKE2B384', 'BLAKE2B512', 'BLAKE3']);
-const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/; const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 
 const RULES = Object.freeze({
@@ -24,14 +22,11 @@ const RULES = Object.freeze({
   'sbom:missing-hashes-or-supplier': Object.freeze({ verdict: 'ADVISORY', level: 'warning', title: 'Component missing SHA-256+ cryptographic hash or supplier/publisher' }),
 });
 
-const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpAsc = (a, b) => (a < b ? -1 : (a > b ? 1 : 0)); const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const nonEmpty = (v) => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : '');
 const isIso8601 = (v) => Boolean(nonEmpty(v) && ISO_8601_RE.test(v.trim()) && !Number.isNaN(Date.parse(v.trim())));
 const isKnownSpdx = (v) => Boolean(nonEmpty(v) && !SPDX_SENTINELS.has(v.trim().toUpperCase()));
 const isStrongHashAlg = (v) => STRONG_HASHES.has(String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-const decodeStrictBase64 = (b64) => { if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null; const buf = Buffer.from(b64, 'base64'); return buf.toString('base64') === b64 ? buf : null; };
 const isInsideRoot = (root, target) => (!root || target === root || (() => { const r = path.relative(root, target); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); })());
 const mkFinding = (ruleId, file, message, component = null) => ({ ruleId, verdict: RULES[ruleId].verdict, severity: RULES[ruleId].level, file, component, message });
 
@@ -181,35 +176,22 @@ function renderMarkdown(report) {
 }
 
 function signSbomValidationReport(report, privateKeyPem, opts = {}) {
-  if (!isPlainObj(report) || !privateKeyPem) throw new TypeError('report object and Ed25519 private key PEM are required');
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const statement = { _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: String(opts.subjectName || 'sbom-ntia-validation'), digest: { sha256: report.digestSha256 } }], predicateType: SBOM_NTIA_PREDICATE_TYPE, predicate: { verdict: report.verdict, digestSha256: report.digestSha256, summary: report.summary, documents: report.documents, notChecked: report.notChecked, findings: report.findings } };
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
+  return signDsseStatement(report, privateKeyPem, {
+    predicateType: SBOM_NTIA_PREDICATE_TYPE,
+    keyId: opts.keyId,
+    buildSubjects: (r) => [{ name: String(opts.subjectName || 'sbom-ntia-validation'), digest: { sha256: r.digestSha256 } }],
+    buildPredicate: (r) => ({ verdict: r.verdict, digestSha256: r.digestSha256, summary: r.summary, documents: r.documents, notChecked: r.notChecked, findings: r.findings }),
+  });
 }
 
 function verifySbomValidationEnvelope(envelope, publicKeyPem) {
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
-  if (!isPlainObj(envelope)) return fail('DSSE envelope must be a JSON object');
-  if (!publicKeyPem) return fail('Trusted Ed25519 public key PEM is required', 'not-checked');
-  const payloadBuf = envelope.payloadType === DSSE_PAYLOAD_TYPE ? decodeStrictBase64(envelope.payload) : null;
-  if (!payloadBuf || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) return fail('DSSE envelope payloadType, payload, or signatures invalid');
-  let pubKey; let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
-  const matching = envelope.signatures.filter((s) => isPlainObj(s) && safeHexEqual(s.keyid, expectedKeyId));
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((entry) => { const b = decodeStrictBase64(entry.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) return fail('DSSE Ed25519 signature verification failed');
-  let st;
-  try { st = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return fail(`Invalid JSON payload: ${err.message}`); }
-  const sub = isPlainObj(st) && Array.isArray(st.subject) ? st.subject[0] : null; const pred = isPlainObj(st) ? st.predicate : null;
-  if (!isPlainObj(st) || st._type !== IN_TOTO_STATEMENT_TYPE || st.predicateType !== SBOM_NTIA_PREDICATE_TYPE || !isPlainObj(sub) || !isPlainObj(sub.digest) || !isPlainObj(pred) || !VALID_VERDICTS.has(pred.verdict) || !safeHexEqual(sub.digest.sha256, pred.digestSha256)) return fail('Invalid in-toto statement, predicateType, digest, or verdict');
+  const res = verifyDsseStatement(envelope, publicKeyPem, { predicateType: SBOM_NTIA_PREDICATE_TYPE });
+  if (!res.ok) return fail(res.reason, res.status === 'not-checked' ? 'not-checked' : 'invalid');
+  const sub = res.statement.subject[0]; const pred = res.predicate;
+  if (!isPlainObj(sub) || !isPlainObj(sub.digest) || !VALID_VERDICTS.has(pred.verdict) || !safeHexEqual(sub.digest.sha256, pred.digestSha256)) return fail('Invalid in-toto statement, predicateType, digest, or verdict');
   if (pred.verdict === 'PASSED' && (!pred.summary || pred.summary.documentsValidated === 0 || pred.summary.blocked > 0)) return fail('Honesty violation: PASSED requires validated documents and zero blocked findings');
-  return { verified: true, ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, digestSha256: pred.digestSha256, reason: `Verified DSSE v1 Ed25519 SBOM validation (verdict=${pred.verdict})`, statement: st };
+  return { verified: true, ok: true, status: 'verified', keyId: res.keyId, verdict: pred.verdict, digestSha256: pred.digestSha256, reason: `Verified DSSE v1 Ed25519 SBOM validation (verdict=${pred.verdict})`, statement: res.statement };
 }
 
 function buildReport({ rootDir, documents, findings, notChecked, opts }) {

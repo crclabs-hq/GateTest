@@ -13,8 +13,11 @@
 
 const { describe, it, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const { allowServerSpend } = require('./helpers/server-ceiling');
 const http = require('node:http');
 const https = require('node:https');
+// Pre-load guarded-fetch before any globalThis.fetch loopback routing so NATIVE_FETCH captures real fetch.
+require('../src/core/guarded-fetch');
 
 const {
   KIND_KEY_INVALID,
@@ -113,25 +116,35 @@ describe('hosted AI callers over real loopback HTTP server', () => {
   const realHttpsRequest = https.request;
   let savedKey;
   let savedBudget;
+  let restoreCeiling;
 
   beforeEach(() => {
     requestCount = 0;
     savedKey = process.env.ANTHROPIC_API_KEY;
     savedBudget = process.env.GATETEST_DAILY_API_BUDGET_USD;
     process.env.ANTHROPIC_API_KEY = SYNTHETIC_KEY;
-    delete process.env.GATETEST_DAILY_API_BUDGET_USD;
+    restoreCeiling = allowServerSpend();
     https.request = (opts, cb) => http.request({ ...opts, host: '127.0.0.1', hostname: '127.0.0.1', port }, cb);
   });
 
   afterEach(() => {
+    restoreCeiling();
     https.request = realHttpsRequest;
     if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = savedKey;
     if (savedBudget === undefined) delete process.env.GATETEST_DAILY_API_BUDGET_USD; else process.env.GATETEST_DAILY_API_BUDGET_USD = savedBudget;
   });
 
-  it('scan-modules/ai.ts: non-200 errors emit honest skipped/NOT CHECKED (issues: 0, checks: 0) with classified message & zero secret leak; 200 finds bugs', async () => {
+  it('scan-modules/ai.ts: non-200 errors emit honest skipped/NOT CHECKED (issues: 0, checks: 0) with classified message & zero secret leak; 200 finds bugs', async (t) => {
     const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
     const ctx = { owner: 'o', repo: 'r', files: ['src/api/a.js'], fileContents: [{ path: 'src/api/a.js', content: 'export const x = 1;\n' }] };
+    const realFetch = globalThis.fetch;
+    const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
+    t.after(() => {
+      globalThis.fetch = realFetch;
+      if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = savedBaseUrl;
+    });
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    globalThis.fetch = (_url, init) => realFetch(`http://127.0.0.1:${port}/v1/messages`, init);
 
     for (const { status, kind, match } of ERROR_CASES) {
       setResponse(status, { error: { message: `upstream failure using ${SYNTHETIC_KEY}` } });
@@ -158,7 +171,15 @@ describe('hosted AI callers over real loopback HTTP server', () => {
     assert.match(ok.details[0], /Unchecked null dereference/);
   });
 
-  it('api/scan/guidance/route.ts: admin callers get classified providerError & aiGenerated=0 on outages/fallbacks; non-admin customer/MCP callers stay strictly vendor-neutral', async () => {
+  it('api/scan/guidance/route.ts: admin callers get classified providerError & aiGenerated=0 on outages/fallbacks; non-admin customer/MCP callers stay strictly vendor-neutral', async (t) => {
+    const realFetch = globalThis.fetch;
+    const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
+    t.after(() => {
+      globalThis.fetch = realFetch;
+      if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = savedBaseUrl;
+    });
+    process.env.ANTHROPIC_BASE_URL = 'https://93.184.216.34';
+    globalThis.fetch = (_url, init) => realFetch(`http://127.0.0.1:${port}/v1/messages`, init);
     const baseMocks = {
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
       '@/app/lib/server-spend-guard': { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({ recorded: true }) },

@@ -39,13 +39,17 @@ const { checkServerSpend, recordServerSpend, describeNotChecked } = require("@/a
   recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ recorded: boolean; reason?: string }>;
   describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
 };
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+// The probe goes through the one gateway (redactor, endpoint and headers defined there).
+const { callModel } = require("../../../../../src/core/ai-gateway") as {
+  callModel: (o: Record<string, unknown>) => Promise<{ ok: boolean; status: string; httpStatus?: number; reason?: string; data?: { usage?: { input_tokens: number; output_tokens: number } } }>;
+};
 const catalogue = require("@/app/lib/env-catalogue") as {
   IMPORTANT: Array<{ name: string }>;
   serverAiOff: (env: Record<string, string | undefined>) => boolean;
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
   ready: (env: Record<string, string | undefined>) => { ready: boolean; total: number; missing: Array<{ name: string; why: string }> };
 };
+const { salesPaused } = require("@/app/lib/sales-pause") as { salesPaused: (env: Record<string, string | undefined>) => boolean };
 const { SELF_TEST_CHECKS, selfTestLabel } = require("@/app/lib/health-composite") as {
   SELF_TEST_CHECKS: ReadonlyArray<{ id: string; label: string }>;
   selfTestLabel: (id: string) => string;
@@ -85,20 +89,6 @@ function httpsGet(options: https.RequestOptions, timeoutMs = 10000): Promise<{ s
     });
     req.on("error", reject);
     req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error("timeout")); });
-    req.end();
-  });
-}
-
-function httpsPost(options: https.RequestOptions, body: string, timeoutMs = 15000): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = https.request(options, (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf-8") }));
-    });
-    req.on("error", reject);
-    req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error("timeout")); });
-    req.write(body);
     req.end();
   });
 }
@@ -159,6 +149,10 @@ async function checkGitHost(): Promise<Check> {
 async function checkPayments(): Promise<Check> {
   const started = Date.now();
   const key = process.env.STRIPE_SECRET_KEY || "";
+  // Sales are paused by design (lib/sales-pause.js): no checkout is offered, so an absent key is not a fault.
+  if (salesPaused(env())) {
+    return check("payments", "warn", "Paused: paid scans are not on sale (GATETEST_SALES_PAUSED), so payments are not probed and test mode or a missing key is expected");
+  }
   if (!catalogue.isSet("STRIPE_SECRET_KEY", env())) return check("payments", "fail", "STRIPE_SECRET_KEY is not set");
   try {
     const res = await httpsGet({
@@ -193,27 +187,19 @@ async function checkAi(): Promise<Check> {
     return check("ai", "warn", `${describeNotChecked(spendCheck).message} — the one-token probe was not sent`, started);
   }
   try {
-    const payload = JSON.stringify({
-      model: CHEAP_MODEL,
-      max_tokens: 1,
+    // The spend guard above already gated this probe and the usage row is recorded below.
+    const res = await callModel({
+      model: CHEAP_MODEL, keySource: "server", apiKey: key, maxTokens: 1, timeoutMs: 15000,
+      meter: { check: async () => ({ allowed: true }), record: async () => undefined },
       messages: [{ role: "user", content: "hi" }],
     });
-    const res = await httpsPost({
-      hostname: anthropicEndpoint().hostname,
-      port: anthropicEndpoint().port,
-      path: anthropicApiPath("/v1/messages"),
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "anthropic-version": anthropicVersion(),
-        "x-api-key": key,
-        "Content-Length": Buffer.byteLength(payload),
-      },
-    }, payload, 15000);
-    if (res.status !== 200) return check("ai", "fail", `The provider refused a one-token request (HTTP ${res.status})`, started);
+    if (!res.ok) {
+      const why = res.httpStatus ? `HTTP ${res.httpStatus}` : String(res.reason || res.status);
+      return check("ai", "fail", `The provider refused a one-token request (${why})`, started);
+    }
     try {
-      const usage = JSON.parse(res.body)?.usage;
-      await recordServerSpend({ route: "admin-health-ai", model: CHEAP_MODEL, inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens });
+      const usage = res.data?.usage;
+      await recordServerSpend({ route: "admin-health-ai", model: CHEAP_MODEL, inputTokens: usage?.input_tokens ?? 0, outputTokens: usage?.output_tokens ?? 0 });
     } catch { /* error-ok — the probe answered; an unreadable usage block only skips the ledger row */ }
     return check("ai", "ok", "Answered a one-token request — review is live", started);
   } catch (err) {

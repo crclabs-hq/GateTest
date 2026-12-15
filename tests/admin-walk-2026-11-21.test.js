@@ -24,8 +24,8 @@ describe('/admin/primitives fixtures stay out of production', () => {
 describe('admin copy says what each thing is', () => {
   it('sidebar labels name their pages', () => {
     const shell = read('AdminShell.tsx');
-    assert.ok(shell.includes('label: "Tallrig events"') && shell.includes('label: "HN launch"'));
-    assert.ok(!shell.includes('label: "Integrations"') && !shell.includes('label: "Launch"'));
+    assert.ok(shell.includes('label: "Tallrig events"') && shell.includes('{ href: "/admin/launch", label: "Launch" }'));
+    assert.ok(!shell.includes('label: "Integrations"') && !shell.includes('label: "HN launch"') && !shell.includes('/admin/hn-launch'));
   });
   it('compliance claims an internal inventory, never a certification', () => {
     const src = read('compliance', 'page.tsx');

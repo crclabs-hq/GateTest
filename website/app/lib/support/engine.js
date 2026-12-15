@@ -57,10 +57,11 @@
  */
 
 const { classify } = require('./intent');
-const { retrieve, runtimeFacts, factMap } = require('./facts');
+const { retrieve, compareHits, runtimeFacts, factMap } = require('./facts');
 const { automationVerdict, retrievalQuestions, forcedFacts, touchesMoney } = require('./default-deny');
 const budget = require('./budget');
 const model = require('./model');
+const { checkServerSpend } = require('../server-spend-guard');
 const { COPY } = require('./copy');
 const { SUPPORT_EMAIL } = require('../site-url');
 const { loggedFailure } = require('../api-error');
@@ -149,7 +150,7 @@ function retrieveAll(message, extra) {
   for (const q of retrievalQuestions(message)) {
     for (const hit of retrieve(q, { extra })) if (!seen.has(hit.fact.id) || seen.get(hit.fact.id).score < hit.score) seen.set(hit.fact.id, hit);
   }
-  return [...seen.values()].sort((a, b) => b.score - a.score || a.fact.id.localeCompare(b.fact.id));
+  return [...seen.values()].sort(compareHits);
 }
 
 function citationOf(f) {
@@ -265,7 +266,8 @@ async function answerQuestion(input, deps) {
       return { gated: { allowed: false, reason, state: budget.modelStateFor(reason) } };
     }
     const route = tierName === 'answer' ? budget.ROUTE_ANSWER : budget.ROUTE_ESCALATE;
-    const sent = await model.send(req, { fetch: deps.fetch || fetch, apiKey: deps.apiKey });
+    const spendCheck = (deps.spendGuard && deps.spendGuard.checkServerSpend) || checkServerSpend;
+    const sent = await model.send(req, { fetch: deps.fetch || fetch, apiKey: deps.apiKey, meter: { check: () => spendCheck({ sql: deps.sql, now }) } });
     const call = { tier: tierName, model: req.tier.model, route, worstCaseMicros: worst, outcome: null, booked: [] };
     calls.push(call);
     if (sent.response) {

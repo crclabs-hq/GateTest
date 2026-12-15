@@ -14,17 +14,11 @@ const {
   keyIdForPublicKey,
   verifyMergeAttestation,
 } = require('./merge-attestation');
+const { safeHexEqual } = require('./dsse-envelope');
 
 const TRUST_BUNDLE_SCHEMA = 'https://gatetest.io/trust-bundle/v1';
 const VALID_KEY_STATUSES = Object.freeze(new Set(['active', 'retired', 'revoked']));
 const KEY_ID_RE = /^[0-9a-f]{64}$/;
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
 
 function isValidIso(value) {
   return typeof value === 'string' && value.trim().length > 0 && Number.isFinite(Date.parse(value));

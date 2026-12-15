@@ -1,6 +1,16 @@
 {
-  "updated": "2026-11-30",
+  "updated": "2026-12-13",
   "items": [
+    {
+      "id": "dns-bought-domains-301",
+      "title": "Create DNS records for gatetest.dev and gatetest.app so the 301 to the canonical host goes live",
+      "since": "2026-12-10",
+      "unblocks": "GT-F.74 (KI 93). infra/caddy/Caddyfile already answers gatetest.dev, gatetest.app and their www. names with a permanent 301 to the canonical host, path and query kept (pinned by tests/caddy-domain-redirects.test.js). Caddy obtains certificates only once these names resolve to gatetest-1. Production DNS is Boss Rule 2. gatetest.ai already 308-redirects today from the old Vultr box, and the one Caddy definition that keeps it working after the box move is the generated legacy-sites file (website/app/lib/legacy-site-hosts.js), so it is deliberately not repeated in the Caddyfile redirect block.",
+      "step": "At the registrar for each of the three domains, create for the apex and for www: an A record to the public IPv4 of gatetest-1, and an AAAA record to its public IPv6 if it has one (or a CNAME of www to the apex). The public IP of gatetest-1 is NOT recorded in the repo (the box was rebuilt on 2026-12-05); read it with `ssh gatetest-1-new 'curl -4 -s https://ifconfig.me'` and do not guess it. Then `curl -sI https://gatetest.dev/x?y=1` must show `301` and `location` on the canonical host with /x?y=1.",
+      "where": "the registrar DNS panels for gatetest.dev, gatetest.app",
+      "priority": 2,
+      "done": false
+    },
     {
       "id": "sign-off-10903-10883-10892",
       "title": "One sentence to sign off PRs 10903, 10883 and 10892",
@@ -689,11 +699,11 @@
     },
     {
       "id": "decision-daily-ai-ceiling",
-      "title": "Decide the daily ceiling for server-key AI calls (D-C; proposed $10/day)",
+      "title": "Set GATETEST_DAILY_API_BUDGET_USD=10 on production (D-C decided $10/day)",
       "since": "2026-10-31",
-      "unblocks": "GT-F.104. Until GATETEST_DAILY_API_BUDGET_USD is set there is no daily ceiling on the automatic callers (website/app/lib/server-spend-guard.js). 2026-11-10T20:25Z: with no ceiling variable set, the restored Overview AI-spend tile (PR 8487) reads as a problem and shows today's spend; the ceiling itself is still unset.",
-      "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in GateTest's own panel at /admin/secrets yourself.",
-      "where": "Reply in session; GateTest /admin/secrets",
+      "unblocks": "GT-F.104. D-C was decided 2026-12-07 ($10/day) and commit 1d10c43b7 made website/app/lib/server-spend-guard.js fail closed when unset (reason: ceiling-unset, zero server-key AI calls, never unlimited). Until GATETEST_DAILY_API_BUDGET_USD=10 is set in /admin/secrets, automatic server-key AI callers remain blocked as NOT CHECKED.",
+      "step": "Set GATETEST_DAILY_API_BUDGET_USD to 10 in GateTest's own panel at /admin/secrets (D-C decided $10/day; unset fails closed with zero server-key AI calls).",
+      "where": "GateTest /admin/secrets",
       "priority": 2,
       "done": false
     },
@@ -2221,6 +2231,26 @@
       "where": "gatetest-1 (root), Merjax token settings",
       "priority": 2,
       "done": true
+    },
+    {
+      "id": "marketplace-listing-fake-fix-lead",
+      "title": "Update the Marketplace listing to lead with the fake-fix detector",
+      "since": "2026-12-10",
+      "unblocks": "GT-F.53 moved the homepage (website/app/components/HeroFakeFix.tsx) and README to lead with the fake-fix detector. integrations/marketplace/listing.md is protected (integrations/ needs Craig's authorization), so it still describes the old positioning; the Sync Rule needs the listing to match.",
+      "step": "Authorize an edit of integrations/marketplace/listing.md to open with the fake-fix detector, using the README's captured sample and honest advisory-warning standing.",
+      "where": "integrations/marketplace/listing.md",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "github-app-webhook-config",
+      "title": "GitHub App webhooks read Not configured on /status",
+      "since": "2026-12-10",
+      "unblocks": "The status row reads configured only when GITHUB_WEBHOOK_SECRET, GATETEST_APP_ID and GATETEST_PRIVATE_KEY are all real values (public-status-collect.ts). The read is correct (no alias exists; /api/webhook reads the same name), so at least one of those three names is unset or holds placeholder text on the box vault. Names only, never values.",
+      "step": "In /admin/secrets set whichever of GITHUB_WEBHOOK_SECRET, GATETEST_APP_ID, GATETEST_PRIVATE_KEY is missing, then apply",
+      "where": "/admin/secrets on the box",
+      "priority": 3,
+      "done": false
     }
   ]
 }

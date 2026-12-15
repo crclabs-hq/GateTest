@@ -14,34 +14,15 @@
 
 'use strict';
 
-const path = require('path');
 const { botUserAgent } = require('./site-url');
 const { guardBrowser } = require('./ssrf-guard');
-const { launchBrowser } = require('./browser-launcher');
+const { launchBrowser, resolvePlaywright } = require('./browser-launcher');
 const { withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('./playwright-stability');
 
 function slugifyRoute(route) {
   const cleaned = String(route).replace(/^\/+/, '').replace(/\/+$/, '');
   if (!cleaned) return 'index';
   return cleaned.replace(/[^a-zA-Z0-9]+/g, '-').toLowerCase();
-}
-
-function resolvePlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    const candidates = [
-      path.join(__dirname, '..', '..', 'website'),
-      path.join(process.cwd(), 'website'),
-    ];
-    for (const fromDir of candidates) {
-      try {
-        const resolved = require.resolve('playwright', { paths: [fromDir] });
-        return require(resolved);
-      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
-    }
-  }
-  return null;
 }
 
 /**

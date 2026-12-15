@@ -31,11 +31,12 @@
 'use strict';
 
 const path = require('path');
-const fs = require('fs');
 const os = require('os');
 const core = require('../lib/ai-ci-fixer-core');
 const diagnoseLib = require('../lib/ai-ci-fixer-diagnose');
 const proofLib = require('../lib/ai-ci-fixer-proof');
+const { runMetered } = require('../src/core/ci-fix-spend');
+const { screenPatches } = require('../src/core/patch-security-screen');
 
 // Flywheel layers: deterministic fixers tried BEFORE paying for Claude, plus
 // the two layers that learn from a Claude win.
@@ -114,19 +115,8 @@ The fixer NEVER blocks CI. On any error it logs and exits 0.
 
 // ── Helpers exclusive to the orchestrator ───────────────────────────────────
 
-/**
- * Open a PR carrying the patches applied during a successful attempt.
- *
- * Branch-collision handling: a previous AI fix-PR for the same workflow run
- * may still be open (customer hasn't reviewed/merged/closed it yet). We
- * detect that via the GitHub REST API and rotate the branch name through
- * `ai-fix/<runId>-attempt-2` … `-attempt-10` until a free slot is found.
- * If all 10 attempts are taken, we return `{ status: 'all-branches-taken' }`
- * and let the orchestrator open a fallback issue instead.
- */
+// Open a PR for applied patches; rotates ai-fix/<runId>-attempt-2..10 on branch collision.
 async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, apiBase, diagnosis, patches, proofMarkdown, unstage = [] }) {
-  // Pick a non-colliding branch name first. If every attempt slot is taken,
-  // bail out gracefully so the caller can open an issue.
   const free = await core.findFreeBranchName({ token, repo, baseRunId: runId, transport, apiBase });
   if (!free) {
     core.log(`branch ai-fix/${runId} and all attempt-2..${core.MAX_BRANCH_ATTEMPTS} variants are taken — giving up on PR`);
@@ -180,13 +170,7 @@ async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, mode
     body:  core.buildPrBody({ runUrl, logExcerpt, attempt, model, diagnosis, patches, proofMarkdown }),
     opts:  { transport, apiBase },
   });
-  // GitHub returns 201 on a freshly-created PR. Anything else (401 invalid
-  // token, 403 missing `pull-requests: write` scope, 422 head ref not found /
-  // PR already exists / empty diff, 404 wrong repo) is a real failure that
-  // used to silently surface as "pr-opened" — the customer would see the
-  // workflow go green and then wonder where the PR is. Surface it instead so
-  // the orchestrator can fall through to opening a fallback issue with the
-  // actual GitHub error attached.
+  // GitHub returns 201 on a freshly-created PR; surface any non-201 error to the fallback-issue path.
   if (!prResp || prResp.status !== 201) {
     const apiMsg = (prResp && prResp.body && typeof prResp.body === 'object' && prResp.body.message)
       ? prResp.body.message
@@ -357,12 +341,16 @@ async function distillClaudeWins(flywheel, patches, originalContents, model, env
   return tally;
 }
 
-/**
- * A green gate is not yet a fix (MOVE 8): judge the patches with the
- * fake-fix detector. A symptom patch — the gate went green because a test
- * was skipped or a catch was emptied — is rolled back and the attempt fails
- * with the reason; it never reaches a PR. Returns the attempt result.
- */
+/** Fail-closed env-exfil screen before any candidate patch touches disk or runs the gate. */
+function screenCandidatePatches(patches, originalContents, attempt, deps) {
+  const verdict = screenPatches(patches, originalContents, { screenFn: deps && deps.screenPatch, timeoutMs: deps && deps.screenTimeoutMs });
+  if (verdict.ok) return null;
+  const why = verdict.withheld.map((w) => `${w.file || '<unknown>'}: ${w.reason}`).join('; ');
+  core.log(`attempt ${attempt}: security screen withheld patch (${why})`);
+  return { ok: false, patches: [], error: new Error(`Security screen withheld patch on attempt ${attempt}: ${why}`) };
+}
+
+/** Judge green-gate patches with the fake-fix detector; roll back symptom patches. */
 function judgeGreenAttempt({ patches, gate, originalContents, attempt, deps, extra = {} }) {
   const verdict = proofLib.judgePatches(patches, originalContents);
   if (verdict.withheld.length > 0) {
@@ -393,8 +381,10 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
     claudeNeeded = files.filter((f) => !flywheelResult.filesHandled.has(f.path));
     core.log(`attempt ${attempt}: flywheel handled ${allPatches.length}/${files.length} file(s); ${claudeNeeded.length} need Claude`);
 
-    // If flywheel handled everything, apply + try the gate without paying Claude.
+    // If flywheel handled everything, screen + apply + try the gate without paying Claude.
     if (claudeNeeded.length === 0 && allPatches.length > 0) {
+      const blocked = screenCandidatePatches(allPatches, originalContents, attempt, deps);
+      if (blocked) return blocked;
       if (attempt > 1) deps.git(['checkout', '--', '.']);
       const written = core.applyPatches(allPatches, deps.repoRoot);
       core.log(`attempt ${attempt}: applied ${written.length} flywheel patch(es), no Claude call`);
@@ -452,6 +442,12 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
   for (const p of allPatches) byPath.set(p.file, p);
   for (const p of claudePatches) byPath.set(p.file, { ...p, source: p.source || 'claude' });
   const patches = [...byPath.values()];
+
+  const blocked = screenCandidatePatches(patches, originalContents, attempt, deps);
+  if (blocked) {
+    recordTelemetry(deps.flywheel, { layer: 'claude', success: false, file: '<batch>', durationMs: Date.now() - t0, reason: 'security-screen-withheld', model: cfg.model });
+    return blocked;
+  }
 
   if (attempt > 1) deps.git(['checkout', '--', '.']);
 
@@ -666,7 +662,7 @@ async function runFixerCore(deps, ctx) {
   }
   const attempted = [];
   let lastError = null;
-  const tryDeps = { callClaude: _callClaude, git: _git, gate: _gate, transport, repoRoot, flywheel, env };
+  const tryDeps = { callClaude: _callClaude, git: _git, gate: _gate, transport, repoRoot, flywheel, env, screenPatch: deps.screenPatch, screenTimeoutMs: deps.screenTimeoutMs };
 
   // Diagnosis step — runs ONCE before the fix loop. The structured
   // root-cause + confidence-score output lands in the PR body so reviewers
@@ -783,7 +779,7 @@ async function main(argv = process.argv.slice(2), deps = {}) {
   let fromReport;
   try {
     fromReport = parseFromReport(argv);
-    const result = await runFixer(fromReport === undefined ? deps : { ...deps, fromReport });
+    const result = await runMetered(() => runFixer(fromReport === undefined ? deps : { ...deps, fromReport }), deps.env || process.env, core.log, deps.fetchImpl);
     core.log(`done: ${result.status}`);
     return 0;
   } catch (err) {
@@ -811,6 +807,3 @@ module.exports = {
   _loadFlywheel: loadFlywheel,
   _defaultRecipeStorePath: defaultRecipeStorePath,
 };
-
-// Suppress "fs is unused" lint warning — kept for future patch-validation hook
-void fs;

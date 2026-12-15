@@ -7,55 +7,39 @@
  */
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, sha256Hex: sha256, safeHexEqual, decodeStrictBase64, dssePae, keyIdForPublicKey } = require('./dsse-envelope');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { writeFileAtomic } = require('./atomic-write');
+const { readRegularFileNoFollow } = require('./safe-fs');
 
 const OPENAPI_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestations/openapi-security-audit/v1';
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_SPEC_BYTES = 8 * 1024 * 1024;
 const MAX_KEY_BYTES = 64 * 1024;
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace']);
 const MUTATING_METHODS = new Set(['post', 'put', 'patch', 'delete']);
 const SECRET_QUERY_PARAMS = new Set(['api_key', 'apikey', 'token', 'access_token', 'secret', 'password']);
 const PUBLIC_MUTATING_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|register|signup|sign-up|health|healthz|ready|readyz|livez|oauth\/token|auth\/(?:login|register|signup|token|refresh|forgot-password|reset-password))\/*$/i;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const codedError = (msg, code) => Object.assign(new Error(msg), { code });
 const isEnforcedSecurity = (sec) => Array.isArray(sec) && sec.length > 0 && sec.every((req) => isPlainObject(req) && Object.keys(req).length > 0);
 
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
+const normDarwin = (p) => (typeof p === 'string' && p.trim() && !p.includes('\0') ? ((r) => (process.platform === 'darwin' && /^\/(?:tmp|var|etc)(?:\/|$)/.test(r) ? `/private${r}` : r))(path.resolve(p.trim())) : p);
 
-function safeStrEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_SPEC_BYTES) {
-  const resolved = path.resolve(String(filePath));
-  let fd;
-  try { fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
-    throw err;
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw codedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
-    if (stat.size > maxBytes) throw codedError(`${label} exceeds size limit (${stat.size} > ${maxBytes} bytes)`, 'EFBIG');
-    return { path: resolved, content: fs.readFileSync(fd, 'utf8') };
-  } finally { fs.closeSync(fd); }
+function readFileNoFollow(filePath, label = 'file', maxBytes = MAX_SPEC_BYTES, rootDir) {
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) throw codedError(`${label} path must be a non-empty string`, 'EINVAL');
+  const resolved = path.resolve(filePath.trim());
+  const hasRoot = arguments.length >= 4 && rootDir !== undefined;
+  const r = readRegularFileNoFollow(normDarwin(filePath), maxBytes, hasRoot ? (rootDir === null ? '' : normDarwin(rootDir)) : null);
+  if (r.ok) return { path: resolved, content: r.content };
+  if (r.reason === 'symlink-refused') throw codedError(`Symlink refused by O_NOFOLLOW for ${label}: ${resolved}`, 'ELOOP');
+  if (r.reason === 'not-regular-file') throw codedError(`${label} must be a regular file: ${resolved}`, 'EINVAL');
+  if (r.reason === 'file-too-large') throw codedError(`${label} exceeds size limit (${r.size} > ${maxBytes} bytes)`, 'EFBIG');
+  if (r.reason === 'path-escape-refused') throw codedError(`${label} escapes allowed root directory: ${resolved}`, 'EACCES');
+  throw codedError(`${label} unreadable (${r.reason || r.code}): ${resolved}`, r.code || 'EIO');
 }
 
 const writeFileAtomicNoFollow = (destPath, content, label = 'output') => writeFileAtomic(destPath, content, { mode: 0o644, dirMode: 0o755, ensureDir: true, ...(typeof label === 'object' && label ? label : { label }) });
@@ -222,11 +206,15 @@ function auditOpenApiSpec(specDoc, opts = {}) {
 
 /** Atomically read and audit a JSON or YAML OpenAPI specification file (refuses symlinks). */
 function auditOpenApiFile(specPath, opts = {}) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let root;
+  for (const k of ['rootDir', 'realRoot', 'rootReal']) if (Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined) { root = o[k]; break; }
+  const maxBytes = o.maxBytes !== undefined ? o.maxBytes : MAX_SPEC_BYTES;
   let file;
-  try { file = readFileNoFollow(specPath, 'OpenAPI spec', MAX_SPEC_BYTES); } catch (err) { return buildNotChecked(err.message || String(err), err.code || 'ERR_READ_SPEC', null); }
+  try { file = root !== undefined ? readFileNoFollow(specPath, 'OpenAPI spec', maxBytes, root) : readFileNoFollow(specPath, 'OpenAPI spec', maxBytes); } catch (err) { return buildNotChecked(err.message || String(err), err.code || 'ERR_READ_SPEC', null); }
   let doc;
   try { doc = parseSpecContent(file.content, file.path); } catch (err) { return buildNotChecked(`Failed to parse OpenAPI specification: ${err.message}`, 'ERR_PARSE_SPEC', sha256(file.content)); }
-  return { ...auditOpenApiSpec(doc, { ...opts, subjectName: opts.subjectName || path.basename(file.path) }), specPath: file.path };
+  return { ...auditOpenApiSpec(doc, { ...o, subjectName: o.subjectName || path.basename(file.path) }), specPath: file.path };
 }
 
 /** Fail-closed offline Ed25519 DSSE v1 verifier for OpenAPI audit attestations. */
@@ -247,7 +235,7 @@ function verifyOpenApiAuditDsse(dsseEnvelope, publicKeyPem) {
     expectedKeyId = keyIdForPublicKey(pubKey);
   } catch (err) { return fail(`Invalid public key PEM: ${err.message}`); }
 
-  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && safeStrEqual(s.keyid, expectedKeyId));
+  const matching = dsseEnvelope.signatures.filter((s) => isPlainObject(s) && typeof s.keyid === 'string' && /^[0-9a-f]{64}$/.test(s.keyid) && safeHexEqual(s.keyid, expectedKeyId));
   if (matching.length === 0) return fail(`No DSSE signature matches trusted keyid "${expectedKeyId}"`);
   const pae = dssePae(dsseEnvelope.payloadType, payloadBuf);
   let validSig = false;
