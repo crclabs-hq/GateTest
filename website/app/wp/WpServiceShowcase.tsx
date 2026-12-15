@@ -33,9 +33,11 @@ export function WpServiceShowcase({ services }: { services: WpServiceTab[] }) {
             {services.map((s) => (
               <button
                 key={s.id}
+                id={`wpf-tab-${s.id}`}
                 type="button"
                 role="tab"
                 aria-selected={current.id === s.id}
+                aria-controls={`wpf-panel-${s.id}`}
                 className="hfl-tab min-h-11"
                 onClick={() => setActiveId(s.id)}
               >
@@ -46,7 +48,7 @@ export function WpServiceShowcase({ services }: { services: WpServiceTab[] }) {
           <span className="hfl-url">{current.badge}</span>
         </div>
 
-        <div className="hfl-body" role="tabpanel">
+        <div id={`wpf-panel-${current.id}`} className="hfl-body" role="tabpanel" aria-labelledby={`wpf-tab-${current.id}`}>
           <div className="hfl-panel-top">
             <div>
               <h3>{current.title}</h3>

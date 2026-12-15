@@ -56,9 +56,7 @@ export default function WordPressLanding() {
               <div className="wpf-actions">
                 <FocusScanButton className="btn-cta hm-btn wpf-btn">Scan my WordPress site</FocusScanButton>
                 <a className="btn-secondary hm-btn wpf-btn" href="#presubmit">Validate a plugin .zip</a>
-                <SalesGate>
-                  <BuyLink tier="wp_health" label="Unlock the full report" className="btn-primary hm-btn wpf-btn" />
-                </SalesGate>
+                <BuyLink tier="wp_health" label="Unlock the full report" className="btn-primary hm-btn wpf-btn" />
               </div>
               <p className="wpf-meta">No account or plugin needed for the live URL scan. Every report lists PASSED, BLOCKED, and NOT CHECKED explicitly.</p>
             </div>
@@ -185,18 +183,20 @@ export default function WordPressLanding() {
         </div>
       </section>
 
-      <section className="hm-section" aria-labelledby="wpf-price-h">
-        <div className="hm-in">
-          <SalesGate
-            closed={
-              <>
-                <span className="hfl-eyebrow">Free Preview Live Today</span>
-                <h2 id="wpf-price-h" className="hm-h2 hm-h2-wide">What the free WordPress scan gives you.</h2>
-                <p className="hm-lede">The top three most urgent issues, a plain-language summary, and the WordPress.org plugin .zip pre-submit validator — with no account required.</p>
-                <div style={{ marginTop: 18 }}><SalesClosedNote /></div>
-              </>
-            }
-          >
+      <SalesGate
+        closed={
+          <section className="hm-section" aria-labelledby="wpf-price-h">
+            <div className="hm-in">
+              <span className="hfl-eyebrow">Free Preview Live Today</span>
+              <h2 id="wpf-price-h" className="hm-h2 hm-h2-wide">What the free WordPress scan gives you.</h2>
+              <p className="hm-lede">The top three most urgent issues, a plain-language summary, and the WordPress.org plugin .zip pre-submit validator — with no account required.</p>
+              <div style={{ marginTop: 18 }}><SalesClosedNote /></div>
+            </div>
+          </section>
+        }
+      >
+        <section className="hm-section" aria-labelledby="wpf-price-h">
+          <div className="hm-in">
             <div className="hfl-head">
               <div>
                 <span className="hfl-eyebrow">Pay Per Scan · No Subscription</span>
@@ -213,9 +213,9 @@ export default function WordPressLanding() {
                 </div>
               ))}
             </div>
-          </SalesGate>
-        </div>
-      </section>
+          </div>
+        </section>
+      </SalesGate>
 
       <section className="hm-section" aria-labelledby="wpf-donts-h">
         <div className="hm-in">

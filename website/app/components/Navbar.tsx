@@ -103,7 +103,7 @@ export default function Navbar() {
             const id = `menu-${menu.label.toLowerCase().replace(/\s+/g, "-")}`;
             const isOpen = open === menu.label;
             const columns = visibleColumns(menu, salesOpen);
-            const hasCurrent = columns.some((c) => c.items.some((item) => !item.external && item.href === pathname));
+            const hasCurrent = columns.some((c) => c.items.some((item) => !item.external && item.href.split("#")[0] === pathname));
             return (
               <div
                 key={menu.label}
