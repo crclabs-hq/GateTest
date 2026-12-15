@@ -51,23 +51,23 @@ export function HomeHero({ scan, install }: { scan: ReactNode; install: ReactNod
         </div>
         <div className="hm-hero-scrim" aria-hidden="true" />
         <div className="hm-in hm-hero-in">
-          <h1 id="hm-h1">Did the fix fix it, or hide it?</h1>
-          <div className="hm-hero-b">
-            <HomeHeroAudience
-              checks={CHECKS}
-              paidPlan={<PaidOnly><Link className="btn-secondary hm-btn" href="/pricing">Plans from {tierPrice("quick")}</Link></PaidOnly>}
-            />
-            <div className="hm-hero-r">
-              <a className="hm-plate hm-hero-proof" href="#held" data-finding>
-                <i className="hm-found-mark" aria-hidden="true" />
-                <span>
-                  <b>{proof.scan.blockingLine}</b>
-                  <small>OWASP NodeGoat, {proof.scan.files} files, {SCAN_SECONDS} s. First: {ticked(proof.findings[0].title)}</small>
-                </span>
-              </a>
-              {scan}
-            </div>
-          </div>
+          <HomeHeroAudience
+            heading={<h1 id="hm-h1">Did the fix fix it, or hide it?</h1>}
+            checks={CHECKS}
+            paidPlan={<PaidOnly><Link className="btn-secondary hm-btn hfl-hero-btn" href="/pricing">Plans from {tierPrice("quick")}</Link></PaidOnly>}
+            rightCol={
+              <div className="hm-hero-r">
+                <a className="hm-plate hm-hero-proof" href="#held" data-finding>
+                  <i className="hm-found-mark" aria-hidden="true" />
+                  <span>
+                    <b>{proof.scan.blockingLine}</b>
+                    <small>OWASP NodeGoat, {proof.scan.files} files, {SCAN_SECONDS} s. First: {ticked(proof.findings[0].title)}</small>
+                  </span>
+                </a>
+                {scan}
+              </div>
+            }
+          />
         </div>
       </section>
       <div className="hm-in hm-after">{install}</div>

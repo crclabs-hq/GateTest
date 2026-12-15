@@ -47,9 +47,19 @@ for (const f of FILES) {
   });
 }
 
-test('legal copy says replay is not used', () => {
+test('legal copy accurately states replay is off by default and strictly opt-in with masking', () => {
   const facts = require(path.join(WEB, 'app', 'legal', '_facts.js'));
   const sentry = facts.SUB_PROCESSORS.find((p) => p.name === 'Sentry');
-  assert.ok(sentry && !/session replay/i.test(sentry.purpose) && /do not record session replays/.test(sentry.data));
-  assert.ok(!facts.COOKIES.some((c) => /replay/i.test(c.name)));
+  assert.ok(sentry, 'Sentry sub-processor row missing');
+  assert.match(sentry.data, /off by default/i);
+  assert.match(sentry.data, /opt in/i);
+  assert.match(sentry.data, /all text masked/i);
+  assert.match(sentry.data, /all media blocked/i);
+  const consentSrc = fs.readFileSync(path.join(WEB, 'app', 'lib', 'telemetry-consent.ts'), 'utf8');
+  const keyMatch = /TELEMETRY_CONSENT_STORAGE_KEY\s*=\s*"([^"]+)"/.exec(consentSrc);
+  assert.ok(keyMatch, 'TELEMETRY_CONSENT_STORAGE_KEY missing from telemetry-consent.ts');
+  assert.ok(
+    facts.COOKIES.some((c) => c.name === keyMatch[1]),
+    `consent storage key ${keyMatch[1]} missing from _facts.js COOKIES`,
+  );
 });

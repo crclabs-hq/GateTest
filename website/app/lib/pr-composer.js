@@ -1,35 +1,9 @@
-﻿/**
- * PR-body composer.
- *
- * Phase 1.4 of THE FIX-FIRST BUILD PLAN. Builds the markdown PR body
- * that ships with every auto-fix PR — assembles the artifacts from the
- * iterative loop (1.1), syntax gate (1.2a), scanner gate (1.2b), and
- * test generator (1.3) into one structured report.
- *
- * The PR body is the customer's primary interface to what GateTest
- * did. Every other competitor either (a) gives one-liner commits with
- * no rationale or (b) buries findings in a SaaS dashboard. We put the
- * full audit trail directly on their PR — issues fixed, attempts per
- * fix, gate results, regression tests written, before/after scan
- * comparison.
- *
- * Pure string composition, zero dependencies, fully testable.
- *
- * Inputs: every artifact the orchestrator already collects (no new
- * data needed).
- *
- * Output: a single markdown string ready to hand to openPullRequest.
- */
+﻿// PR-body composer — builds the markdown audit report for auto-fix PRs.
 
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
 const { customerFixError } = require('./not-checked-copy');
 
-/**
- * Render the per-file fix history table.
- * Each row: file, issues count, attempt count, attempt outcome breakdown,
- * total Claude time spent.
- */
 function renderAttemptHistoryTable(attemptHistoryByFile) {
   if (!attemptHistoryByFile || Object.keys(attemptHistoryByFile).length === 0) {
     return '';
@@ -60,9 +34,6 @@ function renderAttemptHistoryTable(attemptHistoryByFile) {
   ].join('\n');
 }
 
-/**
- * Render the gate-results section. Each gate gets one line.
- */
 function renderGateResults({ syntaxGate, scannerGate, testGen }) {
   const lines = ['### Gate results', ''];
   if (syntaxGate && syntaxGate.summary) {
@@ -80,12 +51,6 @@ function renderGateResults({ syntaxGate, scannerGate, testGen }) {
   return lines.join('\n');
 }
 
-/**
- * Render the before/after scan comparison table.
- * Each row: module, before-count, after-count, delta.
- * Only rendered when both originalFindings and postFixFindings are
- * provided — otherwise the comparison is meaningless.
- */
 function renderBeforeAfterScan({ originalFindingsByModule, postFixFindingsByModule }) {
   const hasOriginal = originalFindingsByModule && Object.keys(originalFindingsByModule).length > 0;
   const hasPost = postFixFindingsByModule && Object.keys(postFixFindingsByModule).length > 0;
@@ -125,13 +90,8 @@ function renderBeforeAfterScan({ originalFindingsByModule, postFixFindingsByModu
   ].join('\n');
 }
 
-/**
- * Render the fixed-files section (the human-readable list).
- */
 function renderFixedFiles(fixes) {
   if (!Array.isArray(fixes) || fixes.length === 0) return '';
-  // Skip auto-generated regression tests in this section — they get
-  // their own section since they're net-additive code, not fixes.
   const realFixes = fixes.filter((f) => !(f.file || '').startsWith('tests/auto-generated/'));
   if (realFixes.length === 0) return '';
   const blocks = realFixes.map((f) => {
@@ -142,16 +102,6 @@ function renderFixedFiles(fixes) {
   return ['### Fixed files', '', ...blocks].join('\n\n');
 }
 
-/**
- * Render the regression-tests-added section.
- *
- * MOVE 8 (2026-10-15): this used to say each test "demonstrates the
- * original bug would have failed and the fix passes". No fix path ran
- * them — the hosted engine cannot execute a customer's project — so the
- * sentence was a claim nothing measured. The section now says what the
- * tests are (written, not run here) and points at the Test run section,
- * which says what WAS executed.
- */
 function renderRegressionTests(fixes) {
   if (!Array.isArray(fixes)) return '';
   const tests = fixes.filter((f) => (f.file || '').startsWith('tests/auto-generated/'));
@@ -171,41 +121,17 @@ function renderRegressionTests(fixes) {
   ].join('\n');
 }
 
-/**
- * Shape markers (design law: severity by shape, never by colour).
- *   ● ok   ◐ shipped with a note   ■ withheld / failing   ◌ not checked
- */
 const MARK = Object.freeze({ ok: '●', note: '◐', stop: '■', unknown: '◌' });
 
-/** Escape a cell for a markdown table: pipes and newlines would break the row. */
 function cell(text) {
   return String(text ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 }
 
-/** Wrap command output in a fence it cannot close early. */
 function fenced(text) {
   const body = String(text ?? '').replace(/```/g, "'''");
   return ['```', body || '(no output)', '```'].join('\n');
 }
 
-/**
- * Render the symptom-patch check — the fake-fix detector's verdict on every
- * change in the PR, plus its line count against this run's cap.
- *
- * `fixProof` is the plain data `judgeFixes()` (src/core/fix-proof.js)
- * returns. Absent = this run never judged its diffs, and the section says
- * so rather than staying silent (a missing check never reads as a pass).
- *
- * `fixProof.rules` is the detector's own list of the shapes that withhold a
- * change and the shapes that only note one (describePatternRules in
- * src/modules/fake-fix-detector.js). The body names shapes ONLY from it:
- * the review of PR #6521 (2026-10-16) found a typed list promising that a
- * stubbed return and an emptied catch were withheld, when the detector
- * flags the first and matches the second only in its one-line form.
- *
- * @param {{ lineCap?: number|null, rules?: { withholds: string[], notes?: string[] }, verdicts?: Array<{ file: string, state: string, added?: number|null, removed?: number|null, linesChanged?: number|null, findings?: Array<{ title: string, line?: number, severity?: string }>, reason?: string|null }> }} [fixProof]
- * @returns {string}
- */
 function renderFixProof(fixProof) {
   const head = ['### Symptom-patch check', ''];
   const verdicts = fixProof && Array.isArray(fixProof.verdicts) ? fixProof.verdicts : null;
@@ -258,14 +184,6 @@ function renderFixProof(fixProof) {
   ].join('\n');
 }
 
-/**
- * Render what was executed to prove the fix — before and after output of
- * the same command — or, when nothing could be run, say exactly that.
- *
- * @param {{ state: 'ran'|'not-run', reason?: string, notRun?: string[], runs?: Array<{ label: string, command?: string, before?: { passed: boolean, output?: string } | null, after: { passed: boolean, output?: string } }> }} [testRun]
- *   `notRun` — changes in a `ran` run that no test was executed against.
- * @returns {string}
- */
 function renderTestRun(testRun) {
   const head = ['### Test run', ''];
   if (!testRun || testRun.state !== 'ran' || !Array.isArray(testRun.runs) || testRun.runs.length === 0) {
@@ -306,19 +224,6 @@ function renderTestRun(testRun) {
   ].join('\n');
 }
 
-/**
- * Render the CISO board-report attachment notice. Only used by the
- * Nuclear ($399) tier. Tells the customer the report shipped in the PR
- * diff and what's inside it. No emojis (Bible rule).
- *
- * @param {Object} opts
- * @param {string}  opts.path             Repo path the report was committed to.
- * @param {string}  [opts.riskLevel]      One of LOW / MODERATE / ELEVATED / HIGH / CRITICAL.
- * @param {Object}  [opts.complianceGaps] { owasp, cis } arrays from generateCisoReport.
- * @param {Object}  [opts.counts]         { Critical, High, Medium, Low } finding counts.
- * @param {boolean} [opts.failed]         True if generation failed; renders a graceful placeholder.
- * @returns {string}
- */
 function renderCisoReportSection({ path, riskLevel, complianceGaps, counts, failed } = {}) {
   if (failed) {
     return [
@@ -346,38 +251,12 @@ function renderCisoReportSection({ path, riskLevel, complianceGaps, counts, fail
   return lines.join('\n');
 }
 
-/**
- * Render the could-not-fix / advisory section from errors[].
- */
 function renderErrors(errors) {
   if (!Array.isArray(errors) || errors.length === 0) return '';
-  // A fix run's error lines carry a library's or a model's own text; the PR body gets the customer sentence.
   const lines = errors.map((e) => `- ${customerFixError(e, { markdown: true })}`);
   return ['### Advisory — items that did not fix cleanly', '', ...lines].join('\n');
 }
 
-/**
- * The full composer.
- *
- * @param {Object} opts
- * @param {Array<{ file, original, fixed, issues }>} opts.fixes
- * @param {string[]} [opts.errors]
- * @param {Record<string, { attempts: Array<object>, summary: string, success: boolean }>} [opts.attemptHistoryByFile]
- * @param {{ accepted: object[], rejected: object[], summary: string }} [opts.syntaxGate]
- * @param {{ summary?: string, skipped?: boolean, reason?: string, rolledBack?: object[] }} [opts.scannerGate]
- * @param {{ tests: object[], skipped: object[], summary: string }} [opts.testGen]
- * @param {Record<string, string[]>} [opts.originalFindingsByModule]
- * @param {Record<string, string[]>} [opts.postFixFindingsByModule]
- * @param {string} [opts.cveSection]  Pre-rendered CVE patches markdown section (from composeCveFixPrSection).
- * @param {Object} [opts.cisoReport]  Nuclear-tier CISO board-report descriptor.
- *   { path, riskLevel, complianceGaps, counts, failed }. See
- *   renderCisoReportSection for shape.
- * @param {Object} [opts.fixProof]  Symptom-patch verdicts from judgeFixes()
- *   (src/core/fix-proof.js). See renderFixProof. Absent → "Not checked".
- * @param {Object} [opts.testRun]   What was executed before/after the fix.
- *   See renderTestRun. Absent → "Not run".
- * @returns {string}  Markdown PR body, ready to hand to openPullRequest.
- */
 function composePrBody(opts) {
   const {
     fixes = [],
@@ -401,12 +280,9 @@ function composePrBody(opts) {
 
   const sections = [];
 
-  // Header
   sections.push(`## GateTest Auto-Fix Report`);
   sections.push('');
 
-  // Severity-weighted summary badge — top of the report so reviewers
-  // immediately see the severity breakdown without scrolling.
   const origFindings = Array.isArray(originalFindingsByModule)
     ? originalFindingsByModule
     : Object.values(originalFindingsByModule || {}).flat();
@@ -436,57 +312,47 @@ function composePrBody(opts) {
     : 'per-file re-attempt loop, syntax check and cross-file scanner re-check (the symptom-patch check did not run — see **Symptom-patch check**)';
   sections.push(`Every fix in this PR was generated by the AI fix engine and checked before commit: ${checks}. A fix that failed a check was withheld — it is not on your branch. **Test run** says whether any test was executed against these changes.`);
 
-  // CVE patches (auto-patched without Claude — headline feature vs Dependabot)
   if (cveSection && cveSection.trim()) {
     sections.push('');
     sections.push(cveSection);
   }
 
-  // Before/after scan
   const beforeAfter = renderBeforeAfterScan({ originalFindingsByModule, postFixFindingsByModule });
   if (beforeAfter) {
     sections.push('');
     sections.push(beforeAfter);
   }
 
-  // Gates
   const gates = renderGateResults({ syntaxGate, scannerGate, testGen });
   if (gates) {
     sections.push('');
     sections.push(gates);
   }
 
-  // Per-file attempt history
   const history = renderAttemptHistoryTable(attemptHistoryByFile);
   if (history) {
     sections.push('');
     sections.push(history);
   }
 
-  // Fixed files
   const fixed = renderFixedFiles(fixes);
   if (fixed) {
     sections.push('');
     sections.push(fixed);
   }
 
-  // Symptom-patch check — always rendered: "not checked" is a state, not silence.
   sections.push('');
   sections.push(renderFixProof(fixProof));
 
-  // Regression tests
   const regTests = renderRegressionTests(fixes);
   if (regTests) {
     sections.push('');
     sections.push(regTests);
   }
 
-  // Test run — always rendered: what was executed, or that nothing was.
   sections.push('');
   sections.push(renderTestRun(testRun));
 
-  // CISO board-ready report — Nuclear tier only. Only rendered when the
-  // route opts in by passing a cisoReport descriptor.
   if (cisoReport) {
     const ciso = renderCisoReportSection(cisoReport);
     if (ciso) {
@@ -495,14 +361,12 @@ function composePrBody(opts) {
     }
   }
 
-  // Advisory
   const adv = renderErrors(errors);
   if (adv) {
     sections.push('');
     sections.push(adv);
   }
 
-  // How it works
   sections.push('');
   sections.push('### How GateTest works');
   sections.push('');
@@ -519,7 +383,6 @@ function composePrBody(opts) {
   sections.push('6. **Regression tests** — where it can, the fix engine writes a test for the fixed code. **Test run** above says whether anything was executed; a test GateTest wrote but did not run is unproven until your CI runs it.');
   sections.push('7. **PR** — the surviving fixes (and tests) are committed to this branch. GateTest never auto-merges.');
 
-  // Next steps
   sections.push('');
   sections.push('### Next steps');
   sections.push('');
@@ -527,7 +390,6 @@ function composePrBody(opts) {
   sections.push('- Run your existing test suite locally to confirm everything is green');
   sections.push('- Merge when satisfied');
 
-  // Footer
   sections.push('');
   sections.push('---');
   sections.push('');
@@ -538,7 +400,6 @@ function composePrBody(opts) {
 
 module.exports = {
   composePrBody,
-  // Exported for tests / advanced callers.
   renderAttemptHistoryTable,
   renderGateResults,
   renderBeforeAfterScan,

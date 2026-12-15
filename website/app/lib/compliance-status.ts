@@ -34,7 +34,7 @@ export interface ComplianceSnapshot {
     scansDays: number;
   };
   encryption: {
-    atRest: "managed_by_neon";
+    atRest: "not_verified";
     inTransit: "tls_required";
   };
   controls: ControlStatus[];
@@ -73,9 +73,9 @@ const CONTROLS: ControlStatus[] = [
   {
     id: "CC6.1",
     framework: "SOC2",
-    name: "Logical access controls — API keys hashed at rest (SHA-256)",
-    status: "in_place",
-    evidence: "website/app/lib/api-key.ts:hashKey",
+    name: "Logical access controls: gt_live_ API keys stored as SHA-256 hashes; hosted MCP keys stored as issued",
+    status: "open",
+    evidence: "In place: website/app/lib/api-key.ts:hashKey (gt_live_ keys, only the hash and a 12-character prefix are stored). Open: website/app/lib/mcp-subscription-store.js stores gtmcp_ keys unhashed; a fix is being built.",
   },
   {
     id: "CC6.6",
@@ -124,21 +124,23 @@ const CONTROLS: ControlStatus[] = [
     framework: "HIPAA",
     name: "Transmission security — TLS for all customer-bound traffic",
     status: "in_place",
-    evidence: "Vercel edge enforces HTTPS; no plaintext endpoints",
+    evidence: "The server's one front door terminates TLS 1.2/1.3 and proxies to the app on loopback (infra/caddy/Caddyfile); the app binds 127.0.0.1 only.",
   },
   {
     id: "CC6.7",
     framework: "SOC2",
-    name: "Encryption at rest — Neon-managed AES-256",
-    status: "in_place",
-    evidence: "Neon Postgres default; DATABASE_URL sslmode=require",
+    // The database moved to our own server (ADR-009); the hosted provider's
+    // default no longer applies and disk encryption of the box is unrecorded.
+    name: "Storage encryption: disk encryption of the database server not verified",
+    status: "open",
+    evidence: "Measured: PostgreSQL listens on 127.0.0.1 only (infra/postgres/10-gatetest.conf); the off-box backup is gpg-encrypted before it is copied (scripts/gatetest-db-backup.sh); integration tokens are AES-256-GCM (external-integrations-store.js). Not measured: disk encryption of the box.",
   },
   {
     id: "DR-1",
     framework: "BOTH",
-    name: "Disaster recovery — daily Neon point-in-time recovery (PITR)",
+    name: "Disaster recovery: nightly database dump, encrypted and copied off the server; weekly restore drill",
     status: "manual",
-    evidence: "Neon PITR retains 7 days on default plan; verify in dashboard.",
+    evidence: "scripts/gatetest-db-backup.sh (nightly dump, gpg-encrypted before the off-server copy; --verify is the weekly restore drill). Current result: /api/platform-status `backups` (status, offbox, verify); read it before relying on this row.",
   },
 ];
 
@@ -177,7 +179,7 @@ export async function buildComplianceSnapshot(): Promise<ComplianceSnapshot> {
     generatedAt: new Date().toISOString(),
     notCheckedReason: null,
     retention: { auditLogYears: 7, scansDays: 90 },
-    encryption: { atRest: "managed_by_neon", inTransit: "tls_required" },
+    encryption: { atRest: "not_verified", inTransit: "tls_required" },
     controls: listControls(),
     audit: {
       totalEvents: 0,

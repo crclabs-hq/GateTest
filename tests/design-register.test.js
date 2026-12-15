@@ -15,12 +15,21 @@ const ROOT = path.resolve(__dirname, '..');
 const { imageUses, reusedImages, retiredSceneSources, scenesIn } = require('../scripts/lib/image-reuse');
 const read = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 
-const STATUSES = new Set(['approved', 'pre-standard']);
+const STATUSES = new Set(['approved', 'pre-standard', 'legal-document']);
+const LEGAL_ROUTE = /^\/legal(?:\/|$|-compendium$)/;
 const FRAMES = /^(https:\/\/www\.figma\.com\/(design|file|proto)\/[A-Za-z0-9]+|docs\/design\/frames\/[a-z0-9-]+\/)/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function entryProblems(page, e) {
-  if (!e || !STATUSES.has(e.status)) return [`${page}: status must be approved or pre-standard`];
+  if (!e || !STATUSES.has(e.status)) return [`${page}: status must be approved, legal-document, or pre-standard`];
+  if (e.status === 'legal-document') {
+    const out = [];
+    if (!LEGAL_ROUTE.test(page)) out.push(`${page}: legal-document status is only allowed for /legal/* or /legal-compendium routes`);
+    if (e.approvedBy !== 'Craig') out.push(`${page}: approvedBy must be Craig`);
+    if (!DATE.test(e.approvedAt || '')) out.push(`${page}: approvedAt must be YYYY-MM-DD`);
+    if (e.template !== 'LegalDocument') out.push(`${page}: template must be LegalDocument`);
+    return out;
+  }
   if (e.status !== 'approved') return [];
   const out = [];
   if (e.approvedBy !== 'Craig') out.push(`${page}: approvedBy must be Craig`);
@@ -77,6 +86,18 @@ describe('design register (DESIGN.md section 0)', () => {
 
   it('control: a page missing from the register is reported', () => {
     assert.ok(registerProblems(register, [...pagePaths, '/unregistered']).some((m) => m.startsWith('/unregistered')));
+  });
+
+  it('control: legal-document is allowed only for /legal/* and /legal-compendium with Craig sign-off and LegalDocument template', () => {
+    const valid = { status: 'legal-document', approvedBy: 'Craig', approvedAt: '2026-12-15', template: 'LegalDocument' };
+    assert.deepEqual(entryProblems('/legal/sla', valid), []);
+    assert.deepEqual(entryProblems('/legal-compendium', valid), []);
+    assert.ok(entryProblems('/pricing-new', valid).some((m) => m.includes('only allowed for /legal')));
+    assert.ok(entryProblems('/product-new', valid).some((m) => m.includes('only allowed for /legal')));
+    assert.ok(entryProblems('/legal-other', valid).some((m) => m.includes('only allowed for /legal')));
+    assert.ok(entryProblems('/legal/sla', { status: 'legal-document', approvedAt: '2026-12-15', template: 'LegalDocument' }).some((m) => m.includes('approvedBy')));
+    assert.ok(entryProblems('/legal/sla', { status: 'legal-document', approvedBy: 'Craig', template: 'LegalDocument' }).some((m) => m.includes('approvedAt')));
+    assert.ok(entryProblems('/legal/sla', { status: 'legal-document', approvedBy: 'Craig', approvedAt: '2026-12-15' }).some((m) => m.includes('template')));
   });
 });
 

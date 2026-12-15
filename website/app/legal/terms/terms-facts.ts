@@ -8,6 +8,7 @@
  */
 import * as F from "../_facts";
 import { TIERS } from "../../lib/checkout-tiers";
+import { NO_SLOP_GATE_NAME, NO_SLOP_GATE_USD_PER_MONTH } from "../../lib/no-slop-gate-product";
 
 export { F };
 
@@ -26,9 +27,39 @@ export const T = {
   full: TIERS.full,
   fix: TIERS.scan_fix,
   forensic: TIERS.nuclear,
+  web: TIERS.web_scan,
+  wp: TIERS.wp_health,
   continuous: TIERS.continuous,
   mcp: TIERS.mcp,
+  starter: TIERS.starter,
+  growth: TIERS.growth,
+  scale: TIERS.scale,
+  agency_wp: TIERS.agency_wp,
+  appsec_cloud: TIERS.appsec_cloud,
+  sovereign_compliance: TIERS.sovereign_compliance,
+  /** Not a checkout tier: its price lives in lib/no-slop-gate-product.js, the one place it is typed. */
+  noSlop: { name: NO_SLOP_GATE_NAME, priceInCents: NO_SLOP_GATE_USD_PER_MONTH * 100 },
 };
+
+export const ONE_TIME = "One-time, charged in full at checkout";
+export const ORG_FLAT = "Monthly subscription covering every repository under one Git Host owner or organisation; renews until cancelled";
+const ACCOUNT_PLAN = "Monthly account subscription; renews until cancelled";
+
+export function tierBilling(tier: { committerCap?: number }): string {
+  return tier.committerCap
+    ? `Monthly organisation subscription (up to ${tier.committerCap} active committers); renews until cancelled`
+    : ACCOUNT_PLAN;
+}
+
+/** No-Slop Gate row (not a Stripe checkout tier; priced in lib/no-slop-gate-product.js). */
+export const NO_SLOP_ROW: string[] = [
+  `**${T.noSlop.name}**`,
+  `${usd(T.noSlop.priceInCents)} per month`,
+  ORG_FLAT,
+];
+
+/** "A, B and C" for the subscription Plans. */
+export const SUBSCRIPTIONS = `${T.continuous.name}, ${T.noSlop.name} and ${T.mcp.name}`;
 
 /** Look a sub-processor up by name; fail the build if the fact is gone. */
 function vendor(name: string) {

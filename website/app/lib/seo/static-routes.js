@@ -75,7 +75,17 @@ function discoverStaticRoutes(appDir = findAppDir(process.cwd())) {
   return [...new Set(routes)].sort();
 }
 
+/**
+ * Policy pages held back until their facts exist (app/legal/_pages.js): the
+ * route answers 404, so it is not listed. Computed, not typed, so a page
+ * lists itself in the commit that records its facts.
+ */
+function gatedRoutes() {
+  return require('../../legal/_pages').gatedLegalRoutes();
+}
+
 function isExcluded(route) {
+  if (gatedRoutes().includes(route)) return true;
   return Object.keys(SITEMAP_EXCLUDE).some((k) =>
     k.endsWith('/*') ? route === k.slice(0, -2) || route.startsWith(k.slice(0, -1)) : route === k);
 }

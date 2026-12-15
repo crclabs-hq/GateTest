@@ -2,6 +2,7 @@
 const { judgeRecentQueue } = require('./queue-recency');
 const { SALES_PAUSED_LEAD } = require('./sales-pause');
 const { redactTextWithCount } = require('../../../src/core/redact');
+const { validateIncidentTimes } = require('../legal/_facts');
 /**
  * Public status summary — the PURE mapper behind /status and
  * GET /api/status/public (Fifty move 22, Craig 2026-09-16: "best customer
@@ -546,11 +547,9 @@ function summarisePublicStatus(readings) {
 // ---------------------------------------------------------------------------
 
 /**
- * Validate the incidents file. Returns a list of human-readable problems;
- * empty means valid. Never throws.
- *
- * Schema per entry: { date: ISO-8601, title, components: COMPONENT_NAMES[],
- * impact: 'none'|'minor'|'major', resolved: boolean, summary }.
+ * Validate the incidents file: human-readable problems, empty means valid. Never throws.
+ * Per entry: { date, title, components: COMPONENT_NAMES[], impact: 'none'|'minor'|'major',
+ * resolved: boolean, summary, startedAt?, endedAt? } (times: legal/_facts.js).
  */
 function validateIncidents(data) {
   const problems = [];
@@ -568,6 +567,7 @@ function validateIncidents(data) {
     if (!INCIDENT_IMPACTS.includes(inc.impact)) problems.push(`${at}.impact: must be one of ${INCIDENT_IMPACTS.join(', ')}`);
     if (typeof inc.resolved !== 'boolean') problems.push(`${at}.resolved: must be a boolean`);
     if (typeof inc.summary !== 'string' || !inc.summary.trim()) problems.push(`${at}.summary: required`);
+    problems.push(...validateIncidentTimes(inc, at));
   });
   return problems;
 }
