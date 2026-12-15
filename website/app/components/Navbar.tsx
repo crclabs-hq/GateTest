@@ -98,7 +98,7 @@ export default function Navbar() {
         </Link>
 
         {/* Desktop. flex-1 keeps the groups left-aligned, so a link that appears later (Pricing) shifts nothing. */}
-        <nav aria-label="Primary" className="hidden xl:flex flex-1 items-center gap-0.5 2xl:gap-1 ml-2 2xl:ml-4">
+        <nav aria-label="Primary" className="hidden xl:flex flex-1 items-center gap-0 2xl:gap-0.5 ml-1 2xl:ml-3">
           {NAV_MENUS.map((menu) => {
             const id = `menu-${menu.label.toLowerCase().replace(/\s+/g, "-")}`;
             const isOpen = open === menu.label;
@@ -114,7 +114,7 @@ export default function Navbar() {
                 <button
                   type="button"
                   data-mega-trigger={menu.label}
-                  className={`${LINK} px-2 2xl:px-3 py-2 rounded-full inline-flex items-center gap-1 whitespace-nowrap hover:bg-[var(--surface)] ${isOpen || hasCurrent ? "text-foreground" : ""}${menu.tone === "coming" ? " mega-trigger-coming" : ""}`}
+                  className={`${LINK} px-1.5 2xl:px-2.5 py-2 rounded-full inline-flex items-center gap-1 whitespace-nowrap hover:bg-[var(--surface)] ${isOpen || hasCurrent ? "text-foreground" : ""}${menu.tone === "coming" ? " mega-trigger-coming" : ""}`}
                   aria-expanded={isOpen}
                   aria-controls={id}
                   aria-current={hasCurrent ? "true" : undefined}

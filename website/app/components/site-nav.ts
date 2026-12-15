@@ -177,6 +177,45 @@ export const NAV_MENUS: NavMenu[] = [
     foot: { label: "See every product", href: "/product" },
   },
   {
+    label: "WordPress",
+    footer: false,
+    intro: "Live site health probes, WordPress.org plugin pre-submit validation, and offline agency PHP security gates.",
+    columns: [
+      {
+        title: "Live site health",
+        items: [
+          { label: "WordPress health scanner", href: "/wp#scan", desc: `Run ${siteStats.suites.wp} live checks on any public WordPress URL. No plugin.`, icon: "wordpress" },
+          { label: "What we detect", href: "/wp#looks", desc: "Exposed wp-config backups, XML-RPC, login exposure, headers and speed.", icon: "shield" },
+          { label: "Live website posture", href: "/web", desc: "Full CSP, HSTS, CORS, TLS and accessibility scan on any URL.", icon: "globe" },
+        ],
+      },
+      {
+        title: "Agencies & plugins",
+        items: [
+          { label: "Plugin pre-submit validator", href: "/wp#presubmit", desc: "Upload a plugin .zip to validate PHP files and readme.txt before review.", icon: "check" },
+          { label: "Agency pre-deploy pack", href: "/wp#agency-pack", desc: "Offline PHP AST security, N-1 update diff audit and Composer SCA.", icon: "layers" },
+          { label: "Plugin certification pack", href: "/wp#plugin-cert", desc: "Reinstatement and pre-release PHP AST proving, GPL and compliance gap.", icon: "lock" },
+        ],
+      },
+      {
+        title: "Fleet & workflow",
+        items: [
+          { label: "All offline audit packs", href: "/packs", desc: "Browse every zero-egress WordPress, AppSec and compliance pack.", icon: "grid" },
+          { label: "Offline CLI & CI gate", href: "/developers", desc: "Run deterministic PHP and WordPress gates locally with --offline.", icon: "terminal" },
+          { label: "Enterprise & Appliance", href: "/enterprise", desc: "Org-wide agency coverage and dedicated on-premise deployment.", icon: "building" },
+        ],
+      },
+    ],
+    featured: {
+      title: "Scan your WordPress site free",
+      text: "Paste a WordPress URL or upload a plugin .zip. Real checks, plain-language report, no signup.",
+      href: "/wp",
+      cta: "Open WordPress hub",
+      image: "/images/home/scan-900.webp",
+    },
+    foot: { label: "Explore the WordPress hub", href: "/wp" },
+  },
+  {
     label: "Platform",
     columns: [
       {

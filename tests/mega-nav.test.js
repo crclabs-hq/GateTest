@@ -86,12 +86,21 @@ describe('mega-nav: every internal link is a route that exists', () => {
 });
 
 describe('mega-nav: content rules', () => {
-  it('has the eight groups, each with a feature card and a foot link', () => {
-    for (const label of ['For you', 'Products', 'Platform', 'Solutions', 'Compare', 'Enterprise', 'Coming next', 'Resources']) {
+  it('has the nine groups, each with a feature card and a foot link', () => {
+    for (const label of ['For you', 'Products', 'WordPress', 'Platform', 'Solutions', 'Compare', 'Enterprise', 'Coming next', 'Resources']) {
       assert.ok(MENUS_SRC.includes(`label: "${label}",`), label);
     }
-    assert.equal((MENUS_SRC.match(/featured: \{/g) || []).length, 8);
-    assert.equal((MENUS_SRC.match(/foot: \{/g) || []).length, 8);
+    assert.equal((MENUS_SRC.match(/featured: \{/g) || []).length, 9);
+    assert.equal((MENUS_SRC.match(/foot: \{/g) || []).length, 9);
+  });
+
+  it('WordPress is its own top-level panel with live site health, agency & plugin validation, and fleet workflow links', () => {
+    const wp = MENUS_SRC.slice(MENUS_SRC.indexOf('label: "WordPress"'), MENUS_SRC.indexOf('label: "Platform"'));
+    for (const col of ['Live site health', 'Agencies & plugins', 'Fleet & workflow']) assert.ok(wp.includes(`title: "${col}"`), col);
+    for (const h of ['/wp#scan', '/wp#looks', '/wp#presubmit', '/wp#agency-pack', '/wp#plugin-cert', '/packs', '/developers', '/enterprise']) {
+      assert.ok(wp.includes(`href: "${h}"`), h);
+    }
+    assert.match(wp, /footer:\s*false/);
   });
 
   it('For you is shaped by audience: Getting started, Teams, Enterprise, each with real links', () => {
