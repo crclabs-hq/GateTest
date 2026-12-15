@@ -30,25 +30,25 @@ export function WpPresubmitForm() {
   return (
     <div>
       <form onSubmit={onSubmit} noValidate>
-        <label htmlFor="wp-presubmit-zip" className="mk-prose" style={{ display: "block", fontWeight: 600, marginBottom: 8 }}>Plugin release archive (.zip, up to 10 MiB)</label>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
-          <input id="wp-presubmit-zip" name="file" type="file" accept=".zip,application/zip" aria-describedby={notice ? "wp-presubmit-alert" : undefined} onChange={(e) => { setFile(e.target.files?.[0] ?? null); setNotice(null); }} />
-          <button type="submit" className="btn-cta" disabled={busy}>{busy ? "Checking archive..." : "Check plugin ZIP"}</button>
+        <label htmlFor="wp-presubmit-zip" className="wpf-file-label">Plugin release archive (.zip, up to 10 MiB)</label>
+        <div className="wpf-file-row">
+          <input id="wp-presubmit-zip" name="file" type="file" accept=".zip,application/zip" className="wpf-file-input" aria-describedby={notice ? "wp-presubmit-alert" : undefined} onChange={(e) => { setFile(e.target.files?.[0] ?? null); setNotice(null); }} />
+          <button type="submit" className="btn-cta hm-btn wpf-btn" disabled={busy}>{busy ? "Checking archive..." : "Check plugin ZIP"}</button>
         </div>
-        {notice && <p id="wp-presubmit-alert" role="alert" className="mk-prose" style={{ marginTop: 12, color: "var(--found-ink)" }}>{notice}</p>}
+        {notice && <p id="wp-presubmit-alert" role="alert" data-finding className="wpf-alert">{notice}</p>}
       </form>
       {result && (
-        <div style={{ marginTop: 20 }}>
-          <p className="mk-prose"><strong>Verdict: {result.status}</strong>{result.headers?.pluginName ? ` — ${result.headers.pluginName}${result.headers.version ? ` v${result.headers.version}` : ""}` : ""}{` (${result.summary.phpFiles} PHP files · ${result.summary.blocking} blocking · ${result.summary.advisory} advisory · ${result.summary.notChecked} not checked)`}</p>
+        <div className="wpf-result-list">
+          <p className="wpf-prose"><strong>Verdict: {result.status}</strong>{result.headers?.pluginName ? ` — ${result.headers.pluginName}${result.headers.version ? ` v${result.headers.version}` : ""}` : ""}{` (${result.summary.phpFiles} PHP files · ${result.summary.blocking} blocking · ${result.summary.advisory} advisory · ${result.summary.notChecked} not checked)`}</p>
           {result.findings.map((f, i) => (
-            <div key={`${f.ruleId}-${f.file}-${f.line}-${i}`} className="mk-card" style={{ marginTop: 10 }}>
-              <p className="mk-prose"><strong>{f.blocking ? "BLOCKED" : "ADVISORY"}</strong> · <code>{f.ruleId}</code> · <code>{f.file}:{f.line}</code></p>
-              <p className="mk-prose" style={{ marginTop: 4 }}>{customerDetail(f.message)}</p>
-              {f.guideline && <p className="mk-src" style={{ marginTop: 4 }}>Guideline: {f.guideline}</p>}
-              {f.remediation && <p className="mk-prose" style={{ marginTop: 4 }}><strong>Fix: </strong>{customerDetail(f.remediation)}</p>}
+            <div key={`${f.ruleId}-${f.file}-${f.line}-${i}`} className="hm-plate wpf-card">
+              <p className="wpf-prose"><strong>{f.blocking ? "BLOCKED" : "ADVISORY"}</strong> · <code>{f.ruleId}</code> · <code>{f.file}:{f.line}</code></p>
+              <p className="wpf-prose">{customerDetail(f.message)}</p>
+              {f.guideline && <p className="wpf-src">Guideline: {f.guideline}</p>}
+              {f.remediation && <p className="wpf-prose"><strong>Fix: </strong>{customerDetail(f.remediation)}</p>}
             </div>
           ))}
-          {result.notChecked.map((n, i) => <p key={`${n.path}-${i}`} className="mk-prose" style={{ marginTop: 8 }}><strong>NOT CHECKED</strong> · <code>{n.path}</code>: {n.note}</p>)}
+          {result.notChecked.map((n, i) => <p key={`${n.path}-${i}`} className="wpf-prose"><strong>NOT CHECKED</strong> · <code>{n.path}</code>: {n.note}</p>)}
         </div>
       )}
     </div>
