@@ -5,7 +5,6 @@ import "./home-agency.css";
 import "./home-flagship.css";
 import { HeroScan, HeroInstall } from "./components/HeroScan";
 import { HomeHero } from "./components/home/HomeHero";
-import { HeroFakeFix } from "./components/HeroFakeFix";
 import { HomeHeld } from "./components/home/HomeHeld";
 import { HomeMarquee } from "./components/home/HomeMarquee";
 import { HomeProof } from "./components/home/HomeProof";
@@ -57,9 +56,9 @@ export default function Home() {
   return (
     <main className="hm">
       <HomeHero scan={<HeroScan />} install={<HeroInstall />} />
-      <HeroFakeFix />
       <HomeProofBar />
       <HomeProductShowcase />
+      <HomeHardwareLoops />
       <HomeMarquee />
       <AtmosphereGroup variant="glow">
         <HomeProducts />
@@ -89,7 +88,6 @@ export default function Home() {
           <Runs />
         </HomeWhere>
       </AtmosphereGroup>
-      <HomeHardwareLoops />
       <HomeNumbers />
       <SceneFigures
         scene="security"
