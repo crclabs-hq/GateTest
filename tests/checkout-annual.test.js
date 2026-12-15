@@ -79,6 +79,14 @@ test('unsellable inputs are refused (control pair)', () => {
   assert.strictEqual(build({ skuId: 'nope' }).status, 400);
   assert.strictEqual(build({ skuId: 'quick', annual: true }).status, 400);
   assert.strictEqual(build({ skuId: 'enterprise' }).status, 400, 'contact-only SKU');
+  for (const acctSku of ['starter', 'growth', 'scale', 'agency-wp', 'appsec-cloud', 'sovereign-compliance']) {
+    for (const isAnnual of [false, true]) {
+      const r = build({ skuId: acctSku, annual: isAnnual });
+      assert.strictEqual(r.ok, false, `${acctSku} annual=${isAnnual} must fail closed`);
+      assert.strictEqual(r.status, 400, `${acctSku} annual=${isAnnual} status`);
+      assert.match(r.error, /account-entitlements\.js/, `${acctSku} directs to account-entitlements.js`);
+    }
+  }
   for (const badInput of [null, undefined, [], 'continuous']) {
     const r = annual.buildTaxAwareCheckoutParams(badInput);
     assert.strictEqual(r.ok, false, String(badInput));

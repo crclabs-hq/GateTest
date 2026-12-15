@@ -60,6 +60,9 @@ function buildTaxAwareCheckoutParams(a) {
   if (a.annual && !annual) return { ok: false, status: 400, error: `${base.name} has no annual interval` };
   if (URL_SKUS.has(base.id)) return { ok: false, status: 400, error: `${base.name} needs a site URL; use the URL checkout` };
   if (base.id === 'no-slop-gate') return { ok: false, status: 400, error: `${base.name} needs an org owner scope; use no-slop-gate-checkout.js` };
+  if (base.kind === 'org-subscription' || base.kind === 'pack-suite') {
+    return { ok: false, status: 400, error: `${base.name} is account-scoped; use account-entitlements.js checkout` };
+  }
   if (!base.checkoutTier) return { ok: false, status: 400, error: `${base.name} has no checkout tier; use its dedicated checkout` };
   if ((a.repoUrl || !NO_REPO_SKUS.has(base.id)) && !parseHostedRepoUrl(a.repoUrl)) {
     return { ok: false, status: 400, error: 'A valid Merjax or GitHub repository URL is required' };
