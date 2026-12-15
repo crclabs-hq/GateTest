@@ -98,14 +98,14 @@ brew install gatetest
 **Why:** distribution channel. Listed alongside Snyk, CodeQL, etc.
 
 **One-time setup (Craig action, ~2-3 weeks GitHub approval):**
-1. Go to the GitHub App settings for **gatetest-hq** (org `crclabs-hq`): https://github.com/organizations/crclabs-hq/settings/apps/gatetest-hq
+1. Go to the GitHub App settings for **gatetest-app** (org `crclabs-hq`): https://github.com/organizations/crclabs-hq/settings/apps/gatetest-app
 2. Click "List on Marketplace."
 3. Upload logo + screenshots from `integrations/marketplace/screenshots.md`.
 4. Use copy from `integrations/marketplace/listing.md`.
 5. Attach a single **Free** plan only — no paid Marketplace plan. Paid tiers are bought on gatetest.io; the 2026-05-14 submission was rejected for describing paid functionality below GitHub's ≥100-install threshold.
 6. Submit for review.
 
-After approval, the App appears at `github.com/marketplace/gatetest-hq` (or similar slug). The composite Action is already live at https://github.com/marketplace/actions/gatetest-quality-gate.
+After approval, the App appears at `github.com/marketplace/gatetest-app` (or similar slug). The composite Action is already live at https://github.com/marketplace/actions/gatetest-quality-gate.
 
 ---
 
