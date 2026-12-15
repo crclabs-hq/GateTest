@@ -1,0 +1,62 @@
+# GateTest isolated staging front door (e.g. gatetest-staging.sazvo.com).
+# Single public listener (80/443) behind Caddy with TLS 1.2/1.3, fail-closed
+# HTTP Basic Auth from environment variables, mandatory noindex headers, and
+# blue/green loopback upstream switching (127.0.0.1:3001 <-> 127.0.0.1:3002).
+#
+# Required environment variables (loaded via systemd drop-in; never committed):
+#   ACME_EMAIL           ACME account contact email
+#   STAGING_HOST         Staging hostname (e.g. gatetest-staging.sazvo.com)
+#   STAGING_AUTH_USER    HTTP Basic Auth username
+#   STAGING_AUTH_BCRYPT  HTTP Basic Auth bcrypt hash (generated via `caddy hash-password`)
+# Optional environment variables:
+#   STAGING_ACTIVE_PORT  Active loopback slot port (3001 or 3002; defaults to 3001)
+
+{
+	email {$ACME_EMAIL}
+	admin off
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+	}
+}
+
+{$STAGING_HOST} {
+	tls {
+		protocols tls1.2 tls1.3
+	}
+	encode zstd gzip
+
+	# Fail-closed gate: both username and bcrypt hash must be supplied via env.
+	# No credential or hash literal ever lives in this file.
+	basic_auth {
+		{$STAGING_AUTH_USER} {$STAGING_AUTH_BCRYPT}
+	}
+
+	header {
+		-Server
+		-X-Powered-By
+		-Via
+		X-Robots-Tag "noindex, nofollow, noarchive"
+	}
+
+	request_body {
+		max_size 26MB
+	}
+
+	log {
+		output stdout
+		format json
+	}
+
+	reverse_proxy 127.0.0.1:{$STAGING_ACTIVE_PORT:3001} {
+		lb_try_duration 20s
+		lb_try_interval 500ms
+		header_down -Via
+		header_down -Server
+		header_down -X-Powered-By
+		header_down X-Robots-Tag "noindex, nofollow, noarchive"
+	}
+}
