@@ -56,7 +56,7 @@ describe('the host list', () => {
 
   it('npx -p @gatetest/cli gatetest is this package\'s bin (what the templates run is what we publish)', () => {
     assert.equal(pkg.name, CLI_PACKAGE);
-    assert.equal(pkg.bin.gatetest, 'bin/gatetest.js');
+    assert.equal(pkg.bin.gatetest, 'dist/gatetest.js');
     assert.equal(NPX_GATETEST, `npx -p ${CLI_PACKAGE} gatetest`);
   });
 });

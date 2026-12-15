@@ -136,6 +136,7 @@ describe('publish — no provenance, checks first, smoke after', () => {
       /scripts\/install-workspaces\.sh/,
       /bin\/gatetest\.js --list/,
       /scripts\/run-tests\.js --timeout \d+ tests\/\*\.test\.js/,
+      /npm run build:dist[\s\S]*npm-release\.js audit\b/,
     ].map(indexOfRun);
     const firstPublish = indexOfRun(/npm-release\.js publish\b/);
     assert.ok(order.every((i) => i >= 0), `missing a check: ${order}`);

@@ -110,6 +110,9 @@ jobs:
       - name: Verify all modules load
         run: node bin/gatetest.js --list >/dev/null
 
+      - name: Build compiled dist/ bundle
+        run: npm run build:dist
+
       # The suite's real-browser tests run here as on the merge gate: the
       # same Chromium install (scripts/ops/playwright-chromium.sh, one
       # definition) and GATETEST_REQUIRE_BROWSER=1, so a release cannot ship
@@ -136,6 +139,14 @@ jobs:
           bash scripts/ops/playwright-chromium.sh probe
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           node scripts/run-tests.js --timeout 120000 tests/*.test.js
+
+      - name: Build compiled dist/ and strict proprietary audit
+        run: |
+          npm run build:dist
+          node scripts/sync-lib.js --check
+          node scripts/generate-module-loader-map.js --check
+          node dist/gatetest.js --list >/dev/null
+          node scripts/release/npm-release.js audit
 
       - name: npm publish @gatetest/cli
         env:

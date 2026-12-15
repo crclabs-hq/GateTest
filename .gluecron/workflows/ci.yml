@@ -231,6 +231,17 @@ jobs:
           rm -rf "$PWD/vscode-extension/node_modules"
           echo "disk-diet: reclaimed vscode-extension/node_modules; $(df -h . | tail -1)"
 
+      # ADR-035 (GT-F.327): build compiled dist/ once before parallel test shards
+      # and package-smoke so npm pack checks see the compiled tarball layout with
+      # zero race conditions across concurrent shards.
+      - name: Build compiled dist/ and verify proprietary tarball audit
+        run: |
+          npm run build:dist
+          node scripts/sync-lib.js --check
+          node scripts/generate-module-loader-map.js --check
+          node dist/gatetest.js --list >/dev/null
+          node scripts/release/npm-release.js audit
+
       # FAST-FAIL STATIC GATE (~20-35 s across 4 concurrent lanes). Runs right
       # after install and BEFORE the test/PG/browser lanes so a TypeScript,
       # ESLint, module-load, committed-secret, stale-doc, UI taste ratchet,

@@ -8,7 +8,7 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -19,10 +19,19 @@ const MCP_PKG = require('../packages/mcp-server/package.json');
 const ENGINE = require('../package.json');
 
 function installLayout() {
+  if (!fs.existsSync(path.join(ROOT, 'dist', 'gatetest-mcp.mjs'))) {
+    const built = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-dist.mjs')], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+    assert.strictEqual(built.status, 0, `build-dist failed:\n${built.stdout}\n${built.stderr}`);
+  }
   const base = makeTempDir('gt-published-');
   const cli = path.join(base, 'node_modules', '@gatetest', 'cli');
   const mcp = path.join(base, 'node_modules', '@gatetest', 'mcp-server');
-  for (const d of ['bin', 'src', 'lib']) fs.cpSync(path.join(ROOT, d), path.join(cli, d), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'dist'), path.join(cli, 'dist'), { recursive: true });
+  fs.mkdirSync(path.join(cli, 'lib'), { recursive: true });
+  for (const name of fs.readdirSync(path.join(ROOT, 'lib')).filter((f) => f.endsWith('.json'))) {
+    fs.copyFileSync(path.join(ROOT, 'lib', name), path.join(cli, 'lib', name));
+  }
+  fs.cpSync(path.join(ROOT, 'data'), path.join(cli, 'data'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(cli, 'package.json'));
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(cli, 'node_modules'), 'dir');
   fs.mkdirSync(path.join(mcp, 'bin'), { recursive: true });
@@ -34,12 +43,19 @@ function installLayout() {
 test('published layout: launcher supplies the MCP package version; check_health shows the engine version', async () => {
   const { base, cli, launcher } = installLayout();
   assert.ok(!fs.existsSync(path.join(cli, 'packages')), 'precondition: no packages/ beside the engine');
+  assert.ok(!fs.existsSync(path.join(cli, 'src')), 'precondition: compiled layout has zero src/');
+  assert.ok(!fs.existsSync(path.join(cli, 'bin')), 'precondition: compiled layout has zero bin/');
   assert.ok(!fs.existsSync(path.join(base, 'packages')));
   const out = await new Promise((resolve, reject) => {
     const env = { PATH: process.env.PATH, GATETEST_NO_TELEMETRY: '1', TMPDIR: process.env.TMPDIR };
     const child = spawn(process.execPath, [launcher], { cwd: base, env });
     let buf = '';
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`timeout: ${buf.slice(0, 300)}`)); }, 40000);
+    let errBuf = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`timeout: ${buf.slice(0, 300)} stderr: ${errBuf.slice(0, 300)}`)); }, 40000);
+    child.stderr.on('data', (b) => { errBuf += b; });
+    child.on('exit', (code) => {
+      if (!/"id":2/.test(buf)) { clearTimeout(timer); reject(new Error(`child exited ${code} before replying: ${errBuf.slice(0, 400)}`)); }
+    });
     child.stdout.on('data', (b) => {
       buf += b;
       if (/"id":2/.test(buf) && /"id":1/.test(buf)) { clearTimeout(timer); child.kill(); resolve(buf); }

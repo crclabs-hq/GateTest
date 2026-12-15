@@ -45,6 +45,10 @@ let packed = null;
 /** `npm pack --dry-run --json` file list, computed once per run (it is slow). */
 function packedFiles() {
   if (packed) return packed;
+  if (!fs.existsSync(path.join(ROOT, 'dist', 'gatetest.js'))) {
+    const b = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-dist.mjs')], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(b.status, 0, `build-dist failed:\n${b.stdout}\n${b.stderr}`);
+  }
   const r = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm',
     ['pack', '--dry-run', '--json', '--ignore-scripts'],
     { cwd: ROOT, encoding: 'utf8', shell: process.platform === 'win32', maxBuffer: 64 * 1024 * 1024 });
@@ -76,11 +80,12 @@ describe('action.yml calls only entry points the npm package ships', () => {
     assert.deepEqual([...called].sort(), [...expected].sort());
   });
 
-  it('npm pack ships the CLI, the step table and every step script', () => {
-    const needed = ['bin/gatetest.js', 'src/core/action-steps.js', 'src/core/git-host-api.js',
-      ...Object.values(ACTION_STEPS).map((s) => s.script)];
-    const missing = needed.filter((f) => !files.has(f));
-    assert.deepEqual(missing, [], `action.yml entry points missing from the npm tarball: ${missing.join(', ')}`);
+  it('npm pack ships compiled dist/gatetest.js bundling all Action steps with zero raw src/ or scripts/ leaks', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(pkg.bin.gatetest, 'dist/gatetest.js');
+    assert.ok(files.has('dist/gatetest.js'), 'dist/gatetest.js missing from the npm tarball');
+    const rawLeaks = [...files].filter((f) => /^src\//.test(f) || /^scripts\//.test(f));
+    assert.deepEqual(rawLeaks, [], `compiled tarball must not ship raw src/ or scripts/: ${rawLeaks.join(', ')}`);
   });
 
   it('each step script exports the function the table names', () => {
@@ -117,11 +122,12 @@ describe('the steps run from the packed files alone (what npx installs)', () => 
   });
   after(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  /** Run `gatetest <args>` from the packed copy, with a clean CI-less env. */
+  /** Run `gatetest <args>` from the packed compiled copy, with a clean CI-less env. */
   function runPacked(args, extraEnv = {}) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
     const env = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, NODE_PATH: path.join(ROOT, 'node_modules'),
       GATETEST_NO_TELEMETRY: '1', ...extraEnv };
-    return spawnSync(process.execPath, [path.join(pkgDir, 'bin', 'gatetest.js'), ...args],
+    return spawnSync(process.execPath, [path.join(pkgDir, pkg.bin.gatetest), ...args],
       { cwd: path.join(tmp, 'work'), encoding: 'utf8', env, timeout: 60_000 });
   }
 

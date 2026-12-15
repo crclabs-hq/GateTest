@@ -110,8 +110,12 @@ describe('no src/__tests__ autopilot files', () => {
     assert.deepEqual(found, [], `${CAUSE}: ${found.join(', ')}`);
   });
 
-  it('package.json files list excludes src/__tests__ from npm pack', () => {
+  it('package.json files list excludes raw src/ (and therefore src/__tests__) from npm pack', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-    assert.ok(pkg.files.includes(`!${BAD_DIR}`), 'package.json files must contain !src/__tests__');
+    assert.ok(pkg.files.includes('dist/'), 'package.json files must ship compiled dist/');
+    assert.ok(
+      !pkg.files.some((f) => f === 'src' || f === 'src/' || f.startsWith('src/')),
+      'package.json files must not include src/ (including src/__tests__)',
+    );
   });
 });
