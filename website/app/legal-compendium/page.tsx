@@ -111,7 +111,7 @@ export default function LegalCompendiumPage() {
         </div>
       </div>
 
-      <nav aria-label="Compendium contents" className="my-8 rounded-xl border border-border bg-[var(--surface-solid)] p-5">
+      <nav aria-label="Table of contents" className="my-8 rounded-xl border border-border bg-[var(--surface-solid)] p-5">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted mb-3">
           Included Documents ({COMPENDIUM.length} Word-for-Word)
         </p>
