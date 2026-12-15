@@ -5,6 +5,7 @@
 // where it differentiates (live browser checks, hydration mismatch
 // detection, real CSP violation capture).
 
+import Link from "next/link";
 import { UrlScanFlow } from "@/app/components/UrlScanFlow";
 import FocusScanButton from "@/app/components/FocusScanButton";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
@@ -17,7 +18,7 @@ export const metadata = {
   alternates: { canonical: siteUrl("/web") },
   title: "GateTest — Live Website Health Check, Security + Runtime Audit",
   description:
-    "Paste any URL. We run live HTTPS, security-header, TLS, cookie, accessibility, SEO, broken-link and page-weight probes against your site. Plain-English report with a 0-100 health score. The real-browser runtime pass (JavaScript errors, hydration mismatches, CSP violations) runs only when a browser worker is available, and the report says when it did not run.",
+    "Paste any URL for a live HTTPS, TLS, security-header, cookie, accessibility, and SEO audit. Plain-English fixes, 0-100 health score, and zero signup.",
 };
 
 export default function WebLanding() {
@@ -55,7 +56,10 @@ export default function WebLanding() {
       faq={[
         { q: "What does the free preview show?", a: "The top three highest-signal issues, your 0-100 health score and a plain-English summary. No signup." },
         { q: "Does it run a real browser?", a: "The real-browser pass (JavaScript errors, hydration mismatches, CSP violations) runs only when a browser worker is available. When it cannot run, the report says so instead of reporting a pass." },
-        { q: "Is there a WordPress-specific scan?", a: "Yes, on the WordPress page." },
+        { q: "Is there a WordPress-specific scan?", a: "Yes, on the WordPress page, which pairs live URL checks with plugin pre-submit validation and offline PHP AST agency packs." },
+        { q: "How does GateTest avoid repetitive site-scan noise?", a: "Shared layout templates and response headers often repeat one underlying defect across every route. GateTest groups duplicate findings into root-cause clusters ranked by impact so engineering teams fix the source once." },
+        { q: "What does NOT CHECKED mean in a live website report?", a: "GateTest follows three-state honesty: PASSED, BLOCKED, or NOT CHECKED. If a target blocks a probe, times out, or a browser worker is unavailable, that check is explicitly recorded as NOT CHECKED instead of being counted as clean." },
+        { q: "Can I combine live website checks with source-code and compliance gates?", a: "Yes. Pair this live URL audit with the free repository Playground, local CLI suites, or signed OWASP Top 10 and CIS Controls v8 evidence packs for full pre-merge and post-deploy verification." },
       ]}
       closing={{
         title: "Ready when you are.",
@@ -77,10 +81,19 @@ export default function WebLanding() {
         </div>
       </Block>
 
-      <Block title="Cluster-first, noise-last">
+      <Block title="Cluster-first, noise-last" lede="Built for site owners, release engineers, and security teams verifying live production deployments alongside source code.">
         <p className="mk-prose">
           One root cause often shows up on many pages, so a site scan can return the same finding over and over. We collapse those into root-cause clusters ranked highest-signal first and score the site 0-100, so the list you read is the fixes to make, not the same fix repeated.
         </p>
+        <div className="mk-glass mk-feat" data-cols="3" style={{ marginTop: 24 }}>
+          {WORKFLOW_LINKS.map((item) => (
+            <div key={item.title}>
+              <h3>{item.title}</h3>
+              <p>{item.body}</p>
+              <Link href={item.href} className="mk-more">{item.cta}</Link>
+            </div>
+          ))}
+        </div>
       </Block>
 
       {/* Prices are a paid prompt: shown only while sales are open. Paused,
@@ -156,6 +169,12 @@ const PAINKILLERS: { title: string; pain: string; what: string; browserPass?: bo
     pain: "Session cookies without Secure / HttpOnly / SameSite are a session-takeover vector for any XSS or CSRF that lands.",
     what: "Every Set-Cookie header captured during the scan — flagged for missing protections.",
   },
+];
+
+const WORKFLOW_LINKS = [
+  { title: "Scan your repository before deploy", body: "Catch hardcoded secrets, SQL injection, unsafe dependencies, and regressions before code ever reaches production in the browser Playground or local CLI.", href: "/playground", cta: "Open free Playground" },
+  { title: "WordPress sites & plugin releases", body: "Running WordPress? Use the dedicated WordPress verification hub for live-site health checks, plugin archive validation, and offline agency packs.", href: "/wp", cta: "Explore WordPress gate" },
+  { title: "Signed evidence for security reviews", body: "Pair live posture audits with HMAC-SHA256 signed JSON reports filed under OWASP Top 10 2021 and CIS Controls v8, or deploy offline at org scale.", href: "/product/signed-reports", cta: "Inspect signed reports" },
 ];
 
 const TIERS = [
