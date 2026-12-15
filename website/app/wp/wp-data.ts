@@ -17,7 +17,7 @@ export const WP_SERVICES: WpServiceTab[] = [
     label: "Live Site Health",
     badge: `${WP_CHECKS} live checks`,
     title: "Zero-install live WordPress site security & performance audit",
-    summary:
+    overview:
       "Paste any public WordPress URL to check for exposed wp-config backups, open XML-RPC, brute-force login exposure, missing security headers, signs of malware in public page HTML, broken assets, accessibility defects, and slow pages.",
     command: "# Runs live in your browser — no plugin, no credentials, no account\nhttps://gatetest.io/wp#scan",
     outputs: "PASSED · BLOCKED · NOT CHECKED",
@@ -31,7 +31,7 @@ export const WP_SERVICES: WpServiceTab[] = [
     label: "Plugin Pre-Submit",
     badge: "WordPress.org ZIP",
     title: "Pre-submit validator for WordPress.org plugin archives",
-    summary:
+    overview:
       "Upload your release .zip before submitting to the WordPress.org review queue. Checks PHP files, plugin headers, ABSPATH direct-access guards, and readme.txt compliance — and deletes the uploaded archive immediately after inspection.",
     command: "# Upload up to 10 MiB .zip directly below\nPOST /api/wp/presubmit (ephemeral, removed right after scan)",
     outputs: "Per-file findings & guidelines",
@@ -45,7 +45,7 @@ export const WP_SERVICES: WpServiceTab[] = [
     label: "Agency Pre-Deploy Pack",
     badge: `${AGENCY_RULES.length} offline rules`,
     title: WP_AGENCY?.name ?? "WordPress Plugin Pre-Deploy Check",
-    summary:
+    overview:
       WP_AGENCY?.description ??
       "Deterministic zero-egress WordPress plugin release gate with N-1 vs N supply-chain update diff auditing and offline Composer license SCA across client fleets.",
     command: `${CLI_QUICK_COMMAND} --offline --pack wordpress-agency`,
@@ -60,7 +60,7 @@ export const WP_SERVICES: WpServiceTab[] = [
     label: "Plugin Certification",
     badge: `${CERT_RULES.length} cert gates`,
     title: WP_CERT?.name ?? "WordPress Plugin Pre-Release Check",
-    summary:
+    overview:
       WP_CERT?.description ??
       "Pre-release and reinstatement certification pack combining PHP AST security proving, release hygiene, N-1 diff auditing, GPL license compatibility, and multi-framework control mapping.",
     command: `${CLI_QUICK_COMMAND} --offline --pack wordpress-plugin-cert`,

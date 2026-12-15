@@ -8,7 +8,7 @@ export interface WpServiceTab {
   label: string;
   badge: string;
   title: string;
-  summary: string;
+  overview: string;
   command: string;
   outputs: string;
   target: string;
@@ -63,7 +63,7 @@ export function WpServiceShowcase({ services }: { services: WpServiceTab[] }) {
                 <span>How it runs</span>
                 <span>{current.badge}</span>
               </div>
-              <p className="hfl-finding-msg" style={{ marginTop: 0 }}>{current.summary}</p>
+              <p className="hfl-finding-msg" style={{ marginTop: 0 }}>{current.overview}</p>
               <pre className="hfl-pre">{current.command}</pre>
             </div>
             <div className="hfl-side">
