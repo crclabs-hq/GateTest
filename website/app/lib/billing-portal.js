@@ -91,7 +91,10 @@ async function findStripeCustomersByEmail(sql, email) {
       seen.add(row.stripe_customer_id);
       customers.push({ customerId: row.stripe_customer_id, source: 'account-entitlements', status: row.status });
     }
-  } catch { /* error-ok — table or columns absent before migration 0028 — treat as no matches */ }
+  } catch (err) {
+    const code = err && typeof err === 'object' ? err.code : '';
+    if (code !== '42P01' && code !== '42703') throw err;
+  }
 
   return customers;
 }

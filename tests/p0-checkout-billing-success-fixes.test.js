@@ -60,6 +60,7 @@ describe('P0 #1: ConsentClickwrap + /checkout anonymous 401 handling & repo URL 
   it('/checkout proactively checks /api/auth/me?optional=1 for account tiers and offers a sign-in gate', () => {
     assert.match(checkoutSrc, /TIERS\[t\]\.target === "account"/);
     assert.match(checkoutSrc, /fetch\("\/api\/auth\/me\?optional=1"/);
+    assert.match(checkoutSrc, /if \(!res\.ok\) throw new Error\("auth_probe_failed"\)/);
     assert.match(checkoutSrc, /phase === "sign_in"/);
     assert.match(checkoutSrc, /<Link href=\{signInHref\}/);
     assert.match(checkoutSrc, /res\.status === 401 \|\| data\.code === "sign_in_required"/);
@@ -117,11 +118,36 @@ describe('P0 #2: /billing portal finds org-plan and pack-suite subscribers in ac
     assert.deepEqual(found.map((c) => c.source), ['continuous', 'mcp', 'account-entitlements']);
   });
 
-  it('negative control: missing account_entitlements table (42P01) does not break lookup of the other stores', async () => {
-    const missingTable = Object.assign(new Error('relation "account_entitlements" does not exist'), { code: '42P01' });
-    const sql = fakeSql([[{ stripe_customer_id: 'cus_cont', status: 'active' }], [], []], new Map([[3, missingTable]]));
-    const found = await Portal.findStripeCustomersByEmail(sql, 'old@example.com');
-    assert.deepEqual(found, [{ customerId: 'cus_cont', source: 'continuous', status: 'active' }]);
+  it('control pair: missing schema (42P01/42703) degrades cleanly, while real DB errors (57P01/ECONNREFUSED) reject', async () => {
+    for (const code of ['42P01', '42703']) {
+      const sql = fakeSql([[{ stripe_customer_id: 'cus_cont', status: 'active' }], [], []], new Map([[3, Object.assign(new Error('missing'), { code })]]));
+      assert.deepEqual(await Portal.findStripeCustomersByEmail(sql, 'old@example.com'), [{ customerId: 'cus_cont', source: 'continuous', status: 'active' }]);
+    }
+    for (const code of ['57P01', 'ECONNREFUSED']) {
+      const sql = fakeSql([[{ stripe_customer_id: 'cus_cont', status: 'active' }], [], []], new Map([[3, Object.assign(new Error(`db_${code}`), { code })]]));
+      await assert.rejects(() => Portal.findStripeCustomersByEmail(sql, 'old@example.com'), new RegExp(`db_${code}`));
+    }
+  });
+
+  it('sendBillingPortalEmail labels account-entitlements links as GateTest plan & packs', async () => {
+    const transportPath = require.resolve('../website/app/lib/mail-transport');
+    const mailerPath = require.resolve('../website/app/lib/digest-mailer');
+    const sent = [];
+    const savedT = require.cache[transportPath];
+    const savedM = require.cache[mailerPath];
+    require.cache[transportPath] = { id: transportPath, filename: transportPath, loaded: true, children: [], paths: [],
+      exports: { mailConfigured: () => true, deliver: async (m) => { sent.push(m); return { ok: true, id: 'm1' }; } } };
+    delete require.cache[mailerPath];
+    try {
+      const mailer = require('../website/app/lib/digest-mailer');
+      const out = await mailer.sendBillingPortalEmail({ to: 'buyer@acme.test', links: [{ url: 'https://billing.stripe.example/p/1', source: 'account-entitlements' }] });
+      assert.equal(out.ok, true);
+      assert.match(sent[0].html, /Manage GateTest plan &amp; packs subscription/);
+      assert.match(sent[0].text, /GateTest plan & packs: https:\/\/billing\.stripe\.example\/p\/1/);
+    } finally {
+      if (savedT) require.cache[transportPath] = savedT; else delete require.cache[transportPath];
+      if (savedM) require.cache[mailerPath] = savedM; else delete require.cache[mailerPath];
+    }
   });
 
   it('real PostgreSQL 16 round-trip: granted org plan and pack suite are found by email; stranger gets []', async (t) => {
@@ -207,23 +233,26 @@ describe('P0 #3: /checkout/success verify-core and UI distinguish account/pack/c
     assert.deepEqual(cartOut, { state: 'paid', mode: 'payment', tier: undefined, product: 'pack', entitlement: true, kind: 'cart' });
   });
 
-  it('negative control: classic one-time repo scan returns only { state, mode, tier } with no entitlement flag', async () => {
+  it('negative controls: classic one-time repo scan and unknown metadata.product drop entitlement/product fields', async () => {
     const scanOut = await verify({
-      object: 'checkout.session',
-      status: 'complete',
-      payment_status: 'paid',
-      mode: 'payment',
+      object: 'checkout.session', status: 'complete', payment_status: 'paid', mode: 'payment',
       metadata: { tier: 'quick', repo_url: 'https://github.com/acme/app' },
     });
     assert.deepEqual(scanOut, { state: 'paid', mode: 'payment', tier: 'quick' });
+    const evilOut = await verify({
+      object: 'checkout.session', status: 'complete', payment_status: 'paid', mode: 'payment',
+      metadata: { tier: 'quick', product: 'evil' },
+    });
+    assert.deepEqual(evilOut, { state: 'paid', mode: 'payment', tier: 'quick' });
   });
 
-  it('checkout/success page routes entitlements to /account and /dashboard and refuses empty-repo /scan/status redirect', () => {
+  it('checkout/success page routes entitlements to /account and /dashboard and separates !res.ok from empty repoUrl', () => {
     const pageSrc = fs.readFileSync(path.join(ROOT, 'website/app/checkout/success/page.tsx'), 'utf8');
     assert.match(pageSrc, /state\.kind === "entitlement"/);
     assert.match(pageSrc, /href="\/account"/);
     assert.match(pageSrc, /href="\/dashboard"/);
-    assert.match(pageSrc, /if \(!data \|\| !data\.repoUrl\)/, 'must guard handoff against empty repoUrl');
+    assert.match(pageSrc, /if \(!res\.ok\) throw new Error\("status_http_error"\)/);
+    assert.match(pageSrc, /if \(data && typeof data === "object" && !data\.repoUrl\)/);
     assert.doesNotMatch(pageSrc, /data\.repoUrl \|\| ""/, 'must never construct /scan/status?repo_url=&tier=quick');
   });
 });

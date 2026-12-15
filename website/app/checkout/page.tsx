@@ -161,7 +161,7 @@ function CheckoutOpen() {
     }
     if (TIERS[t].target === "account") {
       fetch("/api/auth/me?optional=1", { cache: "no-store" })
-        .then((res) => (res.ok ? res.json() : { authenticated: false }))
+        .then((res) => { if (!res.ok) throw new Error("auth_probe_failed"); return res.json(); })
         .then((me: { authenticated?: boolean; login?: string }) => {
           setPhase(me && me.login && me.authenticated !== false ? "consent" : "sign_in");
         })

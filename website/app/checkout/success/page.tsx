@@ -145,13 +145,14 @@ export default function CheckoutSuccess() {
     const target = (qs: string) => { window.location.href = `/scan/status?session_id=${encodeURIComponent(sessionId)}${qs}`; };
     const timer = setTimeout(() => target(""), HANDOFF_TIMEOUT_MS);
     fetch(`/api/scan/status?id=${encodeURIComponent(sessionId)}`)
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => { if (!res.ok) throw new Error("status_http_error"); return res.json(); })
       .then((data) => {
-        if (!data || !data.repoUrl) {
+        if (data && typeof data === "object" && !data.repoUrl) {
           clearTimeout(timer);
           setState({ kind: "entitlement" });
           return;
         }
+        if (!data || typeof data !== "object") { target(""); return; }
         target(`&repo_url=${encodeURIComponent(data.repoUrl)}&tier=${encodeURIComponent(data.tier || "quick")}`);
       })
       .catch(() => target(""));
