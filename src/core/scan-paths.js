@@ -9,7 +9,9 @@
  * through (`BaseModule._collectFiles`) and, for modules with their own
  * lookups, to their findings at the runner. A bare directory (`packages/api`)
  * means everything under it; globs use the same grammar as workspace
- * patterns (`*` one segment, `**` any depth). Exclude wins over include.
+ * patterns (`*` one segment, `**` any depth; a double-star segment before a slash
+ * also matches zero directories, as in gitignore, so a leading fixtures pattern covers a root
+ * `fixtures/`). Exclude wins over include.
  * With neither key set there is no filter and nothing changes (the Fifty,
  * move 27).
  */

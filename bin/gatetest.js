@@ -102,7 +102,10 @@ const HELP = `
                                      (same as running gatetest with no
                                      subcommand). Useful for unambiguous
                                      scripts.
+    gatetest wp-presubmit <dir|zip>  WordPress.org pre-submit check: file:line, guideline and fix per rejection reason
     gatetest verify-report <file>    Check a report's signature + findings digest
+    gatetest eu-readiness [dir]      EU CRA + AI Act readiness signals (not legal advice)
+    gatetest mute-log [--json]       List the mute audit log (who, when, rule, reason) + chain check; --recover repairs a torn tail
     gatetest verify-release [opts]   Verify SHA256SUMS + Ed25519 sig + SBOM
     gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
@@ -157,6 +160,8 @@ const HELP = `
                                      nothing. <id> is the module:rule id
                                      .gatetestignore uses. See
                                      'gatetest report-fp --help'.
+    gatetest import-suppressions [--dry-run] [--json] [--expires-days N]
+                                     Import .snyk, .semgrepignore, Sonar mutes as expiring until= lines (default 90 days, 1-365)
     gatetest baseline --init        Onboarding wizard: scans, captures
                                      .gatetest/baseline.json, and prints the
                                      per-module count, the .gatetest.json
@@ -190,6 +195,7 @@ const HELP = `
                        short ranked list of what matters plus a count of
                        what was not shown — 800 streamed warnings is not a
                        report, it is a wall.
+    --backlog          List legacy findings the diff did not introduce (ADVISORY)
     --noise            Show which modules are noisy for this repo (fire-rate +
                        dismissals, learned from scan history) and which have
                        been auto-softened. Silence noise via .gatetestignore.
@@ -606,62 +612,29 @@ async function main() {
   // Subcommand routing (backwards-compatible).
   //   gatetest sweep [...]   → run the Bible's pre-merge sweep locally
   //   gatetest replay <url>  → reproduce a failing GitHub Actions run locally
-  //   gatetest scan  [...]   → alias for the default scan flow (current
-  //                            behavior; the word "scan" is consumed and the
-  //                            rest of the flags are parsed as usual)
-  //   gatetest <other>       → if the first arg is not a recognised
-  //                            subcommand, fall through to flag parsing so
-  //                            every existing invocation keeps working.
+  //   gatetest <other>       → not a subcommand: fall through to flag parsing
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'import-suppressions', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'eu-readiness', 'verify-release', 'evidence-bundle', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', 'wp-presubmit', 'import-suppressions', 'mute-log', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
     process.exit(code);
   }
-  if (first === 'gitlab-mr-note') {
-    process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
-  }
-  if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').run(process.cwd(), { dryRun: rawArgs.includes('--dry-run'), json: rawArgs.includes('--json') }); console.log(r.text); process.exit(r.code); } // GT-C.25
-  if (first === 'pre-commit') {
-    process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
-  }
-  if (first === 'verify-report') {
-    // gatetest verify-report <report.json> [--key <key>]
-    // Checks the HMAC signature over the provenance block and that the
-    // findings still match the digest the provenance recorded (move 21).
-    const { verifyReport, signingKeyProblem } = require('../src/core/report-provenance');
-    const file = rawArgs.slice(1).find((a) => !a.startsWith('--'));
-    const kidx = rawArgs.indexOf('--key');
-    const key = kidx >= 0 ? rawArgs[kidx + 1] : process.env.GATETEST_REPORT_SIGNING_KEY;
-    if (!file) { console.error('usage: gatetest verify-report <report.json> [--key <key>]  (or GATETEST_REPORT_SIGNING_KEY)'); process.exit(2); }
-    // The file is checked first: "file not found" is the real problem when both are wrong.
-    let report;
-    try { report = JSON.parse(require('fs').readFileSync(file, 'utf8')); } catch (err) { console.error(`verify-report: cannot read ${file}: ${err.code === 'ENOENT' ? 'file not found' : err.message}`); process.exit(2); }
-    if (!key) { console.error('verify-report: no key — pass --key or set GATETEST_REPORT_SIGNING_KEY'); process.exit(2); }
-    const keyProblem = signingKeyProblem(key);
-    if (keyProblem) { console.error(`verify-report: ${keyProblem}`); process.exit(2); }
-    const v = verifyReport(report, key);
-    const p = report.provenance || {};
-    console.log(`${v.ok ? 'VERIFIED' : 'NOT VERIFIED'}: ${v.reason}`);
-    if (p.engine) console.log(`  engine ${p.engine.name} v${p.engine.version}${p.engine.commit ? ` @ ${p.engine.commit}` : ''} · gate ${p.gateStatus} · ${p.findings ? p.findings.count : '?'} findings · digest ${p.findings ? p.findings.sha256.slice(0, 12) : '?'}…`);
-    // The policy the run was judged under — so two reports that disagree
-    // can be told apart by policy, not only by engine (move 26).
-    if (p.policy) {
-      const d = (f) => (!f || !f.present ? 'absent' : f.sha256 ? `${f.sha256.slice(0, 12)}…` : 'unreadable');
-      console.log(`  policy .gatetest.json ${d(p.policy.configFile)} · .gatetestignore ${d(p.policy.ignoreFile)}`);
-    }
-    process.exit(v.ok ? 0 : 1);
-  }
+  if (first === 'gitlab-mr-note') process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
+  if (first === 'wp-presubmit') process.exit(require('../src/core/wp-presubmit').main(rawArgs.slice(1)));
+  if (first === 'import-suppressions') { const r = require('../src/core/suppression-import').runCli(process.cwd(), rawArgs.slice(1)); console.log(r.text); process.exit(r.code); } // GT-C.25
+  if (first === 'pre-commit') process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
+  if (first === 'eu-readiness') process.exit(require('../src/core/eu-readiness').runEuReadinessCommand(rawArgs.slice(1))); // GT-C.19
+  if (first === 'verify-report') process.exit(require('../src/core/verify-report-cli').main(rawArgs.slice(1)));
   if (first === 'sweep') {
     const { runSweep } = require('./gatetest-sweep');
     const code = await runSweep(rawArgs.slice(1));
     process.exit(code);
   }
   // Subcommands that are one module's `main(args)` (including audit front door and verify-release).
-  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli', 'evidence-bundle': '../src/core/evidence-bundle-cli' };
+  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door', 'verify-release': '../src/core/verify-release-cli', 'evidence-bundle': '../src/core/evidence-bundle-cli', 'mute-log': '../src/core/mute-log-cli' };
   if (first === 'usage') { // the customer usage meter (GET /api/v1/usage); no key: one line, exit 2
     process.exit((await require('./gatetest-usage').main(rawArgs.slice(1))) || 0);
   }
@@ -697,6 +670,7 @@ async function main() {
   // else goes on to parseArgs exactly as before.
   const { parseAcceptRiskArgs } = require('../src/core/accept-risk');
   const acceptRiskParse = parseAcceptRiskArgs(effectiveArgv);
+  const backlogView = require('../src/core/pr-base').takeBacklogFlag(acceptRiskParse.remainingArgv); // GT-C.14
   const args = parseArgs(acceptRiskParse.remainingArgv);
   // Anything the parser could not use is reported before the scan starts.
   // Advisory on a developer's machine — a stray argument from a wrapper
@@ -1054,24 +1028,15 @@ async function main() {
     process.exit(0);
   }
 
-  if (args.report) {
-    showLatestReport(gatetest.config);
-    return;
-  }
+  if (args.report) { showLatestReport(gatetest.config); return; }
 
-  if (args.noise) {
-    showNoiseReport(projectRoot);
-    return;
-  }
+  if (args.noise) { showNoiseReport(projectRoot); return; }
 
   if (args.standing) {
     process.exit(require('../src/core/rule-standing-report').printStanding(console.log));
   }
 
-  if (args.feedback) {
-    showCrawlFeedback(projectRoot);
-    return;
-  }
+  if (args.feedback) { showCrawlFeedback(projectRoot); return; }
 
   // estate module: --hosts a,b joins modules.estate.hosts (config / hosts.txt still apply)
   if (args.hosts) {
@@ -1304,12 +1269,15 @@ async function main() {
     process.stdout.write(`${JSON.stringify(doc)}\n`, () => process.exit(exitCode));
   };
 
+  require('../src/core/pr-base').applyPrBase({ projectRoot, force: backlogView }); // GT-C.14: PR runs block on the diff only
   let summary;
   if (args.module) {
     summary = await runNamedModules(gatetest, args.modules);
   } else {
     summary = await gatetest.runSuite(args.suite || 'standard', { skipModules: args.skipModules });
   }
+
+  if (backlogView && args.format !== 'json') console.log(require('../src/core/diff-only-backlog').formatBacklog(summary).join('\n'));
 
   // --baseline: the run above executed with captureBaseline (old baseline
   // ignored, full failure surface visible) and the runner wrote the

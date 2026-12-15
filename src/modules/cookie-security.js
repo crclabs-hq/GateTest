@@ -120,6 +120,17 @@ const { resolvePackageScope, reportSessionTransport } = require('../core/tls-cre
 const { isPartialTree } = require('../core/tree-coverage');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeJsCookieSecurity } = require('../core/ast-cookie-security');
+const {
+  PY_COOKIE_SECURE_FALSE_RE,
+  PY_COOKIE_HTTPONLY_FALSE_RE,
+  PY_FRAMEWORK_DEFAULTS_RE,
+  PY_CSRF_HTTPONLY_SETTING,
+  scanPyCode,
+  buildNameIndex,
+  isCsrfCookieArg,
+  setCookieFirstArg,
+  findLiveHttponlyFalseIndices,
+} = require('../core/cookie-security-py');
 
 // Transport facts, read from LIVE code (a match must start where the masked
 // text shows code — a commented-out `https.createServer` is not TLS).
@@ -192,295 +203,7 @@ const JS_RULES = [
   { re: JS_SECURE_FALSE_RE, id: 'js-secure-false', sev: 'warn', message: '`secure: false` allows the cookie over plain HTTP — a network attacker can read it.' },
 ];
 
-// Python patterns.
-const PY_COOKIE_SECURE_FALSE_RE =
-  /^\s*(SESSION_COOKIE_SECURE|CSRF_COOKIE_SECURE)\s*=\s*False\b/;
-const PY_COOKIE_HTTPONLY_FALSE_RE =
-  /^\s*(SESSION_COOKIE_HTTPONLY|CSRF_COOKIE_HTTPONLY)\s*=\s*False\b/;
-// FastAPI / Starlette set_cookie kwarg: `httponly=False`.
-const PY_HTTPONLY_KWARG_FALSE_RE = /[,(]\s*httponly\s*=\s*False\b/;
-
-// The file that DEFINES a framework's settings defaults, by basename. Django
-// ships `django/conf/global_settings.py`; the other spellings are the
-// conventions Flask extensions, Pyramid and Wagtail use. A default written
-// here is the framework's documented starting point — an application changes
-// it in its own `settings.py`, which is where a misconfiguration would live.
-const PY_FRAMEWORK_DEFAULTS_RE = /(?:^|\/)(?:global_settings|default_settings|settings_defaults|defaults)\.py$/i;
-
-// Django documents CSRF_COOKIE_HTTPONLY = False as the default and explains
-// that HttpOnly on the CSRF cookie "doesn't offer any practical protection":
-// the token is not a session credential, page JS reads it for AJAX, and it is
-// in the DOM regardless. Written out explicitly it is worth a look, not a gate.
-const PY_CSRF_HTTPONLY_SETTING = 'CSRF_COOKIE_HTTPONLY';
-
-// A cookie that IS the double-submit CSRF token must be readable by page JS:
-// the client copies it into a request header. The exemption rests on the
-// cookie's own NAME, resolved from the set_cookie call's first argument, and
-// the WHOLE name must be a token-cookie name: csrf, csrftoken, csrf_token,
-// csrf-token, XSRF-TOKEN, csrfToken, or `<prefix>_csrf` / `<prefix>_csrf_token`
-// (and the xsrf spellings). A csrf segment alone proves nothing (`csrf_id`,
-// `csrf_user` are identifiers). A prefix that names a credential (session,
-// auth, token, refresh, access, jwt, sid, login, bearer) cancels it: the stems
-// are matched as SUBSTRINGS of each prefix segment, so `sessionid_csrf`,
-// `JSESSIONID_csrf` and `PHPSESSID_csrf` fire. Any non-ASCII character left
-// after NFKC means no exemption (a look-alike `ѕession_csrf`).
-// An identifier first argument is judged by the literal it is bound to, and
-// the judgement FAILS CLOSED (buildNameIndex): every whole-token occurrence of
-// the name in the file must be its one binding (`NAME = "literal"` alone on a
-// line at indent 0, or a plain `from x import NAME`) or a read; any other
-// occurrence (a second binding, tuple unpacking, walrus, for/with/except
-// target, an alias import, a parameter, `globals()["NAME"]`, `setattr`, a
-// string or comment mention) fires. The name heuristic applies only to a name
-// with no binding in the file, i.e. imported (`from cfg import CSRF_TOKEN`).
-// That residual is a documented limit: an imported constant is judged by its
-// name alone, because its value lives in another file. A second residual: a
-// name BUILT at run time (`globals()["CS" + "RF"]`, `exec("CS" + "RF=...")`)
-// has no whole-token occurrence to find, so it is not seen.
-const PY_SET_COOKIE_OPEN_RE = /\bset_cookie\s*\(/;
-const CREDENTIAL_NAME_STEMS = ['sess', 'sid', 'auth', 'token', 'jwt', 'refresh', 'access', 'login', 'bearer'];
-const CSRF_TOKEN_TAILS = [['csrf'], ['csrftoken'], ['csrf', 'token'], ['xsrf'], ['xsrftoken'], ['xsrf', 'token']];
-
-function nameSegments(name) {
-  return String(name)
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-}
-
-function endsWithTokenTail(segs) {
-  return CSRF_TOKEN_TAILS.find((tail) => tail.length <= segs.length
-    && tail.every((t, k) => segs[segs.length - tail.length + k] === t));
-}
-
-/** True when `name` (a cookie name literal) is, as a whole, a CSRF token cookie name. */
-function isCsrfCookieName(name) {
-  const norm = String(name).normalize('NFKC');
-  if (/[^\x00-\x7f]/.test(norm)) return false;
-  const segs = nameSegments(norm);
-  const tail = endsWithTokenTail(segs);
-  if (!tail) return false;
-  return !segs.slice(0, segs.length - tail.length).some((s) => CREDENTIAL_NAME_STEMS.some((stem) => s.includes(stem)));
-}
-
-const PY_BINDING_LITERAL_RE = /^([A-Za-z_]\w*)\s*=(?!=)\s*(["'])([^"'\\]*)\2\s*(?:#.*)?$/;
-const PY_PLAIN_IMPORT_RE = /^from\s+[\w.]+\s+import\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?:#.*)?$/;
-const PY_BANNED_LINE_RE = /;|:=|\bas\b|\blambda\b|^\s*(?:async\s+)?(?:def|class)\b|^\s*(?:global|nonlocal|del|import|from|case)\b/;
-const PY_IDENT_RE = /[A-Za-z_]\w*/g;
-
-/** Offset of the last assignment `=` at bracket depth 0 on a masked line (-1 when none). */
-function lastTopLevelEquals(m) {
-  let depth = 0;
-  let last = -1;
-  for (let k = 0; k < m.length; k += 1) {
-    const ch = m[k];
-    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
-    else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
-    else if (ch === '=' && depth === 0 && !'=!<>'.includes(m[k - 1] || ' ') && m[k + 1] !== '=') last = k;
-  }
-  return last;
-}
-
-/** The `for TARGET in` span on a masked line as [forEnd, inStart]; null = none, false = unreadable (ban). */
-function forTargetSpan(m) {
-  const fors = [...m.matchAll(/\bfor\b/g)];
-  if (fors.length === 0) return null;
-  if (fors.length > 1) return false;
-  const forEnd = fors[0].index + 3;
-  const inAt = m.slice(forEnd).search(/\bin\b/);
-  return inAt < 0 ? false : [forEnd, forEnd + inAt];
-}
-
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
-
-/**
- * One linear pass over a Python file's lines. Returns, per line, the code on
- * it with string bodies (triple-quoted and single-line) and comments blanked,
- * or null when the line holds no code because it is inside a triple-quoted
- * string. Tracks `"""` and `'''` (an r/b/f prefix needs no case of its own:
- * the quote delimits), an opener and closer on one line, an assignment opener,
- * a bare docstring, a backslash escape, backslash-continued single-line
- * strings, and the other triple quote inside a block. Single-line string
- * delimiters stay in place with interior characters replaced by spaces, so
- * `"#"` never starts a comment, `'"""'` never opens a block, and string
- * literals mentioning cookie flags never trigger rules.
- */
-function scanPyCode(lines) {
-  const out = new Array(lines.length);
-  let tri = null; // the open triple delimiter, or null
-  let single = null; // open single-line delimiter carried via trailing `\`
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const startedInside = tri !== null;
-    let code = '';
-    let sawCode = false;
-    let continued = false;
-    for (let j = 0; j < line.length; j += 1) {
-      const ch = line[j];
-      if (tri) {
-        if (ch === '\\') { j += 1; continue; }
-        if (line.startsWith(tri, j)) { j += 2; tri = null; }
-        continue;
-      }
-      if (single) {
-        if (ch === '\\') {
-          if (j + 1 < line.length) { code += '  '; j += 1; }
-          else { code += ' '; continued = true; }
-        } else if (ch === single) {
-          code += ch;
-          single = null;
-        } else {
-          code += ' ';
-        }
-        continue;
-      }
-      if (ch === '#') break;
-      if ((ch === '"' || ch === "'") && line.startsWith(ch.repeat(3), j)) {
-        tri = ch.repeat(3);
-        j += 2;
-        code += ' ';
-        continue;
-      }
-      if (ch === '"' || ch === "'") single = ch;
-      if (!/\s/.test(ch)) sawCode = true;
-      code += ch;
-    }
-    if (!continued) single = null;
-    out[i] = startedInside && !sawCode ? null : code;
-  }
-  return out;
-}
-
-/**
- * Every place a name can be rebound, found FAIL-CLOSED in ONE pass per file.
- * Every whole-token occurrence of every identifier is judged, strings and
- * comments included (`globals()["CSRF"]`, `setattr(m, "CSRF", v)`; over-counting
- * is fine). An occurrence is allowed only when it is
- *   (a) the single binding: `NAME = "literal"` alone on its line at indent 0,
- *       or a plain `from x import NAME` (no alias), or
- *   (b) a read: code (not a string or comment), not an attribute, not followed
- *       by `=`, on a line with no `;` `:=` `as` `lambda` `def` `class` `global`
- *       `nonlocal` `del` `import` `case`, on the right of the last top-level `=`,
- *       outside a `for TARGET in` span (backslash continuations are joined
- *       into one statement first); inside brackets only as the first argument of `set_cookie(`.
- * Anything else marks the name `bad` and the cookie is not exempted.
- * Returns name -> { bad, bindings: [literal | null for an import] }.
- */
-function buildNameIndex(text, physicalLines) {
-  let lines = physicalLines;
-  // Physical lines that end in a backslash are ONE statement: join them (the
-  // backslash becomes a space, so offsets stay) before anything is classified.
-  const maskedPhysical = maskSource(text, 'cookies.py').split(/\r?\n/);
-  const joined = [];
-  const masked = [];
-  for (let n = 0; n < lines.length; n += 1) {
-    let r = lines[n];
-    let mk = maskedPhysical[n] === undefined ? '' : maskedPhysical[n];
-    while (/\\\s*$/.test(mk) && n + 1 < lines.length) {
-      r = r.replace(/\\\s*$/, ' ') + ' ' + lines[n + 1];
-      mk = mk.replace(/\\\s*$/, ' ') + ' ' + (maskedPhysical[n + 1] === undefined ? '' : maskedPhysical[n + 1]);
-      n += 1;
-    }
-    joined.push(r);
-    masked.push(mk);
-  }
-  lines = joined;
-  const index = new Map();
-  const note = (name) => {
-    if (!index.has(name)) index.set(name, { bad: false, bindings: [] });
-    return index.get(name);
-  };
-  let depth = 0;
-  let prevCode = '';
-  for (let n = 0; n < lines.length; n += 1) {
-    const raw = lines[n];
-    const m = masked[n] === undefined ? '' : masked[n];
-    const startDepth = depth;
-    const lit = startDepth === 0 ? PY_BINDING_LITERAL_RE.exec(raw) : null;
-    const imp = startDepth === 0 ? PY_PLAIN_IMPORT_RE.exec(raw) : null;
-    const importNames = imp ? new Set(imp[1].split(',').map((x) => x.trim())) : null;
-    const banned = !lit && !imp && PY_BANNED_LINE_RE.test(m);
-    const span = forTargetSpan(m);
-    const eq = lastTopLevelEquals(m);
-    const firstTok = /\S/.exec(m);
-    const setCookieFirst = startDepth > 0 && /\bset_cookie\s*\(\s*$/.test(prevCode);
-    // A bracket still open at the end of the line means the statement goes on
-    // (`(CSRF,\n X) = ...`): a name there is a read only as set_cookie's first argument.
-    let endDepth = startDepth;
-    for (const ch of m) {
-      if (ch === '(' || ch === '[' || ch === '{') endDepth += 1;
-      else if (ch === ')' || ch === ']' || ch === '}') endDepth = Math.max(0, endDepth - 1);
-    }
-    for (const t of raw.matchAll(PY_IDENT_RE)) {
-      const name = t[0];
-      const col = t.index;
-      if (imp && (name === 'from' || name === 'import')) continue;
-      if (lit && col === 0) { note(name).bindings.push(lit[3]); continue; }
-      if (imp && importNames.has(name)) { note(name).bindings.push(null); continue; }
-      const after = /\S/.exec(m.slice(col + name.length));
-      const nextCh = after ? m[col + name.length + after.index] : '';
-      const afterNext = after ? m[col + name.length + after.index + 1] : '';
-      const before = m.slice(0, col).trimEnd();
-      const isCode = m.slice(col, col + name.length) === name;
-      const read = isCode && !imp && !lit && !banned && span !== false
-        && before[before.length - 1] !== '.'
-        && !(nextCh === '=' && afterNext !== '=')
-        && col > eq
-        && !(span && col >= span[0] && col < span[1])
-        && (startDepth === 0 || (setCookieFirst && firstTok && firstTok.index === col))
-        && (endDepth === 0 || /\bset_cookie\s*\(\s*$/.test(before) || (setCookieFirst && firstTok && firstTok.index === col));
-      if (!read) note(name).bad = true;
-    }
-    depth = endDepth;
-    if (m.trim()) prevCode = m.trim();
-  }
-  return index;
-}
-
-/** Judge the first argument: a literal, a constant bound once to a literal, or an unbound (imported) token-named constant. */
-function isCsrfCookieArg(index, arg) {
-  if (arg.quoted) return isCsrfCookieName(arg.text);
-  const info = index.get(arg.text);
-  if (info && info.bad) return false;
-  if (info && info.bindings.length > 1) return false;
-  if (info && info.bindings.length === 1 && info.bindings[0] !== null) return isCsrfCookieName(info.bindings[0]);
-  if (!/^[A-Z][A-Z0-9_]*$/.test(arg.text)) return false;
-  const segs = nameSegments(arg.text).filter((x) => x !== 'cookie' && x !== 'name');
-  return segs.length > 0 && isCsrfCookieName(segs.join('_'));
-}
-
-/** Parentheses still open after `text`, from depth 1; strings blanked. 0 means the call closed. */
-function parenDepthAfter(text, depth) {
-  let d = depth;
-  for (const ch of maskSource(text, 'call.py')) {
-    if (ch === '(') d += 1;
-    else if (ch === ')') { d -= 1; if (d <= 0) return 0; }
-  }
-  return d;
-}
-
-/**
- * The first argument of the `set_cookie(` call that is still OPEN where the
- * `httponly=False` on lines[i] sits (the call may open up to 8 lines earlier):
- * { quoted, text }, or null when no such call is found, so the rule keeps firing.
- */
-function setCookieFirstArg(lines, i) {
-  const hit = PY_HTTPONLY_KWARG_FALSE_RE.exec(lines[i]);
-  for (let k = i; k >= Math.max(0, i - 8); k -= 1) {
-    const open = PY_SET_COOKIE_OPEN_RE.exec(lines[k]);
-    if (!open) continue;
-    const parts = [lines[k].slice(open.index + open[0].length), ...lines.slice(k + 1, i + 1)];
-    if (hit && lines[i][hit.index] === '(') return null; // the kwarg belongs to a nested call
-    if (hit && k === i) parts[0] = lines[i].slice(open.index + open[0].length, hit.index);
-    else if (hit) parts[parts.length - 1] = lines[i].slice(0, hit.index);
-    const rest = parts.join('\n');
-    if (parenDepthAfter(rest, 1) === 0) return null;
-    const m = /^\s*(?:key\s*=\s*)?(?:(["'])([^"']*)\1|([A-Za-z_]\w*))\s*[,)]/.exec(rest);
-    if (!m) return null;
-    return m[2] !== undefined ? { quoted: true, text: m[2] } : { quoted: false, text: m[3] };
-  }
-  return null;
-}
 
 /** A double-submit CSRF token cookie is read by page JS on purpose (the
  *  token is echoed back in a header), so HttpOnly on it would break the
@@ -647,6 +370,9 @@ class CookieSecurityModule extends BaseModule {
     });
 
     let issues = 0;
+    let scannedCount = 0;
+    const oversizePaths = [];
+    const unreadablePaths = [];
     // Session configs without `secure`, and the app's transport, are judged
     // together once every file is read (_reportSessionTransport).
     const transport = { sessions: [], listeners: [], tls: false, tlsScopes: new Set() };
@@ -655,22 +381,50 @@ class CookieSecurityModule extends BaseModule {
 
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
-      let text;
+      let stat;
       try {
-        text = fs.readFileSync(abs, 'utf-8');
-      } catch {
-        continue;
-      }
-      if (text.length > MAX_FILE_BYTES) {
-        // Doctrine 1/6: a file we did not read is reported as not checked, never a pass.
-        result.addCheck(`cookie-sec:not-checked:oversize:${rel}`, false, {
+        stat = fs.statSync(abs);
+      } catch (err) {
+        unreadablePaths.push(rel);
+        result.addCheck(`cookie-sec:not-checked:${rel}`, false, {
           severity: 'info',
           notChecked: true,
+          reasonKind: 'file-unreadable',
           file: rel,
-          message: `not checked: ${rel} is over ${MAX_FILE_BYTES / (1024 * 1024)} MB, so cookie flags in it were not read`,
+          message: `not checked: ${rel} could not be stat'd (${err && err.code ? err.code : 'unreadable'}), so cookie flags in it were not read`,
         });
         continue;
       }
+      if (stat.size > MAX_FILE_BYTES) {
+        // Doctrine 1/6 (KI #261): check byte size BEFORE reading so oversize
+        // files never waste RAM or silently disappear — always emit NOT CHECKED.
+        oversizePaths.push(rel);
+        result.addCheck(`cookie-sec:not-checked:oversize:${rel}`, false, {
+          severity: 'info',
+          notChecked: true,
+          reasonKind: 'stopped-at-work-limit',
+          file: rel,
+          bytes: stat.size,
+          limitBytes: MAX_FILE_BYTES,
+          message: `not checked: ${rel} (${(stat.size / (1024 * 1024)).toFixed(1)} MB) is over the ${MAX_FILE_BYTES / (1024 * 1024)} MB cap, so cookie flags in it were not read`,
+        });
+        continue;
+      }
+      let text;
+      try {
+        text = fs.readFileSync(abs, 'utf-8');
+      } catch (err) {
+        unreadablePaths.push(rel);
+        result.addCheck(`cookie-sec:not-checked:${rel}`, false, {
+          severity: 'info',
+          notChecked: true,
+          reasonKind: 'file-unreadable',
+          file: rel,
+          message: `not checked: ${rel} could not be read (${err && err.code ? err.code : 'unreadable'}), so cookie flags in it were not read`,
+        });
+        continue;
+      }
+      scannedCount += 1;
 
       const ext = path.extname(abs).toLowerCase();
       if (JS_EXTS.has(ext)) {
@@ -690,10 +444,19 @@ class CookieSecurityModule extends BaseModule {
     }
     issues += this._reportSessionTransport(transport, result, projectRoot);
 
+    const notCheckedCount = oversizePaths.length + unreadablePaths.length;
+    const oversizeNote = oversizePaths.length > 0
+      ? `; ${oversizePaths.length} oversize (>${MAX_FILE_BYTES / (1024 * 1024)} MB) not checked (${oversizePaths.slice(0, 5).join(', ')}${oversizePaths.length > 5 ? `, +${oversizePaths.length - 5} more` : ''})`
+      : '';
+    const unreadableNote = unreadablePaths.length > 0
+      ? `; ${unreadablePaths.length} unreadable not checked`
+      : '';
     result.addCheck('cookie-sec:summary', true, {
       severity: 'info',
-      message: `${files.length} file(s) scanned, ${issues} issue(s)`,
-      fileCount: files.length,
+      message: `${scannedCount} file(s) scanned, ${issues} issue(s)${oversizeNote}${unreadableNote}`,
+      fileCount: scannedCount,
+      totalFiles: files.length,
+      notCheckedCount,
       issueCount: issues,
     });
   }
@@ -988,10 +751,10 @@ class CookieSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_HTTPONLY_KWARG_FALSE_RE.test(codeLine)) {
+      for (const hitIdx of findLiveHttponlyFalseIndices(codeLine)) {
         // The CSRF double-submit cookie is meant to be read by page JS; only
         // this httponly rule is exempted, and only by the cookie's own name.
-        const cookieArg = setCookieFirstArg(lines, i);
+        const cookieArg = setCookieFirstArg(lines, scanned, i, hitIdx);
         if (cookieArg !== null) {
           if (!nameIndex) nameIndex = buildNameIndex(text, lines);
           if (isCsrfCookieArg(nameIndex, cookieArg)) continue;
@@ -1003,6 +766,7 @@ class CookieSecurityModule extends BaseModule {
           line: i + 1,
         });
         issues += 1;
+        break;
       }
     }
     return issues;

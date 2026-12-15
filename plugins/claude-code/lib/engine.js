@@ -21,10 +21,18 @@ const path = require('path');
 const PACKAGE = '@gatetest/cli';
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
 
+function resolveCliEntry(dir) {
+  const compiled = path.join(dir, 'dist', 'gatetest.js');
+  if (fs.existsSync(compiled)) return compiled;
+  const source = path.join(dir, 'bin', 'gatetest.js');
+  if (fs.existsSync(source)) return source;
+  return null;
+}
+
 function isEngineRoot(dir) {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-    return pkg.name === PACKAGE && fs.existsSync(path.join(dir, 'bin', 'gatetest.js'));
+    return pkg.name === PACKAGE && resolveCliEntry(dir) !== null;
   } catch { return false; } // error-ok — a directory without a readable package.json is not an engine
 }
 
@@ -48,10 +56,26 @@ function locate({ env = process.env, cwd = process.cwd(), pluginRoot = PLUGIN_RO
  */
 function load(root) {
   const missing = [];
+  let compiledLoader = null;
+  try {
+    const distIndexPath = path.join(root, 'dist', 'index.js');
+    if (fs.existsSync(distIndexPath)) {
+      const distIndex = require(distIndexPath);
+      if (distIndex && typeof distIndex.loadInternalModule === 'function') {
+        compiledLoader = distIndex.loadInternalModule;
+      }
+    }
+  } catch { /* fall through to source checkout */ } // error-ok — fallback and missing[] handle unreadable dist/index.js
   const tryLoad = (rel, name) => {
+    if (compiledLoader) {
+      try {
+        const mod = compiledLoader(rel);
+        if (mod && typeof mod[name] === 'function') return mod[name];
+      } catch { /* fall through to source checkout */ } // error-ok — missing piece falls back or is reported below
+    }
     try {
       const mod = require(path.join(root, rel));
-      if (typeof mod[name] === 'function') return mod[name];
+      if (mod && typeof mod[name] === 'function') return mod[name];
     } catch { /* fall through to missing */ } // error-ok — a missing piece is reported below, not swallowed
     missing.push(name);
     return null;
@@ -80,7 +104,9 @@ const lineOf = (n) => (Number.isInteger(n) && n > 0 ? n : null);
  */
 function runQuickSuite({ root, projectRoot, files, timeoutMs, env = process.env }) {
   if (!files.length) return { status: 'ok', blocking: [], total: 0 };
-  const args = [path.join(root, 'bin', 'gatetest.js'), '--suite', 'quick', '--project', projectRoot,
+  const cliEntry = resolveCliEntry(root);
+  if (!cliEntry) return { status: 'failed', detail: 'engine CLI entry not found (expected dist/gatetest.js or bin/gatetest.js)' };
+  const args = [cliEntry, '--suite', 'quick', '--project', projectRoot,
     ...files.flatMap((f) => ['--file', f]), '--format', 'json', '--no-artifacts'];
   const r = spawnSync(process.execPath, args, {
     cwd: projectRoot, env, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL',
@@ -115,4 +141,4 @@ function installPlan(env = process.env) {
     args: ['install', '--prefix', dir, PACKAGE, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'] };
 }
 
-module.exports = { locate, load, runQuickSuite, installPlan, isEngineRoot, suiteTimeoutMs, PACKAGE };
+module.exports = { locate, load, runQuickSuite, installPlan, isEngineRoot, resolveCliEntry, suiteTimeoutMs, PACKAGE };

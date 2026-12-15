@@ -49,9 +49,10 @@ function compareVersions(a, b) {
 
 /** Where floors may live: the env override, then the repo `data/` next to src and next to website/. */
 function floorsCandidates(env = process.env) {
+  const { PACKAGE_ROOT } = require('./package-root');
   const out = [];
   if (env[ENV_FLOORS_PATH]) out.push(env[ENV_FLOORS_PATH]);
-  out.push(path.resolve(__dirname, '..', '..', 'data', FLOORS_FILE));
+  out.push(path.join(PACKAGE_ROOT, 'data', FLOORS_FILE));
   out.push(path.resolve(process.cwd(), '..', 'data', FLOORS_FILE));
   out.push(path.resolve(process.cwd(), 'data', FLOORS_FILE));
   return out;

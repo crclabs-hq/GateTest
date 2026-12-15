@@ -711,7 +711,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
     lines.push('');
     lines.push(`**Auto-fix PR opened:** ${scanResult.autoFixPrUrl}`);
   }
-
+  if (opts && opts.noCiTestRunSection) lines.push('', String(opts.noCiTestRunSection)); // GT-C.34: its own block
   lines.push('');
   lines.push('---');
   // Feedback affordance (launch checklist §4): the earliest users tell us
@@ -1097,7 +1097,7 @@ async function sendGithubCallback(opts) {
   const mode = await fetchRepoMode(owner, repo, token, doFetch, mergedEnv);
 
   const engineFixMeta = extractEngineFixMeta(opts);
-  const verdictOpts = { readRetrying, isPaidScan: Boolean(opts.isPaidScan), ...(engineFixMeta ? { engineFix: engineFixMeta } : {}) };
+  const verdictOpts = { readRetrying, isPaidScan: Boolean(opts.isPaidScan), ...(engineFixMeta ? { engineFix: engineFixMeta } : {}), ...(typeof opts.noCiTestRunSection === 'string' && opts.noCiTestRunSection ? { noCiTestRunSection: opts.noCiTestRunSection } : {}) };
   const state = toCommitState(scanResult, mode, verdictOpts);
   const description = buildDescription(scanResult, mode, verdictOpts);
 

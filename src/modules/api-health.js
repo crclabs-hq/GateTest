@@ -68,6 +68,7 @@ const {
   mergeDiscoveries,
 } = require('../core/endpoint-discovery');
 const { FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
+const { diagnosticText, splitDiagnostics } = require('../core/diagnostic');
 
 const DEFAULT_MAX_ENDPOINTS = 30;
 const DEFAULT_SLOW_MS = 5000;
@@ -302,9 +303,11 @@ class ApiHealthModule extends BaseModule {
 
     if (!res.ok) {
       if (res.blocked) return; // internal/metadata host — not a customer-facing finding
+      const rawErr = res.error ? diagnosticText(res.error) : '';
       stats.brokenEndpoints.push({
         url: ep.url, method: ep.method, variant, status: res.status || null,
-        reason: res.error || res.reason || 'request failed',
+        reason: res.error ? 'request failed' : (res.reason || 'request failed'),
+        ...(rawErr ? { error: rawErr } : {}),
       });
       return;
     }
@@ -365,7 +368,7 @@ class ApiHealthModule extends BaseModule {
       result.addCheck('api-health:broken-endpoints', false, {
         severity: 'error',
         message: `${stats.brokenEndpoints.length} broken endpoint(s) found across ${stats.endpointsChecked} checked: ${describeBroken(stats.brokenEndpoints)}`,
-        details: stats.brokenEndpoints.slice(0, 30),
+        ...splitDiagnostics(stats.brokenEndpoints.slice(0, 30)),
         suggestion: 'Fix the 5xx / missing route, or confirm the endpoint was intentionally removed',
       });
     } else {

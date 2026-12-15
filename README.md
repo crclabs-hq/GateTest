@@ -2,25 +2,24 @@
 
 ### One gate. 125 modules. Self-healing CI.
 
-**AI-powered code quality. Pay per scan via Stripe.**
-
 [![npm](https://img.shields.io/npm/v/@gatetest/cli.svg)](https://www.npmjs.com/package/@gatetest/cli)
 [![License: Proprietary](https://img.shields.io/badge/license-Proprietary-blue.svg)](LICENSE)
 [![Modules](https://img.shields.io/badge/modules-125-purple.svg)](#what-it-replaces)
 [![Tests](https://img.shields.io/badge/tests-6000%2B-brightgreen.svg)](#real-repo-proofs)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-339933.svg)](https://nodejs.org/)
 
----
+## Did the fix fix it, or hide it?
 
-## The 30-second pitch
+**An AI assistant asked to fix a bug often hides it instead: it skips the failing test, weakens the assertion, or wraps the error in an empty catch. The fake-fix detector reads the diff and says so.** Its pattern engine is deterministic and needs no API key. Rules include `fake-fix:pattern:test-skip-added`, `assertion-removed`, `empty-catch`, `return-true-stub`, `threshold-lowered` and `ts-ignore-added` (`src/modules/fake-fix-detector.js`), plus the test-integrity rules in `src/core/test-integrity-catalog.js`. Output captured by running the command on a fixture commit that drops a failing assertion and swallows the parser's error (line numbers are the fixture's):
+```text
+$ gatetest --module fakeFixDetector --project . --json
+src/price.js:3          fake-fix:pattern:empty-catch        Empty catch block added
+tests/price.test.js:5   fake-fix:pattern:assertion-removed  Assertion removed or weakened in a test (weakened)
+```
+
+Honest standing: these rules are advisory until their measured precision clears the blocking bar, so each finding is a warning (`"blocking": false`) and the gate prints `GATE: PASSED` with both listed.
 
 **GateTest is a single CLI that runs 125 static-analysis modules against any codebase, then uses an AI fix engine to repair the findings it can.** It replaces SonarQube, Snyk, ESLint, Cypress, Lighthouse, axe, pa11y, and twenty-plus other tools with one config, one gate decision, and one report.
-
-**It is different because the cost trends to zero.** Deterministic AST and rule-based layers run first — these are free and ship the fix in milliseconds. The AI layer only runs on patterns nothing else has seen. Every AI win is distilled into a reusable recipe, so the next time the same pattern appears anywhere in the network it is handled for free. The longer you run GateTest, the less of it is paid work.
-
-**What you get depends on the tier.** A pull request with the fixes, regression tests pinned to each fix, an architecture-shape critique, a cross-finding attack-chain analysis, and a CTO-readable executive summary — in whichever combination the tier you bought includes. The scan tiers are one-time payments via Stripe at checkout, with no auto-renew; Continuous, MCP and the No-Slop Gate are monthly subscriptions (see [Tiers and pricing](#tiers-and-pricing)).
-
----
 
 ## Install &amp; Usage — 30 seconds
 
@@ -129,7 +128,7 @@ secrets:generic-api-key@tests/fixtures/**
 vendor/**
 ```
 
-Write a rule exactly as the report prints it: `taint:sink:dom-inject` or `crossFileTaint:taint:sink:dom-inject` (a rule id may hold colons of its own), with an optional `@glob` after it. A bare module line (`secrets`) is the only whole-module form: `secrets:secrets` names a check called `secrets`, not the module. A two-part line whose first word is no module (`taint:sink`) names exactly that rule id, never the longer ids that start with it. To silence one finding only, give the whole check name with its file and line, for example `crossFileTaint:taint:sink:dom-inject:src/routes/deploy.tsx:1290`: a neighbouring line, another rule in that file and the same rule in another file stay reported. A line that cannot be read, names a module that does not exist, or matched no finding in the run is never silent: it is printed in the console and listed in the JSON report under `ignoreFile.notApplied` with its line number and the reason it had no effect.
+Write a rule exactly as the report prints it: `taint:sink:dom-inject` or `crossFileTaint:taint:sink:dom-inject` (a rule id may hold colons of its own), with an optional `@glob` after it. A bare module line (`secrets`) is the only whole-module form: `secrets:secrets` names a check called `secrets`, not the module. A two-part line whose first word is no module (`taint:sink`) names exactly that rule id, never the longer ids that start with it. To silence one finding only, give the whole check name with its file and line, for example `crossFileTaint:taint:sink:dom-inject:src/routes/deploy.tsx:1290`: a neighbouring line, another rule in that file and the same rule in another file stay reported. A line that cannot be read, names a module that does not exist, or matched no finding in the run is never silent: it is printed in the console and listed in the JSON report under `ignoreFile.notApplied` with its line number and the reason it had no effect. A mute can expire: end a line with `until=YYYY-MM-DD` (inclusive, UTC) and an optional `reason="..."`; after that day it stops muting and the report says it expired. Moving from Snyk, Semgrep or Sonar: `gatetest import-suppressions` writes their suppressions as expiring mutes.
 
 Suppressed findings are excluded from the gate decision and every failure count, but stay visible in a `suppressedChecks` list — nothing is silently hidden. Two more controls:
 
@@ -376,8 +375,7 @@ under `on:` in your workflow and nothing else changes.
 { "paths": { "include": ["packages/api", "packages/shared/**"], "exclude": ["**/fixtures/**"] } }
 ```
 
-A bare directory means everything under it; `*` is one segment, `**` any depth;
-exclude wins. The filter applies at the one file walk every module shares, findings
+A bare directory means everything under it; `*` is one segment, `**` any depth (a `**/` segment also matches zero directories, as in gitignore); exclude wins. The filter applies at the one file walk every module shares, findings
 from modules with their own lookups are dropped at the runner, and every report says
 so — `Scope: .gatetest.json paths — include packages/api (3 finding(s) outside it
 not shown)` — and carries it in the signed provenance. No `paths` key, no filter.
@@ -713,7 +711,7 @@ GateTest is not magic. The things it does not yet do, said out loud:
 
 **Website and payments.** [gatetest.io](https://gatetest.io) is Next.js 16 with the App Router, Tailwind 4, and Stripe in per-scan upfront-charge mode. Scan tiers are one-time payments at checkout with no auto-renew and no hold-then-capture flow; Continuous, MCP and the No-Slop Gate are monthly subscriptions. All scan state is persisted in Stripe metadata so the request handlers stay stateless across requests — there is no shared in-memory state and no webhook is required for the critical user flow. The scan executes inside the request and reports back directly.
 
-**AI layer.** In the CLI the customer brings their own `ANTHROPIC_API_KEY` and pays the provider directly. On the website the key is managed and the cost is folded into the tier price. Every AI success is distilled into a recipe by the flywheel orchestrator (see [`lib/`](lib/) and the AI CI-fixer at [`scripts/ai-ci-fixer.js`](scripts/ai-ci-fixer.js)) so subsequent runs on the same pattern are deterministic and free.
+**AI layer.** In the CLI the customer brings their own `ANTHROPIC_API_KEY` and pays the provider directly. On the website the key is managed and the cost is folded into the tier price. Every AI success is distilled into a recipe by the flywheel orchestrator (bundled in the compiled `@gatetest/cli` package alongside the standing ledgers in [`lib/`](lib/)) so subsequent runs on the same pattern are deterministic and free.
 
 The CLI is proprietary software provided free to run on your machine. The one thing that can leave it is the anonymized telemetry upload, which is on by default and carries only module and rule ids with counts and one random install id — never code, paths, findings or repo names (what is sent and the three ways to turn it off: [Self-hosted and air-gapped](#self-hosted-and-air-gapped)). The AI-backed fix paths are the only other network use, and they are opt-in.
 
@@ -742,7 +740,7 @@ npm install -g @gatetest/cli
 gatetest --list
 ```
 
-Bug reports and feature requests are welcome at [gatetest.io/support](https://gatetest.io/support). The pre-commit and pre-push hooks under [`src/hooks/`](src/hooks/) run the gate locally.
+Bug reports and feature requests are welcome at [gatetest.io/support](https://gatetest.io/support). Local agent and git-commit hooks ship under [`plugins/claude-code/`](plugins/claude-code/README.md) and [`plugins/adapters/`](plugins/adapters/README.md) (`npx gatetest-agent-hooks`).
 
 ---
 

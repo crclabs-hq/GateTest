@@ -28,16 +28,163 @@ function emptyCatchBody(ctx) {
   const rest = m[2];
   if (rest.trim().startsWith('}')) {
     const close = afterBrace + rest.indexOf('}');
-    return { comment: /\/\/|\/\*/.test(ctx.raw.slice(afterBrace, close)) };
+    return { comment: /\/\/|\/\*/.test(ctx.raw.slice(afterBrace, close)), endLine: ctx.index, endCol: close };
   }
   if (rest.trim() !== '') return null;
   let comment = false;
   for (let k = ctx.index + 1; k < ctx.maskedLines.length; k += 1) {
     const masked = ctx.maskedLines[k];
     if (!masked.trim()) { if (ctx.rawLines[k].trim()) comment = true; continue; }
-    return masked.trim().startsWith('}') ? { comment } : null;
+    if (masked.trim().startsWith('}')) {
+      return { comment, endLine: k, endCol: masked.indexOf('}') };
+    }
+    return null;
   }
   return null;
+}
+
+const PARSE_EXCEPTIONS = new Set([
+  'NumberFormatException',
+  'DateTimeParseException',
+  'ParseException',
+  'MalformedURLException',
+  'URISyntaxException',
+  'PatternSyntaxException',
+  'InvalidPathException',
+  'UnsupportedCharsetException',
+  'IllegalCharsetNameException',
+]);
+
+const BROAD_OR_CRITICAL_EXCEPTIONS = new Set([
+  'Exception',
+  'RuntimeException',
+  'Throwable',
+  'Error',
+  'IOException',
+  'SQLException',
+  'InterruptedException',
+  'SecurityException',
+  'NullPointerException',
+]);
+
+const FALLBACK_COMMENT_RE = /\b(?:fallback|fall\s+back|best[- ]?effort|as[- ]?is|ignore[ds]?|ignoring|no[- ]?op|harmless|tolerat\w*|keep\s+(?:existing|current|previous|original|default|prior)|leave\s+(?:as[- ]?is|unchanged)|use\s+(?:default|fallback|prior|existing)|if\s+(?:it\s+fails|this\s+fails|input\s+ends|decoding\s+fails|parsing\s+fails|unable|unavailable|missing|malformed|invalid|not\s+available|cannot)|otherwise\s+(?:keep|leave|use|report|return))\b/i;
+
+function parseCatchClause(spec) {
+  const tokens = spec.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return null;
+  const param = tokens[tokens.length - 1];
+  const typePart = tokens.slice(0, -1).filter((t) => t !== 'final' && !t.startsWith('@')).join(' ');
+  const types = typePart.split('|').map((t) => t.trim().split('.').pop()).filter(Boolean);
+  return types.length > 0 ? { param, types } : null;
+}
+
+/**
+ * Find the immediately preceding plain `try { ... }` block (not try-with-resources
+ * and not an earlier `catch` clause) up to 16 lines before `ctx.index`.
+ */
+function precedingTryBlock(ctx, catchCol) {
+  const minLine = Math.max(0, ctx.index - 16);
+  let closeLine = -1;
+  let closeCol = -1;
+  for (let line = ctx.index; line >= minLine; line -= 1) {
+    const text = line === ctx.index ? ctx.maskedLines[line].slice(0, catchCol) : ctx.maskedLines[line];
+    const trimmed = text.trimEnd();
+    if (!trimmed) continue;
+    if (trimmed[trimmed.length - 1] !== '}') return null;
+    closeLine = line;
+    closeCol = trimmed.length - 1;
+    break;
+  }
+  if (closeLine < 0) return null;
+
+  let depth = 1;
+  let openLine = -1;
+  let openCol = -1;
+  for (let line = closeLine; line >= minLine && openLine < 0; line -= 1) {
+    const text = ctx.maskedLines[line];
+    const start = line === closeLine ? closeCol - 1 : text.length - 1;
+    for (let col = start; col >= 0; col -= 1) {
+      const ch = text[col];
+      if (ch === '}') depth += 1;
+      else if (ch === '{') {
+        depth -= 1;
+        if (depth === 0) { openLine = line; openCol = col; break; }
+      }
+    }
+  }
+  if (openLine < 0) return null;
+
+  let tryLine = -1;
+  const beforeBrace = ctx.maskedLines[openLine].slice(0, openCol).trimEnd();
+  if (/\btry$/.test(beforeBrace)) {
+    tryLine = openLine;
+  } else if (beforeBrace === '') {
+    for (let line = openLine - 1; line >= minLine; line -= 1) {
+      const t = ctx.maskedLines[line].trimEnd();
+      if (!t) continue;
+      if (/\btry$/.test(t)) tryLine = line;
+      break;
+    }
+  }
+  if (tryLine < 0) return null;
+
+  const parts = [];
+  for (let line = openLine; line <= closeLine; line += 1) {
+    const text = ctx.maskedLines[line];
+    const from = line === openLine ? openCol + 1 : 0;
+    const to = line === closeLine ? closeCol : text.length;
+    parts.push(text.slice(from, to));
+  }
+  return { tryLine, body: parts.join(' ').replace(/\s+/g, ' ').trim() };
+}
+
+function nextCodeAfterCatch(ctx, body) {
+  const tail = ctx.maskedLines[body.endLine].slice(body.endCol + 1).trim();
+  if (tail) return tail;
+  for (let k = body.endLine + 1; k < ctx.maskedLines.length; k += 1) {
+    const t = ctx.maskedLines[k].trim();
+    if (t) return t;
+  }
+  return '';
+}
+
+function contiguousCommentAbove(ctx, lineIdx) {
+  const comments = [];
+  for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 8); k -= 1) {
+    if (ctx.maskedLines[k].trim()) break;
+    const raw = (ctx.rawLines[k] || '').trim();
+    if (!raw) break;
+    comments.unshift(raw);
+  }
+  return comments.join(' ');
+}
+
+function varReadAfterCatch(ctx, body, name) {
+  const esc = name.replace(/\$/g, '\\$');
+  const readRe = new RegExp(`(?<![\\w$])${esc}(?![\\w$])(?!\\s*=(?![=]))`);
+  const overwriteRe = new RegExp(`(?<![\\w$])${esc}\\s*=(?![=])`);
+  const boundaryRe = /^\s*(?:(?:public|private|protected)\b|(?:class|interface|enum|record)\b|catch\b|finally\b)/;
+  const tail = ctx.maskedLines[body.endLine].slice(body.endCol + 1).trim();
+  if (tail) {
+    if (readRe.test(tail)) return true;
+    if (overwriteRe.test(tail) || boundaryRe.test(tail)) return false;
+  }
+  let seenCode = 0;
+  let closedBlocks = 0;
+  for (let k = body.endLine + 1; k < ctx.maskedLines.length && seenCode < 6; k += 1) {
+    const t = ctx.maskedLines[k].trim();
+    if (!t) continue;
+    if (t === '}') {
+      closedBlocks += 1;
+      if (closedBlocks > 1) return false;
+      continue;
+    }
+    if (boundaryRe.test(t)) return false;
+    seenCode += 1;
+    if (readRe.test(t)) return true;
+    if (overwriteRe.test(t)) return false;
+  }
+  return false;
 }
 
 /**
@@ -45,12 +192,43 @@ function emptyCatchBody(ctx) {
  * EmptyCatchBlock allows a commented block by default, and a parameter named
  * `ignored` / `expected` (or Java 22's unnamed `_`) is the convention
  * IntelliJ and Error Prone read the same way.
+ *
+ * Two narrow structural fallback idioms are also deliberate:
+ *   1. Parse-or-default: a single-statement `return <parse>;` try block whose
+ *      empty handler only intercepts a narrow parse/format exception and whose
+ *      immediately following statement returns the fallback value.
+ *   2. Documented best-effort refinement: a contiguous fallback comment directly
+ *      above a single-assignment `x = <expr>;` try block catching a narrow
+ *      domain exception where `x` already holds its prior value and is read
+ *      immediately after the handler.
  */
 function emptyCatchIsDeliberate(ctx) {
   const body = emptyCatchBody(ctx);
   if (body && body.comment) return 'the empty block carries a comment saying why';
-  const param = CATCH_RE.exec(ctx.masked)[1].trim().split(/\s+/).pop();
-  if (/^(?:ignored?|expected|_)$/.test(param)) return `the parameter is named \`${param}\``;
+  const m = CATCH_RE.exec(ctx.masked);
+  const parsed = m ? parseCatchClause(m[1]) : null;
+  if (!parsed) return null;
+  if (/^(?:ignored?|expected|_)$/.test(parsed.param)) return `the parameter is named \`${parsed.param}\``;
+  if (!body) return null;
+
+  const tryInfo = precedingTryBlock(ctx, m.index);
+  if (!tryInfo) return null;
+
+  if (parsed.types.every((t) => PARSE_EXCEPTIONS.has(t))
+      && /^return\s+[^;{}]+;$/.test(tryInfo.body)
+      && !/\b(?:try|catch|throw)\b/.test(tryInfo.body)
+      && /^return\s+[^;]+;/.test(nextCodeAfterCatch(ctx, body))) {
+    return 'parse-or-default fallback returns the default value after a narrow parse exception';
+  }
+
+  const refine = /^(?:this\.)?([A-Za-z_$][\w$]*)\s*=(?![=])\s*[^;{}]+;$/.exec(tryInfo.body);
+  if (refine
+      && parsed.types.every((t) => !BROAD_OR_CRITICAL_EXCEPTIONS.has(t))
+      && !/\b(?:try|catch|throw)\b/.test(tryInfo.body)
+      && FALLBACK_COMMENT_RE.test(contiguousCommentAbove(ctx, tryInfo.tryLine))
+      && varReadAfterCatch(ctx, body, refine[1])) {
+    return 'documented best-effort refinement preserves the prior value read after the catch';
+  }
   return null;
 }
 

@@ -83,18 +83,23 @@ function toSingleKeyMap(token, key) {
   return new Map([[peekTokenKeyId(token) || '__single__', normalized]]);
 }
 
-function parsePublicKeyString(token, raw) {
+/**
+ * Canonical parser for GATETEST_ENTITLEMENT_PUBLIC_KEY (Doctrine #4 — shared
+ * by offline entitlement tokens and offline DSSE pack licences): accepts a
+ * raw PEM, a single-line escaped-`\n` PEM, or a JSON `{ keyId: pem }` rotation map.
+ */
+function parseEntitlementPublicKeys(raw) {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  if (!trimmed) return { ok: true, keys: null };
+  if (!trimmed) return { ok: true, single: null, keysById: null };
   if (trimmed.startsWith('{')) {
     let parsed;
     try {
       parsed = JSON.parse(trimmed);
     } catch { // error-ok — invalid JSON public key config fails closed below
-      return { ok: false, reason: 'offline entitlement public key is invalid' };
+      return { ok: false, reason: 'entitlement public key is invalid' };
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, reason: 'offline entitlement public key is invalid' };
+      return { ok: false, reason: 'entitlement public key is invalid' };
     }
     const map = new Map();
     for (const [kid, val] of Object.entries(parsed)) {
@@ -102,9 +107,17 @@ function parsePublicKeyString(token, raw) {
         map.set(kid, normalizePem(val));
       }
     }
-    return { ok: true, keys: map };
+    return { ok: true, single: null, keysById: map };
   }
-  return { ok: true, keys: toSingleKeyMap(token, trimmed) };
+  return { ok: true, single: normalizePem(trimmed), keysById: null };
+}
+
+function parsePublicKeyString(token, raw) {
+  const parsed = parseEntitlementPublicKeys(raw);
+  if (!parsed.ok) return { ok: false, reason: 'offline entitlement public key is invalid' };
+  if (parsed.keysById) return { ok: true, keys: parsed.keysById };
+  if (parsed.single) return { ok: true, keys: toSingleKeyMap(token, parsed.single) };
+  return { ok: true, keys: null };
 }
 
 function resolvePublicKeys(token, options, env) {
@@ -236,6 +249,8 @@ async function verify(key, opts = {}) {
 module.exports = {
   verify,
   maskKey,
+  normalizePem,
+  parseEntitlementPublicKeys,
   VERIFY_PATH,
   DEFAULT_TIMEOUT_MS,
   OFFLINE_TOKEN_ENV_VAR,

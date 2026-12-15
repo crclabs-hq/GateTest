@@ -37,6 +37,11 @@ const path = require('path');
 
 const { postInlineSuggestionsForPatches } = require('./post-inline-suggestions');
 const { gitHostApiBase, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
+const {
+  resolveContainedFile,
+  isLexicallyContainedPath,
+  screenPatches,
+} = require('../src/core/patch-security-screen');
 
 function log(...args) { console.log('[post-suggestions]', ...args); }
 
@@ -79,16 +84,69 @@ async function main(_argv = [], deps = {}) {
     return skip(`no patch snapshot at ${patchFile} — fix engine did not produce patches. Skipping.`);
   }
 
+  let rawPatches;
+  try {
+    rawPatches = JSON.parse(fs.readFileSync(patchFile, 'utf-8'));
+  } catch (err) {
+    return skip(`patch snapshot could not be parsed (fail-closed): ${err && err.message ? err.message : err}`);
+  }
+  const originals = {};
+  const pathWithheld = [];
+  const candidates = [];
+  if (Array.isArray(rawPatches)) {
+    for (const p of rawPatches) {
+      const file = p && (p.file ?? p.path ?? '');
+      if (!isLexicallyContainedPath(workspace, file)) {
+        pathWithheld.push({ file: file || null, state: 'refused', reason: 'path-escapes-workspace', classes: ['path-escape'] });
+        continue;
+      }
+      if (typeof p.originalContent === 'string') {
+        candidates.push(p);
+        continue;
+      }
+      const resolved = resolveContainedFile(workspace, file);
+      if (!resolved.ok) {
+        pathWithheld.push({ file, state: 'refused', reason: resolved.reason, classes: ['path-rejected'] });
+        continue;
+      }
+      try {
+        originals[file] = fs.readFileSync(resolved.realPath, 'utf-8');
+      } catch (err) {
+        pathWithheld.push({ file, state: 'not_checked', reason: `file-unreadable: ${err && err.message ? err.message : err}`, classes: ['read-error'] });
+        continue;
+      }
+      candidates.push(p);
+    }
+  }
+  const screened = Array.isArray(rawPatches)
+    ? screenPatches(candidates, originals, { screenFn: deps.screenPatch, timeoutMs: deps.screenTimeoutMs })
+    : screenPatches(rawPatches, originals, { screenFn: deps.screenPatch, timeoutMs: deps.screenTimeoutMs });
+  const allWithheld = [...pathWithheld, ...screened.withheld];
+  for (const w of allWithheld) {
+    log(`withheld patch for ${w.file || '<unknown>'} (${w.state}): ${w.reason}`);
+  }
+  if (screened.passed.length === 0) {
+    return {
+      code: 0,
+      posted: 0,
+      withheld: allWithheld.length,
+      reason: allWithheld.length > 0 ? 'all patches withheld by security screen' : 'no patches in snapshot',
+      details: allWithheld,
+    };
+  }
+
   log(`posting inline suggestions for ${owner}/${repo}#${prNumber} (head=${String(headSha).slice(0, 7)})`);
   try {
     const r = await postInlineSuggestionsForPatches({
-      patchFile: '.gatetest/fix-patches.json',
+      patches: screened.passed,
       workspace, owner, repo, prNumber, headSha, token, githubApi,
       fetchImpl: deps.fetchImpl || globalThis.fetch,
+      screenPatch: deps.screenPatch,
+      screenTimeoutMs: deps.screenTimeoutMs,
     });
     log(`outcome: posted=${r.posted}, skipped=${r.skipped}, errors=${r.errors}, total=${r.total}`);
     for (const d of r.details || []) log('  •', d);
-    return { code: 0, posted: r.posted, reason: 'done' };
+    return { code: 0, posted: r.posted, withheld: allWithheld.length, reason: 'done' };
   } catch (err) {
     return skip(`unexpected error (non-fatal): ${err && err.message ? err.message : err}`);
   }

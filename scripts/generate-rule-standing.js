@@ -45,15 +45,27 @@ const readJsonOptional = (p) => {
   try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } // error-ok — missing or corrupt base ledger reads as NOT CHECKED
 };
 
-/** Planted vulnerabilities that blocked by exactly one rule: unambiguous true positives. */
-function loadPlantedHits(corpusDir, manifest) {
+const normalizeRelPath = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
+const plantedVerdictKey = (repo, file, line, rule) => `${repo || ''}|${normalizeRelPath(file)}|${line ?? ''}|${rule || ''}`;
+
+/** Planted vulnerabilities that blocked by exactly one rule: unambiguous true positives.
+ * Deduplicates against `verdicts` by `(repo, file, line, rule)` so findings already
+ * judged in `reliability-corpus/verdicts.json` are never double-counted (Doctrine 16).
+ */
+function loadPlantedHits(corpusDir, manifest, verdicts = []) {
+  const judgedKeys = new Set(
+    (Array.isArray(verdicts) ? verdicts : []).map((v) => plantedVerdictKey(v.repo, v.file, v.line, v.rule)),
+  );
   const hits = [];
   for (const repo of manifest.repos || []) {
     if (!repo.planted) continue;
     const data = readJson(path.join(corpusDir, repo.planted));
+    const repoName = data.repo || repo.name;
     for (const v of data.vulns || []) {
       if (v.expect === 'blocks' && Array.isArray(v.rules) && v.rules.length === 1) {
-        hits.push({ rule: v.rules[0].rule, module: v.rules[0].module });
+        const rule = v.rules[0].rule;
+        if (judgedKeys.has(plantedVerdictKey(repoName, v.file, v.line, rule))) continue;
+        hits.push({ rule, module: v.rules[0].module });
       }
     }
   }
@@ -76,10 +88,11 @@ function generate(root = ROOT, opts = {}) {
   const corpusDir = path.join(root, 'reliability-corpus');
   const precision = readJson(path.join(root, 'website', 'app', 'data', 'precision.json'));
   const demotionsPath = path.join(root, 'data', 'rule-demotions.json');
+  const verdicts = readJson(path.join(corpusDir, 'verdicts.json')).verdicts || [];
   return buildLedger({
-    verdicts: readJson(path.join(corpusDir, 'verdicts.json')).verdicts || [],
+    verdicts,
     judgedSources: opts.judgedSources || loadJudgedSources(corpusDir),
-    plantedHits: loadPlantedHits(corpusDir, readJson(path.join(corpusDir, 'real-world.json'))),
+    plantedHits: loadPlantedHits(corpusDir, readJson(path.join(corpusDir, 'real-world.json')), verdicts),
     precisionRules: precision.rules || [],
     controlPairs: controlPairCounts(path.join(root, 'tests')),
     demotions: loadDemotions(demotionsPath).demotions,

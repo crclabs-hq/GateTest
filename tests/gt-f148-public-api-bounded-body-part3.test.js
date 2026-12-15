@@ -302,21 +302,16 @@ describe('GT-F.148 Part 3: runtime HTTP 413 enforcement & valid-payload controls
   });
 
   it('6. POST /api/scan/preview (16 KiB cap)', async () => {
+    const enqueued = [];
     const mod = loadTsRoute('app/api/scan/preview/route.ts', {
       'next/server': nextServer,
-      '@/app/lib/scan-modules': {},
-      '@/app/lib/scan-engine-dispatch': {
-        runEngineForTier: async () => ({ engineUsed: 'cli', modules: [{ name: 'syntax', status: 'passed', issues: 0, checks: [] }] }),
-        hostedModulesForTier: () => ['syntax'],
+      '@/app/lib/scan-engine-dispatch': { hostedModulesForTier: () => ['syntax'] },
+      '@/app/lib/db': { getDb: () => () => null },
+      '@/app/lib/preview-result-shape': { freeNextStep: () => ({ message: '', command: '', url: '' }) },
+      '@/app/lib/scan-request-handlers': {
+        handleScanRequestPost: async (a) => { enqueued.push(a); return { status: 202, body: { ok: true, state: 'queued', id: 'req:preview:x', pollUrl: '/api/scan/request/req:preview:x' }, headers: {} }; },
       },
-      '@/app/lib/gluecron-client': { // retired-ok: literal compatibility module specifier
-        loadRepoFiles: async () => ({ paths: ['index.js'], fileContents: [{ path: 'index.js', content: 'const a = 1;' }], readCoverage: null }),
-        withoutServerCredential: async (_h, _t, fn) => fn(),
-        gatePublicMerjaxRepo: async () => ({ state: 'public', ref: 'HEAD' }),
-        isGitHostReadError: () => false,
-      },
-      '@/app/lib/preview-finding': { freeSuiteResultFindings: () => [] },
-      '@/app/lib/site-url': { SUPPORT_EMAIL: 'support@example.test' },
+      '@lib/client-ip': { clientKey: () => 'test-requester' },
       '@/app/lib/free-suite-limit': {
         createFreeSuiteGuard: () => async () => ({ allowed: true, headers: {} }),
         freeSuiteLimitWords: () => '3/min',
@@ -328,8 +323,10 @@ describe('GT-F.148 Part 3: runtime HTTP 413 enforcement & valid-payload controls
     assert.equal(bad.status, 400);
     assert.equal(bad.body.code, 'invalid_request');
     const ok = await readRes(await mod.POST(makeTextStreamReq(JSON.stringify({ repoUrl: 'https://github.com/octocat/hello-world' }))));
-    assert.equal(ok.status, 200);
+    assert.equal(ok.status, 202, 'a valid body is enqueued, not scanned in the request');
     assert.equal(ok.body.ok, true);
+    assert.equal(enqueued.length, 1);
+    assert.equal(enqueued[0].kind, 'preview');
   });
 
   it('7 & 8. POST /api/web/scan/stream and /api/wp/scan/stream (128 KiB cap, accepts >64 KiB escaped auth)', async () => {

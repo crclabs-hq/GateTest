@@ -357,6 +357,7 @@ function isTestFile(spec, relPath) {
  * kept) for a spec that matches on code only; null for the raw-line specs.
  */
 function maskedLinesFor(spec, content, relPath) {
+  if (typeof spec.maskSource === 'function') return spec.maskSource(content).split('\n');
   // Ruby, PHP, C#, Kotlin and Swift have literal syntax the C-like stripper
   // does not know (heredocs, %q, verbatim and interpolated strings); their
   // own masker keeps interpolated code and blanks the rest.
@@ -379,15 +380,15 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
   let issues = 0;
   let infoNotes = 0;
   let quieted = 0;
-  // Rust keeps its unit tests INSIDE the source file, under
-  // `#[cfg(test)] mod tests { … }` at the bottom. The path pattern cannot
-  // see that; the file's own text can. From that attribute to EOF the
-  // rules run at test severity — axum's `todo!()` / `unimplemented!()`
-  // inside `mod tests` were 13 of its 28 blocking findings (2026-09-05).
-  let inTestScope = isTestFile(spec, relPath);
+  // Rust keeps its unit tests INSIDE the source file (`#[cfg(test)] mod tests { … }`
+  // and standalone `#[test]` / `#[tokio::test]` functions). A spec's optional
+  // `testScopeLines(content)` marks exact brace-scoped test lines without leaking
+  // test scope past closing `}` into subsequent production items.
+  const fileIsTest = isTestFile(spec, relPath);
+  const lineTestScopes = !fileIsTest && typeof spec.testScopeLines === 'function' ? spec.testScopeLines(content) : null;
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
-    if (spec.name === 'rust' && !inTestScope && /^\s*#\[cfg\(test\)\]/.test(line)) inTestScope = true;
+    const inTestScope = fileIsTest || Boolean(lineTestScopes && lineTestScopes[i]);
     // Masked specs skip what the mask blanked (comments, docstrings, blank
     // lines). The raw-line specs keep the old heuristic: we prefer missing a
     // genuine issue to burning trust on a bad warning.

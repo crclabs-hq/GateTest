@@ -77,4 +77,19 @@ function writeState(state, dir = DEFAULT_DIR) {
   writeAtomic(path.join(dir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`);
 }
 
-module.exports = { SCHEMA, DEFAULT_DIR, KEEP_REPORTS, summarize, buildReport, writeReport, readState, writeState };
+/** When the current spell of database-blind runs began (blind.js), or null; a missing or unreadable file is no spell. */
+function readBlindSince(dir = DEFAULT_DIR) {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(dir, 'blind.json'), 'utf8'));
+    return s && typeof s.since === 'string' ? s.since : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeBlindSince(since, dir = DEFAULT_DIR) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
+  writeAtomic(path.join(dir, 'blind.json'), `${JSON.stringify({ since }, null, 2)}\n`);
+}
+
+module.exports = { readBlindSince, writeBlindSince, SCHEMA, DEFAULT_DIR, KEEP_REPORTS, summarize, buildReport, writeReport, readState, writeState };

@@ -301,6 +301,15 @@ describe('timer-liveness', () => {
     }
     assert.equal((await at({ last: unix(25 * 60) })).state, 'ok');
   });
+  it('retention: absent or stale is a breach, a daily run is quiet', async () => {
+    const unit = 'gatetest-retention.timer';
+    const at = (o) => run('timer-liveness', { exec: show({ [unit]: o }) });
+    for (const o of [{ active: 'inactive', last: '' }, { last: unix(37 * 60) }]) {
+      const r = await at(o);
+      assert.deepEqual([r.state, r.breaches.map((b) => b.key)], ['breach', [unit]]);
+    }
+    assert.equal((await at({ last: unix(25 * 60) })).state, 'ok');
+  });
   it('also reads the @unix form', () => {
     const { parseTimestamp } = require('../scripts/audit/probes/timer-liveness');
     assert.equal(parseTimestamp('@1000'), 1000000);
@@ -309,7 +318,7 @@ describe('timer-liveness', () => {
   });
   it('not_checked: systemctl unreadable for every unit', async () => {
     const all = {};
-    for (const u of ['tick', 'watches', 'pull-deploy', 'db-backup', 'db-verify', 'estate-sweep', 'patch-floors']) all[`gatetest-${u}.timer`] = { fail: true };
+    for (const u of ['tick', 'watches', 'pull-deploy', 'db-backup', 'db-verify', 'estate-sweep', 'patch-floors', 'retention']) all[`gatetest-${u}.timer`] = { fail: true };
     all['gatetest-queue-drain.service'] = { fail: true };
     assert.equal((await run('timer-liveness', { exec: show(all) })).state, 'not_checked');
   });

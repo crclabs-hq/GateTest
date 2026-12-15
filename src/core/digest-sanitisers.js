@@ -252,7 +252,8 @@ function judgePure(body, params, api) {
  * a later `f = ...`, a parameter named `f` or a second definition disqualifies.
  */
 function digestOnlyFunctions(masked, api) {
-  const text = masked.join('\n');
+  const text = typeof masked === 'string' ? masked : masked.join('\n');
+  if (!text.includes('digest') || (!text.includes('createHash') && !text.includes('createHmac'))) return api;
   const found = [];
   const fnRe = /(?<![\w$.])function\s+([\w$]+)\s*\(/g;
   let m;
@@ -268,7 +269,7 @@ function digestOnlyFunctions(masked, api) {
     found.push([m[1], paramNames(m[2]), `return ${text.slice(start, exprEnd(text, start))}`]);
   }
   const sole = (name) => { const b = countBindings(text, name); return b.declarations === 1 && b.others === 0; };
-  const candidates = found.filter(([name]) => sole(name));
+  const candidates = found.filter(([name, params, body]) => !unsafeBody(body, params) && /\breturn\b/.test(body) && sole(name));
   for (let pass = 0; pass < 3; pass += 1) {
     for (const [name, params, body] of candidates) if (judgePure(body, params, api)) api.pure.add(name);
   }

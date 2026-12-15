@@ -21,7 +21,8 @@
  *     accidentally open.
  */
 
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHmac } from "crypto";
+import { safeEqual } from "./github-signature";
 import type { NextRequest } from "next/server";
 import { getAdminSessionLoginAsync } from "./admin-session";
 
@@ -34,18 +35,6 @@ const HMAC_PAYLOAD = "gatetest-admin-v1";
  */
 function deriveToken(password: string): string {
   return createHmac("sha256", password).update(HMAC_PAYLOAD).digest("hex");
-}
-
-/**
- * Constant-time string comparison that tolerates differing lengths by first
- * padding to the same length. Returns false if either input is empty.
- */
-function safeEqual(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
 }
 
 /**

@@ -1,19 +1,12 @@
 import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "GateTest vs DeepSource: where each one fits",
   description: "DeepSource shows bugs, security issues and anti-patterns and offers Autofix. GateTest is one gate with a three-state report and published precision. Sourced and fair.",
-  alternates: { canonical: "/compare/deepsource" },
-  openGraph: {
-    title: "GateTest vs DeepSource: where each one fits",
-    description: "DeepSource shows bugs, security issues and anti-patterns and offers Autofix. GateTest is one gate with a three-state report and published precision. Sourced and fair.",
-    url: "/compare/deepsource",
-    siteName: "GateTest",
-    type: "website",
-  },
+  path: "/compare/deepsource",
 });
 
 // Every statement about DeepSource below carries the vendor documentation URL it was read from

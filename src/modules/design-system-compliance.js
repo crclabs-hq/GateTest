@@ -32,6 +32,7 @@ const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser, resolvePlaywright } = require('../core/browser-launcher');
 const { stableGoto, installThirdPartyStubs, withPageTimeout, DEFAULT_PAGE_CALL_TIMEOUT_MS } = require('../core/playwright-stability');
 const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
+const { splitDiagnostics } = require('../core/diagnostic');
 
 const DEFAULT_MAX_PAGES = 5;
 const DEFAULT_MAX_ELEMENTS_PER_PAGE = 1500;
@@ -341,7 +342,7 @@ class DesignSystemComplianceModule extends BaseModule {
       result.addCheck('design-system-compliance:style-collection-errors', false, {
         severity: 'warning',
         message: `Style collection failed or timed out on ${styleErrors.length} page(s) crawled at ${baseUrl}`,
-        details: styleErrors.slice(0, 20),
+        ...splitDiagnostics(styleErrors.slice(0, 20)),
         suggestion: 'Inspect pages that stalled during computed-style evaluation or increase modules.designSystemCompliance.timeout.',
       });
     }

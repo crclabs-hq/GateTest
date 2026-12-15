@@ -10,6 +10,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { SalesGate } from "@/app/components/SalesGate";
 import { refHeaders } from "@/app/lib/adoption-client";
+import ConsentClickwrap from "@/app/components/checkout/ConsentClickwrap";
 import { NO_SLOP_GATE_USD_PER_MONTH } from "@/app/lib/no-slop-gate-product";
 
 const SUPPORT_EMAIL = "support@gatetest.io";
@@ -24,12 +25,12 @@ function useCheckoutResult(): string {
   );
 }
 
-async function startCheckout(repoUrl: string): Promise<string> {
+async function startCheckout(repoUrl: string, consentReceiptId: string): Promise<string> {
   try {
     const res = await fetch("/api/no-slop-gate/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...refHeaders() },
-      body: JSON.stringify({ repoUrl }),
+      body: JSON.stringify({ repoUrl, consentReceiptId }),
     });
     const data = (await res.json()) as { checkoutUrl?: string; error?: string };
     if (data.checkoutUrl) {
@@ -45,6 +46,7 @@ async function startCheckout(repoUrl: string): Promise<string> {
 function BuyBox() {
   const [repo, setRepo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [consenting, setConsenting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function go() {
@@ -54,8 +56,14 @@ function BuyBox() {
       setError("Enter a Merjax or GitHub repository URL in your org.");
       return;
     }
+    setConsenting(true);
+  }
+
+  // GT-C.7: runs only after the clickwrap logged a consent receipt for this org.
+  async function proceed(consentReceiptId: string) {
+    setConsenting(false);
     setBusy(true);
-    const err = await startCheckout(url);
+    const err = await startCheckout(repo.trim(), consentReceiptId);
     if (err) {
       setError(err);
       setBusy(false);
@@ -80,11 +88,14 @@ function BuyBox() {
         placeholder="https://github.com/owner/repo"
         className="w-full mb-2 px-3 py-2.5 rounded-lg border border-[var(--border-strong)] text-sm bg-surface-solid text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/40"
       />
+      {consenting && (
+        <ConsentClickwrap target={{ tier: "no_slop_gate", repoUrl: repo.trim() }} onConsent={proceed} />
+      )}
       {error && <p role="alert" className="text-[var(--danger)] text-xs mb-2">{error}</p>}
       <button
         type="button"
         onClick={go}
-        disabled={busy}
+        disabled={busy || consenting}
         className="btn-cta inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold rounded-xl cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
       >
         {busy ? "Starting..." : "Get the No-Slop Gate"}

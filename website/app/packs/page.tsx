@@ -5,6 +5,28 @@ import PackChooser, { type ChooserPack, type Specimen } from "./PackChooser";
 import { Mark } from "./PackPlate";
 import { siteUrl, SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { suiteOfPack, maPack, sku, priceLine, usd } from "@/app/lib/product-catalog.ts";
+
+/** What a pack costs and how it is sold, from the one catalog (lib/product-catalog.ts). */
+function offerFor(packId: string): ChooserPack["offer"] {
+  const suite = suiteOfPack(packId);
+  if (suite) {
+    if (suite.sale === "checkout" && suite.checkoutTier) {
+      const line = `Part of the ${suite.name} suite: one monthly price covers every pack in it.`;
+      return { price: priceLine(suite), line, cta: "Subscribe", subject: `${suite.name} suite`, checkoutTier: suite.checkoutTier };
+    }
+    if (suite.sale === "checkout") {
+      return { price: priceLine(suite), line: `Part of the ${suite.name} suite: one monthly price covers every pack in it.`, cta: "Add in your account", subject: suite.name, href: "/account" };
+    }
+    const line = `Part of the ${suite.name} suite: one monthly price covers every pack in it. Not on sale yet.`;
+    return { price: priceLine(suite), line, cta: "Join the list", subject: `${suite.name} suite waitlist` };
+  }
+  const ma = maPack(packId);
+  if (!ma) return undefined;
+  const line = `Per engagement, quoted. Both M&A packs together are ${usd(sku("ma-bundle").priceCents)}.`;
+  if (ma.sale === "checkout") return { price: usd(ma.priceCents), line, cta: "Add in your account", subject: ma.name, href: "/account" };
+  return { price: usd(ma.priceCents), line, cta: "Talk to us", subject: ma.name };
+}
 
 export const metadata: Metadata = withDefaultOgImage({
   alternates: { canonical: siteUrl("/packs") },
@@ -24,7 +46,7 @@ const SEC_H2 = "m-0 bg-[image:var(--g-text)] bg-clip-text pb-[.06em] text-[clamp
 const runs = specimens.specimens as Record<string, Specimen[]>;
 // Only packs with a measured run are shown; a number is never typed by hand.
 const packs: ChooserPack[] = catalog.packs
-  .map((p) => ({ ...p, specimens: runs[p.id] ?? [] }))
+  .map((p) => ({ ...p, specimens: runs[p.id] ?? [], offer: offerFor(p.id) }))
   .filter((p) => p.specimens.length > 0);
 const measuredAt = new Date(specimens.measuredAt).toUTCString().slice(5, 16);
 

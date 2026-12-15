@@ -2,36 +2,19 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_LABEL } from "@/app/components/ScanCta";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 import { MarketingPage, Block } from "../../components/marketing/MarketingPage";
 import { ModuleGrid, ExampleList } from "../../components/marketing/blocks";
 
-const DESCRIPTION =
-  "Security headers, SQL injection detection, N+1 queries, resource leaks, SSRF vulnerabilities, ReDoS patterns, race conditions — GateTest has modules for these Node.js failure modes.";
-
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "Node.js Security & Quality Scanning — GateTest",
-  description: DESCRIPTION,
+  description:
+    "Security headers, SQL injection detection, N+1 queries, resource leaks, SSRF vulnerabilities, ReDoS patterns, race conditions — GateTest has modules for these Node.js failure modes.",
+  path: "/for/nodejs",
   keywords: [
-    "Node.js security scanning",
-    "Node.js code quality",
-    "Node.js SSRF detection",
-    "Node.js N+1 queries",
-    "Express.js security",
-    "Node.js race conditions",
-    "Node.js resource leaks",
-    "Node.js CI gate",
+    "Node.js security scanning", "Node.js code quality", "Node.js SSRF detection", "Node.js N+1 queries",
+    "Express.js security", "Node.js race conditions", "Node.js resource leaks", "Node.js CI gate",
   ],
-  alternates: {
-    canonical: "/for/nodejs",
-  },
-  openGraph: {
-    title: "Node.js Security & Quality Scanning — GateTest",
-    description: DESCRIPTION,
-    url: "/for/nodejs",
-    siteName: "GateTest",
-    type: "website",
-  },
 });
 
 const faqItems = [

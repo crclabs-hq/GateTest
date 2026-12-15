@@ -30,6 +30,7 @@ const { spawnSync } = require('node:child_process');
 const {
   getRegisteredWorktreePaths,
   hasDotGitMarker,
+  isEphemeralFixtureDir,
   isInsideWorktree,
 } = require('./worktree-skip');
 
@@ -75,6 +76,7 @@ function fromGit(root) {
     return v;
   };
   const keep = (rel) => !rel.endsWith('/')
+    && !rel.split('/').slice(0, -1).some(isEphemeralFixtureDir)
     && !nested.some((n) => rel === n || rel.startsWith(n + '/'))
     && !insideNested(path.posix.dirname(rel));
   const present = (rel) => {
@@ -94,7 +96,7 @@ function fromWalk(root) {
       const child = rel ? `${rel}/${e.name}` : e.name;
       const absChild = path.join(root, child);
       if (e.isDirectory()) {
-        if (WALK_SKIP.has(e.name) || isInsideWorktree(absChild, worktreePaths) || hasDotGitMarker(absChild)) continue;
+        if (WALK_SKIP.has(e.name) || isEphemeralFixtureDir(e.name) || isInsideWorktree(absChild, worktreePaths) || hasDotGitMarker(absChild)) continue;
         walk(child);
       } else if (e.isFile() || e.isSymbolicLink()) out.push(child);
     }

@@ -1,69 +1,21 @@
 'use strict';
 
 /**
- * Phase 6.2.14 — CISO-ready report generator.
- *
- * Produces a board-presentable security report from a Nuclear scan's
- * findings, Claude diagnoses, and cross-finding correlations. Output
- * is rich Markdown that renders cleanly or converts to PDF via
- * browser print / pandoc / WeasyPrint — no heavy PDF library needed.
- *
- * Report sections:
- *   1. Cover page (host, date, tier, classification)
- *   2. Executive summary (Claude-generated narrative)
- *   3. Security posture scorecard (risk matrix table)
- *   4. OWASP Top 10 2021 mapping
- *   5. CIS Controls v8 mapping
- *   6. Attack-chain correlation highlights
- *   7. Top findings with remediation owners
- *   8. Remediation roadmap (30/60/90 day)
- *   9. Appendix: full finding inventory
- *
- * No SOC 2 section (Craig, 2026-10-01): SOC 2 compliance mapping is a
- * separate future product that is not built or sold. The soc2 column stays
- * in src/core/compliance-mappings.js for that product; this report does not
- * read or output it.
- *
- * Compliance mappings are static lookup tables — no hallucination risk.
- * Claude is asked only to write the executive narrative paragraphs, where
- * creative synthesis of scan data is appropriate.
- *
- * MAX_FINDINGS_FOR_NARRATIVE: cap findings sent to Claude for the
- * narrative so we don't blow the context window on huge scans.
+ * CISO-ready security report generator (Markdown + print-to-PDF HTML).
+ * Static compliance mappings from compliance-mappings.js (OWASP Top 10 2021 +
+ * CIS Controls v8; no SOC 2 section). Optional AI callback writes only the
+ * 3-paragraph executive narrative.
  */
 
 const MAX_FINDINGS_FOR_NARRATIVE = 25;
 
-// ─── Compliance framework mappings ────────────────────────────────────────────
-//
-// The canonical mapping table lives in compliance-mappings.js. We keep
-// thin OWASP_MAPPING / CIS_MAPPING projections exported
-// here for backward compatibility with the existing tests, but every
-// LOOKUP in this file goes through getComplianceMapping() so unmapped
-// modules fall through to the central fallback rather than being silently
-// dropped from the framework tables.
-
-const {
-  getComplianceMapping,
-  OWASP_TOP10,
-  CIS_CONTROLS,
-  MODULE_COMPLIANCE,
-} = require('./compliance-mappings');
+const { getComplianceMapping, OWASP_TOP10, CIS_CONTROLS, MODULE_COMPLIANCE } = require('./compliance-mappings');
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
 const { wrapRepoText: wrapUntrusted, withPreamble, safePath } = require('./fix-path-screening');
 
-// Back-compat projections — keep the old shape that tests + external
-// callers may be importing. Each is a flat module → string[] view onto
-// the central table.
-const OWASP_MAPPING = Object.fromEntries(
-  Object.entries(MODULE_COMPLIANCE).map(([k, v]) => [k, [...v.owasp]])
-);
-const CIS_MAPPING = Object.fromEntries(
-  Object.entries(MODULE_COMPLIANCE).map(([k, v]) => [k, [...v.cis]])
-);
-
-// ─── Severity utilities ───────────────────────────────────────────────────────
+const OWASP_MAPPING = Object.fromEntries(Object.entries(MODULE_COMPLIANCE).map(([k, v]) => [k, [...v.owasp]]));
+const CIS_MAPPING = Object.fromEntries(Object.entries(MODULE_COMPLIANCE).map(([k, v]) => [k, [...v.cis]]));
 
 function classifySeverity(finding) {
   const sev = (finding.severity || finding.level || '').toLowerCase();
@@ -73,54 +25,23 @@ function classifySeverity(finding) {
   return 'Low';
 }
 
-
 function severityEmoji(severity) {
   return { Critical: '🔴', High: '🟠', Medium: '🟡', Low: '🟢' }[severity] || '⚪';
 }
 
-// ─── Compliance gap builder ───────────────────────────────────────────────────
-
-/**
- * Build a per-framework compliance gap summary from a list of findings.
- * Returns { owasp, cis } each as arrays of { control, title, findingCount }.
- */
 function buildComplianceGaps(findings) {
   const owaspHits = {};
   const cisHits = {};
-
   for (const f of findings) {
-    const modName = f.module || f.ruleId || '';
-    // Use the central lookup: unknown modules fall through to the
-    // FALLBACK mapping so they still appear in framework tables rather
-    // than being silently dropped.
-    const mapping = getComplianceMapping(modName);
-
-    for (const cat of mapping.owasp) {
-      owaspHits[cat] = (owaspHits[cat] || 0) + 1;
-    }
-    for (const ctrl of mapping.cis) {
-      cisHits[ctrl] = (cisHits[ctrl] || 0) + 1;
-    }
+    const mapping = getComplianceMapping(f.module || f.ruleId || '');
+    for (const cat of mapping.owasp) owaspHits[cat] = (owaspHits[cat] || 0) + 1;
+    for (const ctrl of mapping.cis) cisHits[ctrl] = (cisHits[ctrl] || 0) + 1;
   }
-
-  const sortByCount = obj =>
-    Object.entries(obj)
-      .sort(([, a], [, b]) => b - a)
-      .map(([key, count]) => ({ control: key, findingCount: count }));
-
-  return {
-    owasp: sortByCount(owaspHits).map(e => ({
-      ...e,
-      title: OWASP_TOP10[e.control] || e.control,
-    })),
-    cis: sortByCount(cisHits).map(e => ({
-      ...e,
-      title: CIS_CONTROLS[e.control] || e.control,
-    })),
-  };
+  const toRows = (hits, titles) => Object.entries(hits)
+    .sort(([, a], [, b]) => b - a)
+    .map(([control, findingCount]) => ({ control, findingCount, title: titles[control] || control }));
+  return { owasp: toRows(owaspHits, OWASP_TOP10), cis: toRows(cisHits, CIS_CONTROLS) };
 }
-
-// ─── Prompt builder ───────────────────────────────────────────────────────────
 
 function buildNarrativePrompt({ hostName, scanDate, findings, chains }) {
   const topFindings = findings
@@ -159,31 +80,33 @@ What does the board need to decide or authorize? Frame as business decisions, no
 Do not use bullet points. Write in professional executive prose. Do not mention GateTest by name. Do not include headers or labels.`);
 }
 
-// ─── Remediation roadmap builder ─────────────────────────────────────────────
-
 function buildRoadmap(findings) {
-  const critical = findings.filter(f => classifySeverity(f) === 'Critical');
-  const high = findings.filter(f => classifySeverity(f) === 'High');
-  const medium = findings.filter(f => classifySeverity(f) === 'Medium');
-  const low = findings.filter(f => classifySeverity(f) === 'Low');
-
-  return {
-    thirtyDays: [
-      ...critical.slice(0, 5).map(f => ({ finding: f.detail || f.message || 'Critical finding', severity: 'Critical', module: f.module || '' })),
-      ...high.slice(0, 3).map(f => ({ finding: f.detail || f.message || 'High finding', severity: 'High', module: f.module || '' })),
-    ],
-    sixtyDays: [
-      ...high.slice(3, 8).map(f => ({ finding: f.detail || f.message || 'High finding', severity: 'High', module: f.module || '' })),
-      ...medium.slice(0, 5).map(f => ({ finding: f.detail || f.message || 'Medium finding', severity: 'Medium', module: f.module || '' })),
-    ],
-    ninetyDays: [
-      ...medium.slice(5, 10).map(f => ({ finding: f.detail || f.message || 'Medium finding', severity: 'Medium', module: f.module || '' })),
-      ...low.slice(0, 5).map(f => ({ finding: f.detail || f.message || 'Low finding', severity: 'Low', module: f.module || '' })),
-    ],
+  const bySev = { Critical: [], High: [], Medium: [], Low: [] };
+  for (const f of findings) bySev[classifySeverity(f)].push(f);
+  const windows = {
+    thirtyDays: [['Critical', 0, 5], ['High', 0, 3]],
+    sixtyDays: [['High', 3, 8], ['Medium', 0, 5]],
+    ninetyDays: [['Medium', 5, 10], ['Low', 0, 5]],
   };
+  return Object.fromEntries(Object.entries(windows).map(([k, slices]) => [k, slices.flatMap(([sev, a, b]) =>
+    bySev[sev].slice(a, b).map((f) => ({ finding: f.detail || f.message || `${sev} finding`, severity: sev, module: f.module || '' })),
+  )]));
 }
 
-// ─── Markdown renderer ────────────────────────────────────────────────────────
+function renderComplianceTable(heading, intro, colLabel, entries, prefix = '') {
+  return [
+    `## ${heading}`, '', intro, '',
+    `| ${colLabel} | Title | Findings |`, '|---|---|---|',
+    ...(entries.length > 0 ? entries.map((e) => `| ${prefix}${e.control} | ${e.title} | ${e.findingCount} |`) : ['| — | No mapped findings | 0 |']),
+    '', '---', '',
+  ];
+}
+
+const ROADMAP_SPRINTS = [
+  ['thirtyDays', '30-Day Sprint (Critical & High Priority)', '_No critical or high findings — strong security posture._'],
+  ['sixtyDays', '60-Day Sprint (High & Medium Priority)', '_No medium findings in this window._'],
+  ['ninetyDays', '90-Day Sprint (Medium & Low Priority)', '_No additional findings in this window._'],
+];
 
 function renderReport({ hostName, scanDate, tier, narrative, findings, chains, complianceGaps, roadmap }) {
   const counts = { Critical: 0, High: 0, Medium: 0, Low: 0 };
@@ -196,139 +119,59 @@ function renderReport({ hostName, scanDate, tier, narrative, findings, chains, c
     counts.Medium > 10 ? '🟡 MODERATE' : '🟢 LOW';
 
   const lines = [
-    `# Security Assessment Report`,
-    ``,
-    `> **CONFIDENTIAL — FOR BOARD AND EXECUTIVE USE ONLY**`,
-    ``,
-    `| | |`,
-    `|---|---|`,
+    '# Security Assessment Report', '',
+    '> **CONFIDENTIAL — FOR BOARD AND EXECUTIVE USE ONLY**', '',
+    '| | |', '|---|---|',
     `| **Target** | ${hostName} |`,
     `| **Assessment Date** | ${scanDate} |`,
     `| **Assessment Tier** | ${tier || 'Forensic'} |`,
     `| **Overall Risk** | ${riskLevel} |`,
-    `| **Total Findings** | ${total} |`,
-    ``,
-    `---`,
-    ``,
-    `## Executive Summary`,
-    ``,
-    narrative || '_Executive narrative not available._',
-    ``,
-    `---`,
-    ``,
-    `## Security Posture Scorecard`,
-    ``,
-    `| Severity | Count | Description |`,
-    `|---|---|---|`,
+    `| **Total Findings** | ${total} |`, '', '---', '',
+    '## Executive Summary', '', narrative || '_Executive narrative not available._', '', '---', '',
+    '## Security Posture Scorecard', '',
+    '| Severity | Count | Description |', '|---|---|---|',
     `| 🔴 Critical | ${counts.Critical} | Requires immediate board attention |`,
     `| 🟠 High | ${counts.High} | Address within 30 days |`,
     `| 🟡 Medium | ${counts.Medium} | Address within 60–90 days |`,
-    `| 🟢 Low | ${counts.Low} | Address in next planning cycle |`,
-    ``,
-    `---`,
-    ``,
-    `## OWASP Top 10 2021 Coverage`,
-    ``,
-    `_OWASP Top 10 is the globally recognized standard for web application security risk._`,
-    ``,
-    `| OWASP Category | Title | Findings |`,
-    `|---|---|---|`,
-    ...(complianceGaps.owasp.length > 0
-      ? complianceGaps.owasp.map(e => `| ${e.control} | ${e.title} | ${e.findingCount} |`)
-      : ['| — | No mapped findings | 0 |']),
-    ``,
-    `---`,
-    ``,
-    `## CIS Controls v8`,
-    ``,
-    `_CIS Controls are internationally recognized best practices for cyber defense._`,
-    ``,
-    `| Control | Title | Findings |`,
-    `|---|---|---|`,
-    ...(complianceGaps.cis.length > 0
-      ? complianceGaps.cis.map(e => `| CIS ${e.control} | ${e.title} | ${e.findingCount} |`)
-      : ['| — | No mapped findings | 0 |']),
-    ``,
-    `---`,
-    ``,
+    `| 🟢 Low | ${counts.Low} | Address in next planning cycle |`, '', '---', '',
+    ...renderComplianceTable('OWASP Top 10 2021 Coverage', '_OWASP Top 10 is the globally recognized standard for web application security risk._', 'OWASP Category', complianceGaps.owasp),
+    ...renderComplianceTable('CIS Controls v8', '_CIS Controls are internationally recognized best practices for cyber defense._', 'Control', complianceGaps.cis, 'CIS '),
   ];
 
   if (chains && chains.length > 0) {
-    lines.push(
-      `## Attack Chain Analysis`,
-      ``,
-      `_The following finding combinations represent compounded risk beyond individual issues._`,
-      ``,
-    );
+    lines.push('## Attack Chain Analysis', '', '_The following finding combinations represent compounded risk beyond individual issues._', '');
     for (const chain of chains.slice(0, 5)) {
       const sev = chain.severity || 'HIGH';
       lines.push(
-        `### ${severityEmoji(sev)} ${sev} — ${chain.impact || chain.description || 'Attack chain'}`,
-        ``,
+        `### ${severityEmoji(sev)} ${sev} — ${chain.impact || chain.description || 'Attack chain'}`, '',
         chain.impact ? `**Impact:** ${chain.impact}` : '',
-        chain.fixOrder ? `**Fix Order:** ${chain.fixOrder}` : '',
-        ``,
+        chain.fixOrder ? `**Fix Order:** ${chain.fixOrder}` : '', '',
       );
     }
-    lines.push(`---`, ``);
+    lines.push('---', '');
   }
 
-  // Remediation roadmap
-  lines.push(
-    `## Remediation Roadmap`,
-    ``,
-    `### 30-Day Sprint (Critical & High Priority)`,
-    ``,
-  );
-  if (roadmap.thirtyDays.length > 0) {
-    for (const item of roadmap.thirtyDays) {
-      lines.push(`- ${severityEmoji(item.severity)} **[${item.severity}]** \`${item.module}\`: ${item.finding.slice(0, 120)}`);
+  lines.push('## Remediation Roadmap');
+  for (const [key, title, emptyMsg] of ROADMAP_SPRINTS) {
+    lines.push('', `### ${title}`, '');
+    if (roadmap[key].length > 0) {
+      for (const item of roadmap[key]) {
+        lines.push(`- ${severityEmoji(item.severity)} **[${item.severity}]** \`${item.module}\`: ${item.finding.slice(0, 120)}`);
+      }
+    } else {
+      lines.push(emptyMsg);
     }
-  } else {
-    lines.push('_No critical or high findings — strong security posture._');
   }
 
   lines.push(
-    ``,
-    `### 60-Day Sprint (High & Medium Priority)`,
-    ``,
-  );
-  if (roadmap.sixtyDays.length > 0) {
-    for (const item of roadmap.sixtyDays) {
-      lines.push(`- ${severityEmoji(item.severity)} **[${item.severity}]** \`${item.module}\`: ${item.finding.slice(0, 120)}`);
-    }
-  } else {
-    lines.push('_No medium findings in this window._');
-  }
-
-  lines.push(
-    ``,
-    `### 90-Day Sprint (Medium & Low Priority)`,
-    ``,
-  );
-  if (roadmap.ninetyDays.length > 0) {
-    for (const item of roadmap.ninetyDays) {
-      lines.push(`- ${severityEmoji(item.severity)} **[${item.severity}]** \`${item.module}\`: ${item.finding.slice(0, 120)}`);
-    }
-  } else {
-    lines.push('_No additional findings in this window._');
-  }
-
-  lines.push(
-    ``,
-    `---`,
-    ``,
-    `## Appendix: Full Finding Inventory`,
-    ``,
-    `| # | Severity | Module | Finding |`,
-    `|---|---|---|---|`,
+    '', '---', '',
+    '## Appendix: Full Finding Inventory', '',
+    '| # | Severity | Module | Finding |', '|---|---|---|---|',
     ...findings.slice(0, 100).map((f, i) =>
       `| ${i + 1} | ${severityEmoji(classifySeverity(f))} ${classifySeverity(f)} | \`${f.module || f.ruleId || ''}\` | ${(f.detail || f.message || '').slice(0, 150)} |`
     ),
     ...(findings.length > 100 ? [`| … | | | _${findings.length - 100} additional findings omitted_ |`] : []),
-    ``,
-    `---`,
-    ``,
+    '', '---', '',
     `*Report generated by GateTest Forensic — [gatetest.io](${withRef(SITE_URL, 'report')})*`,
     `*Classification: CONFIDENTIAL*`,
   );
@@ -336,117 +179,46 @@ function renderReport({ hostName, scanDate, tier, narrative, findings, chains, c
   return lines.filter(l => l !== null && l !== undefined).join('\n');
 }
 
-// ─── HTML renderer (for print-to-PDF) ─────────────────────────────────────────
-
-/**
- * Tiny markdown → HTML converter for the print-stylesheet variant of the
- * CISO report. Deliberately minimal — only handles the markdown shapes
- * renderReport() actually produces (headings, tables, blockquotes, lists,
- * horizontal rules, paragraphs, inline code, bold, italic). Zero deps.
- *
- * Output is wrapped in a self-contained HTML document with an embedded
- * print stylesheet, so opening it in any browser → File > Print > Save
- * as PDF produces a board-ready document.
- *
- * @param {string} markdown
- * @param {string} hostName - rendered in the <title>
- * @returns {string}
- */
 function renderHtmlReport(markdown, hostName = 'Security Assessment') {
-  const escape = (s) => String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-
-  // Render inline-level markdown (code, bold, italic) inside a single cell
-  // / paragraph. Order matters: code first (we don't want bold inside code
-  // to get processed).
-  const inline = (s) => {
-    let out = escape(s);
-    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
-    return out;
-  };
+  const escape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const inline = (s) => escape(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
 
   const lines = String(markdown || '').split('\n');
   const out = [];
-  let i = 0;
-
-  while (i < lines.length) {
+  for (let i = 0; i < lines.length; ) {
     const line = lines[i];
-    // Horizontal rule
-    if (/^---+\s*$/.test(line)) {
-      out.push('<hr/>');
-      i++;
-      continue;
-    }
-    // Heading
+    if (/^---+\s*$/.test(line)) { out.push('<hr/>'); i++; continue; }
     const h = line.match(/^(#{1,6})\s+(.*)$/);
-    if (h) {
-      const level = h[1].length;
-      out.push(`<h${level}>${inline(h[2])}</h${level}>`);
-      i++;
-      continue;
-    }
-    // Blockquote
+    if (h) { out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); i++; continue; }
     if (/^>\s+/.test(line)) {
       const block = [];
-      while (i < lines.length && /^>\s?/.test(lines[i])) {
-        block.push(lines[i].replace(/^>\s?/, ''));
-        i++;
-      }
+      while (i < lines.length && /^>\s?/.test(lines[i])) block.push(lines[i++].replace(/^>\s?/, ''));
       out.push(`<blockquote>${inline(block.join(' '))}</blockquote>`);
       continue;
     }
-    // Table — a row that starts with `|` followed by the separator row
     if (line.startsWith('|') && i + 1 < lines.length && /^\|[\s\-|:]+\|$/.test(lines[i + 1].trim())) {
-      const header = line.split('|').slice(1, -1).map((c) => c.trim());
-      i += 2; // skip separator
+      const cells = (row) => row.split('|').slice(1, -1).map((c) => c.trim());
+      const thead = cells(line).map((c) => `<th>${inline(c)}</th>`).join('');
+      i += 2;
       const rows = [];
-      while (i < lines.length && lines[i].startsWith('|')) {
-        rows.push(lines[i].split('|').slice(1, -1).map((c) => c.trim()));
-        i++;
-      }
-      const thead = header.map((c) => `<th>${inline(c)}</th>`).join('');
-      const tbody = rows
-        .map((r) => '<tr>' + r.map((c) => `<td>${inline(c)}</td>`).join('') + '</tr>')
-        .join('');
+      while (i < lines.length && lines[i].startsWith('|')) rows.push(cells(lines[i++]));
+      const tbody = rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('');
       out.push(`<table><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>`);
       continue;
     }
-    // Unordered list
     if (/^-\s+/.test(line)) {
       const items = [];
-      while (i < lines.length && /^-\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^-\s+/, ''));
-        i++;
-      }
-      out.push('<ul>' + items.map((it) => `<li>${inline(it)}</li>`).join('') + '</ul>');
+      while (i < lines.length && /^-\s+/.test(lines[i])) items.push(lines[i++].replace(/^-\s+/, ''));
+      out.push(`<ul>${items.map((it) => `<li>${inline(it)}</li>`).join('')}</ul>`);
       continue;
     }
-    // Blank line
-    if (line.trim() === '') {
-      i++;
-      continue;
-    }
-    // Plain paragraph — accumulate consecutive non-special lines.
+    if (line.trim() === '') { i++; continue; }
     const para = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !/^#{1,6}\s/.test(lines[i]) &&
-      !/^---+\s*$/.test(lines[i]) &&
-      !lines[i].startsWith('|') &&
-      !/^-\s+/.test(lines[i]) &&
-      !/^>\s+/.test(lines[i])
-    ) {
-      para.push(lines[i]);
-      i++;
-    }
-    if (para.length > 0) {
-      out.push(`<p>${inline(para.join(' '))}</p>`);
-    }
+    while (i < lines.length && lines[i].trim() !== '' && !/^(#{1,6}\s|---+\s*$|\||-\s+|>\s+)/.test(lines[i])) para.push(lines[i++]);
+    if (para.length > 0) out.push(`<p>${inline(para.join(' '))}</p>`);
   }
 
   const body = out.join('\n');
@@ -478,77 +250,36 @@ ${body}
 </html>`;
 }
 
-// ─── Main entry point ─────────────────────────────────────────────────────────
-
-/**
- * Generate a CISO-ready security report.
- *
- * @param {Object} opts
- * @param {Array}    opts.findings    - Array of { module, detail/message, severity/level }
- * @param {Array}    [opts.chains]    - Attack chains from cross-finding-correlator
- * @param {string}   opts.hostName    - Hostname/repo being scanned
- * @param {string}   [opts.scanDate]  - ISO date string (defaults to today)
- * @param {string}   [opts.tier]      - Scan tier label
- * @param {Function} [opts.askClaude] - async (prompt) => string. Optional;
- *                                       if omitted or it throws, the executive
- *                                       narrative section is skipped and the
- *                                       rest of the report still ships.
- * @returns {Promise<{ markdown: string, html: string, summary: string,
- *                     complianceGaps: object, sections: string[],
- *                     riskLevel: string, counts: object }>}
- */
 async function generateCisoReport({ findings = [], chains = [], hostName = 'Unknown', scanDate, tier = 'Forensic', askClaude }) {
   const date = scanDate || new Date().toISOString().slice(0, 10);
   const complianceGaps = buildComplianceGaps(findings);
   const roadmap = buildRoadmap(findings);
-
   const counts = { Critical: 0, High: 0, Medium: 0, Low: 0 };
   for (const f of findings) counts[classifySeverity(f)] = (counts[classifySeverity(f)] || 0) + 1;
 
   let narrative = null;
   if (typeof askClaude === 'function') {
     try {
-      const prompt = buildNarrativePrompt({ hostName, scanDate: date, findings, chains });
-      const raw = await askClaude(prompt);
+      const raw = await askClaude(buildNarrativePrompt({ hostName, scanDate: date, findings, chains }));
       narrative = raw ? raw.trim() : null;
-    } catch {
-      // error-ok — narrative failure is non-blocking — report ships without it
-    }
+    } catch { /* error-ok — narrative failure is non-blocking — report ships without it */ }
   }
 
   const markdown = renderReport({ hostName, scanDate: date, tier, narrative, findings, chains, complianceGaps, roadmap });
   const html = renderHtmlReport(markdown, hostName);
-
   const riskLevel = counts.Critical > 0 ? 'CRITICAL' :
     counts.High > 5 ? 'HIGH' :
     counts.High > 0 ? 'ELEVATED' :
     counts.Medium > 10 ? 'MODERATE' : 'LOW';
-
   const summary = `CISO report generated for ${hostName}: ${findings.length} findings (${counts.Critical} critical, ${counts.High} high, ${counts.Medium} medium, ${counts.Low} low). Risk level: ${riskLevel}. Compliance gaps: ${complianceGaps.owasp.length} OWASP, ${complianceGaps.cis.length} CIS.`;
 
   return {
-    markdown,
-    html,
-    summary,
-    complianceGaps,
+    markdown, html, summary, complianceGaps, riskLevel, counts,
     sections: ['cover', 'executiveSummary', 'scorecard', 'owasp', 'cis', 'attackChains', 'roadmap', 'appendix'],
-    riskLevel,
-    counts,
   };
 }
 
-/**
- * Default repository path where the CISO report attaches inside the
- * customer's auto-fix PR. Date-stamped so re-runs don't clobber each
- * other.
- *
- * @param {string} [scanDate] - ISO date string (YYYY-MM-DD)
- * @returns {string}
- */
-function cisoReportPath(scanDate) {
-  const d = scanDate || new Date().toISOString().slice(0, 10);
-  return `gatetest-reports/ciso-board-report-${d}.md`;
-}
+const cisoReportPath = (scanDate) => `gatetest-reports/ciso-board-report-${scanDate || new Date().toISOString().slice(0, 10)}.md`;
 
 module.exports = {
   generateCisoReport,

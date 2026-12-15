@@ -4,6 +4,7 @@ const http = require('http');
 const https = require('https');
 const { URL } = require('url');
 const { extractTitle, replaceSpans, commentKind, elementKind } = require('../core/html-extract');
+const { diagnosticText } = require('../core/diagnostic');
 
 const UA = 'GateTest/1.0 (Quality Assurance Crawler)';
 
@@ -410,9 +411,7 @@ function createExternalLinkChecker(timeout, check, guard, meter) {
   const run = check || ((href, t) => checkUrl(href, t, undefined, guard, meter));
   const cache = new Map(); // href -> Promise<{status, rateLimited?} | {error, blocked?}>
   return function checkExternal(href) {
-    if (!cache.has(href)) {
-      cache.set(href, run(href, timeout).then((r) => r, (err) => ({ error: err && err.message ? err.message : 'error', ...(err && err.blocked ? { blocked: true, reason: err.reason } : {}) })));
-    }
+    if (!cache.has(href)) cache.set(href, run(href, timeout).then((r) => r, (err) => ({ error: true, diagnostic: diagnosticText(err), ...(err && err.blocked ? { blocked: true, reason: err.reason } : {}) })));
     return cache.get(href);
   };
 }

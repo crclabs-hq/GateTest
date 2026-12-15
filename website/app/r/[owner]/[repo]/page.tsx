@@ -12,6 +12,7 @@ import { getDb } from "@/app/lib/db";
 import { siteUrl } from "@/app/lib/site-url";
 import { customerReason } from "@/app/lib/not-checked-copy";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import GradeRescanButton from "@/app/components/GradeRescanButton";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveGradePage } = require("@/app/lib/grade-page") as {
   resolveGradePage: (p: {
@@ -72,18 +73,21 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
     ? `Grade ${model.grade} for ${model.repository} from a requested scan, with what was not checked listed on the page.`
     : `A requested scan of ${model.repository}. No grade is given: the page lists what was not checked.`;
   const url = siteUrl(guard.canonicalPath || `/r/${model.repository}`);
+  const [ogOwner, ogRepo] = model.repository.split("/");
+  const ogImg = ogOwner && ogRepo ? siteUrl(`/api/grade/og?kind=repo&owner=${encodeURIComponent(ogOwner)}&repo=${encodeURIComponent(ogRepo)}`) : null;
   return withDefaultOgImage({
     title,
     description,
     robots: { index: indexable, follow: indexable },
     alternates: { canonical: url },
-    openGraph: { title, description, url, type: "website", siteName: "GateTest" },
-    twitter: { card: "summary", title, description },
+    openGraph: { title, description, url, type: "website", siteName: "GateTest", ...(ogImg ? { images: [{ url: ogImg, width: 1200, height: 630 }] } : {}) },
+    twitter: { card: ogImg ? "summary_large_image" : "summary", title, description, ...(ogImg ? { images: [ogImg] } : {}) },
   });
 }
 
 export default async function GradePage({ params }: { params: Params }) {
-  const found = await load(params);
+  const { owner, repo } = await params;
+  const found = await resolveGradePage({ owner, repo, env: process.env, getSql: getDb });
   if (found.kind !== "page" || !found.guard.eligible) notFound();
   const { model: m, guard } = found as {
     kind: "page";
@@ -132,6 +136,8 @@ export default async function GradePage({ params }: { params: Params }) {
           </p>
         </div>
       </section>
+
+      <GradeRescanButton kind="repo" owner={owner} repo={repo} />
 
       <section aria-labelledby="nc-h" className="mt-8">
         <h2 id="nc-h" className="text-lg font-semibold">Not checked</h2>

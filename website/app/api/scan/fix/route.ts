@@ -21,10 +21,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { lookupPaidCheckout } = require("@/app/lib/paid-checkout-lookup") as { lookupPaidCheckout: (o: { sessionId: string; stripeSecretKey: string }) => Promise<unknown> };
 import { bindPaidSession, claimPaidRun, settlePaidRun, markPaidDelivering, fixRunOutcome, type PaidSessionFacts } from "@/app/lib/paid-run-http";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { assertFixTierAllowed, resolveAuthoritativeFixTier } = require("@/app/lib/fix-tier-allowlist") as {
   assertFixTierAllowed: (tier: unknown) => { ok: true; tier: string } | { ok: false; status: number; headers: Record<string, string>; body: { error: string; code: string; reason: string } };
   resolveAuthoritativeFixTier: (sessionTier: unknown, paymentIntentTier: unknown) => { ok: true; tier: string | undefined } | { ok: false; status: number; headers: Record<string, string>; body: { error: string; code: string; reason: string } };
@@ -33,20 +31,16 @@ import { resolveCustomerRepoCredential } from "@/app/lib/customer-repo-credentia
 import { cookies } from "next/headers";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
   createTrackerForTier,
   runWithTracker,
   getCurrentTracker,
 } = require("@/app/lib/budget-tracker");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { modelForTier, CHEAP_MODEL, needsRefusalFallback, resolveModelChoice, allowedModelIds } = require("@/app/lib/engine-models");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { callModel, trusted, untrusted, scrubError } = require("../../../../../src/core/ai-gateway") as {
   callModel: (opts: Record<string, unknown>) => Promise<{ ok: boolean; status: string; code?: string; httpStatus?: number; errorCode?: string; reason?: string; data?: Record<string, unknown>; text?: string }>;
   trusted: (value: unknown) => unknown; untrusted: (label: string, value: unknown) => unknown; scrubError: (raw: unknown, apiKey?: string) => string;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { isAutomaticFixCaller, bookFixSpend, withPaidRun } = require("@/app/lib/server-spend-guard") as {
   isAutomaticFixCaller: (req: { isAdmin: boolean; headers?: Headers }) => boolean;
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
@@ -68,17 +62,14 @@ import {
   describeCommentUpsert,
   FIX_REPORT_MARKER,
 } from "../../../lib/gluecron-client";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl, boundHostMatches } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
   boundHostMatches: (host: "github" | "gluecron", boundHost: unknown) => boolean;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { sourceReadProblem } = require("@/app/lib/fix-source-read") as {
   sourceReadProblem: (filePath: string, read: { state: "ok" | "absent" | "unreadable"; content: string; status: number | string | null }) => string | null;
 };
 // The one fix-report comment (move 7): every section collected, written once.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { renderFixReport, verificationSection } = require("@/app/lib/fix-report-comment") as {
   renderFixReport: (sections: Partial<Record<"verification" | "architecture" | "pairReview" | "confidence", FixReportSection>>) => string;
   verificationSection: (issuesFixed: number, remaining: string[]) => FixReportSection;
@@ -116,7 +107,6 @@ function paymentRefusalCode(state: string, reason: string | undefined): string {
 // per-file) and produces a "design observations" report — layering
 // violations, duplicated logic, god objects, refactoring opportunities.
 // REPORTED only, never auto-refactored. Posts as a PR comment.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { annotateArchitecture, renderArchitectureComment } = require("@/app/lib/architecture-annotator") as {
   annotateArchitecture: (opts: {
     fileContents: Array<{ path: string; content: string }>;
@@ -143,7 +133,6 @@ const { annotateArchitecture, renderArchitectureComment } = require("@/app/lib/a
 // Phase 2.1 — pair-review agent. Second Claude critiques each fix on a
 // 4-axis rubric (correctness / completeness / readability / testCoverage),
 // posts result as a PR comment.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { runPairReview, renderReviewComment } = require("@/app/lib/pair-review") as {
   runPairReview: (opts: {
     fixes: Array<{ file: string; original: string; fixed: string; issues: string[] }>;
@@ -170,7 +159,6 @@ const { runPairReview, renderReviewComment } = require("@/app/lib/pair-review") 
 // Report is attached as a markdown file inside
 // the auto-fix PR at gatetest-reports/ciso-board-report-<date>.md.
 // Failure is non-blocking — fixes ship even if the report errors.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { generateCisoReport, cisoReportPath } = require("@/app/lib/ciso-report-generator") as {
   generateCisoReport: (opts: {
     findings?: Array<{ module?: string; ruleId?: string; severity?: string; level?: string; detail?: string; message?: string }>;
@@ -197,7 +185,6 @@ const { generateCisoReport, cisoReportPath } = require("@/app/lib/ciso-report-ge
 // so the CISO report receives real chains instead of an empty array.
 // Failure is non-blocking — Forensic deliverable still ships; CISO
 // report rendered with chains:[] and a placeholder note in the PR body.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { correlateForCisoChains } = require("@/app/lib/ciso-correlator-bridge") as {
   correlateForCisoChains: (opts: {
     tier?: string;
@@ -216,7 +203,6 @@ const { correlateForCisoChains } = require("@/app/lib/ciso-correlator-bridge") a
 // from every artifact this route collects (fixes, errors, attempt
 // history, gate results, before/after findings, regression tests).
 // Pure string composition.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { composePrBody } = require("@/app/lib/pr-composer") as {
   composePrBody: (opts: {
     fixes?: Array<{ file: string; original: string; fixed: string; issues: string[] }>;
@@ -262,7 +248,6 @@ type FixVerdict = {
 // the PR body names shapes only from these, never a typed list.
 type FixProof = { lineCap: number | null; verdicts: FixVerdict[]; rules?: { withholds: string[]; notes: string[] } };
 type ProofFix = { file: string; original: string; fixed: string; issues: string[] };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { judgeFixes, HOSTED_TESTS_NOT_RUN, toDiffPath } = require("@/app/lib/fix-proof") as {
   judgeFixes: <F extends ProofFix>(fixes: F[], opts?: { lineCap?: number | null }) => {
     shipped: F[];
@@ -274,7 +259,6 @@ const { judgeFixes, HOSTED_TESTS_NOT_RUN, toDiffPath } = require("@/app/lib/fix-
 };
 
 // Phase 1.3 — test generation per fix.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { generateTestsForFixes } = require("@/app/lib/test-generator") as {
   generateTestsForFixes: (opts: {
     fixes: Array<{ file: string; fixed: string; original: string; issues: string[] }>;
@@ -290,7 +274,6 @@ const { generateTestsForFixes } = require("@/app/lib/test-generator") as {
 // workspace + baseline findings when the caller didn't supply them.
 // This is what turns the scanner gate from a no-op into a live gate for
 // every production caller (scan page, admin Command Center, watchdog).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { hydrateFixWorkspace } = require("@/app/lib/fix-workspace-hydrator") as {
   hydrateFixWorkspace: (opts: {
     owner: string;
@@ -313,7 +296,6 @@ const { hydrateFixWorkspace } = require("@/app/lib/fix-workspace-hydrator") as {
   }>;
 };
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { validateFixesAgainstScanner } = require("@/app/lib/cross-fix-scanner-gate") as {
   validateFixesAgainstScanner: (opts: {
     fixes: Array<{ file: string; fixed: string; original: string; issues: string[] }>;
@@ -335,7 +317,6 @@ const { validateFixesAgainstScanner } = require("@/app/lib/cross-fix-scanner-gat
 // Phase 1.2a — cross-fix syntax-validation gate. Sits between the
 // per-file iterative loop and PR creation. Catches Claude output that
 // passes shape + pattern checks but doesn't actually parse.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { validateFixesSyntax, summariseSyntaxGate } = require("@/app/lib/cross-fix-syntax-gate") as {
   validateFixesSyntax: (opts: {
     fixes: Array<{ file: string; fixed: string; original: string; issues: string[] }>;
@@ -347,7 +328,6 @@ const { validateFixesSyntax, summariseSyntaxGate } = require("@/app/lib/cross-fi
 };
 // Security-regression screen (one home: lib/fix-security-regression.js): the engine's own
 // modules on the original and the fixed file, run on every fix before it is shown or opened as a PR.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const securityScreen = require("@/app/lib/fix-security-regression") as {
   screenSecurityRegressions: (original: string, generated: string, filePath: string) => Promise<{ ok: boolean; state: string; reason: string | null; classes: string[] }>;
   NOT_APPLIED_SECURITY: string;
@@ -378,7 +358,6 @@ const { MAX_FETCH_BYTES, buildFixContextBlock, mergeFixPromptContext, createCach
 // Day-2 — Surgical-diff fix mode. Sends Claude only the issue ± N lines of
 // context, gets back a replacement block, splices into the original. Bytes
 // outside the splice are byte-identical because we never sent them.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const surgicalFix = require("@lib/surgical-fix") as {
   extractIssueContext: (fileContent: string, lineNumber: number, contextLines?: number) => {
     slice: string; startLine: number; endLine: number; totalLines: number; lineEnding: string;
@@ -395,7 +374,6 @@ const surgicalFix = require("@lib/surgical-fix") as {
 // Day-2 — Whole-file mutation guard. Used in the fallback path when an issue
 // has no parseable line number. Computes a line-level diff and rejects fixes
 // that change far more lines than the issue count justifies.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const mutationGuard = require("@lib/whole-file-mutation-guard") as {
   evaluateMutation: (opts: {
     original: string; fixed: string; issueCount: number;
@@ -404,7 +382,6 @@ const mutationGuard = require("@lib/whole-file-mutation-guard") as {
   summariseMutation: (result: { ok: boolean; reason?: string; stats: Record<string, number> }) => string;
 };
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { attemptFixWithRetries, summariseAttempts } = require("@/app/lib/fix-attempt-loop") as {
   attemptFixWithRetries: (opts: {
     askClaude: (issues: string[]) => Promise<string>;
@@ -434,7 +411,6 @@ const { attemptFixWithRetries, summariseAttempts } = require("@/app/lib/fix-atte
 // Flywheel telemetry — records WHICH layer handled each fix so the nightly
 // pattern-miner trains on production data, not just CLI runs. Best-effort,
 // never throws (resilience contract documented in the module).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { recordFixAttempt } = require("@/app/lib/fix-telemetry") as {
   recordFixAttempt: (entry: {
     layer: "ast" | "rule" | "recipe" | "claude" | null;
@@ -456,7 +432,6 @@ type AdaptiveState = {
   activeConcurrency: number;
   haltRun: boolean;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { mapWithAdaptiveConcurrency } = require("@/app/lib/adaptive-concurrency") as {
   mapWithAdaptiveConcurrency: <T, R>(
     items: T[],
@@ -466,7 +441,6 @@ const { mapWithAdaptiveConcurrency } = require("@/app/lib/adaptive-concurrency")
 };
 
 // CVE-to-Fix deterministic version-bump pipeline (skips AI when applied).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CVE_ID_PATTERN, extractCveContext, generateVersionBumpPatch, composeCveFixPrSection, summariseCvePatches } = require("@lib/cve-to-fix") as {
   CVE_ID_PATTERN: RegExp;
   extractCveContext: (issueText: string) => {
@@ -505,7 +479,6 @@ const { CVE_ID_PATTERN, extractCveContext, generateVersionBumpPatch, composeCveF
 // (CLAUDE.md, AGENTS.md, ARCHITECTURE.md, .cursorrules, README.md,
 // CONTRIBUTING.md) into every Claude fix prompt so Claude doesn't suggest
 // fixes that contradict documented project patterns.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { extractConventions, formatGroundingHeader, summariseGrounding } = require("@lib/contextual-grounding") as {
   extractConventions: (opts: {
     files?: string[];
@@ -531,7 +504,6 @@ const { extractConventions, formatGroundingHeader, summariseGrounding } = requir
 // Claude in one call), ranks by impact (root-cause files first), and
 // caps to a per-tier file budget. Anything beyond the cap ships in the
 // PR as advisory, not as a Claude fix — protects unit economics.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { clusterAndRank } = require("@/app/lib/finding-clusterer") as {
   clusterAndRank: (
     issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>,
@@ -553,56 +525,28 @@ const { clusterAndRank } = require("@/app/lib/finding-clusterer") as {
     totalIssuesClustered: number;
   };
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+type CapCluster = {
+  file: string;
+  issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>;
+  count: number;
+  topSeverity: string;
+  isRootCause: boolean;
+  modules: string[];
+  liveCount?: number;
+  hasLive?: boolean;
+};
 const { applyFixCap, clustersToIssues, renderAdvisorySection, getLineCapForTier } = require("@/app/lib/fix-cap") as {
   getLineCapForTier: (tier: string) => number;
-  applyFixCap: (
-    clusters: Array<{
-      file: string;
-      issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>;
-      count: number;
-      topSeverity: string;
-      isRootCause: boolean;
-      modules: string[];
-      liveCount?: number;
-      hasLive?: boolean;
-    }>,
-    tier: string
-  ) => {
-    toFix: Array<{
-      file: string;
-      issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>;
-      count: number;
-      topSeverity: string;
-      modules: string[];
-      isRootCause: boolean;
-      liveCount?: number;
-      hasLive?: boolean;
-    }>;
-    advisory: Array<{
-      file: string;
-      issues: Array<{ file: string; issue: string; module: string; line?: number; live?: boolean }>;
-      count: number;
-      topSeverity: string;
-      modules: string[];
-      isRootCause: boolean;
-      liveCount?: number;
-      hasLive?: boolean;
-    }>;
+  applyFixCap: (clusters: CapCluster[], tier: string) => {
+    toFix: CapCluster[];
+    advisory: CapCluster[];
     cap: number;
     tier: string;
     wouldHaveFixed: number;
     advisoryIssueCount: number;
   };
-  clustersToIssues: (
-    clusters: Array<{ issues: Array<{ file: string; issue: string; module: string; line?: number }> }>
-  ) => Array<{ file: string; issue: string; module: string; line?: number }>;
-  renderAdvisorySection: (capResult: {
-    advisory: Array<{ file: string; topSeverity: string; count: number; modules: string[] }>;
-    cap: number;
-    tier: string;
-    advisoryIssueCount: number;
-  }) => string;
+  clustersToIssues: (clusters: Array<{ issues: Array<{ file: string; issue: string; module: string; line?: number }> }>) => Array<{ file: string; issue: string; module: string; line?: number }>;
+  renderAdvisorySection: (capResult: { advisory: Array<{ file: string; topSeverity: string; count: number; modules: string[] }>; cap: number; tier: string; advisoryIssueCount: number }) => string;
 };
 
 type BudgetSummary = {
@@ -619,7 +563,6 @@ type BudgetSummary = {
   failedFileCount: number;
   retry: { kind: "free-rerun"; message: string };
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildBudgetSummary, renderBudgetSummaryMarkdown } = require("@/app/lib/budget-summary") as {
   buildBudgetSummary: (input: {
     snapshot?: Record<string, unknown>;
@@ -634,7 +577,6 @@ const { buildBudgetSummary, renderBudgetSummaryMarkdown } = require("@/app/lib/b
 };
 // Usage ledger — the customer's own meter. recordUsageIfConfigured never
 // throws (a failure is one warning), so a ledger outage cannot fail a fix.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { recordUsageIfConfigured, resolveAccountKey, modelTierFor } = require("@/app/lib/usage-ledger") as {
   recordUsageIfConfigured: (event: Record<string, unknown>) => Promise<number | null>;
   resolveAccountKey: (ids: Record<string, unknown>) => string | null;
@@ -650,7 +592,6 @@ const DEFAULT_MAX_ATTEMPTS = Number(process.env.GATETEST_FIX_MAX_ATTEMPTS) || 3;
 // Vercel Pro allows up to 300s. Fix runs 44 issues across ~10 files, each file
 // needs a Claude call + GitHub read + commit. 300s gives headroom for retries
 // without pushing browser into connection-reset territory.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { loadStoredScan, planPaidFix, withWorklistNotes, buildPaidInput } = require("@/app/lib/paid-fix-worklist") as {
   buildPaidInput: (body: unknown, plan: object, paidTier: string) => object;
   loadStoredScan: (sql: unknown, sessionId: string) => Promise<unknown>;
@@ -910,6 +851,53 @@ function fixModelExtras(model: string): Record<string, unknown> {
   return needsRefusalFallback(model) ? { output_config: { effort: "high" } } : {};
 }
 
+async function completeWithFixModel(prompt: string, maxTokens: number): Promise<string> {
+  const fixModel = activeFixModel();
+  const body = JSON.stringify({
+    model: fixModel,
+    max_tokens: maxTokens,
+    messages: [{ role: "user", content: prompt }],
+    ...fixModelExtras(fixModel),
+  });
+  const res = await anthropicCallWithRetry(body);
+  if (res.status !== 200) {
+    throw new Error(`AI provider error ${res.status}: ${JSON.stringify(res.data).slice(0, 200)}`);
+  }
+  const content = res.data.content as Array<{ type: string; text: string }>;
+  return content?.[0]?.text || "";
+}
+
+function stripCodeFences(text: string): string {
+  return text.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
+}
+
+type AttemptLog = {
+  attemptNumber: number;
+  startedAt: number;
+  durationMs: number;
+  outcome: "success" | "validation-fail" | "quality-fail" | "claude-error";
+  validationReason: string | null;
+  qualityIssues: string[];
+  claudeError: string | null;
+};
+
+function pushSurgicalAttempt(
+  attempts: AttemptLog[],
+  startedAt: number,
+  outcome: AttemptLog["outcome"],
+  extra: { validationReason?: string | null; claudeError?: string | null } = {},
+): void {
+  attempts.push({
+    attemptNumber: attempts.length + 1,
+    startedAt,
+    durationMs: Date.now() - startedAt,
+    outcome,
+    validationReason: extra.validationReason ?? null,
+    qualityIssues: [],
+    claudeError: extra.claudeError ?? null,
+  });
+}
+
 async function askClaude(fileContent: string, filePath: string, issues: string[], conventionsHeader = ""): Promise<string> {
   // Enrich broken-link issues with context about what actually exists
   const enrichedIssues = await Promise.all(issues.map(async (issue) => {
@@ -940,26 +928,9 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
   const { prompt, restore } = fixScreen.prepareWholeFile({
     conventionsHeader, filePath, issues: enrichedIssues, code: fileContent, totalModules: TOTAL_MODULES, variant: "single",
   });
-
-  const fixModel = activeFixModel();
-  const body = JSON.stringify({
-    model: fixModel,
-    max_tokens: 8192,
-    messages: [{ role: "user", content: prompt }],
-    ...fixModelExtras(fixModel),
-  });
-
-  const res = await anthropicCallWithRetry(body);
-  if (res.status === 200) {
-    const content = res.data.content as Array<{ type: string; text: string }>;
-    let fixedCode = content?.[0]?.text || "";
-    // Strip markdown code fences if Claude added them despite instructions
-    fixedCode = fixedCode.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
-    // Placeholders for neutralised spans go back to the customer's original text, or the fix fails closed.
-    return fixScreen.restoreOrFail(restore, fixedCode);
-  }
-  const errSnippet = JSON.stringify(res.data).slice(0, 200);
-  throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
+  const fixedCode = stripCodeFences(await completeWithFixModel(prompt, 8192));
+  // Placeholders for neutralised spans go back to the customer's original text, or the fix fails closed.
+  return fixScreen.restoreOrFail(restore, fixedCode);
 }
 
 /**
@@ -1019,20 +990,7 @@ const MAX_FILE_BYTES = 400 * 1024;
  * fix path.
  */
 async function askClaudeForTest(prompt: string, opts?: { screen?: boolean }): Promise<string> {
-  const fixModel = activeFixModel();
-  const body = JSON.stringify({
-    model: fixModel,
-    max_tokens: 4096,
-    messages: [{ role: "user", content: fixScreen.withPreamble(prompt) }],
-    ...fixModelExtras(fixModel),
-  });
-  const res = await anthropicCallWithRetry(body);
-  if (res.status !== 200) {
-    const errSnippet = JSON.stringify(res.data).slice(0, 200);
-    throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
-  }
-  const content = res.data.content as Array<{ type: string; text: string }>;
-  const text = content?.[0]?.text || "";
+  const text = await completeWithFixModel(fixScreen.withPreamble(prompt), 4096);
   // Generated tests, reviews and annotations have no original to compare with:
   // any new credential shape withholds the text. Surgical fixes screen against
   // their own window (they pass screen:false) because the window may already
@@ -1045,25 +1003,7 @@ async function askClaudeForTest(prompt: string, opts?: { screen?: boolean }): Pr
 
 async function askClaudeCreate(filePath: string, context: string[]): Promise<string> {
   const prompt = fixScreen.buildCreatePrompt({ filePath, context });
-
-  const fixModel = activeFixModel();
-  const body = JSON.stringify({
-    model: fixModel,
-    max_tokens: 4096,
-    messages: [{ role: "user", content: prompt }],
-    ...fixModelExtras(fixModel),
-  });
-
-  const res = await anthropicCallWithRetry(body);
-
-  if (res.status !== 200) {
-    const errSnippet = JSON.stringify(res.data).slice(0, 200);
-    throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
-  }
-
-  const content = res.data.content as Array<{ type: string; text: string }>;
-  let newFile = content?.[0]?.text || "";
-  newFile = newFile.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
+  const newFile = stripCodeFences(await completeWithFixModel(prompt, 4096));
   const screened = screenFixOutput("", newFile, filePath);
   if (!screened.ok) throw fixScreen.screenError(screened.reason || undefined);
   return newFile;
@@ -1307,7 +1247,6 @@ export async function POST(req: NextRequest) {
   let issuesForClustering: IssueInput[] = issuesIn;
   if (Array.isArray(input.runtimeEvents) && input.runtimeEvents.length > 0) {
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { correlateFindingsWithRuntime } = require("@/app/lib/static-runtime-correlator") as {
         correlateFindingsWithRuntime: (opts: {
           findings: Array<{ file: string; line: number; severity: string; detail: string }>;
@@ -1644,15 +1583,6 @@ export async function POST(req: NextRequest) {
   const collectedCvePatches: CvePatch[] = [];
 
   // Per-file attempt history (surfaced in PR body and API response).
-  type AttemptLog = {
-    attemptNumber: number;
-    startedAt: number;
-    durationMs: number;
-    outcome: "success" | "validation-fail" | "quality-fail" | "claude-error";
-    validationReason: string | null;
-    qualityIssues: string[];
-    claudeError: string | null;
-  };
   const attemptHistoryByFile: Record<string, { attempts: AttemptLog[]; summary: string; success: boolean }> = {};
 
   // Contextual grounding built once from in-memory files (no extra network calls).
@@ -1661,7 +1591,6 @@ export async function POST(req: NextRequest) {
     fileContents: input.originalFileContents || [],
   });
   // Stack auto-detection from in-memory project manifests.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { detectStack, formatStackHeader } = require("@lib/stack-detector") as {
     detectStack: (opts: { projectRoot: string; fileContents?: Record<string, string> }) => {
       summary: string; languages: Array<{ language: string }>; frameworks: Array<{ label: string }>;
@@ -1677,16 +1606,10 @@ export async function POST(req: NextRequest) {
   const stackHeader = formatStackHeader(stack);
 
   // Prior-art recall from customer's committed .gatetest/memory/fix-patterns.json.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { buildPriorArtHeader, summarisePriorArt } = require("@lib/fix-pattern-recall") as {
+  const { buildPriorArtHeader } = require("@lib/fix-pattern-recall") as {
     buildPriorArtHeader: (opts: { fileContents: Array<{ path: string; content: string }>; findings: string[]; maxPatterns?: number; maxExamplesPerPattern?: number }) => string;
-    summarisePriorArt: (opts: { fileContents: Array<{ path: string; content: string }>; findings: string[] }) => { available: boolean; reason?: string; totalPatternsInStore?: number; matchedThisScan?: number; matchedKeys?: string[] };
   };
   const priorArtHeader = buildPriorArtHeader({
-    fileContents: input.originalFileContents || [],
-    findings: (input.issues || []).map((i) => `${i.module}: ${i.issue}`),
-  });
-  const priorArtSummary = summarisePriorArt({
     fileContents: input.originalFileContents || [],
     findings: (input.issues || []).map((i) => `${i.module}: ${i.issue}`),
   });
@@ -1914,52 +1837,20 @@ export async function POST(req: NextRequest) {
               const screened = v.ok ? screenFixOutput(workingContent, newContent, filePath) : { ok: true };
               if (!screened.ok) {
                 // A screened-out fix is not retried with the same prompt.
-                surgicalAttempts.push({
-                  attemptNumber: surgicalAttempts.length + 1,
-                  startedAt: startedAtAttempt,
-                  durationMs: Date.now() - startedAtAttempt,
-                  outcome: "validation-fail",
-                  validationReason: screened.reason || "not applied",
-                  qualityIssues: [],
-                  claudeError: null,
-                });
+                pushSurgicalAttempt(surgicalAttempts, startedAtAttempt, "validation-fail", { validationReason: screened.reason || "not applied" });
                 screenedReason = screened.reason || "not applied";
                 break;
               }
               if (!v.ok) {
-                surgicalAttempts.push({
-                  attemptNumber: surgicalAttempts.length + 1,
-                  startedAt: startedAtAttempt,
-                  durationMs: Date.now() - startedAtAttempt,
-                  outcome: "validation-fail",
-                  validationReason: `mutation outside slice: ${v.reason || "unknown"}`,
-                  qualityIssues: [],
-                  claudeError: null,
-                });
+                pushSurgicalAttempt(surgicalAttempts, startedAtAttempt, "validation-fail", { validationReason: `mutation outside slice: ${v.reason || "unknown"}` });
                 continue;
               }
               workingContent = newContent;
-              surgicalAttempts.push({
-                attemptNumber: surgicalAttempts.length + 1,
-                startedAt: startedAtAttempt,
-                durationMs: Date.now() - startedAtAttempt,
-                outcome: "success",
-                validationReason: null,
-                qualityIssues: [],
-                claudeError: null,
-              });
+              pushSurgicalAttempt(surgicalAttempts, startedAtAttempt, "success");
               issueOk = true;
               break;
             } catch (err) {
-              surgicalAttempts.push({
-                attemptNumber: surgicalAttempts.length + 1,
-                startedAt: startedAtAttempt,
-                durationMs: Date.now() - startedAtAttempt,
-                outcome: "claude-error",
-                validationReason: null,
-                qualityIssues: [],
-                claudeError: stepFailure("fix attempt", err),
-              });
+              pushSurgicalAttempt(surgicalAttempts, startedAtAttempt, "claude-error", { claudeError: stepFailure("fix attempt", err) });
             }
           }
           if (!issueOk) {
@@ -2097,19 +1988,10 @@ export async function POST(req: NextRequest) {
   try {
     const trackerSnap = _budgetTracker.snapshot();
     await recordUsageIfConfigured({
-      accountKey: resolveAccountKey({
-        email: ledgerEmail,
-        stripeCustomerId: ledgerStripeCustomerId,
-        checkoutSessionId: input.sessionId || mcpSubscriptionId,
-        fallback: isAdmin ? "admin" : null,
-      }),
-      surface: "hosted-fix",
-      repo: `${owner}/${repo}`,
-      suite: tierForCap,
-      tier: tierForCap,
+      accountKey: resolveAccountKey({ email: ledgerEmail, stripeCustomerId: ledgerStripeCustomerId, checkoutSessionId: input.sessionId || mcpSubscriptionId, fallback: isAdmin ? "admin" : null }),
+      surface: "hosted-fix", repo: `${owner}/${repo}`, suite: tierForCap, tier: tierForCap,
       modulesRun: new Set(issuesIn.map((i) => i.module).filter(Boolean)).size,
-      findingsTotal: clusterResult.totalIssuesIn,
-      findingsBlocking: issues.length,
+      findingsTotal: clusterResult.totalIssuesIn, findingsBlocking: issues.length,
       aiCalls: trackerSnap.callCount,
       tokensIn: trackerSnap.inputTokens,
       tokensOut: trackerSnap.outputTokens,
@@ -2336,7 +2218,6 @@ export async function POST(req: NextRequest) {
   // additionally may not land under .github/, as root dotfiles, or with
   // unknown extensions.
   {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { filterFixesByPath } = require("@/app/lib/fix-path-guard") as {
       filterFixesByPath: (fixes: Array<{ file: string; original?: string }>) => {
         allowed: Array<{ file: string; fixed: string; original: string; issues: string[] }>;
@@ -2589,7 +2470,6 @@ export async function POST(req: NextRequest) {
     // Cross-repo flywheel CONSUME side — annotate fixes whose diff shape
     // structurally matches anonymised vectors already shipped on other
     // codebases. Best-effort: helper never throws, '' means no section.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { annotateFixesWithPriorArt, renderPriorArtSection } = require("@/app/lib/cross-repo-prior-art") as {
       annotateFixesWithPriorArt: (fixes: Array<{ file: string; original: string; fixed: string }>) => Array<{ file: string; priorArt: { operatorClass: string; sampleSize: number } }>;
       renderPriorArtSection: (annotations: Array<{ file: string; priorArt: { operatorClass: string; sampleSize: number } }>) => string;
@@ -2603,7 +2483,6 @@ export async function POST(req: NextRequest) {
     let liveSection = "";
     if (liveCorrelation && liveCorrelation.liveCount > 0) {
       try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { renderLiveBadgeSection } = require("@/app/lib/static-runtime-correlator") as {
           renderLiveBadgeSection: (result: { findings: Array<Record<string, unknown>> }) => string;
         };
@@ -2653,7 +2532,6 @@ export async function POST(req: NextRequest) {
 
     // Audit-log the PR-open event. Fire-and-forget. Includes the budget
     // snapshot so finance / support can reconcile spend against the scan.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { recordEventIfConfigured } = require("@/app/lib/audit-log-store");
     void recordEventIfConfigured({
       actor: input.tier ? `tier:${input.tier}` : "anonymous",
@@ -2762,7 +2640,6 @@ export async function POST(req: NextRequest) {
         // what they paid for). Future: feed this back into the loop to
         // re-attempt fixes below threshold.
         try {
-          // eslint-disable-next-line @typescript-eslint/no-require-imports
           const {
             aggregateConfidence,
             summariseConfidence,
@@ -2912,7 +2789,6 @@ export async function POST(req: NextRequest) {
         || _budgetTracker.snapshot();
       console.warn("[GateTest] scan/fix budget exhausted:", JSON.stringify(snap));
       // Audit-log the budget exhaustion — high-value finance signal.
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { recordEventIfConfigured } = require("@/app/lib/audit-log-store");
       void recordEventIfConfigured({
         actor: "scan_fix",
@@ -2926,20 +2802,9 @@ export async function POST(req: NextRequest) {
       try {
         const s = snap as { callCount?: number; inputTokens?: number; outputTokens?: number; estimatedUsd?: number; byok?: boolean };
         await recordUsageIfConfigured({
-          accountKey: resolveAccountKey({
-            email: ledgerEmail,
-            stripeCustomerId: ledgerStripeCustomerId,
-            checkoutSessionId: input.sessionId || mcpSubscriptionId,
-            fallback: isAdmin ? "admin" : null,
-          }),
-          surface: "hosted-fix",
-          repo: `${owner}/${repo}`,
-          suite: tierForCap,
-          tier: tierForCap,
-          aiCalls: s.callCount,
-          tokensIn: s.inputTokens,
-          tokensOut: s.outputTokens,
-          usdEstimated: s.estimatedUsd,
+          accountKey: resolveAccountKey({ email: ledgerEmail, stripeCustomerId: ledgerStripeCustomerId, checkoutSessionId: input.sessionId || mcpSubscriptionId, fallback: isAdmin ? "admin" : null }),
+          surface: "hosted-fix", repo: `${owner}/${repo}`, suite: tierForCap, tier: tierForCap,
+          aiCalls: s.callCount, tokensIn: s.inputTokens, tokensOut: s.outputTokens, usdEstimated: s.estimatedUsd,
           keyOwner: s.byok ? "byok" : "gatetest",
           modelTier: modelTierFor((_budgetTracker as Record<string, unknown>).fixModel as string),
         });

@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "planRow": "GT-C.31",
+  "measuredAt": "2026-12-14T12:16:09.719Z",
+  "engineVersion": "1.64.1",
+  "manifest": "reliability-corpus/real-world.json",
+  "command": "GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --suite quick --parallel --json --no-artifacts --project <repoDir>",
+  "targetP50_ms": 60000,
+  "status": "MEASURED",
+  "withinTarget": true,
+  "summary": {
+    "status": "MEASURED",
+    "counted": 3,
+    "unusable": 0,
+    "p50_ms": 2297,
+    "p90_ms": 5260,
+    "max_ms": 5260,
+    "targetP50_ms": 60000,
+    "withinTarget": true
+  },
+  "blockingTotal": 0,
+  "unparsedFiles": 0,
+  "incompleteRepos": [],
+  "repos": [
+    {
+      "name": "express",
+      "repository": "expressjs/express",
+      "url": "https://github.com/expressjs/express.git",
+      "sha": "023767fe9872e029271df1418f73401bff20ff40",
+      "status": "MEASURED",
+      "reason": null,
+      "verdict": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0,
+      "modulesTotal": 39,
+      "timings": {
+        "intake_ms": 1,
+        "fetch_ms": 1025,
+        "scan_ms": 1270,
+        "total_ms": 2297,
+        "cached": false
+      },
+      "metadata": {
+        "reason": "install",
+        "tier": "quick",
+        "suite": "quick",
+        "installationId": 31001,
+        "defaultBranch": "main",
+        "install_received_at": "2026-12-14T12:16:00.299Z",
+        "enqueued_at": "2026-12-14T12:16:00.300Z",
+        "repoVisibility": "public",
+        "first_verdict_at": "2026-12-14T12:16:02.596Z"
+      }
+    },
+    {
+      "name": "flask",
+      "repository": "pallets/flask",
+      "url": "https://github.com/pallets/flask.git",
+      "sha": "d318b683471101618febed18996405ad26462110",
+      "status": "MEASURED",
+      "reason": null,
+      "verdict": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0,
+      "modulesTotal": 39,
+      "timings": {
+        "intake_ms": 0,
+        "fetch_ms": 1095,
+        "scan_ms": 713,
+        "total_ms": 1808,
+        "cached": false
+      },
+      "metadata": {
+        "reason": "install",
+        "tier": "quick",
+        "suite": "quick",
+        "installationId": 31001,
+        "defaultBranch": "main",
+        "install_received_at": "2026-12-14T12:16:02.596Z",
+        "enqueued_at": "2026-12-14T12:16:02.596Z",
+        "repoVisibility": "public",
+        "first_verdict_at": "2026-12-14T12:16:04.404Z"
+      }
+    },
+    {
+      "name": "fastify",
+      "repository": "fastify/fastify",
+      "url": "https://github.com/fastify/fastify.git",
+      "sha": "15ebc8e2fe6932d3e91afa84709523804f8a2537",
+      "status": "MEASURED",
+      "reason": null,
+      "verdict": "PASSED",
+      "blockingTotal": 0,
+      "unparsedFiles": 0,
+      "modulesTotal": 39,
+      "timings": {
+        "intake_ms": 0,
+        "fetch_ms": 1232,
+        "scan_ms": 4027,
+        "total_ms": 5260,
+        "cached": false
+      },
+      "metadata": {
+        "reason": "install",
+        "tier": "quick",
+        "suite": "quick",
+        "installationId": 31001,
+        "defaultBranch": "main",
+        "install_received_at": "2026-12-14T12:16:04.404Z",
+        "enqueued_at": "2026-12-14T12:16:04.404Z",
+        "repoVisibility": "public",
+        "first_verdict_at": "2026-12-14T12:16:09.664Z"
+      }
+    }
+  ]
+}

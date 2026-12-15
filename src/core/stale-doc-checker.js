@@ -2,7 +2,7 @@
 // Stale-doc checker (GT-F.150): living doc date lag + dead refs. Three-state: 'passed' | 'found' | 'not_checked'.
 const fs = require('fs');
 const path = require('path');
-const { gitSync } = require('./hosted-mode');
+const { safeGitSync } = require('./safe-git');
 const { honoured } = require('./inline-markers');
 const MS_PER_DAY = 86400000;
 const DEFAULT_MANIFEST = 'docs/LIVING-DOCS.json';
@@ -52,7 +52,7 @@ function toGitPathspec(pattern) {
   if (!norm) return '';
   return norm.endsWith('/**') ? norm.slice(0, -3) : norm.endsWith('/') ? norm.replace(/\/+$/, '') : /[*?]/.test(norm) ? `:(glob)${norm}` : norm;
 }
-const gitRun = (root, args) => gitSync(['-c', 'core.fsmonitor=false', ...args], { hosted: false, cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitRun = (root, args) => safeGitSync(args, root, { hosted: false, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 function readShallowBoundary(root) {
   try {

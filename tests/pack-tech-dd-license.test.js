@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -17,6 +17,10 @@ const {
 } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { runPackAudit } = require('../bin/gatetest-audit');
+const { grantFirstParty, _revokeFirstParty } = require('../src/core/licensed-modules');
+
+before(() => grantFirstParty());
+after(() => _revokeFirstParty());
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-tech-dd-pack-'));

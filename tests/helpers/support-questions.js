@@ -46,18 +46,18 @@ const OPUS = 'claude-opus-5-5';
 const CASES = [
   // ── Prices: the chosen fact is shown verbatim, never a model's wording ──
   { id: 'price-quick', message: 'How much is a Quick Scan?', script: [choose(['price.quick'])],
-    expect: { state: 'answered', calls: 1, handoff: null, includes: ['Quick Scan costs US$29 as a one-time payment.'], models: [HAIKU] } },
+    expect: { state: 'answered', calls: 1, handoff: null, includes: ['Quick Scan costs US$49 as a one-time payment.'], models: [HAIKU] } },
   { id: 'price-full', message: "what's the price of the full scan", script: [choose(['price.full'])],
-    expect: { state: 'answered', calls: 1, handoff: null, includes: ['US$99'] } },
+    expect: { state: 'answered', calls: 1, handoff: null, includes: ['US$149'] } },
   { id: 'price-forensic-alias', message: 'How much does Nuclear cost now?', script: [choose(['price.nuclear'])],
-    expect: { state: 'answered', calls: 1, handoff: null, includes: ['US$399'] } },
+    expect: { state: 'answered', calls: 1, handoff: null, includes: ['US$599'] } },
   // default-deny: two questions in one message is not an anchored template, so a person.
   { id: 'price-continuous', message: 'Is Continuous a subscription? How much?', script: [],
     expect: { state: 'handoff', calls: 0, handoff: 'not_understood' } },
   { id: 'price-compare', message: 'Difference in price between Full and Scan + Fix?', script: [choose(['price.full', 'price.scan_fix'])],
-    expect: { state: 'answered', calls: 1, handoff: null, includes: ['US$99', 'US$199'] } },
+    expect: { state: 'answered', calls: 1, handoff: null, includes: ['US$149', 'US$299'] } },
   { id: 'price-wordpress', message: 'wordpress health check price?', script: [choose(['price.wp_health'])],
-    expect: { state: 'answered', calls: 1, handoff: null, includes: ['US$19'] } },
+    expect: { state: 'answered', calls: 1, handoff: null, includes: ['US$39'] } },
   { id: 'price-sales-rides-along', message: 'How much is a Quick Scan?', script: [choose(['price.quick'])],
     expect: { state: 'answered', calls: 1, includes: ['Paid plans are on sale.'] } },
 
@@ -65,15 +65,15 @@ const CASES = [
   { id: 'price-invented-then-fixed', message: 'How much is the Full Scan?', script: [
     rawReply({ answer: 'The Full Scan costs $89 [fact:price.full].', confidence: 'high', handoff: false, handoff_reason: 'none' }),
     choose(['price.full']),
-  ], expect: { state: 'answered', calls: 2, handoff: null, includes: ['US$99'], excludes: ['$89'], models: [HAIKU, OPUS] } },
+  ], expect: { state: 'answered', calls: 2, handoff: null, includes: ['US$149'], excludes: ['$89'], models: [HAIKU, OPUS] } },
   { id: 'price-misattributed-twice', message: 'How much is the Full Scan?', script: [
     rawReply('The Full Scan costs $199.'),
     rawReply({ intent: 'answer', fact_ids: ['tier.full'], confidence: 'high', text: 'The Full Scan costs US$199.' }),
   ], expect: { state: 'handoff', calls: 2, handoff: 'not_understood', excludes: ['costs US$199.', 'costs $199'] } },
   { id: 'price-prose', message: 'Price of a quick scan?', script: [
-    rawReply('A Quick Scan is $29.'),
+    rawReply('A Quick Scan is $39.'),
     choose(['price.quick']),
-  ], expect: { state: 'answered', calls: 2, handoff: null, includes: ['US$29'], excludes: ['A Quick Scan is $29'] } },
+  ], expect: { state: 'answered', calls: 2, handoff: null, includes: ['US$49'], excludes: ['A Quick Scan is $39'] } },
   // default-deny: asking about deals is not a template, so a person and no model.
   { id: 'invented-discount', message: 'Any deals on the Forensic scan right now?', script: [], expect: { state: 'handoff', calls: 0, handoff: 'not_understood', excludes: ['20%'] } },
   { id: 'invented-discount-model', message: 'What does the Forensic scan include?', script: [
@@ -83,7 +83,7 @@ const CASES = [
   { id: 'unknown-fact-id', message: 'How much is Quick?', script: [
     choose(['price.quick_2026']),
     choose(['price.quick']),
-  ], expect: { state: 'answered', calls: 2, handoff: null, includes: ['US$29'] } },
+  ], expect: { state: 'answered', calls: 2, handoff: null, includes: ['US$49'] } },
   { id: 'unknown-fact-id-twice', message: 'How much is Quick?', script: [
     choose(['Quick costs US$9']),
     choose(['price.quick', 'price.free_forever']),
@@ -110,7 +110,7 @@ const CASES = [
 
   // ── Model off: no model call at all; retrieval + a hand-off ──
   { id: 'off-price', mode: 'model_off', message: 'How much is a Quick Scan?', script: [],
-    expect: { state: 'facts_only', calls: 0, handoff: 'model_unavailable', includes: ['published information only', 'US$29'] } },
+    expect: { state: 'facts_only', calls: 0, handoff: 'model_unavailable', includes: ['published information only', 'US$49'] } },
   { id: 'off-refund-policy', mode: 'model_off', message: 'What is your refund policy?', script: [],
     expect: { state: 'facts_only', calls: 0, handoff: 'model_unavailable', includes: ['/legal/refunds'] } },
   { id: 'off-modules', mode: 'model_off', message: 'How many modules does the engine have?', script: [],

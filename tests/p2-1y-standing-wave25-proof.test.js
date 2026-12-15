@@ -45,12 +45,14 @@ describe('P2.1y Wave 25 — PHP rule standing promotion and real-world FP fixes'
     assert.equal(mysql.controlPair, true);
     assert.ok(mysql.n >= 73 && mysql.lowerBound >= 0.95 && mysql.fp / mysql.n <= 0.05, 'php:mysql-legacy standing bar failed');
 
+    // Note: php:eval earned proven standing in Wave 50 (P2.1ax, 163/165 across 101 repos, lb 0.9569)
+    // while strictly preserving both holdout-w49-2026-11-30 and p2-1y false positives.
     const phpEval = ledger.rules.find((r) => r.ruleId === 'php:eval');
     assert.ok(phpEval, 'php:eval missing from ledger');
-    assert.notEqual(phpEval.standing, 'proven');
-    assert.equal(phpEval.standing, 'warning');
+    assert.notEqual(phpEval.standing, 'unproven');
+    assert.equal(phpEval.standing, 'proven');
     assert.equal(phpEval.controlPair, true);
-    assert.ok(phpEval.lowerBound < 0.95, 'php:eval lowerBound must remain below 0.95 with holdout FP');
+    assert.ok(phpEval.lowerBound >= 0.95, 'php:eval lowerBound must clear 0.95 after Wave 50 while preserving holdout FP');
     assert.ok(Array.isArray(phpEval.judged) && phpEval.judged.some((j) => j.source === 'holdout-w49-2026-11-30' && j.falsePositive > 0), 'holdout-w49-2026-11-30 must be preserved in php:eval judged sources');
     assert.ok(phpEval.judged.some((j) => j.source === 'p2-1y-real-world-oss-2026-12-05'), 'wave 25 judged source must be preserved');
   });

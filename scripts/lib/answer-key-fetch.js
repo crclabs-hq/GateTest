@@ -18,6 +18,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const stage2Loaders = require('./answer-key-stage2-loaders');
 
 function cacheDir(env = process.env) {
   return env.GATETEST_ANSWER_KEY_DIR || path.join(os.homedir(), '.cache', 'gatetest-answer-keys');
@@ -42,17 +43,24 @@ function fetchTree(ds, dest) {
 /** Throws a NOT CHECKED reason when the tree at `dir` is not the pinned one. */
 function verifyTree(ds, dir) {
   const head = git(['rev-parse', 'HEAD'], dir);
-  if (head.status !== 0 || head.stdout.trim() !== ds.sha) {
-    throw new Error(`the fetched commit is ${head.stdout.trim() || 'unreadable'}, not the pinned ${ds.sha}`);
+  const headSha = String(head.stdout || '').trim();
+  if (head.status !== 0 || headSha !== ds.sha) {
+    throw new Error(`the fetched commit is ${headSha || 'unreadable'}, not the pinned ${ds.sha}`);
   }
   for (const [rel, want] of Object.entries(ds.files || {})) {
     const file = path.join(dir, rel);
-    if (!fs.existsSync(file)) throw new Error(`pinned file ${rel} is missing from the fetched tree`);
-    const got = sha256File(file);
+    let got;
+    try { got = sha256File(file); } catch (err) {
+      if (err && err.code === 'ENOENT') throw new Error(`pinned file ${rel} is missing from the fetched tree`);
+      throw err;
+    }
     if (got !== want) throw new Error(`checksum mismatch for ${rel}: expected ${want}, got ${got}`);
   }
-  const licensePath = path.join(dir, 'LICENSE');
-  const text = fs.existsSync(licensePath) ? fs.readFileSync(licensePath, 'utf8') : '';
+  const licensePath = path.join(dir, ds.licenseFile || 'LICENSE');
+  let text = '';
+  try { text = fs.readFileSync(licensePath, 'utf8'); } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
   if (!new RegExp(ds.licenseMatch).test(text)) throw new Error(`LICENSE no longer reads as ${ds.license} (looked for /${ds.licenseMatch}/)`);
 }
 
@@ -62,12 +70,40 @@ function verifyTree(ds, dir) {
  */
 function ensureDataset(ds, env = process.env) {
   const dest = path.join(cacheDir(env), ds.id, ds.sha);
-  if (fs.existsSync(path.join(dest, '.git'))) {
-    try { verifyTree(ds, dest); return { dir: dest, reused: true }; } catch { /* error-ok: a stale or damaged cache is re-fetched below */ }
+  try {
+    verifyTree(ds, dest);
+    return { dir: dest, reused: true };
+  } catch (err) {
+    // error-ok: a missing, stale or damaged cache entry is re-fetched below
+    void err;
   }
   fetchTree(ds, dest);
   verifyTree(ds, dest);
   return { dir: dest, reused: false };
 }
 
-module.exports = { cacheDir, ensureDataset, verifyTree, sha256File };
+const STAGE2_KINDS = new Set(['codeql-query-tests', 'openssf-cve-benchmark', 'ghsa-osv-cleanvul']);
+
+/** Fetch/verify (or use `opts.dir`) and dispatch a Stage 2 answer-key dataset loader. Fail-closed to NOT CHECKED. */
+function loadStage2Dataset(ds, opts = {}) {
+  if (!ds || typeof ds !== 'object') return { status: 'NOT CHECKED', reason: 'stage-2 dataset descriptor must be an object' };
+  if (!STAGE2_KINDS.has(ds.kind)) return { status: 'NOT CHECKED', reason: `unsupported stage-2 dataset kind: ${ds.kind}` };
+  let dir = opts.dir || null;
+  let reused = false;
+  if (dir) {
+    if (opts.verify === true) {
+      try { verifyTree(ds, dir); } catch (err) { return { status: 'NOT CHECKED', reason: String(err && err.message ? err.message : err) }; }
+    }
+  } else if (!(ds.kind === 'ghsa-osv-cleanvul' && opts.records !== undefined)) {
+    try { ({ dir, reused } = ensureDataset(ds, opts.env)); } catch (err) {
+      return { status: 'NOT CHECKED', reason: String(err && err.message ? err.message : err) };
+    }
+  }
+  const merged = { ...ds, ...opts };
+  if (ds.kind === 'codeql-query-tests') return { ...stage2Loaders.loadCodeqlQueryTests(dir, merged), datasetId: ds.id, cacheReused: reused };
+  if (ds.kind === 'openssf-cve-benchmark') return { ...stage2Loaders.loadOpenssfCveBenchmark(dir, merged), datasetId: ds.id, cacheReused: reused };
+  const src = opts.records !== undefined ? opts.records : dir;
+  return { ...stage2Loaders.loadGhsaOsvFixPairs(src, merged), datasetId: ds.id, cacheReused: reused };
+}
+
+module.exports = { cacheDir, ensureDataset, verifyTree, sha256File, loadStage2Dataset };

@@ -21,7 +21,6 @@
  */
 
 import { NextRequest } from "next/server";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { selfCallOrigin, forwardHeaders } = require("@/app/lib/self-call") as {
   selfCallOrigin: () => { ok: true; origin: string } | { ok: false; reason: string };
   forwardHeaders: (h: Headers) => Record<string, string>;

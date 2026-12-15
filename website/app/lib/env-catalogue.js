@@ -1,49 +1,19 @@
 'use strict';
-/**
- * The environment catalogue — ONE definition of which variables the website
- * deployment needs, how badly, and why.
- *
- * Moved here from website/app/api/status/route.ts (2026-09-30) so it can be
- * required by plain CommonJS: the admin secrets panel
- * (website/app/lib/secrets/panel.js), the node test suite and the catalogue
- * drift test cannot import a Next route file. /api/status and the admin
- * Overview checklist import these same arrays (Doctrine #4 — no second
- * hand-typed copy).
- *
- * Each list:
- *   REQUIRED  — absence BREAKS a core user flow (scan / auth / payment);
- *               drives /api/status `ready`.
- *   IMPORTANT — absence DEGRADES a feature.
- *   OPTIONAL  — purely optional integrations (names only; `why` lives in
- *               OPTIONAL_WHY so the existing string[] shape is unchanged).
- *   IGNORED   — names the code reads that are NOT deployment configuration
- *               for this website (runtime-injected, the engine reading a
- *               CUSTOMER's environment, tunables). Only the drift test reads
- *               it: a `process.env.X` in website/app or src that is in none
- *               of these lists fails the 'env catalogue drift' block in
- *               tests/admin-secrets-wiring.test.js.
- */
-
+/** Single source of truth for website deployment env vars: REQUIRED, IMPORTANT, OPTIONAL, ALIASES, and IGNORED. */
 const { inspectEnvValue } = require('./env-placeholder');
 const { aiModeByok, AI_BYOK_REASON } = require('./health-composite');
 const { salesPaused } = require('./sales-pause');
 const SALES_PAUSED_REASON = 'payments off by design: sales are paused';
-// A REQUIRED payment-flow entry (per its `why`) is optional while sales are paused (lib/sales-pause.js).
 const PAYMENT_FLOW_RE = /\bpayment\b/i;
 
-// Vars whose absence BREAKS a core user flow (scan / auth / payment).
 const REQUIRED = [
   { name: "ANTHROPIC_API_KEY", why: "AI review, auto-fix and watch diagnosis do not run without it" },
   { name: "DATABASE_URL", why: "no scan results, sessions, customers, or API keys persist" },
   { name: "SESSION_SECRET", why: "customer + admin login (OAuth) fails to encrypt sessions" },
   { name: "STRIPE_SECRET_KEY", why: "checkout / payment cannot be created" },
-  // No NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: checkout is Stripe-hosted (a
-  // server-created session + redirect); nothing loads Stripe.js, so nothing
-  // reads the publishable key (envVars, 2026-09-13).
   { name: "NEXT_PUBLIC_BASE_URL", why: "redirect + callback URLs resolve wrong" },
 ];
 
-// Vars whose absence DEGRADES a feature but doesn't break the core flow.
 const IMPORTANT = [
   { name: "SENTRY_DSN", why: "server errors (scan worker, API routes) are not reported anywhere: a failing scan is silent until a customer writes in", function: "error reporting" },
   { name: "STRIPE_WEBHOOK_SECRET", why: "Stripe webhooks can't be verified (subscription lifecycle)", function: "payment webhooks" },
@@ -53,55 +23,34 @@ const IMPORTANT = [
   { name: "GOOGLE_CLIENT_SECRET", why: "pairs with GOOGLE_CLIENT_ID — needed for the Google token exchange", function: "sign-in with Google" },
   { name: "GATETEST_ADMIN_PASSWORD", why: "admin console password login disabled ('Admin access is not configured')", function: "operator sign-in" },
   { name: "CRON_SECRET", why: "background cron jobs (watch tick, scan worker) exit early in prod", function: "scheduled jobs" },
-  { name: "RESEND_API_KEY", why: "MCP $29/mo API-key emails can't send — subscriber pays, key never arrives (webhook 500s until set)", function: "e-mail delivery" },
+  { name: "RESEND_API_KEY", why: "MCP API-key emails can't send — subscriber pays, key never arrives (webhook 500s until set)", function: "e-mail delivery" },
   { name: "TALLRIG_BASE_URL", why: "runtime-scan dispatch to the Tallrig worker tier disabled — /web and /wp scans ship static probes only", function: "live-site scan worker" },
   { name: "TALLRIG_API_TOKEN", why: "pairs with TALLRIG_BASE_URL — Tallrig rejects unauthenticated dispatch", function: "live-site scan worker" },
   { name: "TALLRIG_DISPATCH_SECRET", why: "pairs with TALLRIG_BASE_URL — signs outbound jobs and verifies Tallrig's result callbacks", function: "live-site scan worker" },
   { name: "TALLRIG_PUSH_SECRET", why: "Tallrig's deploy-event push to POST /api/integrations/tallrig/events is refused with 503 — the admin never hears about Tallrig-side deploys. Issued by Tallrig when the push endpoint is registered", function: "deploy notifications" },
   { name: "GATETEST_RECIPE_STORE_TOKEN", why: "fix-recipe WRITES (PUT) and READS (GET /api/recipes) are refused with 503 until set (reads answer 401 without it; the feed is never public) — the flywheel cannot learn from CLI fixes; must equal the token CLI users set as GATETEST_RECIPE_STORE_TOKEN", function: "fix-recipe learning" },
-  // ── Gluecron: the PREFERRED git host (Craig 2026-08-29 — customers may use
-  // GitHub, but we steer them to Gluecron). These were classified "purely
-  // optional" while GitHub was the only door, which is no longer true: this
-  // is now the host we actively want customers on, so its ingress going dark
-  // has to be visible here. Confirmed dead in production on 2026-08-29 —
-  // POST /api/events/push returned 503 and nothing in this probe said so.
   { name: "MERJAX_EMITTER_SECRET", why: "(alias GLUECRON_EMITTER_SECRET) the Merjax push ingress (POST /api/events/push) fails closed with 503 — every push from our PREFERRED git host is rejected, so no scan is ever queued for a Merjax customer", function: "Merjax push events" },
   { name: "MERJAX_BASE_URL", why: "(alias GLUECRON_BASE_URL) Merjax API base URL (defaults to https://merjax.com) — set it explicitly when pointing at a non-default deployment", function: "Merjax repository reads" },
   { name: "MERJAX_API_TOKEN", why: "(alias GLUECRON_API_TOKEN) no Merjax PAT means repo reads fall back to a GitHub token, and private Merjax repos cannot be scanned at all", function: "Merjax repository reads" },
   { name: "MERJAX_OAUTH_CLIENT_ID", why: "(alias GLUECRON_OAUTH_CLIENT_ID) customer 'Sign in with Merjax' button is absent from /login until set (the OAuth app is registered at merjax.com/settings/applications with redirect URI {NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback)", function: "sign-in with Merjax" },
-  // ── The GitHub App credentials. Previously listed ONLY in the extras array
-  // handed to findPlaceholders, so they could be reported as fake while no
-  // classified list contained them — nothing could act on the finding.
-  // IMPORTANT, not REQUIRED, and deliberately so: a Gluecron-only deployment
-  // legitimately has no GitHub App, and flipping `ready` false there would be
-  // the same over-correction this file just fixed in the other direction.
   { name: "GATETEST_APP_ID", why: "GitHub App JWT cannot be minted — commit statuses, PR comments, and the App-installed fix path all fail", function: "GitHub App" },
   { name: "GATETEST_PRIVATE_KEY", why: "pairs with GATETEST_APP_ID. Confirmed dead in production 2026-08-31: the pasted documentation example was still in place, GitHub returned 401 Bad credentials, and EVERY private-repo scan 502'd on both hosts", function: "GitHub App" },
-  // ── The admin secrets panel's own master key (docs/ops/secrets-panel.md).
-  // Lives ONLY in the box's app env file, typed by the owner — it is a
-  // reserved name the panel can never store (website/app/lib/secrets/reserved.js).
   { name: "GATETEST_SECRETS_MASTER_KEY", why: "admin secrets panel is read-only ('store unavailable') — nothing can be stored, revealed or applied from /admin/secrets until a dedicated 32-byte key is set (openssl rand -base64 32)", function: "secrets store" },
 ];
 
-// Purely optional integrations.
 const OPTIONAL = [
   "GATETEST_BYOK_API_KEY", "GATETEST_EVIDENCE_HMAC_SECRET", "GATETEST_PR_BASE", "GATETEST_PR_HEAD",
   "GATETEST_ENGINE_RESCAN", "GATETEST_ENGINE_FIX_RESCANS",
   "GATETEST_APP_TRUST", "GATETEST_APP_TRUSTED_REPOS", "GATETEST_APP_GIT_BASE",
-  "GATETEST_CONSOLE",
+  "GATETEST_CONSOLE", "GATETEST_MAIL_CAPTURE_DIR",
   "SLACK_WEBHOOK_URL",
   "GATETEST_SHARE_SIGNING_KEY",
   "GITLAB_CLIENT_ID", "GITLAB_CLIENT_SECRET",
-  // Gluecron sign-in works as a public client (PKCE only) without these two;
-  // the secret adds client_secret_post, the base URL re-points the OAuth
-  // server away from MERJAX_BASE_URL / https://merjax.com.
   "MERJAX_OAUTH_CLIENT_SECRET", "MERJAX_OAUTH_BASE_URL",
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
   "GATETEST_HOSTED_PARALLEL", "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
-  "GATETEST_SCAN_CONCURRENCY", "GATETEST_QUEUE_PAUSED", "GATETEST_TENANT_DAILY_SCAN_QUOTA", "GATETEST_WORKER_SHARDS", "GATETEST_SCAN_QUEUE_SHARD_COUNT", "GATETEST_ENGINE_WORKER_HEAP_MB",
-  // Added 2026-09-30 by the catalogue drift test: credentials the web app
-  // already reads that no list named, so the secrets panel could not show them.
+  "GATETEST_SCAN_CONCURRENCY", "GATETEST_QUEUE_PAUSED", "GATETEST_TENANT_DAILY_SCAN_QUOTA", "GATETEST_WORKER_SHARDS", "GATETEST_SCAN_QUEUE_SHARD_COUNT", "GATETEST_SCAN_QUEUE_NOTIFY", "GATETEST_ENGINE_WORKER_HEAP_MB",
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
   "GITHUB_TOKEN", "GATETEST_GITHUB_TOKEN", "GITHUB_OAUTH_REDIRECT_URI",
   "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
@@ -115,38 +64,22 @@ const OPTIONAL = [
   "GATETEST_ADMIN_TOTP_SECRET", "GATETEST_ADMIN_RECOVERY_CODES",
   "GATETEST_STATUS_TOKEN", "CONTROL_AUDIT_KEY",
   "GATETEST_SECRETS_MASTER_KEY_NEXT",
-  // The sales switch (lib/sales-pause.js) — listed so the panel shows and sets it.
   "GATETEST_SALES_PAUSED", "GATETEST_AI_MODE",
-  // Added 2026-10-01: read through an injected `env` object or platformEnv(),
-  // which the drift test could not see until then — TALLRIG_PUSH_SECRET was
-  // read in production and listed nowhere.
   "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "MAIL_PROVIDER", "MAIL_FROM",
   "GATETEST_HMAC_SECRET", "GATETEST_ADMIN_ORGS",
   "SENTRY_ORG", "SENTRY_PROJECT", "DATADOG_APP_KEY", "DD_SITE", "DD_SERVICE",
-  // The GateTest Ops iPhone app's push sender (lib/ops-app/apns.js, 2026-10-22).
   "APNS_KEY_P8", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_BUNDLE_ID",
-  // The medic surgeon rung's own caps (KI #119 rung a, lib/medic/budget.js).
-  // Read through the medic's injected `env`; listed here, not in IGNORED,
-  // so the secrets panel can show and set them: unset DISABLES the rung.
   "GATETEST_MEDIC_DAILY_AI_BUDGET_USD", "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", "GATETEST_MEDIC_SURGEON_REPO",
-  // The support agent's own caps (lib/support/budget.js). Read through the
-  // agent's injected `env`; unset cap means the agent never calls a model.
   "GATETEST_SUPPORT_DAILY_AI_BUDGET_USD", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY",
   "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_IP_PER_DAY",
   "GATETEST_SUPPORT_RETENTION_DAYS",
   "GATETEST_SUPPORT_AGENT_ENABLED", "GATETEST_SUPPORT_MAX_TICKETS_PER_DAY", "GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY",
   "GATETEST_SUPPORT_MAX_TURNS_PER_TICKET",
-  // Which forwarded-for entry is the client (lib/client-ip.js, read from
-  // the repo-root lib/, so the drift walk below does not see it —
-  // tests/client-ip.test.js pins these two names instead).
   "GATETEST_TRUSTED_PROXY_HOPS", "GATETEST_TRUSTED_PROXY_CIDRS",
   "GATETEST_ESTATE_INTAKE_TOKENS", "GATETEST_ESTATE_SUBMIT_TOKEN", "GATETEST_ESTATE_SUBMIT_REPO",
 ];
 
-// One `why` per OPTIONAL name — the secrets panel shows it next to the row.
-// An array of { name, why } like REQUIRED / IMPORTANT, not a name-keyed
-// object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
-// secrets module (and to every other scanner a customer runs on this repo).
+// Array of { name, why } (not a key:string map) so static secret scanners do not misread descriptions as credentials.
 const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_PR_BASE", why: "names the PR base ref for diff-only blocking (GT-C.14): findings new in the diff block, legacy findings are advisory; unset outside a PR run means no diff scope and every finding blocks" },
   { name: "GATETEST_PR_HEAD", why: "names the PR head ref paired with GATETEST_PR_BASE for diff-only blocking (GT-C.14); defaults to HEAD" },
@@ -164,6 +97,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
+  { name: "GATETEST_MAIL_CAPTURE_DIR", why: "test-only directory for MAIL_PROVIDER=capture (GT-C.28 Sandbox proof): one JSON file per message, never sent; refused when NODE_ENV=production, unset reports NOT CHECKED" },
   { name: "MAIL_FROM", why: "From-address for outgoing mail — unset uses watchdog@ on the site domain" },
   { name: "GATETEST_HMAC_SECRET", why: "alternative to MERJAX_CALLBACK_SECRET: signs scan-result callbacks to Merjax with X-GateTest-Signature" },
   { name: "GATETEST_ADMIN_ORGS", why: "admin allowlist by GitHub org: members of these orgs pass the admin GitHub sign-in" },
@@ -241,30 +175,20 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_TENANT_DAILY_SCAN_QUOTA", why: "per-tenant UTC daily scan admission quota enforced in scan-queue-store.js enqueueScan (GT-S.22) — unset/blank leaves daily quota unconfigured; non-negative integer caps per-owner daily scans (429 not_checked when exceeded); invalid values fail closed (503 not_checked)" },
   { name: "GATETEST_WORKER_SHARDS", why: "opt-in comma-separated shard ids (0..1023, max 1024 entries) scoping /api/scan/worker/tick claims via claimNextJobInShards (GT-S.23) — unset keeps unscoped claiming; malformed values fail closed (503 not_checked)" },
   { name: "GATETEST_SCAN_QUEUE_SHARD_COUNT", why: "opt-in shard count (1..1024) for scan-queue-store.js enqueueScan to populate scan_queue.shard_key and metadata.shardKey (GT-S.23) — unset leaves rows unsharded; malformed values fail closed" },
+  { name: "GATETEST_SCAN_QUEUE_NOTIFY", why: "opt-in PG LISTEN/NOTIFY wake-up switch for scan-queue-store.js enqueueScan (GT-F.120) — unset keeps single-statement enqueue; =1 emits standalone post-commit SELECT pg_notify after INSERT unless notify:false is passed" },
   { name: "GATETEST_ESTATE_INTAKE_TOKENS", why: "ADR-027 daily estate full-scan intake: JSON list/map of per-repo bearer tokens, bound repos, and HMAC signing keys for POST /api/estate/intake; unset fails closed (503 not_checked) unless GATETEST_ESTATE_SUBMIT_TOKEN is set" },
   { name: "GATETEST_ESTATE_SUBMIT_TOKEN", why: "ADR-027 single-repo fallback bearer token for POST /api/estate/intake paired with GATETEST_ESTATE_SUBMIT_REPO and GATETEST_REPORT_SIGNING_KEY; unset leaves intake disabled unless GATETEST_ESTATE_INTAKE_TOKENS is set" },
   { name: "GATETEST_ESTATE_SUBMIT_REPO", why: "bound owner/repo (or comma-separated list) for GATETEST_ESTATE_SUBMIT_TOKEN on POST /api/estate/intake; unset rejects all single-token submissions as repo-not-in-scope" },
 ];
 const OPTIONAL_WHY = Object.freeze(Object.fromEntries(OPTIONAL_WHY_LIST.map((v) => [v.name, v.why])));
 
-// Older env names still honored by the code that reads the canonical var
-// (vapron-dispatch.js reads TALLRIG_* → VAPRON_* → CRONTECH_* through
-// platform-config). A var counts as set when either the canonical name or
-// any alias is set — otherwise this probe would report "missing" for a
-// deployment that actually works. TALLRIG_* is canonical since the rename
-// (Craig 2026-09-14); VAPRON_* is the pre-rename name a not-yet-flipped box
-// still carries, CRONTECH_* the one before that.
 const ALIASES = {
   TALLRIG_BASE_URL: ["VAPRON_BASE_URL", "CRONTECH_BASE_URL"],
   TALLRIG_API_TOKEN: ["VAPRON_API_TOKEN", "CRONTECH_API_TOKEN"],
   TALLRIG_DISPATCH_SECRET: ["VAPRON_DISPATCH_SECRET", "CRONTECH_DISPATCH_SECRET"],
   TALLRIG_API_KEY: ["VAPRON_API_KEY", "CRONTECH_API_KEY"],
-  // gluecron-callback.js reads either name of each pair (one-definition merge
-  // of the .ts and .js callbacks, which had each used one of them).
   MERJAX_CALLBACK_SECRET: ["GLUECRON_CALLBACK_SECRET", "GATETEST_CALLBACK_SECRET"],
   MERJAX_CALLBACK_URL: ["GLUECRON_CALLBACK_URL", "MERJAX_URL", "GLUECRON_URL"],
-  // The Merjax rename (Craig 2026-11-10): MERJAX_* is canonical, the GLUECRON_* name still works
-  // (git-host-config.js merjaxEnv), so a box that has not renamed its variables stays "set".
   MERJAX_EMITTER_SECRET: ["GLUECRON_EMITTER_SECRET"],
   MERJAX_BASE_URL: ["GLUECRON_BASE_URL"],
   MERJAX_API_TOKEN: ["GLUECRON_API_TOKEN", "MERJAX_TOKEN", "GLUECRON_TOKEN"],
@@ -276,86 +200,23 @@ const ALIASES = {
   MERJAX_STATUS_URL: ["GLUECRON_STATUS_URL"],
 };
 
-/**
- * Names the code reads that are deliberately NOT in the catalogue, grouped by
- * reason. Read only by the 'env catalogue drift' block in
- * tests/admin-secrets-wiring.test.js.
- */
 const IGNORED = [
-  {
-    reason: 'injected by the runtime / build / CI, never set by an operator in the app env file',
-    names: ['NODE_ENV', 'PORT', 'HOME', 'VERCEL_ENV', 'APP_VERSION', 'GIT_COMMIT', 'GITHUB_ACTIONS',
-      'GITHUB_REPOSITORY', 'GITHUB_WORKSPACE', 'GITHUB_SHA', 'PULL_DEPLOY_STATUS_FILE', 'GATETEST_BACKUP_DIR', 'GATETEST_MIGRATE_DUMP_TIMEOUT_S',
-      'GITHUB_RUN_ID', 'GITHUB_SERVER_URL', 'GITHUB_API_URL', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH', 'GITHUB_BASE_REF', 'CI', 'CI_PROJECT_PATH', 'CI_SERVER_URL', 'CI_PIPELINE_URL', 'CI_PROJECT_ID', 'CI_API_V4_URL', 'CI_MERGE_REQUEST_IID', 'GATETEST_GITLAB_TOKEN',
-      'NO_COLOR', 'FORCE_COLOR', 'NODE_TEST_CONTEXT', 'GATETEST_BUILD_COMMIT',
-      // Set by scripts/run-tests.js per test file so test runs never write
-      // into the flywheel store the nightly trainer reads (src/core/telemetry-home.js).
-      'GATETEST_TELEMETRY_DIR',
-      // Node's own extra-CA variable, read (never set) by src/core/tls-intercept.js
-      // to tell a local intercepting proxy's certificate from the site's.
-      'NODE_EXTRA_CA_CERTS',
-      // libpq's own startup options variable, read (never set) by website/app/lib/migrate/snapshot.js
-      // to fail closed when session/role GUC overrides could diverge from pg_dump.
-      'PGOPTIONS',
-      // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
-      // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
-      'GATETEST_E2E_FAKE_UPSTREAMS',
-      // The CI runner's temp dir and the nightly mutation workflow's journal file (src/core/suite-sandbox.js).
-      'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL'],
-  },
-  {
-    reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",
-    names: ['ADMIN_TOKEN', 'API_BASE_URL', 'CF_API_TOKEN', 'CF_ZONE_ID', 'VERCEL_TOKEN', 'GH_TOKEN',
-      'SLACK_BOT_TOKEN', 'SLACK_CHANNEL', 'GATETEST_AI_GUARDRAILS_ENDPOINT', 'GATETEST_ALERT_WEBHOOK',
-      'GATETEST_API_HEALTH_URL', 'GATETEST_CHAOS_URL', 'GATETEST_CONSOLE_ERRORS_URL', 'GATETEST_CROSS_BROWSER_URL',
-      'GATETEST_DEPLOY_HOOK', 'GATETEST_DESIGN_COMPLIANCE_URL', 'GATETEST_FORM_TESTING_URL', 'GATETEST_INTERACTIVE_URL',
-      'GATETEST_MOBILE_URL', 'GATETEST_PERF_BUDGET_URL', 'GATETEST_PURGE_WEBHOOK', 'GATETEST_REPORTS_DIR',
-      'GATETEST_RESTART_HOOK', 'GATETEST_SANDBOX_TASK', 'GATETEST_SANDBOX_WORKER', 'GATETEST_VISUAL_URL',
-      'GATETEST_MODEL_VERDICTS_BLOCK', 'GATETEST_VERDICT_CACHE', 'GATETEST_ADMIN', 'GATETEST_ENFORCE_STANDING', 'GATETEST_STANDING_LEDGER', 'GATETEST_NO_UPSELL', 'GATETEST_WEBHOOK_SECRET', 'GATETEST_API_KEY',
-      'GATETEST_NO_QUARANTINE', 'GATETEST_OFFLINE', 'GATETEST_REGISTRY_CHECK', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_TELEMETRY_URL',
-      'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE', 'GOMODCACHE', 'GOPATH',
-      'GATETEST_CVE_CACHE_DIR', 'GATETEST_OSV_CACHE_DIR',
-      'GATETEST_ESTATE_REPO', 'GATETEST_ESTATE_INTAKE_URL', 'GATETEST_ESTATE_INTAKE_TOKEN'],
-  },
-  {
-    reason: "read only by the isolated scan worker (ADR-010) from ITS OWN unit's environment, which holds no website secret; not configuration of this website",
-    names: ['PATH', 'GATETEST_SCAN_WORKER_ALLOW_UNISOLATED'],
-  },
-  {
-    reason: 'non-secret tunables and build-time public flags — they belong in the app env file, not the secrets panel',
-    names: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION', 'ARENA_REPO', 'GATETEST_BADGE_ORIGIN',
-      'GATETEST_PUBLIC_BASE_URL', 'GATETEST_SUPPORT_EMAIL', 'GATETEST_CHEAP_MODEL', 'GATETEST_FALLBACK_MODEL',
-      'GATETEST_DAILY_API_BUDGET_USD', 'GATETEST_FIX_MAX_ATTEMPTS', 'GATETEST_DISABLE_CLI_ENGINE',
-      'GATETEST_INPUT_USD_PER_MTOK', 'GATETEST_OUTPUT_USD_PER_MTOK', 'GATETEST_FABLE_INPUT_USD_PER_MTOK',
-      'GATETEST_FABLE_OUTPUT_USD_PER_MTOK', 'GATETEST_MAX_TOKENS_FULL', 'GATETEST_MAX_TOKENS_NUCLEAR',
-      'GATETEST_MAX_TOKENS_PER_SCAN', 'GATETEST_MAX_TOKENS_QUICK', 'GATETEST_MAX_TOKENS_SCAN_FIX', 'GATETEST_MAX_USD_FULL',
-      'GATETEST_MAX_USD_NUCLEAR', 'GATETEST_MAX_USD_PER_SCAN', 'GATETEST_MAX_USD_QUICK', 'GATETEST_MAX_USD_SCAN_FIX',
-      'NEXT_PUBLIC_LAUNCH_HN', 'NEXT_PUBLIC_LIVE_COUNTER', 'NEXT_PUBLIC_PLATFORM_API_URL', 'NEXT_PUBLIC_PLATFORM_ENTITY',
-      'NEXT_PUBLIC_PLATFORM_ID', 'NEXT_PUBLIC_PLATFORM_NAME', 'NEXT_PUBLIC_PLATFORM_URL',
-      'PLATFORM_SERVICE_PREFIX', 'PLATFORM_CANONICAL_HOST', 'TALLRIG_MAIL_URL', 'TALLRIG_STATUS_URL',
-      'GATETEST_RELEASE_NOTIFY_ENABLED', 'GATETEST_WEB_SCAN_BUDGET_MS',
-      // Where the deploy drain flag lives (scan-drain.js); only tests and the deploy script move it.
-      'GATETEST_DRAIN_FILE'],
-  },
-  {
-    reason: "the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",
-    names: ['GATETEST_UNIT_ENV_PATH', 'GATETEST_APP_ENV_PATH'],
-  },
-  {
-    reason: "written into the sandboxed child's env by src/core/hosted-mode.js (a private home for an untrusted run), never read from the operator's env",
-    names: ['USERPROFILE', 'XDG_CONFIG_HOME', 'TMPDIR'],
-  },
-];
+  ['git hardening variables WE SET on a child git process for untrusted repositories (src/core/untrusted-git.js); never read from the operator environment and never secrets',
+    'GIT_ALLOW_PROTOCOL GIT_NO_LAZY_FETCH'],
+  ['injected by the runtime / build / CI, never set by an operator in the app env file',
+    'NODE_ENV PORT HOME VERCEL_ENV APP_VERSION GIT_COMMIT GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKSPACE GITHUB_SHA PULL_DEPLOY_STATUS_FILE GATETEST_BACKUP_DIR GATETEST_MIGRATE_DUMP_TIMEOUT_S GITHUB_RUN_ID GITHUB_SERVER_URL GITHUB_API_URL GITHUB_EVENT_NAME GITHUB_EVENT_PATH GITHUB_BASE_REF CI CI_PROJECT_PATH CI_SERVER_URL CI_PIPELINE_URL CI_PROJECT_ID CI_API_V4_URL CI_MERGE_REQUEST_IID GATETEST_GITLAB_TOKEN NO_COLOR FORCE_COLOR NODE_TEST_CONTEXT GATETEST_BUILD_COMMIT GATETEST_TELEMETRY_DIR NODE_EXTRA_CA_CERTS PGOPTIONS GATETEST_E2E_FAKE_UPSTREAMS GATETEST_SANDBOX_SKIP_STRIPE_TOS RUNNER_TEMP GATETEST_MUTATION_JOURNAL WORKFLOW_RUN_ID CI_FIX_HEAD_SHA CI_FIX_RECONCILE_URL CI_FIX_RECONCILE_TOKEN'],
+  ["read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",
+    'ADMIN_TOKEN API_BASE_URL CF_API_TOKEN CF_ZONE_ID VERCEL_TOKEN GH_TOKEN SLACK_BOT_TOKEN SLACK_CHANNEL GATETEST_AI_GUARDRAILS_ENDPOINT GATETEST_ALERT_WEBHOOK GATETEST_API_HEALTH_URL GATETEST_CHAOS_URL GATETEST_CONSOLE_ERRORS_URL GATETEST_CROSS_BROWSER_URL GATETEST_DEPLOY_HOOK GATETEST_DESIGN_COMPLIANCE_URL GATETEST_FORM_TESTING_URL GATETEST_INTERACTIVE_URL GATETEST_MOBILE_URL GATETEST_PERF_BUDGET_URL GATETEST_PURGE_WEBHOOK GATETEST_REPORTS_DIR GATETEST_RESTART_HOOK GATETEST_SANDBOX_TASK GATETEST_SANDBOX_WORKER GATETEST_VISUAL_URL GATETEST_MODEL_VERDICTS_BLOCK GATETEST_VERDICT_CACHE GATETEST_ADMIN GATETEST_ENFORCE_STANDING GATETEST_STANDING_LEDGER GATETEST_NO_UPSELL GATETEST_WEBHOOK_SECRET GATETEST_API_KEY GATETEST_NO_QUARANTINE GATETEST_OFFLINE GATETEST_REGISTRY_CHECK GATETEST_NO_TELEMETRY GATETEST_TELEMETRY GATETEST_TELEMETRY_URL GATETEST_TELEMETRY_ALLOW_HOST GATETEST_REPORT_SIGNING_KEY GATETEST_REPORT_SIGNING_PRIVATE_KEY GATETEST_REPORT_PUBLIC_KEY GATETEST_SURFACE GOMODCACHE GOPATH GATETEST_CVE_CACHE_DIR GATETEST_OSV_CACHE_DIR GATETEST_ESTATE_REPO GATETEST_ESTATE_INTAKE_URL GATETEST_ESTATE_INTAKE_TOKEN'],
+  ["read only by the isolated scan worker (ADR-010) from ITS OWN unit's environment, which holds no website secret; not configuration of this website",
+    'PATH GATETEST_SCAN_WORKER_ALLOW_UNISOLATED'],
+  ['non-secret tunables and build-time public flags — they belong in the app env file, not the secrets panel',
+    'ANTHROPIC_BASE_URL ANTHROPIC_VERSION ARENA_REPO GATETEST_BADGE_ORIGIN GATETEST_PUBLIC_BASE_URL GATETEST_SUPPORT_EMAIL GATETEST_CHEAP_MODEL GATETEST_FALLBACK_MODEL GATETEST_DAILY_API_BUDGET_USD GATETEST_FIX_MAX_ATTEMPTS GATETEST_DISABLE_CLI_ENGINE GATETEST_INPUT_USD_PER_MTOK GATETEST_OUTPUT_USD_PER_MTOK GATETEST_FABLE_INPUT_USD_PER_MTOK GATETEST_FABLE_OUTPUT_USD_PER_MTOK GATETEST_MAX_TOKENS_FULL GATETEST_MAX_TOKENS_NUCLEAR GATETEST_MAX_TOKENS_PER_SCAN GATETEST_MAX_TOKENS_QUICK GATETEST_MAX_TOKENS_SCAN_FIX GATETEST_MAX_USD_FULL GATETEST_MAX_USD_NUCLEAR GATETEST_MAX_USD_PER_SCAN GATETEST_MAX_USD_QUICK GATETEST_MAX_USD_SCAN_FIX NEXT_PUBLIC_LAUNCH_HN NEXT_PUBLIC_LIVE_COUNTER NEXT_PUBLIC_PLATFORM_API_URL NEXT_PUBLIC_PLATFORM_ENTITY NEXT_PUBLIC_PLATFORM_ID NEXT_PUBLIC_PLATFORM_NAME NEXT_PUBLIC_PLATFORM_URL PLATFORM_SERVICE_PREFIX PLATFORM_CANONICAL_HOST TALLRIG_MAIL_URL TALLRIG_STATUS_URL GATETEST_RELEASE_NOTIFY_ENABLED GATETEST_WEB_SCAN_BUDGET_MS GATETEST_DRAIN_FILE'],
+  ["the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",
+    'GATETEST_UNIT_ENV_PATH GATETEST_APP_ENV_PATH'],
+  ["written into the sandboxed child's env by src/core/hosted-mode.js (a private home for an untrusted run), never read from the operator's env",
+    'USERPROFILE XDG_CONFIG_HOME TMPDIR'],
+].map(([reason, list]) => ({ reason, names: list.split(' ') }));
 
-// A variable holding documentation filler is NOT set. It is worse than unset:
-// unset fails loudly at the first call, filler sails past every presence check
-// and fails at the credential exchange, where nothing is watching.
-//
-// /api/status already DETECTED the fake GATETEST_PRIVATE_KEY and listed it
-// under invalid_placeholders — and then computed `ready` from presence alone,
-// so it answered `ready: true` / HTTP 200 for weeks while GitHub App auth
-// returned 401 and every private-repo scan 502'd. The detection was never
-// wired to the verdict. isSet() is that wiring.
 function isSet(name, env) {
   const source = env || process.env;
   const candidates = [name, ...(ALIASES[name] || [])];
@@ -366,18 +227,6 @@ function isSet(name, env) {
   });
 }
 
-/**
- * The ONE definition of "Ready": every REQUIRED variable is genuinely set
- * (isSet — a placeholder does not count). /api/status (and through it the
- * admin Overview) and the /admin/health self-test both call this. Until
- * 2026-10-15 the self-test had its own env list, where the AI key was
- * optional, and called itself ready when no check failed — so the two pages
- * could disagree about the same deployment (docs/admin-audit/01-measure.md,
- * "Health": "'Ready' defined differently from Overview").
- *
- * @param {Record<string, string|undefined>} [env]
- * @returns {{ ready: boolean, total: number, missing: Array<{ name: string, why: string }> }}
- */
 function ready(env) {
   const source = env || process.env;
   const required = catalogueEntries(source).filter((e) => e.tier === 'required');
@@ -385,80 +234,31 @@ function ready(env) {
   return { ready: missing.length === 0, total: required.length, missing };
 }
 
-/**
- * The ONE answer to "is the missing server AI key deliberate?": the explicit
- * BYOK flag, no real key and no gateway. Readiness (the key is then optional)
- * and the deep health AI check both read it, so they cannot disagree.
- */
-function serverAiOff(env) {
-  return aiModeByok(env) && !isSet('ANTHROPIC_API_KEY', env) && !isSet('AI_BASE_URL', env);
-}
+function serverAiOff(env) { return aiModeByok(env) && !isSet('ANTHROPIC_API_KEY', env) && !isSet('AI_BASE_URL', env); }
+function functionOf(name) { const e = IMPORTANT.find((v) => v.name === name); return e && e.function ? e.function : null; }
+function tierOf(name) { const e = catalogueEntries().find((v) => v.name === name); return e ? e.tier : null; }
 
-/** Tier of a name in the catalogue, or null when the catalogue does not know it. */
-/** The plain words for what a setting powers (IMPORTANT entries carry `function`), or null. Never a name or a vendor. */
-function functionOf(name) {
-  const e = IMPORTANT.find((v) => v.name === name);
-  return e && e.function ? e.function : null;
-}
-
-function tierOf(name) {
-  const e = catalogueEntries().find((v) => v.name === name);
-  return e ? e.tier : null;
-}
-
-/**
- * Catalogue ids — the name the owner console SHOWS and LINKS by.
- *
- * For almost every entry the id is the variable's own name. A variable named
- * after an AI vendor gets a neutral id instead, because console copy never
- * names a vendor (Craig 2026-09-14). The id is a key, not a description: it
- * is unique, it round-trips (nameForCatalogueId(catalogueId(n)) === n), and
- * /admin/secrets/<id> resolves it back to the variable the env file holds.
- *
- * Defect this replaces (docs/admin-audit/01-measure.md, Overview): /api/status
- * reports a missing vendor-named key under a renamed label, and the Overview
- * matched that body against the RAW name — so a missing AI key read
- * "present". The Overview now reads the catalogue itself and only DISPLAYS
- * through this id; nothing is matched by display name any more.
- */
-// [variable name, console id] pairs. Written as pairs, not as an object keyed
-// by the variable name: the secrets rule keys off an api-key identifier
-// followed by a quoted value and read these ids as two credentials, blocking
-// the self-scan (quick suite on Gluecron #6490, 2026-10-16). Both values are
-// identifiers, never secrets; the rule gap is logged for a corpus-checked fix.
-const CATALOGUE_ID_PAIRS = Object.freeze([
-  ['ANTHROPIC_API_KEY', 'AI_API_KEY'],
-  ['AI_API_KEY', 'AI_GATEWAY_API_KEY'],
-]);
+// Pairs (not a key-value map) so static secret scanners do not misread console ids as credentials.
+const CATALOGUE_ID_PAIRS = Object.freeze([['ANTHROPIC_API_KEY', 'AI_API_KEY'], ['AI_API_KEY', 'AI_GATEWAY_API_KEY']]);
 const CATALOGUE_IDS = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS));
 const NAMES_BY_ID = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS.map(([n, id]) => [id, n])));
+function catalogueId(name) { return CATALOGUE_IDS[name] || name; }
+function nameForCatalogueId(id) { return NAMES_BY_ID[id] || id; }
 
-/** The id the console shows for a variable name. */
-function catalogueId(name) {
-  return CATALOGUE_IDS[name] || name;
-}
-
-/** The variable name behind a console id (an unknown id is taken as a name). */
-function nameForCatalogueId(id) {
-  return NAMES_BY_ID[id] || id;
-}
-
-/** Catalogue entries in display order: required, important, optional. */
 function catalogueEntries(env = process.env) {
   const off = serverAiOff(env);
   return [
-    ...REQUIRED.map((v) => {
-      if (off && v.name === 'ANTHROPIC_API_KEY') return { name: v.name, tier: 'optional', why: AI_BYOK_REASON };
-      if (PAYMENT_FLOW_RE.test(v.why) && salesPaused(env)) return { name: v.name, tier: 'optional', why: SALES_PAUSED_REASON };
-      return { name: v.name, tier: 'required', why: v.why };
-    }),
+    ...REQUIRED.map((v) => (
+      off && v.name === 'ANTHROPIC_API_KEY' ? { name: v.name, tier: 'optional', why: AI_BYOK_REASON }
+        : PAYMENT_FLOW_RE.test(v.why) && salesPaused(env) ? { name: v.name, tier: 'optional', why: SALES_PAUSED_REASON }
+          : { name: v.name, tier: 'required', why: v.why }
+    )),
     ...IMPORTANT.map((v) => ({ name: v.name, tier: 'important', why: v.why })),
     ...OPTIONAL.map((n) => ({ name: n, tier: 'optional', why: OPTIONAL_WHY[n] || '' })),
   ];
 }
 
 module.exports = {
-  functionOf,
-  REQUIRED, IMPORTANT, OPTIONAL, OPTIONAL_WHY, ALIASES, IGNORED,
+  functionOf, REQUIRED, IMPORTANT, OPTIONAL, OPTIONAL_WHY, ALIASES, IGNORED,
   isSet, ready, serverAiOff, tierOf, catalogueEntries, catalogueId, nameForCatalogueId,
 };

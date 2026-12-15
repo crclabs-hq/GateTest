@@ -365,11 +365,11 @@ describe('"Sign in with Google" on /admin: next=/admin rides through the OAuth r
     const sessionGate = require(path.join(LIB, 'session-gate.js'));
     jar = cookieJar();
     const headersMock = { cookies: async () => jar };
+    const stubUnavailable = { authUnavailable: (p) => ({ status: 503, provider: p }) };
+    const oauthStart = loadTs(path.join(LIB, 'oauth-start.ts'), { 'next/server': fakeNextServer, 'next/headers': headersMock,
+      './customer-session': cs, './session-gate': sessionGate, './auth-unavailable': stubUnavailable });
     startRoute = loadTs(path.join(WEB, 'app', 'api', 'auth', 'google', 'route.ts'), {
-      'next/server': fakeNextServer, 'next/headers': headersMock,
-      '../../../lib/customer-session': cs, '../../../lib/session-gate': sessionGate,
-      '../../../lib/auth-unavailable': { authUnavailable: (p) => ({ status: 503, provider: p }) },
-    });
+      '../../../lib/customer-session': cs, '../../../lib/oauth-start': oauthStart });
     // PR #999's claim import, stubbed with the REAL cookie name (from the CJS
     // rules module) and a no-op save — faithful here because this suite never
     // sets a claim cookie, so the real saveClaimOnSignIn would no-op too.

@@ -1,5 +1,6 @@
 import "../home.css";
 import "../home-lower.css";
+import "../home-flagship.css";
 import "./product.css";
 import Link from "next/link";
 import type { Metadata } from "next";
@@ -13,6 +14,7 @@ import { productBySlug, type ProductDef } from "./product-data";
 import { ProductSample } from "./ProductSamples";
 import { SceneBackdrop } from "@/app/components/visual/SceneBackdrop";
 import { Atmosphere } from "@/app/components/visual/Atmosphere";
+import { HardwareLoop } from "@/app/components/visual/HardwareLoop";
 import type { SceneKey } from "@/app/components/visual/scenes";
 
 
@@ -58,7 +60,28 @@ const SCENE_BY_PRODUCT: Record<string, SceneKey> = {
   continuous: "platform",
 };
 
+const VIDEO_BY_PRODUCT: Partial<Record<string, { src: string; poster?: string; caption: string; badge: string }>> = {
+  "scan-and-fix": {
+    src: "/hero/microvm-chamber-loop.mp4",
+    poster: "/hero/microvm-chamber-poster.jpg",
+    caption: "Isolated remediation & regression verification",
+    badge: "Scan + Fix",
+  },
+  forensic: {
+    src: "/hero/ed25519-seal-loop.mp4",
+    poster: "/hero/ed25519-seal-poster.jpg",
+    caption: "Signed forensic & boardroom evidence pack",
+    badge: "Forensic",
+  },
+  continuous: {
+    src: "/hero/gate-arch-loop.mp4",
+    caption: "Continuous org-flat pull request verification",
+    badge: "Org-Flat",
+  },
+};
+
 function Hero({ p }: { p: ProductDef }) {
+  const film = VIDEO_BY_PRODUCT[p.slug];
   return (
     <section className="pt-hero" aria-labelledby="pt-h1">
       <SceneBackdrop scene={SCENE_BY_PRODUCT[p.slug] ?? "product"} priority side="wash" />
@@ -81,10 +104,21 @@ function Hero({ p }: { p: ProductDef }) {
           </PaidOnly>
         </div>
         <div className="pt-hero-art">
-          <div className="pt-bezel">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={p.art.src} srcSet={p.art.srcSet} sizes="(min-width: 900px) 52vw, 100vw" width={p.art.w} height={p.art.h} alt="" fetchPriority="high" decoding="async" />
-          </div>
+          {film ? (
+            <HardwareLoop
+              src={film.src}
+              poster={film.poster ?? p.art.src}
+              caption={film.caption}
+              badge={film.badge}
+              priority
+              hideBar
+            />
+          ) : (
+            <div className="pt-bezel">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={p.art.src} srcSet={p.art.srcSet} sizes="(min-width: 900px) 52vw, 100vw" width={p.art.w} height={p.art.h} alt="" fetchPriority="high" decoding="async" />
+            </div>
+          )}
           <dl className="pt-facts hm-plate">
             {p.facts.map(([fig, label]) => (
               <div key={label}><dt>{label}</dt><dd>{fig}</dd></div>

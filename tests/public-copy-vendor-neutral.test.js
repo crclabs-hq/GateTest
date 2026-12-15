@@ -101,7 +101,7 @@ const SCOPE_FILES = [
   'lib/ai-ci-fixer-core.js',                // CI-fixer PR / issue bodies
   'lib/ai-ci-fixer-claude.js',              // CI-fixer error text (lastError in the issue body) and stderr log lines
   'lib/ai-ci-fixer-diagnose.js',
-  'lib/nuclear-diagnoser.js',               // synced from website/app/lib — explain_finding text, forensic markdown
+  'src/core/nuclear-diagnoser.js',          // canonical (GT-S.0); lib/ and website/app/lib are re-export shims
   'lib/pr-composer.js',                     // synced from website/app/lib — compose_pr / fix PR body
   'packages/mcp-server/nuclear-diagnoser.js', // hand copies of the two above
   'packages/mcp-server/pr-composer.js',
@@ -255,7 +255,7 @@ describe('public copy is vendor-neutral', () => {
       'website/app/checkout/success/page.tsx',
       'website/app/components/site-nav.ts', 'website/app/lib/mcp-remote-core.cjs', 'website/public/manifest.json',
       // engine output
-      'src/modules/fake-fix-detector.js', 'lib/ai-ci-fixer-core.js', 'lib/nuclear-diagnoser.js', 'lib/pr-composer.js',
+      'src/modules/fake-fix-detector.js', 'lib/ai-ci-fixer-core.js', 'src/core/nuclear-diagnoser.js', 'lib/pr-composer.js',
       'packages/mcp-server/nuclear-diagnoser.js', 'website/app/lib/executive-summary.js']) {
       assert.ok(files.includes(must), `${must} must be in scope`);
     }
@@ -408,7 +408,7 @@ describe('engine output is vendor-neutral', () => {
 
   it('the failure prefix every renderer writes on an AI call failure is "AI provider error"', () => {
     const renderers = [
-      'website/app/lib/nuclear-diagnoser.js', 'lib/nuclear-diagnoser.js', 'packages/mcp-server/nuclear-diagnoser.js',
+      'src/core/nuclear-diagnoser.js', 'packages/mcp-server/nuclear-diagnoser.js',
       'website/app/lib/cross-finding-correlator.js', 'website/app/lib/executive-summary.js',
       'website/app/lib/architecture-annotator.js', 'website/app/lib/pair-review.js', 'website/app/lib/test-generator.js',
     ];

@@ -18,6 +18,7 @@ const { ruleIdentity } = require('./rule-identity');
 const { diagnosticText } = require('./diagnostic');
 const { tailOutput, scrubLocalPaths } = require('./fix-proof');
 const { checkPatchSyntax } = require('./fix-guard');
+const { screenPatchContent } = require('./patch-security-screen');
 const { buildMicroVmScanJobSpec, verifyMicroVmDispatchResult } = require('./microvm-job-contract');
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -60,7 +61,7 @@ function resolveContainedPath(sandboxRoot, rawPath) {
   return { ok: true, absPath: resolved, relPath: toPosix(rel) };
 }
 
-function applyPatchesInSandbox(sandboxRoot, patches) {
+function applyPatchesInSandbox(sandboxRoot, patches, screenOpts = {}) {
   if (!Array.isArray(patches) || patches.length === 0) return { ok: false, reason: 'No candidate patches were provided' };
   const items = [];
   for (const patch of patches) {
@@ -68,15 +69,35 @@ function applyPatchesInSandbox(sandboxRoot, patches) {
     if (typeof content !== 'string') return { ok: false, reason: 'Patch rejected: patch content must be a string' };
     const check = resolveContainedPath(sandboxRoot, patch && (patch.file ?? patch.path));
     if (!check.ok) return check;
+    let before = '';
+    try {
+      const st = fs.lstatSync(check.absPath);
+      if (st.isSymbolicLink() || !st.isFile()) return { ok: false, reason: `Patch path rejected: ${check.relPath} is not a regular file` };
+      before = fs.readFileSync(check.absPath, 'utf8');
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') return { ok: false, reason: `Patch path rejected: ${check.relPath} unreadable (${(err && err.code) || 'error'})` };
+    }
+    const screen = screenPatchContent(before, content, check.relPath, screenOpts);
+    if (!screen.ok) {
+      return {
+        ok: false,
+        reason: `Security screen rejected patch for ${check.relPath}: ${screen.reason}`,
+        securityCheck: { status: screen.state === 'not_checked' ? CHECK_STATUS.NOT_CHECKED : CHECK_STATUS.FAILED, passed: false, state: screen.state, reason: screen.reason, classes: screen.classes },
+      };
+    }
     items.push({ absPath: check.absPath, relPath: check.relPath, content });
   }
   for (const item of items) {
-    const dir = path.dirname(item.absPath);
-    fs.mkdirSync(dir, { recursive: true });
-    if (!isInsideRoot(sandboxRoot, fs.realpathSync(dir))) return { ok: false, reason: 'Patch path rejected: target directory resolves outside sandbox root' };
-    fs.writeFileSync(item.absPath, item.content, 'utf8');
+    try {
+      const dir = path.dirname(item.absPath);
+      fs.mkdirSync(dir, { recursive: true });
+      if (!isInsideRoot(sandboxRoot, fs.realpathSync(dir))) return { ok: false, reason: 'Patch path rejected: target directory resolves outside sandbox root' };
+      fs.writeFileSync(item.absPath, item.content, 'utf8');
+    } catch (err) {
+      return { ok: false, reason: `Patch path rejected: ${item.relPath} could not be written (${(err && err.code) || 'error'})` };
+    }
   }
-  return { ok: true, patchedFiles: [...new Set(items.map((i) => i.relPath))] };
+  return { ok: true, patchedFiles: [...new Set(items.map((i) => i.relPath))], securityCheck: { status: CHECK_STATUS.PASSED, passed: true, state: 'clean', reason: null, classes: [] } };
 }
 
 function normalizeFinding(raw, sandboxRoot) {
@@ -286,13 +307,15 @@ async function runLintStep({ sandboxRoot, projectRoot, patchedFiles, timeoutMs, 
   });
 }
 
-function buildProofResult({ moduleId, ruleId, targetFile, patchedFiles, ruleCheck, testCheck, parseCheck, lintCheck, overrideReason, vmMode }) {
+function buildProofResult({ moduleId, ruleId, targetFile, patchedFiles, ruleCheck, testCheck, parseCheck, lintCheck, securityCheck, overrideReason, vmMode }) {
   const parseC = parseCheck || { status: CHECK_STATUS.NOT_CHECKED, reason: 'Syntax check did not execute' };
   const lintC = lintCheck || { status: CHECK_STATUS.NOT_CHECKED, reason: 'Lint did not execute' };
-  const hardFail = parseC.status === CHECK_STATUS.FAILED || lintC.status === CHECK_STATUS.FAILED;
+  const secC = securityCheck || { status: CHECK_STATUS.NOT_CHECKED, reason: 'Security screen did not execute' };
+  const hardFail = parseC.status === CHECK_STATUS.FAILED || lintC.status === CHECK_STATUS.FAILED || secC.status === CHECK_STATUS.FAILED || secC.status === CHECK_STATUS.NOT_CHECKED;
   const proven = !overrideReason && !hardFail && ruleCheck.status === CHECK_STATUS.PASSED && testCheck.status === CHECK_STATUS.PASSED;
   const reasons = overrideReason ? [overrideReason] : [parseC.status === CHECK_STATUS.FAILED ? `Syntax check failed: ${parseC.reason}` : '', lintC.status === CHECK_STATUS.FAILED ? lintC.reason : '', ruleCheck.status !== CHECK_STATUS.PASSED ? (ruleCheck.reason || `Rule re-run ${ruleCheck.status}`) : '', testCheck.status !== CHECK_STATUS.PASSED ? (testCheck.reason || `Test suite ${testCheck.status}`) : ''].filter(Boolean);
-  const proof = { proven, status: proven ? PROOF_STATUS.PROVEN : PROOF_STATUS.NOT_PROVEN, withhold: !proven, reason: proven ? null : reasons.join('; '), moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, patchedFiles: patchedFiles || [], ruleCheck, testCheck, parseCheck: parseC, lintCheck: lintC };
+  if (!overrideReason && secC.status !== CHECK_STATUS.PASSED) reasons.unshift(secC.reason || `Security screen ${secC.status}`);
+  const proof = { proven, status: proven ? PROOF_STATUS.PROVEN : PROOF_STATUS.NOT_PROVEN, withhold: !proven, reason: proven ? null : reasons.join('; '), moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, patchedFiles: patchedFiles || [], ruleCheck, testCheck, parseCheck: parseC, lintCheck: lintC, securityCheck: secC };
   // Only the isolated-VM path may open a PR without a test result, and only when
   // nothing else failed; a failing test is never openable.
   proof.testsNotChecked = Boolean(vmMode && !proven && !overrideReason && !hardFail && ruleCheck.status === CHECK_STATUS.PASSED && testCheck.status === CHECK_STATUS.NOT_CHECKED && testCheck.noTier === true);
@@ -302,7 +325,7 @@ function buildProofResult({ moduleId, ruleId, targetFile, patchedFiles, ruleChec
 }
 
 async function proveFix(options = {}) {
-  const { projectRoot, patches, moduleId, ruleId, targetFile, testCommand, runModuleCheck, runTestCommand, runLint, timeoutMs, requireMicroVm, microvm } = options || {};
+  const { projectRoot, patches, moduleId, ruleId, targetFile, testCommand, runModuleCheck, runTestCommand, runLint, timeoutMs, requireMicroVm, microvm, screenPatch, screenTimeoutMs } = options || {};
   const vmMode = requireMicroVm === true;
   const boundedTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS;
   const ruleCheck0 = { status: CHECK_STATUS.NOT_CHECKED, passed: false, moduleId: moduleId || null, ruleId: ruleId || null, targetFile: targetFile ? normRelPath(targetFile) : null, originalFindingGone: null, remainingMatches: [], newBlockingFindings: [], reason: 'Rule re-run did not execute' };
@@ -312,16 +335,16 @@ async function proveFix(options = {}) {
   if (sandbox.error) return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: [], ruleCheck: ruleCheck0, testCheck: testCheck0, overrideReason: 'Could not create an isolated sandbox copy of the project' });
   try {
     const sandboxRoot = fs.realpathSync(sandbox.dir);
-    const applied = applyPatchesInSandbox(sandboxRoot, patches);
-    if (!applied.ok) return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: [], ruleCheck: ruleCheck0, testCheck: testCheck0, overrideReason: applied.reason });
+    const applied = applyPatchesInSandbox(sandboxRoot, patches, { screenFn: screenPatch, timeoutMs: screenTimeoutMs });
+    if (!applied.ok) return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: [], ruleCheck: ruleCheck0, testCheck: testCheck0, securityCheck: applied.securityCheck, overrideReason: applied.reason });
     const parseCheck = checkPatchSyntax(patches.map((p) => ({ file: normRelPath(p.file ?? p.path), content: p.content ?? p.fixed })));
     if (parseCheck.status === CHECK_STATUS.FAILED) {
-      return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck: ruleCheck0, testCheck: testCheck0, parseCheck, overrideReason: `Syntax check failed: ${parseCheck.reason}` });
+      return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck: ruleCheck0, testCheck: testCheck0, parseCheck, securityCheck: applied.securityCheck, overrideReason: `Syntax check failed: ${parseCheck.reason}` });
     }
     const lintCheck = await runLintStep({ sandboxRoot, projectRoot, patchedFiles: applied.patchedFiles, timeoutMs: boundedTimeout, runLint });
     const ruleCheck = await runRuleStep({ sandboxRoot, projectRoot, moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, runModuleCheck });
     const testCheck = vmMode ? await runMicroVmTestStep({ sandboxRoot, testCommand, timeoutMs: boundedTimeout, microvm }) : await runTestStep({ sandboxRoot, testCommand, timeoutMs: boundedTimeout, runTestCommand });
-    return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck, testCheck, parseCheck, lintCheck, vmMode });
+    return buildProofResult({ moduleId, ruleId, targetFile, patchedFiles: applied.patchedFiles, ruleCheck, testCheck, parseCheck, lintCheck, securityCheck: applied.securityCheck, vmMode });
   } finally {
     removeTree(sandbox.dir);
   }

@@ -28,7 +28,8 @@
  * files, configurable.
  */
 
-const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, scanOutputForLeaks } = require('./prompt-injection-guard');
+const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('./prompt-injection-guard');
+const { invokeGuardedAi } = require('./guarded-ai-invoke');
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
 
@@ -306,52 +307,20 @@ async function annotateArchitecture(opts) {
   }
 
   const prompt = buildArchitecturePrompt({ summary, sampleFiles: sample, repoUrl });
+  const sampleFiles = sample.map((s) => ({ path: s.path, bytes: s.originalBytes }));
 
-  let raw;
-  try {
-    raw = await askClaudeForArchitecture(prompt);
-  } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    return {
-      ok: false,
-      body: null,
-      summary,
-      sampleFiles: sample.map((s) => ({ path: s.path, bytes: s.originalBytes })),
-      reason: `AI provider error: ${message}`,
-    };
+  const call = await invokeGuardedAi(askClaudeForArchitecture, prompt);
+  if (!call.ok) {
+    const message = call.detail;
+    return call.kind === 'provider'
+      ? { ok: false, body: null, summary, sampleFiles, reason: `AI provider error: ${message}` }
+      : { ok: false, body: null, summary, sampleFiles, reason: call.reason };
   }
 
-  const leakScan = scanOutputForLeaks(raw);
-  if (!leakScan.safe) {
-    const ids = leakScan.leaks.map((l) => l.id).join(', ');
-    return {
-      ok: false,
-      body: null,
-      summary,
-      sampleFiles: sample.map((s) => ({ path: s.path, bytes: s.originalBytes })),
-      reason: `output suppressed — leak detected: ${ids}`,
-    };
-  }
-  raw = leakScan.redacted;
+  const parsed = parseArchitectureOutput(call.raw);
+  if (!parsed.ok) return { ok: false, body: null, summary, sampleFiles, reason: parsed.reason };
 
-  const parsed = parseArchitectureOutput(raw);
-  if (!parsed.ok) {
-    return {
-      ok: false,
-      body: null,
-      summary,
-      sampleFiles: sample.map((s) => ({ path: s.path, bytes: s.originalBytes })),
-      reason: parsed.reason,
-    };
-  }
-
-  return {
-    ok: true,
-    body: parsed.body,
-    summary,
-    sampleFiles: sample.map((s) => ({ path: s.path, bytes: s.originalBytes })),
-    reason: null,
-  };
+  return { ok: true, body: parsed.body, summary, sampleFiles, reason: null };
 }
 
 /**

@@ -27,6 +27,7 @@
 
 const healStore = require('../heal/store');
 const { applyUnifiedDiff } = require('../heal/unified-diff');
+const { screenSecurityRegressions } = require('../fix-security-regression');
 const { recordServerSpend } = require('../server-spend-guard');
 const { redactText } = require('../../../../src/core/redact');
 
@@ -155,7 +156,7 @@ async function bookDiagnosis(deps, { route, diag, booking }) {
  * Apply `patch` strictly to `content`, push `branch`, open a DRAFT PR.
  * @returns {Promise<{ ok: true, url: string, branch: string } | { ok: false, reason: string }>}
  */
-async function proposeDraftPr(host, repoCfg, { repoPath, content, patch, branch, title, commitMessage, body }) {
+async function proposeDraftPr(host, repoCfg, { repoPath, content, patch, branch, title, commitMessage, body, screenPatch }) {
   // Checked before the first host call, and again before each later write, so
   // no edit to this function can reach the host with a branch it did not check.
   const guard = () => checkMedicBranch(branch, host.defaultBranch);
@@ -163,6 +164,17 @@ async function proposeDraftPr(host, repoCfg, { repoPath, content, patch, branch,
   if (!refused.ok) return refused;
   const applied = applyUnifiedDiff(content, patch, { path: repoPath });
   if (!applied.ok) return { ok: false, reason: `patch did not apply: ${applied.reason}` };
+
+  const screenFn = typeof screenPatch === 'function' ? screenPatch : screenSecurityRegressions;
+  let screen;
+  try {
+    screen = await screenFn(content, applied.content, repoPath);
+  } catch (err) {
+    return { ok: false, reason: `security screen failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (!screen || screen.ok !== true) {
+    return { ok: false, reason: `security screen refused patch: ${(screen && screen.reason) || 'not checked'}` };
+  }
 
   const { client, token } = host;
   const created = await client.createBranch(repoCfg.owner, repoCfg.repo, branch, host.baseSha, token);
@@ -206,6 +218,30 @@ async function recordStoreFailure(deps, ctx, row, err) {
   return { id: row.id, status: 'failed', reason };
 }
 
+function buildMedicPrBody({ heading, metaLines, diagnosis, evidence, sentence }) {
+  return [
+    heading, '', ...metaLines, '', '### Diagnosis', diagnosis, '',
+    '### Evidence', '```json', JSON.stringify(evidence ?? null, null, 2), '```', '', sentence,
+  ].join('\n');
+}
+
+async function finalizeRowProposal(deps, ctx, row, summary, proposal) {
+  if (!proposal.ok) {
+    await healStore.markFailed(deps.sql, { id: row.id, reason: proposal.reason, medicRunId: ctx.runId });
+    return { ...summary, status: 'failed', reason: proposal.reason };
+  }
+  await healStore.markProposed(deps.sql, { id: row.id, proposalUrl: proposal.url });
+  return { ...summary, status: 'proposed', proposalUrl: proposal.url, branch: proposal.branch };
+}
+
+function formatStopReasons({ ledgerWriteFailed, storeWriteFailed, notProposed }) {
+  return [
+    ledgerWriteFailed ? 'spend could not be booked in the usage ledger — rung stopped' : null,
+    storeWriteFailed ? 'a heal_log write failed — rung stopped' : null,
+    ...notProposed,
+  ].filter(Boolean).join('; ');
+}
+
 module.exports = {
   MEDIC_HOST,
   MEDIC_BRANCH_PREFIX,
@@ -220,4 +256,7 @@ module.exports = {
   bookDiagnosis,
   proposeDraftPr,
   recordStoreFailure,
+  buildMedicPrBody,
+  finalizeRowProposal,
+  formatStopReasons,
 };

@@ -1,0 +1,12 @@
+Proprietary License
+
+Copyright (c) 2026 GateTest. All rights reserved.
+
+This Azure DevOps extension and its associated task scripts, manifests, and
+documentation (the "Software") are proprietary commercial software owned by
+GateTest.
+
+Use of the Software is governed by the GateTest Terms of Service
+(https://gatetest.io/legal/terms). Without prior written permission from
+GateTest, you may not redistribute, resell, sublicense, reverse-engineer,
+or create derivative works of the Software.

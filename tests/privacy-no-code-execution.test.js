@@ -23,12 +23,14 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const { BUILT_IN_MODULES } = require('../src/core/registry');
 const { stripStringsAndComments } = require('../src/core/source-strip');
 const { HOSTED_UNSAFE_MODULES } = require('../website/app/lib/cli-engine-runner');
+const { vmRunsCode } = require('./helpers/vm-run-vectors');
 
 const SENTENCE = 'the hosted engine does not execute your code';
 const PRIVACY = path.join(ROOT, 'website/app/legal/privacy/privacy-content-2.ts');
@@ -38,10 +40,8 @@ const RAW_SPAWN = /\b(?:execSync|execFileSync|spawnSync|spawn|execFile|fork)\s*\
 const CP_NAMES = new Set(['child_process', 'node:child_process']);
 const WORKER_NAMES = new Set(['worker_threads', 'node:worker_threads']);
 const VM_NAMES = new Set(['vm', 'node:vm']);
-// Running code: `vm.runInNewContext`, `script.runInThisContext()`. Constructing a
-// `new vm.Script` alone only COMPILES (syntax.js uses it as a parser), so it is
-// not a vector until something runs it.
-const VM_RUN = /\.\s*runIn\w*\s*\(|\bvm\s*\.\s*compileFunction\s*\(\s*[^)]*\)\s*\(/;
+// Running code through vm is judged on the AST by tests/helpers/vm-run-vectors.js: quiet only for a const
+// `new vm.Script('<literal>')` receiver (compiling a fixed string runs nothing of the project's).
 const NEW_WORKER = /\bnew\s+Worker\s*\(/;
 // `$$eval` / `page.$eval` are Playwright DOM queries, not eval.
 const EVAL_LIKE = /\bnew\s+Function\s*\(|(?<![\w$])eval\s*\(/;
@@ -93,7 +93,7 @@ function executionVectors(source) {
   if (RAW_SPAWN.test(masked)) vectors.push('raw spawn (bypasses _exec/_execFile)');
   if (has(CP_NAMES)) vectors.push('imports child_process directly');
   if (has(WORKER_NAMES) || NEW_WORKER.test(masked)) vectors.push('worker_threads');
-  if (VM_RUN.test(masked)) vectors.push('vm runs code');
+  if (vmRunsCode(source)) vectors.push('vm runs code');
   if (EVAL_LIKE.test(masked)) vectors.push('eval / new Function');
   if (hasDynamicLoad(source, masked) && !OWN_PLAYWRIGHT.test(source)) vectors.push('loads a non-literal path');
   return vectors;
@@ -122,17 +122,17 @@ function localRequires(source, file) {
 const GUARD_FILES = new Set(['hosted-mode.js', 'base-module.js']);
 
 /** Helper files (transitively, under src/) that `file` pulls in and that carry a vector: { relPath: [vectors] }. */
-function helperVectors(file) {
+function helperVectors(file, { root = ROOT, srcRoot = path.join(root, 'src') } = {}) {
   const seen = new Set([file]);
   const queue = [file];
   const hits = {};
   while (queue.length) {
     const cur = queue.pop();
     for (const dep of localRequires(fs.readFileSync(cur, 'utf8'), cur)) {
-      if (seen.has(dep) || !dep.startsWith(path.join(ROOT, 'src')) || GUARD_FILES.has(path.basename(dep))) continue;
+      if (seen.has(dep) || !dep.startsWith(srcRoot) || GUARD_FILES.has(path.basename(dep))) continue;
       seen.add(dep);
       const v = executionVectors(fs.readFileSync(dep, 'utf8'));
-      if (v.length) hits[path.relative(ROOT, dep)] = v;
+      if (v.length) hits[path.relative(root, dep)] = v;
       queue.push(dep);
     }
   }
@@ -207,6 +207,69 @@ describe('privacy: "the hosted engine does not execute your code"', () => {
     for (const src of quiet) assert.deepEqual(executionVectors(src), [], src);
   });
 
+  it('vm detector: the fixed-literal script idiom is quiet, every shape that can run text is flagged', () => {
+    const HEAD = "const vm = require('vm');\n";
+    const FIXED = HEAD + "const ctx = vm.createContext({ job: null });\nconst script = new vm.Script('job()');\nmodule.exports = (f) => { ctx.job = f; return script.runInContext(ctx, { timeout: 5 }); };\n";
+    assert.deepEqual(executionVectors(FIXED), [], 'control: exactly the env-exfil-parse shape');
+    const flagged = {
+      variableSource: HEAD + 'const s = new vm.Script(src);\ns.runInContext(ctx);\n',
+      template: HEAD + 'const s = new vm.Script(`job()`);\ns.runInContext(ctx);\n',
+      concat: HEAD + "const s = new vm.Script('job' + x);\ns.runInContext(ctx);\n",
+      letReassigned: HEAD + "let s = new vm.Script('job()');\ns = new vm.Script(src);\ns.runInContext(ctx);\n",
+      constAssigned: HEAD + "const s = new vm.Script('job()');\n[s] = [other];\ns.runInContext(ctx);\n",
+      twoScripts: HEAD + "const a = new vm.Script('job()');\nconst b = new vm.Script(src);\na.runInContext(ctx);\nb.runInContext(ctx);\n",
+      shadowed: HEAD + "const s = new vm.Script('job()');\nfunction f(s) { return s.runInContext(ctx); }\n",
+      direct: HEAD + 'vm.runInContext(code, ctx);\n',
+      destructured: HEAD + 'const { runInContext } = vm;\nrunInContext(code, ctx);\n',
+      computed: HEAD + "vm['runInContext'](code, ctx);\n",
+      computedScript: HEAD + "const s = new vm.Script('job()');\ns['run' + 'InContext'](ctx);\n",
+      alias: HEAD + 'const v = vm;\nv.runInContext(code, ctx);\n',
+      compileFunction: HEAD + 'vm.compileFunction(src)();\n',
+      compileFunctionDestructured: "const { compileFunction } = require('vm');\ncompileFunction(src)();\n",
+      sourceTextModule: HEAD + 'const m = new vm.SourceTextModule(src);\n',
+      inline: HEAD + 'new vm.Script(src).runInThisContext();\n',
+      scriptOptions: HEAD + "const s = new vm.Script('job()', { importModuleDynamically: loader });\ns.runInContext(ctx);\n",
+      literalEval: HEAD + "const s = new vm.Script('eval(job)');\ns.runInContext(vm.createContext({ job: src }));\n",
+      literalFunctionCall: HEAD + "const s = new vm.Script('Function(job)()');\ns.runInThisContext();\n",
+      literalRequire: HEAD + "const s = new vm.Script('require(job)');\ns.runInThisContext();\n",
+      literalNewFunction: HEAD + "new vm.Script('new Function(job)()').runInThisContext();\n",
+      literalCtorChain: HEAD + "const s = new vm.Script('job.constructor.constructor(job)()');\ns.runInThisContext();\n",
+      literalThisCtor: HEAD + "const s = new vm.Script('this.constructor.constructor(\"return process\")()');\ns.runInThisContext();\n",
+      literalBareEval: HEAD + "const s = new vm.Script('eval()');\ns.runInThisContext();\n",
+      callRebind: HEAD + "const s = new vm.Script('job()');\nconst o = new vm.Script(src);\ns.runInContext.call(o, ctx);\n",
+      reflectApply: HEAD + "const s = new vm.Script('job()');\nconst o = new vm.Script(src);\nReflect.apply(s.runInContext, o, [ctx]);\n",
+      destructuredMethod: HEAD + "const s = new vm.Script('job()');\nconst { runInContext } = s;\nrunInContext(ctx);\n",
+      bracketRequire: "require('vm')['runInNewContext'](src);\n",
+      computedUntrustedVar: HEAD + "const s = new vm.Script(src);\ns['run' + 'InThisContext']();\n",
+      computedUntrustedChain: HEAD + "new vm.Script(src)['run' + 'InThisContext']();\n",
+      scriptPrototypeCall: HEAD + "const s = new vm.Script(src);\nvm.Script.prototype['run' + 'InThisContext'].call(s);\n",
+      scriptAliasRequire: "const S = require('vm').Script;\nconst s = new S(src);\ns['run' + 'InThisContext']();\n",
+      fixedScriptConstructor: HEAD + "const s = new vm.Script('job()');\nconst bad = new s.constructor(src);\nbad['run' + 'InThisContext']();\n",
+      fixedScriptProto: HEAD + "const s = new vm.Script('job()');\nconst S = Object.getPrototypeOf(s).constructor;\nnew S(src)['run' + 'InThisContext']();\n",
+      fixedScriptDestructure: HEAD + "const s = new vm.Script('job()');\nconst { constructor: S } = s;\nnew S(src)['run' + 'InThisContext']();\n",
+      templateRequireVm: "const v = require(`vm`);\nv['run' + 'InNewContext'](src);\n",
+      templateRequireNodeVm: "const S = require(`node:vm`).Script;\nconst s = new S(src);\ns['run' + 'InThisContext']();\n",
+      moduleRequireVm: "const v = module.require('vm');\nv['run' + 'InNewContext'](src);\n",
+      builtinModuleVm: "const v = process.getBuiltinModule('vm');\nv['run' + 'InNewContext'](src);\n",
+      unparseable: HEAD + "const s = new vm.Script('job()');\ns.runInContext(ctx) @@@\n",
+    };
+    for (const [name, src] of Object.entries(flagged)) assert.ok(executionVectors(src).includes('vm runs code'), `${name} must be flagged`);
+    assert.ok(executionVectors(FIXED + "eval(readProjectFile());\n").length > 0, 'a literal script in a file that also evals is still flagged');
+  });
+
+  it('the parser passes scanned text as data: hostile text sets no global and throws nothing on the plain, stripped and compiler paths', () => {
+    const { parseEnvSource } = require('../src/core/env-exfil-parse');
+    const { loadTypeScript } = require('../src/core/js-parser-loader');
+    const mark = "globalThis.__GT_RAN = (globalThis.__GT_RAN || 0) + 1; throw new Error('scanned text ran');";
+    const texts = { plain: mark, stripped: `const n: number = 1;\n${mark}`, compiler: `const C = (): JSX.Element => <b>{n}</b>;\n@dec class A {}\n${mark}` };
+    delete globalThis.__GT_RAN;
+    for (const [path_, text] of Object.entries(texts)) {
+      if (path_ === 'compiler' && !loadTypeScript()) continue;
+      assert.equal(parseEnvSource(text).ok, true, `${path_} parses`);
+      assert.equal(globalThis.__GT_RAN, undefined, `${path_}: the text did not run`);
+    }
+  });
+
   it('helpers a module pulls in from src/ (transitively) carry no execution vector either', () => {
     const offenders = {};
     for (const [key, rel] of Object.entries(BUILT_IN_MODULES)) {
@@ -218,14 +281,16 @@ describe('privacy: "the hosted engine does not execute your code"', () => {
   });
 
   it('helper control: a helper that imports node:child_process is found through a module that requires it', () => {
-    const dir = fs.mkdtempSync(path.join(ROOT, 'src', '.privacy-probe-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-privacy-probe-'));
+    const dir = path.join(tmpRoot, 'src');
+    fs.mkdirSync(dir, { recursive: true });
     try {
       fs.writeFileSync(path.join(dir, 'helper.js'), "const cp = require('node:child_process');\nmodule.exports = () => cp.execFile('sh', []);\n");
       fs.writeFileSync(path.join(dir, 'mod.js'), "const h = require('./helper');\nmodule.exports = h;\n");
       fs.writeFileSync(path.join(dir, 'clean.js'), "const p = require('path');\nmodule.exports = p;\n");
-      assert.ok(Object.keys(helperVectors(path.join(dir, 'mod.js'))).length > 0);
-      assert.deepEqual(helperVectors(path.join(dir, 'clean.js')), {});
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+      assert.ok(Object.keys(helperVectors(path.join(dir, 'mod.js'), { root: tmpRoot })).length > 0);
+      assert.deepEqual(helperVectors(path.join(dir, 'clean.js'), { root: tmpRoot }), {});
+    } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
   });
 
   it('the hosted runner runs the engine hosted and cannot drop the refusal list', () => {
