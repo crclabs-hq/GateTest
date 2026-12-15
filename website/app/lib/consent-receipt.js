@@ -10,6 +10,7 @@
 const crypto = require('crypto');
 const { assertSchema } = require('./migrate/require-schema');
 const { normalizeTenantId, withTenantQuery } = require('./tenant-rls');
+const { withScheme } = require('./repo-url');
 
 const CONSENT_SCHEMA_VERSION = 23;
 /** Bump when the legal pages change; receipts record which version the buyer accepted. */
@@ -73,9 +74,9 @@ function tenantIdForCheckout(tier, input) {
   let parseFailure = null;
   if (typeof i.repoUrl === 'string' && i.repoUrl.trim()) {
     try {
-      const u = new URL(i.repoUrl.trim());
+      const u = new URL(withScheme(i.repoUrl.trim()) || '');
       const owner = u.pathname.split('/').filter(Boolean)[0];
-      if (owner) return `checkout:${u.host}/${owner}`;
+      if (/^https?:$/.test(u.protocol) && u.host && owner) return `checkout:${u.host}/${owner}`;
     } catch (err) {
       parseFailure = `repository URL unparseable (${err && err.name ? err.name : 'error'})`;
     }
