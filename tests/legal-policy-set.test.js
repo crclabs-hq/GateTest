@@ -33,14 +33,13 @@ const F = require(path.join(LEGAL, '_facts.js'));
 const P = require(path.join(LEGAL, '_pages.js'));
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-// Part 1 of 2 of GT-C.1: these seven pages (five public + two gated) land in part 2 (stacked on this one), which restores the full list.
-const PART2_PAGES = ['dmca', 'do-not-sell', 'california-notice', 'children', 'accessibility', 'compliance', 'impressum'];
+const PART2_PAGES = [];
 const SEVENTEEN = [
   'terms', 'acceptable-use', 'sla', 'refunds', 'dmca',
   'privacy', 'cookies', 'dpa', 'sub-processors', 'do-not-sell', 'california-notice', 'children',
   'security', 'ai-transparency', 'accessibility', 'compliance', 'impressum',
 ].filter((s) => !PART2_PAGES.includes(s));
-const GATED = [];
+const GATED = ['compliance', 'impressum'];
 const FULL_COMPANY = {
   registeredName: 'Example Registered Co', registrationNumber: '9429000000000', registeredOffice: '1 Example Street, Auckland 1010, New Zealand',
   countryOfRegistration: 'New Zealand', responsiblePerson: 'A. Director', taxNumber: null, euRepresentative: null, ukRepresentative: null,
@@ -101,19 +100,59 @@ describe('the seventeen policies', () => {
   });
 });
 
-describe('gated policies: gating helpers stay fail-closed until company facts exist', () => {
-  it('COMPANY_REQUIRED keys exist in _facts.js COMPANY and today hold no placeholder values', () => {
+describe('gated policies: not linked, not listed, 404, until their facts exist', () => {
+  it('each gated policy names the company facts it waits for, and COMPANY_REQUIRED holds no placeholders', () => {
     assert.ok(F.COMPANY_REQUIRED.length >= 5);
     for (const k of F.COMPANY_REQUIRED) {
       assert.ok(k in F.COMPANY, `COMPANY.${k} missing from _facts.js`);
       assert.equal(F.COMPANY[k], null, `COMPANY.${k} should remain null until registered company facts are recorded`);
     }
+    for (const slug of GATED) {
+      const missing = P.missingFacts(slug);
+      assert.ok(missing.length > 0, `${slug} is open: move it out of GATED here and out of app/legal/(gated) in the same commit`);
+      for (const k of missing) assert.ok(k in F.COMPANY, `${slug} waits for COMPANY.${k}, which _facts.js does not define`);
+      assert.equal(P.isPublished(slug), false);
+    }
     assert.deepEqual(P.gatedLegalRoutes(), GATED.map((s) => `/legal/${s}`));
   });
 
-  it('control pair: publishedLegalPages returns every registered policy and missingFacts throws on unknown slug', () => {
+  it('a gated route is out of the sitemap and the IndexNow list, and its page answers notFound()', () => {
+    const { sitemapStaticRoutes, discoverStaticRoutes, isExcluded } = require(path.join(APP, 'lib', 'seo', 'static-routes.js'));
+    const { LEGAL_SLUGS } = require(path.join(APP, 'lib', 'seo', 'all-urls.js'));
+    for (const slug of GATED) {
+      const route = `/legal/${slug}`;
+      assert.ok(discoverStaticRoutes(APP).includes(route), `${route}: the page file exists (written, waiting)`);
+      assert.ok(isExcluded(route) && !sitemapStaticRoutes(APP).includes(route), `${route} must not be listed`);
+      assert.ok(!LEGAL_SLUGS.includes(slug));
+      const page = read(`website/app/legal/(gated)/${slug}/page.tsx`);
+      assert.match(page, /const OPEN = isPublished\("[a-z-]+"\);/);
+      assert.match(page, /if \(!OPEN\) notFound\(\);/);
+      assert.match(page, /robots: \{ index: false, follow: false \}/);
+    }
+  });
+
+  it('control pair: the gate opens on a complete record and stays shut when one required fact is blank', () => {
+    for (const slug of GATED) {
+      assert.equal(P.isPublished(slug, FULL_COMPANY), true, `${slug} opens on a full record`);
+      assert.equal(P.isPublished(slug, { ...FULL_COMPANY, registeredOffice: '  ' }), false, `${slug}: a blank address keeps it shut`);
+    }
+    assert.equal(P.isPublished('impressum', { ...FULL_COMPANY, complianceStatementApproved: null }), true);
+    assert.equal(P.isPublished('compliance', { ...FULL_COMPANY, complianceStatementApproved: null }), false, 'registering the company alone never publishes the compliance statements');
     assert.deepEqual(P.publishedLegalPages(FULL_COMPANY).map((p) => p.slug), SEVENTEEN);
     assert.throws(() => P.missingFacts('nonexistent-policy'), /is not in LEGAL_PAGES/);
+  });
+
+  it('a gated document cannot be built around the gate, and a full record renders with no gap', () => {
+    for (const slug of GATED) {
+      const { buildDoc } = require(path.join(LEGAL, '(gated)', slug, `${slug}-content.ts`));
+      assert.throws(() => buildDoc(F.COMPANY), /company facts missing/, `${slug} must refuse today's record`);
+      const text = renderedText(buildDoc(FULL_COMPANY));
+      assert.doesNotMatch(text, /\bnull\b|\bundefined\b/, slug);
+      assert.ok(text.includes(FULL_COMPANY.registeredName) && text.includes(FULL_COMPANY.registrationNumber), slug);
+    }
+    const imp = require(path.join(LEGAL, '(gated)', 'impressum', 'impressum-content.ts')).buildDoc;
+    assert.ok(!imp(FULL_COMPANY).sections.some((s) => s.id === 'eu-representative'), 'an absent optional fact leaves its section out');
+    assert.ok(imp({ ...FULL_COMPANY, euRepresentative: 'Example Rep, Dublin' }).sections.some((s) => s.id === 'eu-representative'));
   });
 });
 
@@ -307,6 +346,7 @@ describe('facts the new policies state are the code\'s', () => {
     assert.ok(read('website/public/.well-known/security.txt').includes(`mailto:${F.SECURITY_CONTACT}`));
     assert.ok(renderedText(docs.terms).includes(`at least ${F.ACCOUNT_MINIMUM_AGE} years old`));
     assert.ok(renderedText(docs.privacy).includes(`under ${F.CHILD_AGE}`));
+    assert.ok(renderedText(docs.children).includes(`under ${F.CHILD_AGE}`));
   });
 
   it('AI transparency states standard retention, never zero retention, and names the providers from the list', () => {

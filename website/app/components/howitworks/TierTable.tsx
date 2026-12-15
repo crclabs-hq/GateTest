@@ -35,6 +35,13 @@ const ROWS: Row[] = [
   { feature: "CTO-readable executive summary",              quick: false,   full: false,  scanFix: false,  nuclear: true   },
 ];
 
+const TIERS: { key: "quick" | "full" | "scanFix" | "nuclear"; name: string; tone: string }[] = [
+  { key: "quick", name: "Quick", tone: "text-foreground" },
+  { key: "full", name: "Full", tone: "text-foreground" },
+  { key: "scanFix", name: "Scan + Fix", tone: "text-accent" },
+  { key: "nuclear", name: "Forensic", tone: "text-pink-700" },
+];
+
 function Cell({ value }: { value: boolean | string }) {
   if (typeof value === "string") {
     return <span className="font-mono text-foreground">{value}</span>;
@@ -48,8 +55,25 @@ function Cell({ value }: { value: boolean | string }) {
 export default function TierTable() {
   return (
     <div className="space-y-3">
-      <div className="rounded-xl border border-border overflow-x-auto">
-        <table className="w-full text-sm min-w-160">
+      {/* Below `sm` five columns do not fit: one card per tier, each a
+          two-column feature / value list. The table is the same data. */}
+      <div className="space-y-4 sm:hidden">
+        {TIERS.map((tier) => (
+          <section key={tier.key} aria-label={tier.name} className="rounded-xl border border-border overflow-hidden">
+            <h3 className={`px-4 py-3 border-b border-border bg-surface-light text-sm font-semibold ${tier.tone}`}>{tier.name}</h3>
+            <dl>
+              {ROWS.map((row) => (
+                <div key={row.feature} className="flex items-start justify-between gap-4 px-4 py-2.5 border-b border-border last:border-0 text-sm">
+                  <dt className="text-foreground-secondary">{row.feature}</dt>
+                  <dd className="shrink-0 text-right"><Cell value={row[tier.key]} /></dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>
+      <div className="hidden sm:block rounded-xl border border-border overflow-x-auto">
+        <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-border bg-surface-light">
               <th className="text-left px-5 py-4 text-muted font-medium">What you get</th>

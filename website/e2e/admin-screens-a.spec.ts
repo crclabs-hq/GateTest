@@ -32,7 +32,7 @@ const SNAPSHOT = {
   generatedAt: "2026-11-17T01:00:00.000Z",
   notCheckedReason: null as string | null,
   retention: { auditLogYears: 7, scansDays: 90 },
-  encryption: { atRest: "managed_by_neon", inTransit: "tls_required" },
+  encryption: { atRest: "not_verified", inTransit: "tls_required" },
   controls: [
     { id: "CC6.1", framework: "SOC2", name: "Logical access controls", status: "in_place", evidence: "src/admin-auth.js" },
     { id: "CC7.2", framework: "SOC2", name: "Incident response runbook", status: "manual", evidence: "docs/incident.md" },
