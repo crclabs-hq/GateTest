@@ -36,6 +36,7 @@ export const T = {
 };
 
 const ORG_FLAT = "Monthly subscription covering every repository under one Git Host owner or organisation; renews until cancelled";
+const ACCOUNT_PLAN = "Monthly account subscription; renews until cancelled";
 
 /** The price table, one row per thing we sell, every price read from the pricing data. */
 export const PRICE_ROWS: string[][] = [
@@ -43,6 +44,9 @@ export const PRICE_ROWS: string[][] = [
   [`**${T.continuous.name}**`, `${usd(T.continuous.priceInCents)} per month`, ORG_FLAT],
   [`**${T.noSlop.name}**`, `${usd(T.noSlop.priceInCents)} per month`, ORG_FLAT],
   [`**${T.mcp.name}**`, `${usd(T.mcp.priceInCents)} per month`, "Monthly subscription; renews until cancelled"],
+  ...[TIERS.starter, TIERS.growth, TIERS.scale, TIERS.agency_wp, TIERS.appsec_cloud, TIERS.sovereign_compliance]
+    .filter(Boolean)
+    .map((t) => [`**${t.name}**`, `${usd(t.priceInCents)} per month`, t.committerCap ? `Monthly organisation subscription (up to ${t.committerCap} active committers); renews until cancelled` : ACCOUNT_PLAN]),
 ];
 
 /** "A, B and C" for the subscription Plans. */

@@ -200,8 +200,8 @@ describe('the Terms price table is the pricing data', () => {
     }
     assert.equal(priceOf(noSlop.NO_SLOP_GATE_NAME), `US$${noSlop.NO_SLOP_GATE_USD_PER_MONTH} per month`);
     assert.equal(table.length, PRICE_ROWS.length + 1, 'the table is the priced rows plus Enterprise');
-    assert.equal(priceOf('Website Scan — Full Report'), 'US$29');
-    assert.equal(priceOf('WordPress Health Check — Full Report'), 'US$19');
+    assert.equal(priceOf(TIERS.web_scan.name), usd(TIERS.web_scan.priceInCents));
+    assert.equal(priceOf(TIERS.wp_health.name), usd(TIERS.wp_health.priceInCents));
   });
 
   it('no price is typed into a Terms or Refund source file', () => {
@@ -359,7 +359,7 @@ describe('AI safeguards are claimed only where the code applies them', () => {
   const INPUT_AND_OUTPUT = {
     'fix review': 'website/app/lib/pair-review.js',
     'architecture notes': 'website/app/lib/architecture-annotator.js',
-    'Forensic diagnosis': 'website/app/lib/nuclear-diagnoser.js',
+    'Forensic diagnosis': 'src/core/nuclear-diagnoser.js',
     'finding correlation': 'website/app/lib/cross-finding-correlator.js',
     'the summary reports': 'website/app/lib/executive-summary.js',
   };
@@ -371,9 +371,11 @@ describe('AI safeguards are claimed only where the code applies them', () => {
   };
 
   it('every feature named as guarded wraps its input and checks its output; line-level fixes wrap their input', () => {
+    const guardedInvokeChecksOutput = calls('website/app/lib/guarded-ai-invoke.js', 'scanOutputForLeaks');
     for (const [feature, rel] of Object.entries(INPUT_AND_OUTPUT)) {
       assert.ok(calls(rel, 'wrapUntrusted'), `${feature}: ${rel} no longer wraps untrusted input`);
-      assert.ok(calls(rel, 'scanOutputForLeaks'), `${feature}: ${rel} no longer checks model output`);
+      const checksOutput = calls(rel, 'scanOutputForLeaks') || (guardedInvokeChecksOutput && calls(rel, 'invokeGuardedAi'));
+      assert.ok(checksOutput, `${feature}: ${rel} no longer checks model output`);
     }
     assert.ok(calls('lib/surgical-fix.js', 'wrapUntrusted'));
     assert.ok(!calls('lib/surgical-fix.js', 'scanOutputForLeaks'), 'line-level fixes now check output: say so on the three pages');
