@@ -1,7 +1,11 @@
 'use strict';
 /**
  * One way out for every e-mail the site sends (digests, MCP API keys,
- * billing-portal links). Two providers:
+ * billing-portal links). Two live providers, plus a test-only one:
+ *
+ *   capture — MAIL_PROVIDER=capture writes each message as a JSON file into
+ *             GATETEST_MAIL_CAPTURE_DIR (GT-C.28 Sandbox proof). Refused when
+ *             NODE_ENV=production; dir unset reports NOT CHECKED, never ok.
  *
  *   resend  — POST https://api.resend.com/emails        (Bearer RESEND_API_KEY)
  *   tallrig — POST https://tallrig.com/api/platform/email/send
@@ -29,6 +33,9 @@
  * return value, error string or log line.
  */
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const { URL } = require('url');
 
 const { platformEnv, platformMailUrl, PLATFORM_DEFAULTS } = require('./platform-config');
@@ -48,12 +55,15 @@ function platformKey(env = process.env) {
   return platformEnv('API_KEY', env) || platformEnv('API_TOKEN', env) || '';
 }
 
+/** Test-only provider: one JSON file per message in GATETEST_MAIL_CAPTURE_DIR. Never sends. */
+const CAPTURE_PROVIDER = 'capture';
+
 let warnedAlias = false;
 /** Which provider a send will use: 'resend' | 'tallrig' | 'none'. */
 function mailProvider(env = process.env) {
   // off-by-default: 2026-11-19 the Tallrig mail transport is flipped by Craig after scripts/ops/mail-test.js proves it on the box (class d)
   const explicit = String(env.MAIL_PROVIDER || '').trim().toLowerCase();
-  if (explicit === PLATFORM_PROVIDER || explicit === 'resend') return explicit;
+  if (explicit === PLATFORM_PROVIDER || explicit === 'resend' || explicit === CAPTURE_PROVIDER) return explicit;
   if (Object.prototype.hasOwnProperty.call(DEPRECATED_PROVIDER_ALIASES, explicit)) {
     if (!warnedAlias) {
       warnedAlias = true;
@@ -71,7 +81,42 @@ function mailConfigured(env = process.env) {
   const p = mailProvider(env);
   if (p === 'resend') return Boolean(env.RESEND_API_KEY);
   if (p === PLATFORM_PROVIDER) return Boolean(platformKey(env));
+  if (p === CAPTURE_PROVIDER) return Boolean(captureDir(env)) && env.NODE_ENV !== 'production';
   return false;
+}
+
+/** The capture directory, or '' when unset. */
+function captureDir(env = process.env) {
+  // off-by-default: 2026-12-11 test-only capture provider; unset means no capture, production refuses it (class d)
+  return String(env.GATETEST_MAIL_CAPTURE_DIR || '').trim();
+}
+
+/** Write one message as one JSON file (dir 0700, file 0600). Fails closed; never throws. */
+function captureMessage(msg, env) {
+  const provider = CAPTURE_PROVIDER;
+  // off-by-default: 2026-12-11 test-only capture provider; refused when NODE_ENV=production, needs GATETEST_MAIL_CAPTURE_DIR (class d)
+  if (env.NODE_ENV === 'production') return { ok: false, error: 'mail capture provider refused: NODE_ENV=production (nothing sent, nothing written)', provider };
+  const dir = captureDir(env);
+  if (!dir) return { ok: false, error: 'NOT CHECKED: GATETEST_MAIL_CAPTURE_DIR is not set (mail capture provider has nowhere to write)', provider };
+  if (!msg || !msg.to) return { ok: false, error: 'to is required', provider };
+  if (!msg.subject) return { ok: false, error: 'subject is required', provider };
+  const id = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  const record = {
+    id,
+    to: Array.isArray(msg.to) ? msg.to : [msg.to],
+    from: msg.from || fromAddress(env),
+    subject: msg.subject,
+    text: msg.text,
+    html: msg.html,
+    timestamp: new Date().toISOString(),
+  };
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(record, null, 2), { mode: 0o600, flag: 'wx' });
+  } catch (e) {
+    return { ok: false, error: `mail capture failed: could not write the capture file (${(e && e.code) || 'write error'})`, provider };
+  }
+  return { ok: true, id, provider };
 }
 
 /** The From header. RESEND_FROM is honoured for both providers (legacy name). */
@@ -115,6 +160,7 @@ async function deliver(msg, deps = {}) {
   const env = deps.env || process.env;
   const request = deps.request || httpsJson;
   const provider = mailProvider(env);
+  if (provider === CAPTURE_PROVIDER) return captureMessage(msg, env);
   if (!mailConfigured(env)) return { ok: false, error: `mail provider not configured (${provider})`, provider };
   if (!msg || !msg.to) return { ok: false, error: 'to is required', provider };
   if (!msg.subject) return { ok: false, error: 'subject is required', provider };
@@ -152,6 +198,7 @@ module.exports = {
   DEFAULT_FROM,
   PLATFORM_MAIL_URL,
   PLATFORM_PROVIDER,
+  CAPTURE_PROVIDER,
   /** @deprecated pre-rename export name — same value as PLATFORM_MAIL_URL. */
   VAPRON_MAIL_URL: PLATFORM_MAIL_URL,
   mailProvider,

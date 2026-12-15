@@ -201,8 +201,7 @@ async function main(argv = [], deps = {}) {
   const wdAt = argv.indexOf('--working-directory');
   const workdir = wdAt >= 0 && argv[wdAt + 1] ? argv[wdAt + 1] : '';
   const workspace = env.GITHUB_WORKSPACE || deps.cwd || process.cwd();
-  // Computed path: src/ must not statically import scripts/ (the engine loads without them).
-  const summaryScript = require(path.join(__dirname, '..', '..', 'scripts', 'post-scan-summary-comment.js'));
+  const summaryScript = require('../../scripts/post-scan-summary-comment.js');
   const reportPath = path.join(workspace, workdir, defaultReportPath('latestJson'));
   let report;
   try { report = JSON.parse(fs.readFileSync(reportPath, 'utf8')); } catch { return skip(`no readable JSON report at ${reportPath}.`); }

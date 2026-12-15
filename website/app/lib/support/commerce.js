@@ -65,8 +65,8 @@ const TIER_SINGLE_WORDS = Object.freeze([...new Set([
 const TIER_PHRASES = Object.freeze(tierNames.filter((n) => /\s/.test(n)));
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const JOIN = String.raw`(?:\s*[+&]\s*|\s+(?:and|plus)\s+|\s+|-)`;
-/** A phrase as a pattern: the words in order, joined by a space, "+", "&", "and", "plus" or "-". */
+const JOIN = String.raw`(?:\s*[+&/]\s*|\s+(?:and|plus)\s+|\s+|-)`;
+/** A phrase as a pattern: the words in order, joined by a space, "+", "&", "/", "and", "plus" or "-". */
 const phraseSource = (phrase) => phrase.split(/[^a-z0-9]+/).filter((w) => w && w !== 'and' && w !== 'plus').map(esc).join(JOIN);
 
 /** The pattern source of one tier name, any spelling of its joiner. */

@@ -25,6 +25,7 @@ const crypto = require('crypto');
 const { assertSchema, requireSchema } = require('./migrate/require-schema');
 const { completenessOf } = require('./health-score');
 const { normalizeTenantId, withTenantQuery } = require('./tenant-rls');
+const { severityCountsFromReport, encodeModuleSummary, storedModulesOf, loadPresaleBurndown, hasIncompleteStoredModules } = require('../../../src/core/presale-audit');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 const TENANT_RLS_SCHEMA_VERSION = 16;
@@ -128,7 +129,7 @@ async function ensureScanHistoryTable(sql) {
  * @returns {Promise<{id: number|null}>}
  */
 async function saveScanResult(opts) {
-  const { sql, repoUrl, tier, totalIssues, totalModules, durationMs = null, modules = [], visibility, visibilityObservedAt, tenantId } = opts;
+  const { sql, repoUrl, tier, totalIssues, totalModules, durationMs = null, modules = [], visibility, visibilityObservedAt, tenantId, severity, report, summary, findings, critical, high } = opts;
 
   if (typeof sql !== 'function') throw new Error('saveScanResult: sql is required');
   if (!repoUrl) throw new Error('saveScanResult: repoUrl is required');
@@ -153,7 +154,11 @@ async function saveScanResult(opts) {
 
   await ensureScanHistoryTable(sql);
 
-  const json = JSON.stringify(moduleSummary);
+  const reportObj = report && typeof report === 'object' ? { ...report, totalIssues: report.totalIssues ?? totalIssues } : null;
+  const sevInput = severity ? (reportObj ? { ...reportObj, severity } : severity)
+    : (reportObj || (summary || findings || critical !== undefined || high !== undefined ? { critical, high, summary, findings, totalIssues } : null));
+  const modsComplete = moduleSummary.length > 0 && completenessOfStoredModules(moduleSummary).state === 'complete' && !hasIncompleteStoredModules(modules);
+  const json = JSON.stringify(encodeModuleSummary(moduleSummary, modsComplete ? severityCountsFromReport(sevInput) : null));
   const stored = storedVisibilityAt(visibility, visibilityObservedAt);
   if (tenant !== null) {
     await assertSchema(TENANT_RLS_SCHEMA_VERSION);
@@ -200,7 +205,8 @@ async function recordCompletedScan(opts) {
       totalIssues: Number(scanResult.totalIssues) || 0,
       totalModules: Number(scanResult.totalModules) || scanResult.modules.length,
       durationMs: Number.isFinite(Number(scanResult.duration)) ? Math.round(Number(scanResult.duration)) : null,
-      modules: scanResult.modules, visibility, visibilityObservedAt,
+      modules: scanResult.modules, visibility, visibilityObservedAt, report: scanResult,
+      ...(opts.severity ? { severity: opts.severity } : {}),
       ...(hasTenantArg(opts) ? { tenantId } : {}),
     });
     return { recorded: true, id };
@@ -252,6 +258,11 @@ async function listScanHistoryForTenant(sql, tenantId, limit = 20) {
   return rows || [];
 }
 
+/** Tenant-scoped presale burn-down (GT-C.24): reads scan_history via RLS and delegates to presale-audit. */
+async function getPresaleBurndownForRepo(sql, repoUrl, ownerEmail, opts = {}) {
+  return loadPresaleBurndown({ sql, repoUrl, ownerEmail, limit: opts && opts.limit, getRepoHistory });
+}
+
 /**
  * ONE normaliser for a stored module status (GT-F.110). The executor writes
  * `passed` / `failed` / `skipped`; older readers compared against `pass`.
@@ -277,8 +288,7 @@ function normaliseModuleStatus(status) {
  */
 function countModuleStatuses(summary) {
   const counts = { passed: 0, failed: 0, skipped: 0, unknown: 0 };
-  if (!Array.isArray(summary)) return counts;
-  for (const m of summary) counts[normaliseModuleStatus(m && m.status)]++;
+  for (const m of storedModulesOf(summary)) counts[normaliseModuleStatus(m && m.status)]++;
   return counts;
 }
 
@@ -291,7 +301,7 @@ function countModuleStatuses(summary) {
  * @param {unknown} summary
  */
 function completenessOfStoredModules(summary) {
-  const mods = Array.isArray(summary) ? summary : [];
+  const mods = storedModulesOf(summary);
   if (mods.length === 0) return completenessOf(null);
   const notChecked = mods.filter((m) => {
     const s = normaliseModuleStatus(m && m.status);
@@ -471,7 +481,7 @@ module.exports = {
   markRepoNotPublic, publicRepoNames, repoUrlIsRepo, getPublicScanStats,
   REPO_HASH_SALT, VISIBILITY_SCHEMA_VERSION, storedVisibility, storedVisibilityAt,
   hashRepoUrl, normaliseRepoUrl, visibilityColumnReady, ensureScanHistoryTable,
-  saveScanResult, recordCompletedScan, getRepoHistory, listScanHistoryForTenant,
-  normaliseModuleStatus, countModuleStatuses, completenessOfStoredModules,
+  saveScanResult, recordCompletedScan, getRepoHistory, listScanHistoryForTenant, getPresaleBurndownForRepo,
+  normaliseModuleStatus, countModuleStatuses, completenessOfStoredModules, storedModulesOf,
   SCAN_HOSTS, hostDomainOf, canonicalScanHost, repoUrlFor, getLatestScanForRepo, isPublicRepo,
 };

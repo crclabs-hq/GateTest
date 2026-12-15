@@ -18,10 +18,13 @@ const { AUDITORS, FORMATS, formatsFor, entryForKind } = require('./audit-registr
 const { PAID_PACKS, isPaidPack, packEntitlement, packNotCheckedLine } = require('./paid-packs');
 const { SBOM_ARTIFACTS, CYCLONEDX, resolveOut } = require('./cyclonedx-output');
 const licensed = require('./licensed-modules');
+const { PACKAGE_ROOT } = require('./package-root');
 
 const NOT_CHECKED = 3;
-const BIN_DIR = path.resolve(__dirname, '..', '..', 'bin');
-const PACKS_DIR = path.resolve(__dirname, '..', '..', 'packs');
+const BIN_DIR = fs.existsSync(path.join(PACKAGE_ROOT, 'bin', 'gatetest-audit.js'))
+  ? path.join(PACKAGE_ROOT, 'bin')
+  : path.join(PACKAGE_ROOT, 'dist');
+const PACKS_DIR = path.join(PACKAGE_ROOT, 'packs');
 const PACK_FILES = Object.freeze({
   json: 'report.json', md: 'report.md', sarif: 'report.sarif.json', cyclonedx: SBOM_ARTIFACTS.cyclonedx,
 });

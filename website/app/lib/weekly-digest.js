@@ -17,7 +17,7 @@
  *     → sendDigestEmail() (email)
  */
 
-const { getRepoHistory, completenessOfStoredModules } = require('./scan-history-store');
+const { getRepoHistory, completenessOfStoredModules, storedModulesOf } = require('./scan-history-store');
 const subscriptionStore = require('./continuous-subscription-store');
 const { notifyDigest }    = require('./slack-notifier');
 const { assertSchema }    = require('./migrate/require-schema');
@@ -25,6 +25,7 @@ const { assertSchema }    = require('./migrate/require-schema');
 /** digest_sends is owned by website/migrations/schema/0007 (ADR-003). */
 const DIGEST_SCHEMA_VERSION = 7;
 const { sendDigestEmail } = require('./digest-mailer');
+const { recordReportEmailDelivered } = require('./scan-evidence-hooks');
 
 const { SITE_URL: BASE_URL } = require('./site-url');
 // ONE definition of "this stored scan was cut or partial" (GT-F.90/GT-F.15).
@@ -47,7 +48,7 @@ const { completenessOf } = require('./health-score');
  * The row stores no score, so a placeholder number stands in for "present".
  */
 function cutStatusOfHistoryRow(row) {
-  const mods = row && Array.isArray(row.module_summary) ? row.module_summary : [];
+  const mods = storedModulesOf(row && row.module_summary);
   if (mods.length === 0) return null;
   return storedGradeWithheldOf({ score: 100, results: mods });
 }
@@ -91,7 +92,7 @@ function buildTrendFromHistory(rows, windowDays = 7) {
   // Top module: whichever fired the most issues in the latest scan
   let topModule = null;
   let topCount  = 0;
-  for (const m of (newest.module_summary || [])) {
+  for (const m of storedModulesOf(newest.module_summary)) {
     if ((m.issues || 0) > topCount) { topCount = m.issues; topModule = m.name; }
   }
 
@@ -179,6 +180,14 @@ async function sendRepoDigest(opts) {
       });
     } catch (e) {
       results.email = { ok: false, error: e.message };
+    }
+    const explicitScanId = typeof opts.scanId === 'string' ? opts.scanId.trim() : '';
+    if (results.email && results.email.ok === true && explicitScanId) {
+      try {
+        await recordReportEmailDelivered(sql, { scanId: explicitScanId, providerMessageId: results.email.id, email: customerEmail, target: repoUrl });
+      } catch (e) { // error-ok — email already delivered; evidence failure never alters delivery status
+        console.warn('[weekly-digest] evidence write failed:', e && e.message ? e.message : String(e));
+      }
     }
   }
 

@@ -10,11 +10,19 @@ import { EFFECTS, stepUpFollows, type ActionSpec, type Effect } from "../contrac
 import { sessionRevoke } from "./session";
 import { scanTriage } from "./scans-triage";
 import { queuePause } from "./queue-pause";
+import { launchSeoSubmit } from "./launch";
+import { communityDraft, communityMark, communityReplied } from "./community";
+import { communityQueryEdit } from "./community-queries";
 
 export const ACTIONS: ReadonlyArray<ActionSpec<unknown, unknown>> = [
   sessionRevoke,
   scanTriage,
   queuePause,
+  launchSeoSubmit,
+  communityMark,
+  communityReplied,
+  communityDraft,
+  communityQueryEdit,
 ];
 
 export function findAction(

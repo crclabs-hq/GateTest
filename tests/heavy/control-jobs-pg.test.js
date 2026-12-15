@@ -59,8 +59,8 @@ suite('control jobs and queue events on a real PostgreSQL', () => {
   before(async () => {
     const m = await migrate.ensureMigrated(neonLike(), { dir: path.join(WEB, 'migrations') });
     assert.equal(m.state, 'ok', m.reason);
-    assert.ok(m.applied.includes('0034_control_jobs.sql'));
-    assert.equal((await runMigrations(fromUrl(pg.url), path.join(WEB, 'migrations', 'schema'))).status, 'applied');
+    assert.ok(m.applied.some((f) => /_control_schema_unified\.sql$/.test(f)), JSON.stringify(m.applied));
+    assert.equal((await runMigrations(fromUrl(pg.url), path.join(WEB, 'migrations', 'schema'))).status, 'current');
     gate.useAdapterForTests(fromUrl(pg.url));
     await store.ensureScanQueueTable(sql, { concurrency: 2 });
   });
@@ -194,7 +194,7 @@ suite('control jobs and queue events on a real PostgreSQL', () => {
     const real = createSql(pg.url);
     let statements = 0;
     const counted = (strings, ...v) => { statements += 1; return real(strings, ...v); };
-    const dir = path.join(WEB, 'migrations');
+    const dir = path.join(WEB, 'migrations', 'schema');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'console-schema-'));
     try {
       migrate.resetConsoleSchemaCache();
@@ -203,18 +203,21 @@ suite('control jobs and queue events on a real PostgreSQL', () => {
       assert.deepEqual(await migrate.consoleSchemaState(counted, { dir }), { state: 'ok' });
       assert.equal(statements, 1, 'a second call after ok runs zero statements');
 
-      // A build with one file the ledger has not seen.
-      for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.sql'))) fs.copyFileSync(path.join(dir, f), path.join(tmp, f));
-      fs.writeFileSync(path.join(tmp, '0049_zz_probe.sql'), 'SELECT 1');
+      // A build with one file the ledger has not seen (contiguous next version).
+      const shipped = fs.readdirSync(dir).filter((x) => x.endsWith('.sql')).sort();
+      for (const f of shipped) fs.copyFileSync(path.join(dir, f), path.join(tmp, f));
+      const nextFile = `${String(shipped.length + 1).padStart(4, '0')}_zz_probe.sql`;
+      const lastFile = shipped[shipped.length - 1];
+      fs.writeFileSync(path.join(tmp, nextFile), 'SELECT 1');
       migrate.resetConsoleSchemaCache();
       const pending = await migrate.consoleSchemaState(counted, { dir: tmp });
-      assert.deepEqual(pending, { state: 'not_checked', reason: '1 pending (first 0049_zz_probe.sql)' });
+      assert.deepEqual(pending, { state: 'not_checked', reason: `1 pending (first ${nextFile})` });
 
       // A build whose applied file differs from what was applied.
-      fs.rmSync(path.join(tmp, '0049_zz_probe.sql'));
-      fs.appendFileSync(path.join(tmp, '0034_control_jobs.sql'), '\n-- edited after apply\n');
+      fs.rmSync(path.join(tmp, nextFile));
+      fs.appendFileSync(path.join(tmp, lastFile), '\n-- edited after apply\n');
       migrate.resetConsoleSchemaCache();
-      assert.deepEqual(await migrate.consoleSchemaState(counted, { dir: tmp }), { state: 'not_checked', reason: '0034_control_jobs.sql changed' });
+      assert.deepEqual(await migrate.consoleSchemaState(counted, { dir: tmp }), { state: 'not_checked', reason: `${lastFile} changed` });
       assert.equal((await migrate.consoleSchemaState(counted, { dir })).state, 'ok', 'control: the real directory is still current');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -230,5 +233,40 @@ suite('control jobs and queue events on a real PostgreSQL', () => {
     assert.ok(out.data >= 1);
     assert.equal((await sql`SELECT COUNT(*)::int AS n FROM control_events WHERE kind = 'old.one'`)[0].n, 0);
     assert.equal((await sql`SELECT COUNT(*)::int AS n FROM control_events WHERE kind = 'recent.one'`)[0].n, 1);
+  });
+
+  it('community_poll (GT-C.37) enqueues via jobs/registry, runs idempotently, and preserves triage state on real PostgreSQL', async () => {
+    const community = loadControl('app/lib/control/jobs/community.ts');
+    const hn = require('../../website/app/lib/community/sources/hn.js');
+    await sql`TRUNCATE community_drafts, community_mentions, community_queries, community_collector_state RESTART IDENTITY CASCADE`;
+    await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn','search','gatetest','mention',TRUE),('hn','thread-watch','42900000','mention',TRUE)`;
+    const enq = await jobs.enqueueJob(sql, { kind: 'community_poll', dedupeKey: 'hn:2026-12-12T00:00', actor: 'timer', input: { source: 'hn' } });
+    assert.deepEqual([enq.state, enq.data.duplicate], ['ok', false]);
+    const hits = [
+      { objectID: '910001', author: 'alice', story_id: 42900000, parent_id: 42900000, comment_text: '<p>GateTest review</p>', story_title: 'Show HN: GateTest', created_at: '2026-12-10T14:00:00.000Z', created_at_i: 1796911200, points: 11, _tags: ['comment', 'story_42900000'] },
+      { objectID: '910002', author: 'bob', story_id: 42900000, parent_id: 910001, comment_text: '<p>Reply without product name</p>', story_title: 'Show HN', created_at: '2026-12-10T14:01:00.000Z', created_at_i: 1796911260, points: null, _tags: ['comment', 'story_42900000'] },
+    ];
+    const stubSource = {
+      name: hn.name, hosts: hn.hosts,
+      fetchSince: (spec, cursor, opts = {}) => hn.fetchSince(spec, cursor, {
+        ...opts,
+        fetch: async (rawUrl) => {
+          const u = new URL(rawUrl); const q = (u.searchParams.get('query') || '').toLowerCase();
+          const matched = u.searchParams.get('tags') === 'story_42900000' ? hits : hits.filter((h) => `${h.comment_text} ${h.story_title}`.toLowerCase().includes(q));
+          return { ok: true, status: 200, json: async () => ({ hits: matched, nbHits: matched.length, page: 0, nbPages: 1 }) };
+        },
+      }),
+    };
+    const drained = await jobs.runJobs(sql, { community_poll: (_j, ctx) => community.runCommunityPoll(ctx.sql, { sources: { hn: stubSource }, sleep: async () => {} }) }, { worker: 'w-community' });
+    assert.deepEqual([drained.state, drained.data.ran], ['ok', 1]);
+    const jobView = await jobs.getJob(sql, enq.data.id);
+    const res = typeof jobView.data.result === 'string' ? JSON.parse(jobView.data.result) : jobView.data.result;
+    assert.deepEqual([jobView.data.state, res.state, res.inserted], ['done', 'ok', 2]);
+    await sql`UPDATE community_mentions SET state = 'replied', state_by = 'craig', replied_url = 'https://news.ycombinator.com/item?id=999999' WHERE item_id = '910001'`;
+    await sql`INSERT INTO community_queries (source, kind, query, purpose, enabled) VALUES ('hn','search','gatetest','threat-intel',TRUE)`;
+    assert.equal((await community.runCommunityPoll(sql, { sources: { hn: stubSource }, sleep: async () => {} })).state, 'ok');
+    const r = (await sql`SELECT state, state_by, replied_url, purposes FROM community_mentions WHERE item_id = '910001'`)[0];
+    assert.deepEqual([r.state, r.state_by, r.replied_url], ['replied', 'craig', 'https://news.ycombinator.com/item?id=999999']);
+    assert.match(String(r.purposes), /mention.*threat-intel/);
   });
 });

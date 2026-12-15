@@ -39,10 +39,10 @@
   "corpusId": "unified-sovereign-live-pilot+controls",
   "historicalCorpusId": "estate-a-2026-11-21",
   "ledgerCounts": {
-    "proven": 103,
-    "warning": 42,
+    "proven": 104,
+    "warning": 45,
     "unproven": 94,
-    "total": 239
+    "total": 243
   },
   "estateABaselineBefore": {
     "totalJudged": 404,

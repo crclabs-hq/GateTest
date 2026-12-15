@@ -16,7 +16,7 @@ import { readSalesState } from "@/app/lib/sales-state";
 import { SALES_PAUSED_LINE, SALES_UNKNOWN_LINE } from "@/app/lib/sales-pause";
 import { tierPrice } from "@/app/lib/format-price";
 import { moduleLabel } from "@/app/lib/module-label";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -29,30 +29,18 @@ export async function generateStaticParams(): Promise<{ slug: string }[]> {
 export async function generateMetadata({ params }: PageParams): Promise<Metadata> {
   const { slug } = await params;
   const mod = getModuleBySlug(slug);
-  if (!mod) {
-    return { title: "Module not found — GateTest" };
-  }
-  const title = `${prettify(mod.name)} — GateTest module that catches it before you ship`;
-  const description = `${mod.description} Runs as part of the GateTest scan suite — one config, ${getTotalModuleCount()} modules, AI auto-fix PR on the fix tiers.`;
+  if (!mod) return { title: "Module not found — GateTest" };
   const canonical = `/modules/${mod.slug}`;
-  return withDefaultOgImage({
-    title,
-    description,
-    keywords: buildKeywords(mod),
+  return {
+    ...contentMetadata({
+      title: `${prettify(mod.name)} — GateTest module that catches it before you ship`,
+      description: `${mod.description} Runs as part of the GateTest scan suite — one config, ${getTotalModuleCount()} modules, AI auto-fix PR on the fix tiers.`,
+      path: canonical,
+      ogType: "article",
+      keywords: buildKeywords(mod),
+    }),
     alternates: { canonical },
-    openGraph: {
-      title,
-      description,
-      url: canonical,
-      siteName: "GateTest",
-      type: "article",
-    },
-    twitter: {
-      card: "summary_large_image",
-      title,
-      description,
-    },
-  });
+  };
 }
 
 const prettify = moduleLabel;

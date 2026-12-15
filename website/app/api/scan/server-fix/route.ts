@@ -41,71 +41,23 @@ const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-
   recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
 };
 
-// Phase 3.5 — executive summary composer. Synthesises diagnoses +
-// chains + scan stats into a single CTO-readable report.
+type FindingInput = { detail: string; module?: string; severity?: string };
+type ChainItem = { title: string; severity: string; findingNumbers: number[]; findingsInvolved: string[]; impact: string; fixOrder: string };
+type DiagItem = { finding: FindingInput; ok: boolean; diagnosis: { explanation: string; rootCause: string; recommendation: string; platformNotes: Record<string, string> } | null; reason: string | null };
+type ExecRes = { ok: boolean; sections: { headline: string; posture: string; topActions: string; workingWell: string; recommendedNext: string } | null; reason: string | null };
+
 const { composeExecutiveSummary, renderExecutiveSummary } = require("@/app/lib/executive-summary") as {
-  composeExecutiveSummary: (opts: {
-    scanStats?: { modulesPassed?: number; modulesTotal?: number; errors?: number; warnings?: number; checksPerformed?: number; durationMs?: number };
-    topFindings?: Array<{ detail: string; module?: string; severity?: string }>;
-    chains?: Array<{ title: string; severity: string; impact: string }>;
-    hostname?: string;
-    askClaudeForSummary: (prompt: string) => Promise<string>;
-  }) => Promise<{
-    ok: boolean;
-    sections: { headline: string; posture: string; topActions: string; workingWell: string; recommendedNext: string } | null;
-    reason: string | null;
-  }>;
-  renderExecutiveSummary: (
-    result: {
-      ok: boolean;
-      sections: { headline: string; posture: string; topActions: string; workingWell: string; recommendedNext: string } | null;
-      reason?: string | null;
-    } | null,
-    opts?: { hostname?: string }
-  ) => string;
+  composeExecutiveSummary: (opts: { scanStats?: ServerFixBody["scanStats"]; topFindings?: FindingInput[]; chains?: ChainItem[]; hostname?: string; askClaudeForSummary: (p: string) => Promise<string> }) => Promise<ExecRes>;
+  renderExecutiveSummary: (result: ExecRes | null, opts?: { hostname?: string }) => string;
 };
-
-// Phase 3.2 — cross-finding correlator. Identifies attack chains
-// across the full findings set — combinations that are materially
-// worse than the worst individual finding.
 const { correlateFindings, renderCorrelationReport } = require("@/app/lib/cross-finding-correlator") as {
-  correlateFindings: (opts: {
-    findings: Array<{ detail: string; module?: string; severity?: string }>;
-    hostname?: string;
-    askClaudeForCorrelation: (prompt: string) => Promise<string>;
-    maxFindings?: number;
-  }) => Promise<{
-    ok: boolean;
-    chains: Array<{ title: string; severity: string; findingNumbers: number[]; findingsInvolved: string[]; impact: string; fixOrder: string }>;
-    summary: string;
-    reason: string | null;
-  }>;
-  renderCorrelationReport: (result: {
-    ok: boolean;
-    chains: Array<{ title: string; severity: string; findingNumbers: number[]; findingsInvolved: string[]; impact: string; fixOrder: string }>;
-    summary?: string;
-    reason?: string | null;
-  } | null) => string;
+  correlateFindings: (opts: { findings: FindingInput[]; hostname?: string; askClaudeForCorrelation: (p: string) => Promise<string>; maxFindings?: number }) => Promise<{ ok: boolean; chains: ChainItem[]; summary: string; reason: string | null }>;
+  renderCorrelationReport: (result: { ok: boolean; chains: ChainItem[]; summary?: string; reason?: string | null } | null) => string;
 };
-
-// Phase 3.1 — Nuclear diagnoser. Replaces the category-matched
-// shell-command templates below with real Claude-driven diagnosis
-// when the caller is on the $399 Forensic tier.
+const { screenDiagnoses } = require("@/app/lib/fix-security-regression") as { screenDiagnoses: (d: unknown[]) => Promise<void> };
 const { diagnoseFindings, renderDiagnosesReport } = require("@/app/lib/nuclear-diagnoser") as {
-  diagnoseFindings: (opts: {
-    findings: Array<{ detail: string; module?: string; severity?: string }>;
-    hostname?: string;
-    scanContext?: { platform?: string; stack?: string[] };
-    askClaudeForDiagnosis: (prompt: string) => Promise<string>;
-    maxFindings?: number;
-  }) => Promise<{
-    diagnoses: Array<{ finding: { detail: string; module?: string; severity?: string }; ok: boolean; diagnosis: { explanation: string; rootCause: string; recommendation: string; platformNotes: Record<string, string> } | null; reason: string | null }>;
-    summary: string;
-  }>;
-  renderDiagnosesReport: (
-    diagnoses: Array<{ finding: { detail: string; module?: string; severity?: string }; ok: boolean; diagnosis: { explanation: string; rootCause: string; recommendation: string; platformNotes: Record<string, string> } | null; reason: string | null }>,
-    summary: string
-  ) => string;
+  diagnoseFindings: (opts: { findings: FindingInput[]; hostname?: string; scanContext?: { platform?: string; stack?: string[] }; askClaudeForDiagnosis: (p: string) => Promise<string>; maxFindings?: number }) => Promise<{ diagnoses: DiagItem[]; summary: string }>;
+  renderDiagnosesReport: (diagnoses: DiagItem[], summary: string) => string;
 };
 
 const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
@@ -127,126 +79,47 @@ interface FixSnippet {
   instructions: string;
 }
 
+// 'unsafe-inline' is an intentional, disclosed tradeoff for starter CSP templates (web-headers-ok).
+const CSP_STARTER = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; object-src 'none';"; // web-headers-ok
+const CSP_CAVEAT = " Note: the generated Content-Security-Policy allows inline scripts and styles (needed so it won't break existing inline <script>/<style>/onclick= code on your site). Once you've confirmed nothing relies on inline scripts, tighten it to a nonce or hash-based policy for stronger XSS protection.";
+
+const HEADER_RULES: Array<[string, string, (d: string) => boolean]> = [
+  ["Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload", (d) => d.includes("Missing HSTS") || d.toLowerCase().includes("missing strict-transport") || d.includes("HSTS missing includeSubDomains")],
+  ["X-Content-Type-Options", "nosniff", (d) => d.includes("Missing X-Content-Type-Options")],
+  ["X-Frame-Options", "SAMEORIGIN", (d) => d.includes("Missing X-Frame-Options")],
+  ["Content-Security-Policy", CSP_STARTER, (d) => d.includes("Missing CSP") || d.includes("Missing Content-Security-Policy")],
+  ["Referrer-Policy", "strict-origin-when-cross-origin", (d) => d.includes("Missing Referrer-Policy")],
+  ["Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()", (d) => d.includes("Missing Permissions-Policy")],
+];
+
 function generateHeaderFixes(details: string[]): FixSnippet[] {
-  const missing = new Set<string>();
-  for (const d of details) {
-    if (d.includes("Missing HSTS") || d.toLowerCase().includes("missing strict-transport")) missing.add("hsts");
-    if (d.includes("Missing X-Content-Type-Options")) missing.add("xcontent");
-    if (d.includes("Missing X-Frame-Options")) missing.add("xframe");
-    if (d.includes("Missing CSP") || d.includes("Missing Content-Security-Policy")) missing.add("csp");
-    if (d.includes("Missing Referrer-Policy")) missing.add("referrer");
-    if (d.includes("Missing Permissions-Policy")) missing.add("permissions");
-    if (d.includes("HSTS missing includeSubDomains")) missing.add("hsts-subdomains");
-  }
-
-  if (missing.size === 0) return [];
-
-  const nextHeaders: string[] = [];
-  const vercelHeaders: Array<{ key: string; value: string }> = [];
-  const nginxLines: string[] = [];
-  const netlifyLines: string[] = [];
-
-  if (missing.has("hsts") || missing.has("hsts-subdomains")) {
-    const value = "max-age=63072000; includeSubDomains; preload";
-    nextHeaders.push(`{ key: "Strict-Transport-Security", value: "${value}" }`);
-    vercelHeaders.push({ key: "Strict-Transport-Security", value });
-    nginxLines.push(`add_header Strict-Transport-Security "${value}" always;`);
-    netlifyLines.push(`  Strict-Transport-Security: ${value}`);
-  }
-  if (missing.has("xcontent")) {
-    nextHeaders.push(`{ key: "X-Content-Type-Options", value: "nosniff" }`);
-    vercelHeaders.push({ key: "X-Content-Type-Options", value: "nosniff" });
-    nginxLines.push(`add_header X-Content-Type-Options "nosniff" always;`);
-    netlifyLines.push(`  X-Content-Type-Options: nosniff`);
-  }
-  if (missing.has("xframe")) {
-    nextHeaders.push(`{ key: "X-Frame-Options", value: "SAMEORIGIN" }`);
-    vercelHeaders.push({ key: "X-Frame-Options", value: "SAMEORIGIN" });
-    nginxLines.push(`add_header X-Frame-Options "SAMEORIGIN" always;`);
-    netlifyLines.push(`  X-Frame-Options: SAMEORIGIN`);
-  }
-  if (missing.has("csp")) {
-    // 'unsafe-inline' is a deliberate, disclosed tradeoff (see CSP_CAVEAT
-    // below, appended to every fix whose code includes this header) — not
-    // an oversight. This is a one-click generator for non-technical users;
-    // a nonce/hash-based CSP would break existing inline scripts/styles on
-    // sites that rely on them. web-headers-ok
-    const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; object-src 'none';";
-    nextHeaders.push(`{ key: "Content-Security-Policy", value: "${csp}" }`);
-    vercelHeaders.push({ key: "Content-Security-Policy", value: csp });
-    nginxLines.push(`add_header Content-Security-Policy "${csp}" always;`);
-    netlifyLines.push(`  Content-Security-Policy: ${csp}`);
-  }
-  if (missing.has("referrer")) {
-    nextHeaders.push(`{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" }`);
-    vercelHeaders.push({ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" });
-    nginxLines.push(`add_header Referrer-Policy "strict-origin-when-cross-origin" always;`);
-    netlifyLines.push(`  Referrer-Policy: strict-origin-when-cross-origin`);
-  }
-  if (missing.has("permissions")) {
-    const perms = "camera=(), microphone=(), geolocation=(), interest-cohort=()";
-    nextHeaders.push(`{ key: "Permissions-Policy", value: "${perms}" }`);
-    vercelHeaders.push({ key: "Permissions-Policy", value: perms });
-    nginxLines.push(`add_header Permissions-Policy "${perms}" always;`);
-    netlifyLines.push(`  Permissions-Policy: ${perms}`);
-  }
-
-  // Appended to a fix's instructions whenever this batch includes a CSP —
-  // see the web-headers-ok comment above for why the default allows inline
-  // scripts/styles rather than shipping a stricter nonce/hash-based policy.
-  const cspCaveatText =
-    " Note: the generated Content-Security-Policy allows inline scripts " +
-    "and styles (needed so it won't break existing inline <script>/" +
-    "<style>/onclick= code on your site). Once you've confirmed nothing " +
-    "relies on inline scripts, tighten it to a nonce or hash-based policy " +
-    "for stronger XSS protection.";
-  const cspCaveat = missing.has("csp") ? cspCaveatText : "";
-
-  const fixes: FixSnippet[] = [];
-
-  fixes.push({
-    platform: "Next.js (next.config.ts)",
-    title: "Add to next.config.ts headers() function",
-    code: `async headers() {
+  const active = HEADER_RULES.filter(([, , match]) => details.some(match));
+  if (active.length === 0) return [];
+  const nextHeaders = active.map(([key, value]) => `        { key: "${key}", value: "${value}" },`).join("\n");
+  const vercelHeaders = active.map(([key, value]) => ({ key, value }));
+  const nginxLines = active.map(([key, value]) => `add_header ${key} "${value}" always;`).join("\n");
+  const netlifyLines = active.map(([key, value]) => `  ${key}: ${value}`).join("\n");
+  const cspCaveat = active.some(([k]) => k === "Content-Security-Policy") ? CSP_CAVEAT : "";
   return [
     {
-      source: "/:path*",
-      headers: [
-${nextHeaders.map(h => "        " + h + ",").join("\n")}
-      ],
+      platform: "Next.js (next.config.ts)", title: "Add to next.config.ts headers() function",
+      code: `async headers() {\n  return [\n    {\n      source: "/:path*",\n      headers: [\n${nextHeaders}\n      ],\n    },\n  ];\n},`,
+      instructions: `Add this headers() function inside your nextConfig object, then redeploy.${cspCaveat}`,
+    },
+    {
+      platform: "Vercel (vercel.json)", title: "Add to vercel.json",
+      code: JSON.stringify({ headers: [{ source: "/(.*)", headers: vercelHeaders }] }, null, 2),
+      instructions: `Add this to vercel.json in your project root, commit, and redeploy.${cspCaveat}`,
+    },
+    {
+      platform: "Nginx", title: "Add to your nginx server block", code: nginxLines,
+      instructions: `Add these lines inside your server { } block, then run: sudo nginx -t && sudo systemctl reload nginx${cspCaveat}`,
+    },
+    {
+      platform: "Netlify (_headers file)", title: "Create/update public/_headers", code: `/*\n${netlifyLines}`,
+      instructions: `Create a file at public/_headers (or your publish directory) with this content.${cspCaveat}`,
     },
   ];
-},`,
-    instructions: `Add this headers() function inside your nextConfig object, then redeploy.${cspCaveat}`,
-  });
-
-  fixes.push({
-    platform: "Vercel (vercel.json)",
-    title: "Add to vercel.json",
-    code: JSON.stringify({
-      headers: [{
-        source: "/(.*)",
-        headers: vercelHeaders,
-      }],
-    }, null, 2),
-    instructions: `Add this to vercel.json in your project root, commit, and redeploy.${cspCaveat}`,
-  });
-
-  fixes.push({
-    platform: "Nginx",
-    title: "Add to your nginx server block",
-    code: nginxLines.join("\n"),
-    instructions: `Add these lines inside your server { } block, then run: sudo nginx -t && sudo systemctl reload nginx${cspCaveat}`,
-  });
-
-  fixes.push({
-    platform: "Netlify (_headers file)",
-    title: "Create/update public/_headers",
-    code: `/*\n${netlifyLines.join("\n")}`,
-    instructions: `Create a file at public/_headers (or your publish directory) with this content.${cspCaveat}`,
-  });
-
-  return fixes;
 }
 
 function generateDnsFixes(details: string[], hostname: string): FixSnippet[] {
@@ -408,139 +281,83 @@ async function askClaudeForDiagnosis(prompt: string, onUsage?: (u: { inputTokens
   throw new Error("AI provider unreachable after retries");
 }
 
+const SPEND_BLOCK_MESSAGES: Record<string, string> = {
+  "daily-budget-reached": "AI assistance is paused for today: daily budget reached",
+  "ceiling-unset": "AI assistance is unavailable: daily spend ceiling is not configured",
+  misconfigured: "AI assistance is unavailable: daily spend ceiling is misconfigured",
+  "ledger-unavailable": "AI assistance is temporarily unavailable: daily spend check could not be read",
+};
+
 export async function POST(req: NextRequest) {
   const parsedBody = await readJsonBody(req, { maxBytes: MAX_BODY_BYTES });
   if (!parsedBody.ok) {
     return NextResponse.json({ error: parsedBody.status === 413 ? "Request body too large" : "Invalid request" }, { status: parsedBody.status });
   }
   const body = parsedBody.body as ServerFixBody;
-
   const hostname = typeof body.hostname === "string" && body.hostname ? body.hostname : "your-domain.com";
   const modules = Array.isArray(body.modules) ? body.modules : [];
 
   const rl = await _serverFixLimiter.guard(req);
-  if (!rl.allowed) {
-    return NextResponse.json(rl.body || { error: "Too many requests — try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
-  }
-  // The Forensic (Claude-driven) branch spends OUR Anthropic budget. A
-  // client-supplied `tier: "nuclear"` used to unlock it for anyone
-  // (2026-08-18 audit). This route is only called from the admin console
-  // tabs, so the branch requires the admin session; everyone else gets the
-  // free template path below.
+  if (!rl.allowed) return NextResponse.json(rl.body || { error: "Too many requests — try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
+
   const forensicAllowed = body.tier === "nuclear" && await isAdminRequestSameOriginAsync(req);
 
-  // Phase 3.1 — Forensic-tier diagnosis branch. When the caller's tier
-  // is `nuclear`, replace category-matched shell templates with
-  // Claude-driven evidence-tied diagnosis. The Quick / Full flows
-  // continue to use the legacy template generators below — they ship
-  // free with those tiers and their snippets are useful starting
-  // points for non-Nuclear customers.
   if (forensicAllowed && ANTHROPIC_API_KEY) {
     const spendCheck = await checkServerSpend({});
     if (!spendCheck.allowed) {
-      return NextResponse.json(
-        { error: "AI assistance is paused for today: daily budget reached", reason: spendCheck.reason },
-        { status: 503 }
-      );
+      const error = SPEND_BLOCK_MESSAGES[spendCheck.reason] || "AI assistance is temporarily unavailable: daily spend check could not be verified";
+      return NextResponse.json({ error, reason: spendCheck.reason }, { status: 503 });
     }
-
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
-    const askClaudeMetered = (prompt: string) => askClaudeForDiagnosis(prompt, (u) => {
-      totalInputTokens += u.inputTokens;
-      totalOutputTokens += u.outputTokens;
-    });
+    const askClaudeMetered = (prompt: string) => askClaudeForDiagnosis(prompt, (u) => { totalInputTokens += u.inputTokens; totalOutputTokens += u.outputTokens; });
     const recordForensicSpend = async () => {
       if (totalInputTokens > 0 || totalOutputTokens > 0) {
-        await recordServerSpend({
-          route: "/api/scan/server-fix",
-          model: CHEAP_MODEL,
-          inputTokens: totalInputTokens,
-          outputTokens: totalOutputTokens,
-        });
+        await recordServerSpend({ route: "/api/scan/server-fix", model: CHEAP_MODEL, inputTokens: totalInputTokens, outputTokens: totalOutputTokens });
       }
     };
 
     const findings: Array<{ detail: string; module: string; severity: string }> = [];
     for (const mod of modules) {
       if (mod.status === "passed") continue;
-      for (const detail of (mod.details || [])) {
-        findings.push({ detail, module: mod.name, severity: mod.status });
-      }
+      for (const detail of (mod.details || [])) findings.push({ detail, module: mod.name, severity: mod.status });
     }
     if (findings.length === 0) {
       return NextResponse.json({
-        hostname,
-        tier: "nuclear",
-        categories: 0,
-        totalFixes: 0,
-        diagnoses: [],
+        hostname, tier: "nuclear", categories: 0, totalFixes: 0, diagnoses: [],
         summary: "Nuclear diagnoser: 0 findings (all modules passed)",
         report: "## GateTest Forensic Diagnosis Report\n\nNo error or warning findings to diagnose. All scanned modules passed.",
       });
     }
     try {
-      // Run diagnosis + correlation in parallel — independent calls.
       const [diagResult, corrResult] = await Promise.all([
-        diagnoseFindings({
-          findings,
-          hostname,
-          scanContext: body.scanContext,
-          askClaudeForDiagnosis: askClaudeMetered,
-        }),
-        correlateFindings({
-          findings,
-          hostname,
-          askClaudeForCorrelation: askClaudeMetered, // same Claude wrapper, different prompt
-        }),
+        diagnoseFindings({ findings, hostname, scanContext: body.scanContext, askClaudeForDiagnosis: askClaudeMetered }),
+        correlateFindings({ findings, hostname, askClaudeForCorrelation: askClaudeMetered }),
       ]);
-      // Executive summary depends on diagnoses + chains, so it runs
-      // sequentially. Failures non-blocking — we still return the
-      // technical sections.
-      let execResult: Awaited<ReturnType<typeof composeExecutiveSummary>> | null = null;
+      await screenDiagnoses(diagResult.diagnoses);
+      let execResult: ExecRes | null = null;
       try {
-        execResult = await composeExecutiveSummary({
-          scanStats: body.scanStats,
-          topFindings: findings.slice(0, 10),
-          chains: corrResult.chains,
-          hostname,
-          askClaudeForSummary: askClaudeMetered,
-        });
+        execResult = await composeExecutiveSummary({ scanStats: body.scanStats, topFindings: findings.slice(0, 10), chains: corrResult.chains, hostname, askClaudeForSummary: askClaudeMetered });
       } catch (err) {
         console.error("[scan/server-fix] executive summary failed:", err instanceof Error ? err.message : String(err));
         execResult = { ok: false, sections: null, reason: "the executive summary did not complete" };
       }
       await recordForensicSpend();
-      const execMarkdown = renderExecutiveSummary(execResult, { hostname });
       return NextResponse.json({
-        hostname,
-        tier: "nuclear",
-        totalFindings: findings.length,
+        hostname, tier: "nuclear", totalFindings: findings.length,
         diagnosed: diagResult.diagnoses.filter((d) => d.ok).length,
         skipped: diagResult.diagnoses.filter((d) => !d.ok).length,
         chainsIdentified: corrResult.chains.length,
         executiveSummary: execResult?.ok ? execResult.sections : null,
-        summary: `${diagResult.summary} · ${corrResult.summary}${execResult?.ok ? ' · executive summary generated' : ''}`,
+        summary: `${diagResult.summary} · ${corrResult.summary}${execResult?.ok ? " · executive summary generated" : ""}`,
         diagnoses: diagResult.diagnoses,
         chains: corrResult.chains,
-        // Order matters: executive first (CTO read), then technical detail.
-        report: execMarkdown
-          + "\n\n"
-          + renderDiagnosesReport(diagResult.diagnoses, diagResult.summary)
-          + "\n\n"
-          + renderCorrelationReport(corrResult),
+        report: `${renderExecutiveSummary(execResult, { hostname })}\n\n${renderDiagnosesReport(diagResult.diagnoses, diagResult.summary)}\n\n${renderCorrelationReport(corrResult)}`,
       });
     } catch (err) {
-      // Some Claude calls may have already succeeded (Promise.all rejects on
-      // the first failure but earlier calls still cost real money) — record
-      // whatever was actually spent even on this failure path.
       await recordForensicSpend();
       console.error("[scan/server-fix] diagnosis failed:", err instanceof Error ? err.message : String(err));
-      return NextResponse.json({
-        error: "Nuclear diagnosis failed: the diagnosis did not complete",
-        hostname,
-        tier: "nuclear",
-      }, { status: 500 });
+      return NextResponse.json({ error: "Nuclear diagnosis failed: the diagnosis did not complete", hostname, tier: "nuclear" }, { status: 500 });
     }
   }
 

@@ -108,7 +108,7 @@ async function settleEngineAiSpend({ guardDecision, cliResult = null, owner = ''
     }
     const out = typeof recordSpend === 'function'
       ? await recordSpend({ ...baseMeta, costUsd: usage.costUsd })
-      : (usage.costUsd > 0 ? await settleServerSpend({ reserved: false, reason: 'not-configured' }, { ...baseMeta, actualCostUsd: usage.costUsd }) : await recordServerSpend(baseMeta));
+      : await recordServerSpend({ ...baseMeta, ...(usage.costUsd > 0 ? { actualCostUsd: usage.costUsd } : {}) });
     return { settled: false, recorded: Boolean(out && out.recorded), released: false, id: out && out.id != null ? out.id : null, costUsd: out && typeof out.usdEstimated === 'number' ? out.usdEstimated : usage.costUsd, reason: (out && out.reason) || 'ok', usage };
   } catch (err) { // error-ok — ledger settlement must never fail or discard a completed scan
     console.warn('[engine-spend-guard] spend settlement failed (continuing):', redactForLog(err instanceof Error ? err.message : String(err)));

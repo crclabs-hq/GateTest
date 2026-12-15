@@ -444,7 +444,7 @@ describe('5. score pages', () => {
     const mocks = {
       react: { cache: (fn) => fn, createElement: (type, props, ...children) => ({ type: typeof type === 'string' ? type : 'C', props: props || {}, children }) },
       'next/link': { default: 'a' },
-      '../../parse-repo': require(path.join(WEB, 'app', 'score', 'parse-repo.js')),
+      '../../parse-repo': require(path.join(WEB, 'app', 'score', 'parse-repo.js')), '@/app/lib/product-catalog.ts': require(path.join(WEB, 'app', 'lib', 'product-catalog.ts')),
       '@/app/lib/gluecron-door': { GLUECRON_DOOR_PATH: '/connect/merjax' },
       'next/navigation': { notFound: () => { const e = new Error('NEXT_HTTP_ERROR_FALLBACK;404'); e.digest = 'NEXT_HTTP_ERROR_FALLBACK;404'; throw e; } },
       '@/app/lib/site-url': { SITE_URL: 'https://t.test', siteUrl: (p = '') => `https://t.test${p}`, badgeUrl: (p = '') => `https://t.test${p}` },

@@ -22,9 +22,11 @@ const { analyzePythonSecurity } = require('./ast-python');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { generateAibom: buildAibom } = require('./aibom-cyclonedx');
 const { evaluateInvariantPack } = require('./invariant-sdk');
-const { renderReport: renderSingleReport } = require('./report-renderer');
+const { renderReport: renderSingleReport, buildRollup, excludeSoc2 } = require('./report-renderer');
 const { validateSarif210 } = require('./sarif-validator');
 const { buildMergeAttestation, createMergeAttestation, verifyMergeAttestation } = require('./merge-attestation');
+const { hasStaticCoreLoader, loadStaticCore } = require('./sovereign-engine-loaders');
+const { isBundledDist } = require('./package-root');
 
 const DEFAULT_MAX_FILES = 2000;
 const DEFAULT_MAX_BYTES = 1024 * 1024;
@@ -323,6 +325,18 @@ function loadOptionalCoreDetailed(name) {
   if (typeof name !== 'string' || !OPTIONAL_CORE_MODULES.has(name)) {
     return { status: 'REFUSED', module: null, engine, reason: 'engine is not in the optional-core allow-list' };
   }
+  if (isBundledDist(__dirname) && hasStaticCoreLoader(name)) {
+    try {
+      return { status: 'LOADED', module: loadStaticCore(name), engine, reason: null };
+    } catch (err) {
+      return {
+        status: 'NOT CHECKED',
+        module: null,
+        engine,
+        reason: `engine failed to load: ${err && err.message ? err.message : String(err)}`,
+      };
+    }
+  }
   let resolved;
   try {
     resolved = require.resolve(path.join(__dirname, `${name}.js`));
@@ -374,6 +388,8 @@ function createCoreContext(options = {}) {
     generateAibom: (targetDir, opts = {}) => buildAibom(targetDir, opts),
     evaluateInvariants: (targetDir, policy, opts = {}) => evaluateInvariantPack(policy, targetDir, opts),
     renderReport: (canonicalReport, formats = ['json'], opts = {}) => renderReports(canonicalReport, formats, opts),
+    buildRollup,
+    excludeSoc2,
     validateSarifReport,
     createAttestation: (payload, privateKeyPem, opts = {}) => createAttestation(payload, privateKeyPem, {
       projectRoot: d.projectRoot, repo: d.repo, commitSha: d.commitSha, branch: d.branch, ...opts,

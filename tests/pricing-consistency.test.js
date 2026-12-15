@@ -39,9 +39,12 @@ const checkoutSrc = read('website/app/api/checkout/route.ts');
 const pricingSrc = read('website/app/components/Pricing.tsx');
 const webhookSrc = read('website/app/api/stripe-webhook/route.ts');
 
-// Source of truth — parsed, not hand-written, so this test tracks checkout-tiers.ts.
+// Source of truth: TIERS as loaded (checkout-tiers.ts derives every amount from
+// lib/product-catalog.ts, the one home; tests/product-catalog-sync.test.js owns the catalog).
 const TIER_KEYS = ['quick', 'full', 'scan_fix', 'nuclear', 'continuous', 'mcp'];
-const truth = Object.fromEntries(TIER_KEYS.map((k) => [k, centsFor(tiersSrc, k)]));
+const catalog = require('../website/app/lib/product-catalog.ts');
+const { TIERS: LOADED_TIERS } = require('../website/app/lib/checkout-tiers.ts');
+const truth = Object.fromEntries(TIER_KEYS.map((k) => [k, LOADED_TIERS[k] && LOADED_TIERS[k].priceInCents]));
 
 describe('checkout-tiers.ts TIERS (source of truth)', () => {
   test('defines a price for all six tiers', () => {
@@ -67,8 +70,8 @@ describe('checkout-tiers.ts TIERS (source of truth)', () => {
   });
 });
 
-describe('Pricing.tsx display strings match checkout cents', () => {
-  // UI tier name → checkout tier key
+describe('Pricing.tsx display strings come from the catalog', () => {
+  // UI tier name -> checkout tier key; each must be priced by priceOf(<catalog id>)
   const UI_TIERS = [
     ['Quick Scan', 'quick'],
     ['Full Scan', 'full'],
@@ -79,16 +82,18 @@ describe('Pricing.tsx display strings match checkout cents', () => {
   ];
 
   for (const [uiName, tierKey] of UI_TIERS) {
-    test(`${uiName} shows $${truth[tierKey] / 100}`, () => {
+    test(`${uiName} is priced from the catalog SKU "${tierKey}"`, () => {
       const re = new RegExp(
-        `name:\\s*"${uiName.replace(/[+]/g, '\\+')}"[\\s\\S]{0,200}?price:\\s*"\\$(\\d+)"`
+        `name:\\s*"${uiName.replace(/[+]/g, '\\+')}"[\\s\\S]{0,200}?price:\\s*priceOf\\("(\\w+)"\\)`
       );
       const m = pricingSrc.match(re);
-      assert.ok(m, `Pricing.tsx has no price string for "${uiName}"`);
+      assert.ok(m, `Pricing.tsx has no catalog-derived price for "${uiName}"`);
+      assert.strictEqual(m[1], tierKey);
+      const shown = catalog.price(m[1]).replace(/\/(mo|yr)$/, '');
       assert.strictEqual(
-        Number(m[1]) * 100,
-        truth[tierKey],
-        `Pricing.tsx shows $${m[1]} for "${uiName}" but checkout charges ${truth[tierKey]}¢`
+        shown,
+        catalog.usd(truth[tierKey]),
+        `Pricing.tsx shows ${shown} for "${uiName}" but checkout charges ${truth[tierKey]}c`
       );
     });
   }
@@ -96,17 +101,31 @@ describe('Pricing.tsx display strings match checkout cents', () => {
 
 describe('stripe-webhook tierPrices (DB logging) match checkout cents', () => {
   test('one-time tiers agree', () => {
-    const m = webhookSrc.match(/tierPrices[\s\S]{0,300}?\{([\s\S]*?)\}/);
-    assert.ok(m, 'stripe-webhook/route.ts has no tierPrices map');
-    const map = m[1];
+    const m = webhookSrc.match(/tierPrices[\s\S]{0,400}?Object\.fromEntries\(\s*Object\.entries\(TIERS\)/);
+    assert.ok(m, 'stripe-webhook/route.ts tierPrices must be derived from TIERS (checkout-tiers.ts)');
+    assert.doesNotMatch(webhookSrc, /quick:\s*\d+,\s*full:\s*\d+/, 'tierPrices must not retype prices');
+    // Numeric agreement: the amount the webhook logs (whole USD of TIERS cents) equals the catalog price.
+    const catalog = read('website/app/lib/product-catalog.ts');
     for (const key of ['quick', 'full', 'scan_fix', 'nuclear']) {
-      const entry = map.match(new RegExp(`${key}:\\s*(\\d+)`));
-      assert.ok(entry, `tierPrices is missing "${key}"`);
-      assert.strictEqual(
-        Number(entry[1]) * 100,
-        truth[key],
-        `tierPrices logs $${entry[1]} for "${key}" but checkout charges ${truth[key]}¢`
-      );
+      const e = catalog.match(new RegExp(`id:\\s*"${key}"[^\\n]*?priceCents:\\s*(\\d+)`));
+      assert.ok(e, `catalog has no priceCents for "${key}"`);
+      assert.strictEqual(Number(e[1]), truth[key], `checkout charges ${truth[key]} for "${key}" but the catalog says ${e[1]}`);
+      assert.strictEqual(Math.trunc(truth[key] / 100) * 100, truth[key], `"${key}" is not a whole-dollar price, tierPrices would log a truncated amount`);
+    }
+  });
+  test('one-time tiers are derived from TIERS, not typed', () => {
+    const m = webhookSrc.match(/tierPrices[\s\S]{0,400}?Object\.fromEntries\(\s*Object\.entries\(TIERS\)/);
+    assert.ok(m, 'stripe-webhook/route.ts tierPrices must be derived from TIERS (checkout-tiers.ts)');
+    assert.doesNotMatch(webhookSrc, /quick:\s*\d+,\s*full:\s*\d+/, 'tierPrices must not retype prices');
+    // The webhook logs whole USD: trunc(cents / 100) of the very TIERS entry, and the entry must exist.
+    const logged = Object.fromEntries(
+      Object.entries(LOADED_TIERS).filter(([, t]) => !t.recurring).map(([k, t]) => [k, Math.trunc(t.priceInCents / 100)]),
+    );
+    for (const key of ['quick', 'full', 'scan_fix', 'nuclear']) {
+      assert.ok(LOADED_TIERS[key], `TIERS is missing "${key}", so tierPrices would not log it`);
+      assert.strictEqual(LOADED_TIERS[key].priceInCents, truth[key], `TIERS.${key} must be the price tierPrices logs`);
+      assert.ok(key in logged, `tierPrices is missing "${key}"`);
+      assert.strictEqual(logged[key] * 100, truth[key], `tierPrices logs $${logged[key]} for "${key}" but checkout charges ${truth[key]}c`);
     }
   });
 });

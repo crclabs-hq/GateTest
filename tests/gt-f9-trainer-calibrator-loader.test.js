@@ -193,7 +193,7 @@ describe('GT-F.9 evaluateTrainerNightlyHonesty — control pairs', () => {
 });
 
 describe('GT-F.9 wired confidence-calibrator — end-to-end control pairs', () => {
-  it('(a) missing, placeholder, non-Neon, or invalid local store produces NOT CHECKED with exact single reason', async () => {
+  it('(a) missing, placeholder, invalid/unreachable PG, or invalid local store produces NOT CHECKED with exact single reason', async () => {
     const unset = await CC.calibrate({ env: {} });
     assert.strictEqual(unset.status, 'NOT CHECKED');
     assert.strictEqual(unset.notChecked.length, 1);
@@ -204,10 +204,16 @@ describe('GT-F.9 wired confidence-calibrator — end-to-end control pairs', () =
     assert.strictEqual(placeholder.notChecked.length, 1);
     assert.match(placeholder.notChecked[0].reason, /DATABASE_URL is not set/);
 
-    const nonNeon = await CC.calibrate({ env: { DATABASE_URL: 'postgres://u:p@localhost:5432/gt' } });
-    assert.strictEqual(nonNeon.status, 'NOT CHECKED');
-    assert.strictEqual(nonNeon.notChecked.length, 1);
-    assert.match(nonNeon.notChecked[0].reason, /localhost, which is not a Neon host/);
+    const invalidScheme = await CC.calibrate({ env: { DATABASE_URL: 'http://localhost:5432/gt' } });
+    assert.strictEqual(invalidScheme.status, 'NOT CHECKED');
+    assert.strictEqual(invalidScheme.notChecked.length, 1);
+    assert.match(invalidScheme.notChecked[0].reason, /must be a postgres:\/\/ URL/);
+
+    const unreachablePg = await CC.calibrate({ env: { DATABASE_URL: 'postgres://u:secret-pw@127.0.0.1:1/gt' } });
+    assert.strictEqual(unreachablePg.status, 'NOT CHECKED');
+    assert.strictEqual(unreachablePg.notChecked.length, 1);
+    assert.match(unreachablePg.notChecked[0].reason, /reading finding_dismissals failed.*ECONNREFUSED/);
+    assert.doesNotMatch(unreachablePg.notChecked[0].reason, /secret-pw/);
 
     const dir = makeTempDir('gt-f9-wired-bad-');
     const missingStore = await CC.calibrate({ storePath: path.join(dir, 'absent.json'), now: NOW });

@@ -27,6 +27,7 @@ const CLI_ENGINE_ROUTES = [
   "/api/web/scan/stream/route",
   "/api/wp/scan/route",
   "/api/wp/scan/stream/route",
+  "/api/wp/presubmit/route",
   "/api/scan/run/route",
 ];
 
@@ -108,6 +109,8 @@ const REDIRECT_ONLY_ROUTES: Array<{ source: string; destination: string; permane
   // /score/<owner> (a repo URL trimmed once) has no page; the score index is
   // where a visitor picks a repository (page lands with PR #9769).
   { source: "/score/:owner", destination: "/score", permanent: false },
+  // The retired hn-launch screen (ADR-015 revision 7): bookmarks land on Launch, which answers with the console switch off or on (temporary: the target is final only once A08 lands).
+  { source: "/admin/hn-launch", destination: "/admin/launch", permanent: false },
 ];
 
 const nextConfig: NextConfig = {

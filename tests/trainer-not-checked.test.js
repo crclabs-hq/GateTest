@@ -33,11 +33,32 @@ test('confidence-calibrator: a reader that cannot be made is NOT CHECKED even wi
   assert.match(report.notChecked[0].reason, /could not be read \(no driver\)/);
 });
 
-test('confidence-calibrator: a non-Neon DATABASE_URL names exactly that as the one NOT CHECKED reason', async () => {
+test('confidence-calibrator: an unreachable box-local PostgreSQL DATABASE_URL fails closed as NOT CHECKED', async () => {
   const report = await CC.calibrate({ env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/none' } });
   assert.strictEqual(report.rulesAnalysed, 0);
   assert.strictEqual(report.notChecked.length, 1);
-  assert.match(report.notChecked[0].reason, /127\.0\.0\.1, which is not a Neon host/);
+  assert.match(report.notChecked[0].reason, /reading finding_dismissals failed.*ECONNREFUSED/);
+});
+
+test('confidence-calibrator: a box-local PostgreSQL DATABASE_URL is read via pg (control: the rows come back as the store shape)', async () => {
+  const events = [];
+  const pgClientFactory = (cfg) => ({
+    async connect() { events.push(['connect', cfg.connectionString]); },
+    async query(sql, params) {
+      events.push(['query', sql, params]);
+      const rows = /GROUP BY rule, reason/.test(sql)
+        ? [{ rule: 'r1', reason: 'false-positive', n: 4 }, { rule: 'r1', reason: 'other', n: 1 }]
+        : [{ rule: 'r1', total_dismissals: 5, unique_scans: 4, unique_ips: 4, first_seen_at: new Date('2026-10-01T00:00:00Z'), last_seen_at: new Date('2026-10-30T00:00:00Z') }];
+      return { rows };
+    },
+    async end() { events.push(['end']); },
+  });
+  const report = await CC.calibrate({ env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/gt' }, pgClientFactory });
+  assert.deepStrictEqual(report.notChecked, []);
+  assert.strictEqual(report.rulesAnalysed, 1);
+  assert.strictEqual(report.recommendations[0].kind, 'downgrade-severity');
+  assert.strictEqual(events[0][0], 'connect');
+  assert.strictEqual(events[events.length - 1][0], 'end');
 });
 
 test('confidence-calibrator: a Neon DATABASE_URL is read over HTTP (control: the rows come back as the store shape)', async () => {

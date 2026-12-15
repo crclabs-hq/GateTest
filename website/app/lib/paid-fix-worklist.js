@@ -50,6 +50,20 @@ function storedWorklist(modules) {
   return fixable.map((i) => ({ ...i, id: findingIdOf(i.module, i.file, i.line, i.issue) }));
 }
 
+/** Validate a stored `scans` row returned by SQL into the canonical found/not_checked shape. */
+function parseStoredScanRow(rows) {
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row) return { state: 'not_checked', reason: 'no_stored_scan' };
+  if (row.status !== 'completed') return { state: 'not_checked', reason: 'scan_not_complete' };
+  let results = row.results;
+  if (typeof results === 'string') {
+    try { results = JSON.parse(results); } catch { return { state: 'not_checked', reason: 'store_unreadable' }; } // error-ok: reported as not_checked
+  }
+  if (!Array.isArray(results)) return { state: 'not_checked', reason: 'store_unreadable' };
+  const repo = canonicalRepo(row.repo_url);
+  return { state: 'found', repoKey: repo ? repo.key : null, modules: results };
+}
+
 /**
  * Read the stored scan of a checkout session. Never throws.
  * @returns {Promise<{state:'found', repoKey:string|null, modules:object[]} | {state:'not_checked', reason:string}>}
@@ -63,16 +77,7 @@ async function loadStoredScan(sql, sessionId) {
     console.warn('[paid-fix-worklist] stored scan read failed:', err instanceof Error ? err.name : 'error');
     return { state: 'not_checked', reason: 'store_unreadable' };
   }
-  const row = Array.isArray(rows) ? rows[0] : null;
-  if (!row) return { state: 'not_checked', reason: 'no_stored_scan' };
-  if (row.status !== 'completed') return { state: 'not_checked', reason: 'scan_not_complete' };
-  let results = row.results;
-  if (typeof results === 'string') {
-    try { results = JSON.parse(results); } catch { return { state: 'not_checked', reason: 'store_unreadable' }; } // error-ok: reported as not_checked
-  }
-  if (!Array.isArray(results)) return { state: 'not_checked', reason: 'store_unreadable' };
-  const repo = canonicalRepo(row.repo_url);
-  return { state: 'found', repoKey: repo ? repo.key : null, modules: results };
+  return parseStoredScanRow(rows);
 }
 
 function matchLegacy(item, stored) {
@@ -199,4 +204,4 @@ async function withWorklistNotes(res, plan) {
   } catch { return res; } // error-ok: the answer is still delivered, only the notes are dropped
 }
 
-module.exports = { buildPaidInput, baselineByModule, findingIdOf, withFindingIds, storedWorklist, loadStoredScan, decideWorklist, planPaidFix, notesFor, withWorklistNotes, LEGACY_NOTE, MAX_SELECTION };
+module.exports = { buildPaidInput, baselineByModule, findingIdOf, withFindingIds, storedWorklist, parseStoredScanRow, loadStoredScan, decideWorklist, planPaidFix, notesFor, withWorklistNotes, LEGACY_NOTE, MAX_SELECTION };

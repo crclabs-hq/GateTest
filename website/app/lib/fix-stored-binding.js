@@ -8,7 +8,7 @@
  */
 
 const { canonicalRepo } = require('./paid-session');
-const { planPaidFix, buildPaidInput } = require('./paid-fix-worklist');
+const { planPaidFix, buildPaidInput, parseStoredScanRow } = require('./paid-fix-worklist');
 
 const UNTRUSTED_CLIENT_FIELDS = Object.freeze([
   'originalFileContents',
@@ -43,16 +43,7 @@ async function loadStoredScanByRef(sql, ref) {
     console.warn('[fix-stored-binding] stored scan read failed:', err instanceof Error ? err.name : 'error');
     return { state: 'not_checked', reason: 'store_unreadable' };
   }
-  const row = Array.isArray(rows) ? rows[0] : null;
-  if (!row) return { state: 'not_checked', reason: 'no_stored_scan' };
-  if (row.status !== 'completed') return { state: 'not_checked', reason: 'scan_not_complete' };
-  let results = row.results;
-  if (typeof results === 'string') {
-    try { results = JSON.parse(results); } catch { return { state: 'not_checked', reason: 'store_unreadable' }; } // error-ok: reported as not_checked
-  }
-  if (!Array.isArray(results)) return { state: 'not_checked', reason: 'store_unreadable' };
-  const repo = canonicalRepo(row.repo_url);
-  return { state: 'found', repoKey: repo ? repo.key : null, modules: results };
+  return parseStoredScanRow(rows);
 }
 
 function errorCodeForPlanFailure(planned) {

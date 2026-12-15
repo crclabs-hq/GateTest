@@ -45,7 +45,7 @@ describe('control pair 1: only a rule with enough judged findings moves', () => 
     const row = rowOf(withFile, QUALITY);
     assert.ok(row.n >= standing.MIN_JUDGED);
     assert.match(row.reason, /not checked because it has no control pair, not because of its precision/);
-    assert.equal(row.tp, 52);
+    assert.equal(row.tp - (rowOf(without, QUALITY)?.tp || 0), 52);
     assert.equal(row.judged[0].real, 0);
     assert.equal(row.judged[0].acceptable, 52);
   });
@@ -80,7 +80,8 @@ describe('control pair 2: protected families keep their floor under 0-real evide
   for (const [rule, module] of [['secrets', 'secrets'], ['security:secret', 'security']]) {
     it(`${rule} stays at warning or above: a warning, never below`, () => {
       const row = rowOf(withFile, rule);
-      assert.ok(row.fp >= 5 && row.tp <= 2, 'the 0-real evidence is applied, not held');
+      const base = rowOf(without, rule);
+      assert.ok(row.fp - (base?.fp || 0) >= 5 && row.tp - (base?.tp || 0) <= 2, 'the 0-real evidence is applied, not held');
       assert.equal(stampOf(withFile, rule, module).state, 'warning');
       assert.equal(effectOf(withFile, rule, module, DURING_GRACE), 'warn');
       assert.equal(effectOf(withFile, rule, module, AFTER_GRACE), 'warn');

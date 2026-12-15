@@ -177,4 +177,15 @@ describe('GT-F.323 anti-hand-typed precision/recall figure guard', () => {
     assert.deepEqual(report.unreadableFiles, []);
     assert.deepEqual(report.findings, []);
   });
+
+  it('CI WIRING: merge-gate workflow and package.json run check-precision-copy.js fail-closed', () => {
+    const ciPath = path.join(REPO_ROOT, '.gluecron', 'workflows', 'ci.yml'); // retired-ok: compatibility workflow directory
+    const ciYml = fs.readFileSync(ciPath, 'utf8');
+    const laneLine = ciYml.split('\n').find((l) => l.includes('precision-copy='));
+    assert.ok(laneLine, 'expected --lane precision-copy in merge-gate ci.yml');
+    assert.ok(laneLine.includes('node scripts/ops/check-precision-copy.js'), 'lane must execute check-precision-copy.js');
+    assert.ok(!/\|\|\s*true\b/.test(laneLine), 'precision-copy lane must stay fail-closed (no || true)');
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+    assert.equal(pkg.scripts['check:precision-copy'], 'node scripts/ops/check-precision-copy.js');
+  });
 });

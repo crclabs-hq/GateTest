@@ -22,8 +22,19 @@
  */
 
 const path = require('path');
+const { PACKAGE_ROOT } = require('./package-root');
 
-const ROOT = path.join(__dirname, '..', '..');
+const ROOT = PACKAGE_ROOT;
+
+/** Static lazy loaders so esbuild bundles all Action steps into dist/gatetest.js. */
+const ACTION_STEP_LOADERS = Object.freeze({
+  grade: () => require('../../scripts/post-scan-summary-comment.js'),
+  'comment-summary': () => require('../../scripts/post-scan-summary-comment.js'),
+  'check-run': () => require('../reporters/check-run-reporter.js'),
+  'ci-fix': () => require('../../scripts/ai-ci-fixer.js'),
+  suggestions: () => require('../../scripts/post-suggestions-from-snapshot.js'),
+  'track-non-fixable': () => require('../../scripts/track-non-fixable.js'),
+});
 
 /** @type {Readonly<Record<string, { script: string, export: string, summary: string }>>} */
 const ACTION_STEPS = Object.freeze({
@@ -74,9 +85,8 @@ function isActionStep(name) {
 async function runActionStep(name, argv = []) {
   if (!isActionStep(name)) throw new Error(`unknown action step "${name}"`);
   const step = ACTION_STEPS[name];
-  // Computed path on purpose: src/ must not import scripts/ statically (the
-  // engine stays loadable without them); the pack test pins the files.
-  const mod = require(path.join(ROOT, step.script));
+  const loader = ACTION_STEP_LOADERS[name];
+  const mod = typeof loader === 'function' ? loader() : require(path.join(ROOT, step.script));
   const fn = mod[step.export];
   if (typeof fn !== 'function') throw new Error(`${step.script} does not export ${step.export}()`);
   const result = await fn(argv);

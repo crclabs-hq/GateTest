@@ -11,23 +11,7 @@
  */
 
 import { MODULE_CATEGORIES, type ModuleDef, type ModuleCategory } from "./modules-data";
-
-/**
- * Convert camelCase / PascalCase to a URL-safe kebab-case slug.
- *
- * Internal — used by buildModuleIndex below. The all-urls.js worker
- * re-implements this in plain JS to avoid pulling TypeScript into the
- * runtime; if the algorithm changes here, mirror the change there.
- */
-function moduleNameToSlug(name: string): string {
-  return name
-    .replace(/([a-z])([A-Z])/g, "$1-$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-}
+import { moduleNameToSlug } from "@/app/regulation/catalog";
 
 /**
  * Internal — the shape returned by getModuleBySlug / getRelatedModules /

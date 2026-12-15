@@ -126,28 +126,28 @@ function formatGithubEngineFixNote(opts) {
  * (`follow: false`, `redirect: 'manual'`, refusing any 3xx so Bearer tokens never leak),
  * and returns `{ status: 'NOT_CHECKED', ok: false, pullRequests: [] }` on any failure.
  */
+const notCheckedHeads = (reason) => ({ status: 'NOT_CHECKED', ok: false, reason, pullRequests: [] });
+
 async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, before = null, fetchImpl, dnsAdapter }) {
   if (typeof hostUrl !== 'string' || !hostUrl.trim() || typeof token !== 'string' || !token.trim()) {
-    return { status: 'NOT_CHECKED', ok: false, reason: 'missing_discovery_config', pullRequests: [] };
+    return notCheckedHeads('missing_discovery_config');
   }
   if (typeof repository !== 'string' || !REPO_SLUG_RE.test(repository)) {
-    return { status: 'NOT_CHECKED', ok: false, reason: 'invalid_repository', pullRequests: [] };
+    return notCheckedHeads('invalid_repository');
   }
   const [owner, repo] = repository.split('/');
   const boundedPerPage = Math.max(1, Math.min(50, Number.isInteger(perPage) ? perPage : 50));
   let url;
   try {
     const base = new URL(hostUrl.trim());
-    if (base.protocol !== 'https:') {
-      return { status: 'NOT_CHECKED', ok: false, reason: 'insecure_host_protocol', pullRequests: [] };
-    }
-    if (base.username || base.password) return { status: 'NOT_CHECKED', ok: false, reason: 'credentials_in_url', pullRequests: [] };
+    if (base.protocol !== 'https:') return notCheckedHeads('insecure_host_protocol');
+    if (base.username || base.password) return notCheckedHeads('credentials_in_url');
     const u = new URL(`/api/hooks/gatetest/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/open-pr-heads`, base);
     u.searchParams.set('per_page', String(boundedPerPage));
     if (Number.isInteger(before) && before > 0) u.searchParams.set('before', String(before));
     url = u.toString();
   } catch {
-    return { status: 'NOT_CHECKED', ok: false, reason: 'invalid_host_url', pullRequests: [] };
+    return notCheckedHeads('invalid_host_url');
   }
 
   try {
@@ -163,17 +163,15 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
       { fetchImpl, dnsAdapter },
     );
     const httpStatus = res && typeof res.status === 'number' ? res.status : 0;
-    if (httpStatus >= 300 && httpStatus < 400) {
-      return { status: 'NOT_CHECKED', ok: false, reason: 'discovery_redirect_refused', pullRequests: [] };
-    }
+    if (httpStatus >= 300 && httpStatus < 400) return notCheckedHeads('discovery_redirect_refused');
     let body = null;
     try { body = res && typeof res.json === 'function' ? await res.json() : null; } catch { body = null; }
     return parseOpenPrHeadsResponse(body, { httpStatus });
   } catch (err) {
     if (err && err.name === 'GuardedFetchError') {
-      return { status: 'NOT_CHECKED', ok: false, reason: `ssrf_blocked:${err.reason || 'blocked'}`, pullRequests: [] };
+      return notCheckedHeads(`ssrf_blocked:${err.reason || 'blocked'}`);
     }
-    return { status: 'NOT_CHECKED', ok: false, reason: 'discovery_fetch_error', pullRequests: [] };
+    return notCheckedHeads('discovery_fetch_error');
   }
 }
 
@@ -187,6 +185,27 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
  * - `mode === 'on'`: enqueues scheduled jobs into the dedicated budget pool
  *   (low priority, countsAgainstCustomerCap: false), re-checking the kill switch.
  */
+function emptySweepResult(mode, status, reasons, extra = {}) {
+  return {
+    mode,
+    status,
+    enabled: mode === 'on',
+    dryRun: mode === 'dry',
+    eligibleCount: 0,
+    skippedCount: 0,
+    wouldLaunch: 0,
+    launched: 0,
+    estimatedScanBoxMinutes: 0,
+    budgetPool: BUDGET_POOL,
+    countsAgainstCustomerCap: false,
+    notCheckedRepos: [],
+    scheduled: [],
+    deferredByRateLimit: [],
+    reasons,
+    ...extra,
+  };
+}
+
 async function runEngineFixRescanSweep({
   repositories = [],
   targetEngineVersion,
@@ -202,45 +221,9 @@ async function runEngineFixRescanSweep({
   estimatedScanSeconds = DEFAULT_ESTIMATED_SCAN_SECONDS,
 } = {}) {
   const mode = getEngineFixRescanMode(env);
-  if (mode === 'off') {
-    return {
-      mode,
-      status: 'DISABLED',
-      enabled: false,
-      dryRun: false,
-      eligibleCount: 0,
-      skippedCount: 0,
-      wouldLaunch: 0,
-      launched: 0,
-      estimatedScanBoxMinutes: 0,
-      budgetPool: BUDGET_POOL,
-      countsAgainstCustomerCap: false,
-      notCheckedRepos: [],
-      scheduled: [],
-      deferredByRateLimit: [],
-      reasons: { disabled_by_flag: 1 },
-    };
-  }
-
+  if (mode === 'off') return emptySweepResult(mode, 'DISABLED', { disabled_by_flag: 1 });
   if (typeof fetchOpenHeads !== 'function') {
-    return {
-      mode,
-      status: 'NOT_CHECKED',
-      reason: 'no_discovery',
-      enabled: mode === 'on',
-      dryRun: mode === 'dry',
-      eligibleCount: 0,
-      skippedCount: 0,
-      wouldLaunch: 0,
-      launched: 0,
-      estimatedScanBoxMinutes: 0,
-      budgetPool: BUDGET_POOL,
-      countsAgainstCustomerCap: false,
-      notCheckedRepos: [],
-      scheduled: [],
-      deferredByRateLimit: [],
-      reasons: { no_discovery: 1 },
-    };
+    return emptySweepResult(mode, 'NOT_CHECKED', { no_discovery: 1 }, { reason: 'no_discovery' });
   }
 
   const repos = Array.isArray(repositories) ? repositories : [];

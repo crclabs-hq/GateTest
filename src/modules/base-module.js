@@ -9,8 +9,8 @@ const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 const { failureDetails } = require('../core/diagnostic'); const { reasonParts } = require('../core/not-checked');
 const { isGateTestOutputFile, configuredReportDirRel } = require('../core/report-paths');
-// Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
 const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
+const { prependSafeGitFlags } = require('../core/safe-git');
 // Tree coverage: the one definition of "this run was given a partial tree" (src/core/tree-coverage.js).
 const { isPartialTree, partialTreeCounts, presentButUnread } = require('../core/tree-coverage');
 
@@ -498,7 +498,7 @@ class BaseModule {
     }
     const { execFileSync } = require('child_process');
     try {
-      return execSuccess(execFileSync(file, args, {
+      return execSuccess(execFileSync(file, file === 'git' ? prependSafeGitFlags(args) : args, {
         ...this._spawnOptions(options),
         ...(options.shell ? { shell: true } : {}),
       }));

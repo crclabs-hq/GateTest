@@ -24,6 +24,7 @@
 const { salesPaused, salesPausedBody } = require('./sales-pause');
 const { TIERS } = require("./checkout-tiers.ts");
 const { resolveSiteUrl } = require("./site-url");
+const consentReceipts = require('./consent-receipt');
 
 /**
  * Validate the request input. Returns `{ ok: true, tier, tierKey, repoUrl }`
@@ -109,7 +110,7 @@ function buildStripeCheckoutParams({ tier, tierKey, repoUrl, baseUrl }) {
  *   fetchImpl: (url: string, init: { method: string, headers: Record<string, string>, body: string }) => Promise<{ ok: boolean, status: number, json: () => Promise<unknown> }>,
  * }} args
  */
-async function createCheckoutSession({ input, env, fetchImpl }) {
+async function createCheckoutSession({ input, env, fetchImpl, consent = {}, createWithConsent = consentReceipts.createCheckoutSessionWithConsent }) {
   // Same switch as POST /api/checkout (lib/sales-pause.js): closed unless
   // GATETEST_SALES_PAUSED is exactly "0".
   if (salesPaused(env)) {
@@ -133,28 +134,31 @@ async function createCheckoutSession({ input, env, fetchImpl }) {
     baseUrl,
   });
 
+  // GT-C.7: no session without a logged consent receipt. consent = { sql, receiptId }; absent -> refused.
+  // A fetch failure or unparseable JSON throws out of createSession (released receipt) and maps to 500.
   let response;
-  try {
-    response = await fetchImpl('https://api.stripe.com/v1/checkout/sessions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${secret}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: params.toString(),
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return { ok: false, status: 500, error: message };
-  }
-
   let body;
   try {
-    body = await response.json();
+    body = await createWithConsent(consent.sql, {
+      tenantId: consentReceipts.tenantIdForCheckout(validation.tierKey, { repoUrl: validation.repoUrl }),
+      tier: validation.tierKey,
+      receiptId: consent.receiptId,
+      createSession: async (extra) => {
+        response = await fetchImpl('https://api.stripe.com/v1/checkout/sessions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${secret}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: consentReceipts.withConsentParams(params, extra).toString(),
+        });
+        return response.json();
+      },
+    });
   } catch (err) {
-    // Parse failure mirrors the route's outer try/catch → 500.
-    const message =
-      err instanceof Error ? err.message : 'Stripe returned invalid JSON';
+    const refusal = consentReceipts.consentRefusalBody(err);
+    if (refusal) return { ok: false, status: 400, ...refusal };
+    const message = err instanceof Error ? err.message : 'Unknown error';
     return { ok: false, status: 500, error: message };
   }
 

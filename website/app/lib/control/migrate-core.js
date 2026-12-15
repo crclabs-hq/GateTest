@@ -1,43 +1,26 @@
 'use strict';
 
 /**
- * The console migration runner, in plain JavaScript, one home (ADR-015 section 8.4).
+ * Mission Control migration bridge over the single canonical schema runner (GT-4.3 / ADR-003 stage 4).
  *
- * `scripts/db-migrate.js --console` (the deploy) and `lib/control/migrate.ts` (the typed
- * wrapper) both call this file; neither has its own copy of the apply loop, the hash or the
- * comparison. It imports no TypeScript, so a plain `node` can run it.
+ * All product and Mission Control migrations live in `website/migrations/schema/NNNN_name.sql`
+ * and are tracked in the single `schema_migrations` ledger owned by `website/app/lib/migrate/runner.js`.
+ * This file contains zero DDL and no parallel `control_migrations` ledger:
+ *   - `apply()` delegates to `runMigrations()` with per-transaction `lock_timeout` and `statement_timeout`.
+ *   - `plan()` delegates to `planMigrations()` (strictly read-only, never writes or creates tables).
+ *   - `checkState()` / `consoleSchemaState()` performs one bounded read of `schema_migrations`
+ *     and caches only `ok` answers per process.
  *
- * It is written against the two-method adapter of `lib/migrate/adapter.js`:
- *   adapter.query(text, params)       -> rows
- *   adapter.transaction(statements[]) -> void; statement = { text, params }, all or nothing
- *
- * Files are website/migrations/NNNN_name.sql, sorted by name (gaps allowed), each recorded in
- * control_migrations(name, sha256) with the hash of the file's RAW bytes. An applied file whose
- * hash changed is REFUSED and nothing is applied (a migration is edited by adding a new file).
- *
- * Each file is ONE transaction: bounded timeouts, pg_advisory_xact_lock, its statements, then
- * its ledger row. The lock is transaction-scoped on purpose (a session lock is useless on a
- * driver with no session) and is released by the commit or the rollback, so an error cannot
- * leave it held, and two deploys cannot interleave inside a file. Files are still idempotent
- * because two runners can both pass the ledger read before the first commits.
- *
- * File format: statements are separated by a line holding only "--;;" so a dollar-quoted
- * function body stays in one piece.
+ * Plain CommonJS (no TypeScript imports) so `node scripts/db-migrate.js --console [--plan]` runs directly.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { sha256Hex } = require('./hash');
+const { runMigrations, planMigrations, listMigrations, parseBlocks, LOCK_KEY } = require('../migrate/runner');
 
-const LOCK_KEY = 80008001; // ADR-008, migrations; distinct from the schema runner's 80003001
-const FILE = /^\d{4}_[a-z0-9_]+\.sql$/;
-const SEPARATOR = /^--;;[ \t]*$/m;
+const LEGACY_SEP = /^--;;[ \t]*$/m;
 
-// Bounds on one migration transaction. lock_timeout covers the advisory lock and any table lock:
-// a competing deploy holds it for one small file (well under a second), so 10 s means "something
-// is wrong" and the deploy stops with exit 21 instead of waiting for ever. statement_timeout
-// bounds each statement: every console file is small CREATE ... IF NOT EXISTS work on tables the
-// product does not read, so 60 s is far above normal and still ends a hang inside one deploy.
+// Bounds on one migration transaction applied through the console entry point.
 const LOCK_TIMEOUT = '10s';
 const STATEMENT_TIMEOUT = '60s';
 
@@ -63,50 +46,99 @@ const noLog = (code) => code;
  * @property {string[]} notChecked
  */
 
-/** The statements of one migration file, in order, without the separators. */
+/** The statements of one migration file, in order, without separators (`--#` or legacy `--;;`). */
 function statementsOf(content) {
-  return content.split(SEPARATOR).map((s) => s.trim()).filter((s) => s.length > 0);
+  if (LEGACY_SEP.test(content)) {
+    return content.split(LEGACY_SEP).map((s) => s.trim()).filter((s) => s.length > 0);
+  }
+  return parseBlocks(content).blocks;
 }
 
+/** The canonical schema migrations directory: website/migrations/schema. */
+function defaultDir() {
+  const cwd = process.cwd();
+  return [
+    path.join(cwd, 'migrations', 'schema'),
+    path.join(cwd, 'website', 'migrations', 'schema'),
+  ].find((d) => fs.existsSync(d)) || path.join(cwd, 'migrations', 'schema');
+}
+
+/** Resolve legacy `website/migrations` callers transparently to `website/migrations/schema`. */
+function resolveDir(dir) {
+  if (!dir) return defaultDir();
+  const sub = path.join(dir, 'schema');
+  try {
+    if (fs.existsSync(path.join(sub, '0001_baseline.sql'))) return sub;
+  } catch { /* error-ok — fall back to caller-supplied dir */ }
+  return dir;
+}
+
+const mapListCode = (code) => (
+  code === 'directory_unreadable' ? 'migrations_directory_unreadable'
+    : code === 'no_files' ? 'no_migration_files'
+      : code || 'migrations_directory_unreadable'
+);
+
 /**
- * The console migration files of `dir`, sorted, each with its raw-bytes hash.
- * { ok: true, files: [{ name, content, sha }] } or { ok: false, code, reason }.
+ * The migration files of `dir`, sorted by version, with canonical runner checksums.
+ * { ok: true, files: [{ version, name, baseName, sha, blocks, noTransaction }] } or { ok: false, code, reason }.
  */
 /** @param {string} dir @param {Log} [log] */
 function listFiles(dir, log = noLog) {
-  let names;
+  const resolved = resolveDir(dir);
   try {
-    names = fs.readdirSync(dir).filter((f) => FILE.test(f)).sort();
+    const migrations = listMigrations(resolved);
+    const files = migrations.map((m) => ({
+      version: m.version,
+      name: m.file,
+      baseName: m.name,
+      sha: m.checksum,
+      blocks: m.blocks,
+      noTransaction: m.noTransaction,
+    }));
+    return { ok: true, dir: resolved, files };
   } catch (err) {
-    return { ok: false, code: 'migrations_directory_unreadable', reason: log('migrations_directory_unreadable', err) };
-  }
-  if (names.length === 0) return { ok: false, code: 'no_migration_files', reason: 'no_migration_files' };
-  try {
-    const files = names.map((name) => {
-      const bytes = fs.readFileSync(path.join(dir, name));
-      return { name, content: bytes.toString('utf8'), sha: sha256Hex(bytes) };
-    });
-    return { ok: true, files };
-  } catch (err) {
-    return { ok: false, code: 'migrations_directory_unreadable', reason: log('migrations_directory_unreadable', err) };
+    const code = mapListCode(err && err.code);
+    const reason = code === 'no_migration_files' ? 'no_migration_files' : log(code, err);
+    return { ok: false, code, reason };
   }
 }
 
-/** Ledger rows against the build's files: which applied files changed, which are pending, and the last applied one. */
+/** Ledger rows (`schema_migrations`) against the build's files: changed, pending, and current file. */
 function compare(files, rows) {
-  const done = new Map(rows.map((r) => [String(r.name), String(r.sha256)]));
-  const changed = files.filter((f) => done.has(f.name) && done.get(f.name) !== f.sha).map((f) => f.name);
-  const pending = files.filter((f) => !done.has(f.name));
-  const applied = files.filter((f) => done.has(f.name));
+  const byVersion = new Map();
+  const byName = new Map();
+  for (const r of rows) {
+    const hash = String(r.checksum !== undefined ? r.checksum : (r.sha256 !== undefined ? r.sha256 : ''));
+    if (r.version !== undefined && r.version !== null) byVersion.set(Number(r.version), hash);
+    if (r.name !== undefined && r.name !== null) byName.set(String(r.name), hash);
+  }
+  const hashFor = (f) => {
+    if (f.version !== undefined && byVersion.has(f.version)) return byVersion.get(f.version);
+    if (f.baseName && byName.has(f.baseName)) return byName.get(f.baseName);
+    return byName.get(f.name);
+  };
+  const has = (f) => hashFor(f) !== undefined;
+  const changed = files.filter((f) => has(f) && hashFor(f) !== f.sha).map((f) => f.name);
+  const pending = files.filter((f) => !has(f));
+  const applied = files.filter((f) => has(f));
   return { changed, pending, current: applied.length ? applied[applied.length - 1].name : 'none' };
 }
 
-const oneLine = (err) => String((err && err.message) || err).split('\n')[0].slice(0, 200);
-const isMissingTable = (err) => Boolean(err) && (err.code === '42P01' || /does not exist/.test(String(err.message)));
+const isMissingTable = (err) => Boolean(err) && (
+  err.code === '42P01'
+  || (!err.code && /relation\s+"?(?:public\.)?schema_migrations"?\s+does not exist/i.test(String(err.message)))
+);
+const withSqlExt = (name) => (name.endsWith('.sql') ? name : `${name}.sql`);
+
+/** @returns {Plan} */
+function stopped(code, notChecked, extra = {}) {
+  return { status: 'not_checked', code, ledger: 'unknown', current: 'none', latest: 'none', applied: 0, total: 0, pending: [], changed: [], notChecked, ...extra };
+}
 
 /**
- * The read-only plan (the deploy's `--console --plan`). It never creates the ledger.
- * `to_regclass` tells a missing ledger (every file pending) from an unreadable one (NOT CHECKED).
+ * The read-only plan (`scripts/db-migrate.js --console --plan` and `/api/platform-status`).
+ * Delegates to `planMigrations` on `schema_migrations`; never writes or creates tables.
  */
 /** @param {ReadAdapter} adapter @param {string} dir @param {Log} [log] @returns {Promise<Plan>} */
 async function plan(adapter, dir, log = noLog) {
@@ -114,98 +146,83 @@ async function plan(adapter, dir, log = noLog) {
   if (!listed.ok) return stopped(listed.code, [listed.reason]);
   const { files } = listed;
   const latest = files[files.length - 1].name;
-  let present;
-  try {
-    const r = await adapter.query("SELECT to_regclass('public.control_migrations') IS NOT NULL AS present", []);
-    present = r && r[0] ? r[0].present : undefined;
-  } catch (err) {
-    log('console_ledger_unreadable', err);
-    return stopped('ledger_unreadable', [`the console ledger could not be read: ${oneLine(err)}`], { latest });
-  }
-  if (present !== true && present !== false) return stopped('ledger_unreadable', ['the console ledger check returned no answer'], { latest });
-  let rows = [];
-  if (present) {
-    try {
-      rows = await adapter.query('SELECT name, sha256 FROM control_migrations', []);
-    } catch (err) {
-      log('console_ledger_unreadable', err);
-      return stopped('ledger_unreadable', [`the console ledger could not be read: ${oneLine(err)}`], { latest });
-    }
-  }
-  const c = compare(files, rows);
-  if (c.changed.length > 0) {
-    return stopped('checksum_changed', c.changed.map((n) => `${n} changed after it was applied: add a new migration instead`), { latest, current: c.current });
-  }
-  return {
-    status: c.pending.length === 0 ? 'current' : 'pending', ledger: present ? 'present' : 'missing',
-    current: c.current, latest, applied: files.length - c.pending.length, total: files.length, pending: c.pending.map((f) => f.name), changed: [], notChecked: [],
+  const byVersion = new Map(files.map((f) => [f.version, f.name]));
+  let ledgerMissing = false;
+  let lastErr;
+  const observed = {
+    async query(text, params) {
+      try {
+        return await adapter.query(text, params);
+      } catch (err) {
+        lastErr = err;
+        if (isMissingTable(err)) {
+          ledgerMissing = true;
+          if (!err.code) throw Object.assign(new Error(err.message), { code: '42P01', cause: err });
+        }
+        throw err;
+      }
+    },
   };
-}
-
-/** @returns {Plan} */
-function stopped(code, notChecked, extra = {}) {
-  return { status: 'not_checked', code, ledger: 'unknown', current: 'none', latest: 'none', applied: 0, total: 0, pending: [], changed: [], notChecked, ...extra };
+  const p = await planMigrations(observed, listed.dir);
+  if (p.status === 'not_checked') {
+    if (p.code === 'checksum_drift') return stopped('checksum_changed', p.notChecked, { latest });
+    log('console_ledger_unreadable', lastErr);
+    return stopped('ledger_unreadable', p.notChecked, { latest });
+  }
+  const pending = p.pending.map(withSqlExt);
+  const pendingSet = new Set(pending);
+  const appliedFiles = files.filter((f) => !pendingSet.has(f.name));
+  const current = byVersion.get(p.current) || (appliedFiles.length ? appliedFiles[appliedFiles.length - 1].name : 'none');
+  return {
+    status: p.status,
+    ledger: ledgerMissing ? 'missing' : 'present',
+    current,
+    latest,
+    applied: files.length - pending.length,
+    total: files.length,
+    pending,
+    changed: [],
+    notChecked: [],
+  };
 }
 
 const timeouts = () => ({
   text: 'SELECT set_config($1, $2, true), set_config($3, $4, true)',
   params: ['lock_timeout', LOCK_TIMEOUT, 'statement_timeout', STATEMENT_TIMEOUT],
 });
-const lock = () => ({ text: 'SELECT pg_advisory_xact_lock($1)', params: [LOCK_KEY] });
-const LEDGER_DDL = `CREATE TABLE IF NOT EXISTS control_migrations (
-      name       TEXT PRIMARY KEY,
-      sha256     TEXT NOT NULL,
-      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )`;
 
-/** One file as one transaction: bounds, lock, its statements, then its ledger row. */
-function fileStatements(f) {
-  return [
-    timeouts(), lock(),
-    ...statementsOf(f.content).map((text) => ({ text, params: [] })),
-    { text: 'INSERT INTO control_migrations (name, sha256) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING', params: [f.name, f.sha] },
-  ];
+/** Wrap an adapter so every runner transaction carries bounded lock_timeout and statement_timeout. */
+function withBounds(adapter) {
+  return {
+    query: (text, params) => adapter.query(text, params),
+    transaction: (statements) => adapter.transaction([timeouts(), ...statements]),
+  };
 }
 
 /**
- * Apply every pending file, in order. Returns { status: 'applied' | 'current' | 'not_checked',
- * applied, reason, notChecked }. A changed applied file or a failed file stops it; files applied
- * before the failure stay (each was its own committed transaction).
+ * Apply every pending migration via the canonical schema runner (`schema_migrations`).
+ * No inline DDL lives here; `runner.js` is the single ledger owner.
  */
 /** @param {Adapter} adapter @param {string} dir @param {Log} [log] @returns {Promise<{status: string, code?: string, reason?: string, notChecked: string[], applied: string[]}>} */
 async function apply(adapter, dir, log = noLog) {
   const listed = listFiles(dir, log);
   if (!listed.ok) return { status: 'not_checked', code: listed.code, reason: listed.reason, notChecked: [listed.reason], applied: [] };
-  const applied = [];
-  const fail = (code, reason, detail) => ({ status: 'not_checked', code, reason, notChecked: [detail || reason], applied });
-  try {
-    await adapter.transaction([timeouts(), lock(), { text: LEDGER_DDL, params: [] }]);
-    const rows = await adapter.query('SELECT name, sha256 FROM control_migrations', []);
-    const c = compare(listed.files, rows);
-    if (c.changed.length > 0) {
-      const msgs = c.changed.map((n) => `${n} changed after it was applied: add a new migration instead`);
-      return { status: 'not_checked', code: 'checksum_changed', reason: msgs[0], notChecked: msgs, applied };
+  const r = await runMigrations(withBounds(adapter), listed.dir);
+  const applied = r.applied.map(withSqlExt);
+  if (r.status === 'not_checked') {
+    if (r.code === 'checksum_drift') {
+      return { status: 'not_checked', code: 'checksum_changed', reason: r.notChecked[0], notChecked: r.notChecked, applied };
     }
-    for (const f of c.pending) {
-      try {
-        await adapter.transaction(fileStatements(f));
-      } catch (err) {
-        const code = log('migration_failed', err);
-        return fail('apply_failed', code, `migration ${f.name} failed and was rolled back: ${oneLine(err)}`);
-      }
-      applied.push(f.name);
-    }
-    return { status: applied.length ? 'applied' : 'current', applied, notChecked: [] };
-  } catch (err) {
-    const code = log('migration_failed', err);
-    return fail('ledger_failed', code, `the console ledger could not be prepared or read: ${oneLine(err)}`);
+    const reason = log('migration_failed', new Error(r.notChecked[0] || r.code || 'migration_failed'));
+    const code = r.code === 'ledger_unreadable' ? 'ledger_failed' : (r.code || 'apply_failed');
+    return { status: 'not_checked', code, reason, notChecked: r.notChecked, applied };
   }
+  return { status: applied.length ? 'applied' : 'current', applied, notChecked: [] };
 }
 
 /**
- * The request-time question: is the console ledger at this build's files? One SELECT, no lock,
- * no DDL, bounded by `timeoutMs`. `cache` ({ key }) is owned by the caller and is set only when
- * the answer is ok (applied migrations never un-apply); a not_checked is asked again every time.
+ * Request-time check: is `schema_migrations` at this build's files? One SELECT, no lock,
+ * no DDL, bounded by `timeoutMs`. `cache` ({ key }) is set only when ok; not_checked is retried.
  */
 /** @param {ReadAdapter} adapter @param {string} dir @param {{timeoutMs?: number, cache?: {key: string | null}, log?: Log}} [opts] */
 async function checkState(adapter, dir, { timeoutMs = 1000, cache = { key: null }, log = noLog } = {}) {
@@ -219,7 +236,7 @@ async function checkState(adapter, dir, { timeoutMs = 1000, cache = { key: null 
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); });
     let rows;
     try {
-      rows = await Promise.race([adapter.query('SELECT name, sha256 FROM control_migrations', []), timeout]);
+      rows = await Promise.race([adapter.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version', []), timeout]);
     } catch (err) {
       return { state: 'not_checked', reason: isMissingTable(err) ? 'ledger missing' : 'ledger unreadable' };
     }
@@ -242,19 +259,9 @@ function templateOf(text) {
   return Object.assign(parts, { raw: parts });
 }
 
-/** The default migrations directory: website/migrations when the cwd is website/, else under the repo root (tests). */
-function defaultDir() {
-  const cwd = process.cwd();
-  return [path.join(cwd, 'migrations'), path.join(cwd, 'website', 'migrations')].find((d) => fs.existsSync(d)) || path.join(cwd, 'migrations');
-}
+const processCache = { key: null };
 
-const processCache = { key: null }; // the build's file digest, set only when a check was ok
-
-/**
- * checkState over a client that is only a tagged template (the HTTP, Pool and test clients all
- * are). This is the check every request path asks: the ticks, the stores' default guard, the
- * sign-in. Cached per process only when ok.
- */
+/** Request-path check over a tagged-template SQL client. Cached per process only when ok. */
 /** @param {Tagged} tagged @param {{dir?: string, timeoutMs?: number, log?: Log}} [opts] */
 function consoleSchemaState(tagged, { dir = defaultDir(), timeoutMs, log } = {}) {
   const adapter = { query: async (text) => tagged(templateOf(text)) };
@@ -265,6 +272,6 @@ function consoleSchemaState(tagged, { dir = defaultDir(), timeoutMs, log } = {})
 function resetCache() { processCache.key = null; }
 
 module.exports = {
-  statementsOf, listFiles, compare, plan, apply, checkState, consoleSchemaState, resetCache, templateOf, defaultDir,
+  statementsOf, listFiles, compare, plan, apply, checkState, consoleSchemaState, resetCache, templateOf, defaultDir, resolveDir, withBounds,
   LOCK_KEY, LOCK_TIMEOUT, STATEMENT_TIMEOUT,
 };

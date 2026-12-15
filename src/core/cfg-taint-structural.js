@@ -282,12 +282,25 @@ function analyzeComposedRegexReDoS(program, findings) {
   }, false);
 }
 
-function analyzeJsStructuralProvers(program) {
+const APPLY_COPY_HINT_RE = /(?:copy|merge|assign|extend|clone)/i;
+
+function analyzeJsStructuralProvers(program, code = null, opts = null) {
   const findings = [];
-  analyzeIncompleteShellDenylist(program, findings);
-  analyzePrototypeBearingApplyContext(program, findings);
-  analyzeLegacyUrlParseInHttpResponse(program, findings);
-  analyzeComposedRegexReDoS(program, findings);
+  const webOnly = Boolean(opts && opts.webOnly);
+  if (!webOnly) {
+    if (code === null || (code.includes('$') && code.includes(';') && code.includes('|') && code.includes('&'))) {
+      analyzeIncompleteShellDenylist(program, findings);
+    }
+    if (code === null || (code.includes('apply') && APPLY_COPY_HINT_RE.test(code))) {
+      analyzePrototypeBearingApplyContext(program, findings);
+    }
+    if (code === null || code.includes('RegExp')) {
+      analyzeComposedRegexReDoS(program, findings);
+    }
+  }
+  if (code === null || (code.includes('url') && code.includes('parse') && (code.includes('http') || code.includes('encodeurl')))) {
+    analyzeLegacyUrlParseInHttpResponse(program, findings);
+  }
   return findings;
 }
 

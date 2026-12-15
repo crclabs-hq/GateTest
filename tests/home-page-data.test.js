@@ -173,10 +173,12 @@ describe('the page components import their facts; none types them', () => {
 
   it('the page keeps the sections in order and renders the corpus and FAQ after the numbers plate', () => {
     const page = read('website/app/page.tsx');
-    const order = ['HomeHero', 'HomeProofBar', 'HomeMarquee', 'HomeProducts', 'HomeHeld', 'HomeProof', 'HomeCatches', 'HomeHow', 'HomeReport', 'HomeAnswers', 'HomeRun', 'HomeWhere', 'HomeCompare', 'HomeNumbers', 'HomeCorpus', 'HomeComing', 'HomePricing', 'HomeCloser'];
+    const order = ['HomeHero', 'HomeProofBar', 'HomeProductShowcase', 'HomeHardwareLoops', 'HomeMarquee', 'HomeProducts', 'HomeHeld', 'HomeProof', 'HomeCatches', 'HomeHow', 'HomeReport', 'HomeAnswers', 'HomeRun', 'HomeWhere', 'HomeNumbers', 'HomeCorpus', 'HomeComing', 'HomePricing', 'HomeCloser'];
     const at = order.map((n) => page.search(new RegExp(`<${n}[ >]`)));
     assert.ok(at.every((i) => i > 0), 'every section is rendered');
-    assert.deepEqual([...at].sort((a, b) => a - b), at, 'in the draft order');
+    assert.deepEqual([...at].sort((a, b) => a - b), at, 'in the flagship order');
+    assert.strictEqual(page.search(/<HeroFakeFix[ >]/), -1, 'duplicate hero block stays off the homepage');
+    assert.equal(page.search(/<HomeCompare[ >]/), -1, 'competitor comparison strip is kept off the homepage');
   });
 
   it('the agency sections read their facts from the catalogue and data files, link only real routes, and give every coming item an honest status and a /coming anchor', () => {
@@ -198,11 +200,18 @@ describe('the page components import their facts; none types them', () => {
     }
   });
 
-  it('the hero has one h1, the poster-ready film container, and the still as the only high-priority image', () => {
+  it('the hero has one h1, the live muted loop film backed by a real asset on disk, and the still as the only high-priority image', () => {
     const hero = sources['HomeHero.tsx'];
     assert.equal((hero.match(/<h1\b/g) || []).length, 1);
-    assert.match(hero, /<video[^>]*data-film[^>]*data-poster=\{HERO\}[^>]*muted[^>]*hidden/);
-    assert.doesNotMatch(hero, /<source\b|<video[^>]*\bsrc=/, 'no film source yet (plan item 13)');
+    assert.match(hero, /<video[\s\S]*?data-film[\s\S]*?poster=\{HERO\}[\s\S]*?muted[\s\S]*?loop[\s\S]*?playsInline/);
+    assert.doesNotMatch(hero, /<source[^>]*src="https?:\/\/|<video[^>]*\bsrc="https?:\/\//, 'hero film stays self-hosted under /hero/');
+    const srcMatch = hero.match(/<source\s+src="(\/hero\/[^"]+\.mp4)"/);
+    assert.strictEqual(Boolean(srcMatch), true, 'hero film declares a local /hero/*.mp4 source');
+    assert.strictEqual(fs.existsSync(path.join(ROOT, 'website/public', srcMatch[1])), true, `${srcMatch[1]} exists in website/public`);
+    const hw = sources['HomeHardwareLoops.tsx'];
+    for (const m of hw.matchAll(/src:\s*"(\/hero\/[^"]+\.mp4)"/g)) {
+      assert.strictEqual(fs.existsSync(path.join(ROOT, 'website/public', m[1])), true, `${m[1]} exists in website/public`);
+    }
     const high = Object.entries(sources).filter(([, s]) => /fetchPriority="high"/.test(s)).map(([f]) => f);
     assert.deepEqual(high, ['HomeHero.tsx']);
     assert.match(read('website/app/home-lower.css'), /\.hm-film \{ display: none; \}/, 'the film is removed under reduced motion');

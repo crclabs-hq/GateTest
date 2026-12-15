@@ -1,0 +1,58 @@
+{
+  "manifestVersion": 1,
+  "id": "gatetest-quality-gate",
+  "name": "GateTest Security & Quality Gate",
+  "version": "1.64.1",
+  "publisher": "gatetest",
+  "public": false,
+  "targets": [
+    {
+      "id": "Microsoft.VisualStudio.Services"
+    }
+  ],
+  "description": "Run GateTest three-state-honest static security and quality checks in Azure Pipelines with native logging commands, SARIF artifact publishing, and PR status reporting.",
+  "categories": [
+    "Azure Pipelines"
+  ],
+  "tags": [
+    "security",
+    "quality-gate",
+    "sast",
+    "sarif",
+    "ci-cd",
+    "gatetest"
+  ],
+  "links": {
+    "home": {
+      "uri": "https://gatetest.io"
+    },
+    "support": {
+      "uri": "https://gatetest.io/support"
+    }
+  },
+  "content": {
+    "details": {
+      "path": "README.md"
+    },
+    "license": {
+      "path": "LICENSE.txt"
+    }
+  },
+  "files": [
+    {
+      "path": "task"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "gatetest-gate-task",
+      "type": "ms.vss-distributed-task.task",
+      "targets": [
+        "ms.vss-distributed-task.tasks"
+      ],
+      "properties": {
+        "name": "task"
+      }
+    }
+  ]
+}

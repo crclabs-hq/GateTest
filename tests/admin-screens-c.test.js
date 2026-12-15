@@ -17,8 +17,7 @@ const read = (...p) => fs.readFileSync(path.join(ADMIN, ...p), 'utf8');
 
 const SHARED_CSS = read('integrations', 'screens.css');
 const SECRETS_CSS = read('secrets', 'secrets.css');
-const HN_CSS = read('hn-launch', 'hn-launch.css');
-const MY_CSS = { 'integrations/screens.css': SHARED_CSS, 'secrets/secrets.css': SECRETS_CSS, 'hn-launch/hn-launch.css': HN_CSS };
+const MY_CSS = { 'integrations/screens.css': SHARED_CSS, 'secrets/secrets.css': SECRETS_CSS };
 const rule = (css, selector) => {
   const esc = selector.replace(/[.[\]()*+?^$|\\]/g, '\\$&');
   const m = css.match(new RegExp(`(?:^|\\n)${esc} \\{([^}]*)\\}`));
@@ -37,7 +36,7 @@ describe('the four screens carry no colour literal and no warm utility', () => {
     assert.match('a { background: rgba(1, 2, 3, .5); }', LITERAL);
   });
   const WARM = /\b(?:bg|text|border|ring)-(?:red|rose|amber|orange|yellow|green|emerald|indigo)-\d/;
-  for (const f of ['integrations/tallrig/page.tsx', 'devices/DevicesPanel.tsx', 'hn-launch/page.tsx', 'hn-launch/DraftCard.tsx']) {
+  for (const f of ['integrations/tallrig/page.tsx', 'devices/DevicesPanel.tsx', '(console)/launch/LaunchView.tsx']) {
     it(`${f}: no warm Tailwind utility`, () => assert.doesNotMatch(read(...f.split('/')), WARM));
   }
 });
@@ -60,7 +59,7 @@ describe('Integrations: the three answers are drawn, not one rose box', () => {
   });
   it('the shell already owns the <main>: this page does not nest another', () => {
     assert.doesNotMatch(src, /<main/);
-    assert.doesNotMatch(read('hn-launch', 'page.tsx'), /<main/);
+    assert.doesNotMatch(read('(console)', 'launch', 'LaunchView.tsx'), /<main/);
   });
   it('the table is a named, keyboard-reachable region with scoped headers', () => {
     assert.match(src, /role="region" aria-label="Tallrig push events" tabIndex=\{0\}/);
@@ -83,62 +82,72 @@ describe('Ops app: pair and revoke keep their guard and say what happened', () =
   });
 });
 
-describe('Launch: empty is only claimed after a poll of THIS thread that worked', () => {
-  const src = read('hn-launch', 'page.tsx');
-  const hook = read('hn-launch', 'useHnLaunch.ts');
-  // The real functions the page and hook use, not a copy of their condition.
-  const { loadTsTree } = require('./helpers/load-ts-tree');
-  const model = loadTsTree('app/admin/hn-launch/hn-model.ts');
-  const watched = { visibleCount: 0, storyId: '43210000', lastPolledAt: '2026-11-17T01:00:00Z', error: null, polling: false };
+describe('Launch + Community: honest states and zero auto-post after ADR-038 Stage 5 fold (GT-C.40)', () => {
+  const launchSrc = read('(console)', 'launch', 'LaunchView.tsx');
+  const communitySrc = read('(console)', 'community', 'CommunityView.tsx');
+  const triageSrc = read('(console)', 'community', 'CommunityTriage.tsx');
+  const model = require('./control-harness').loadControl('app/lib/control/launch-shared.ts');
 
-  it('the page asks mayClaimNoNewComments, and an unread thread says "Not read"', () => {
-    assert.match(src, /const claimsEmpty = mayClaimNoNewComments\(\{[^}]*lastPolledAt, error, polling \}\)/);
-    assert.match(src, /\{claimsEmpty && \(/);
-    assert.match(src, /Not read: this thread has not been polled yet/);
+  it('CommunityView never declares empty when collector or launch thread-watch is NOT CHECKED, unconfigured, or invalid', () => {
+    assert.match(communitySrc, /data-state="NOT CHECKED"/);
+    assert.match(communitySrc, /Collector is NOT CHECKED; mentions cannot be declared empty\./);
+    assert.match(communitySrc, /No launch thread-watch is configured in community_queries\./);
+    assert.match(communitySrc, /Invalid thread id; enter a numeric HN story id/);
+    assert.match(communitySrc, /All Community mentions/);
+    assert.match(communitySrc, /Launch saved view/);
+    assert.match(communitySrc, /Escaped plain text only; nothing posts externally\./);
+    assert.doesNotMatch(communitySrc, /dangerouslySetInnerHTML/);
   });
 
-  it('a story change after a successful poll returns to not read', () => {
-    assert.equal(model.mayClaimNoNewComments(watched), true, 'anti-vacuity: a successful poll of the watched story may claim empty');
-    // Change story: the hook applies UNREAD to lastPolledAt / error before anything is read.
-    const afterChange = { ...watched, storyId: '99999999', lastPolledAt: model.UNREAD.lastPolledAt, error: model.UNREAD.error };
-    assert.equal(model.UNREAD.lastPolledAt, null);
-    assert.equal(model.UNREAD.storyMeta, null);
-    assert.equal(model.UNREAD.stats, null);
-    assert.deepEqual(model.UNREAD.drafts, []);
-    assert.equal(model.readOk(afterChange.lastPolledAt, afterChange.error), false);
-    assert.equal(model.mayClaimNoNewComments(afterChange), false, 'the new thread has not been read: no claim');
+  it('storyIdOf accepts HN story ids and news.ycombinator.com/item URLs while refusing non-HN hosts and junk', () => {
+    assert.equal(model.storyIdOf('43210000'), 43210000);
+    assert.equal(model.storyIdOf(43210000), 43210000);
+    assert.equal(model.storyIdOf('https://news.ycombinator.com/item?id=99999999'), 99999999);
+    assert.equal(model.storyIdOf('http://news.ycombinator.com/item?id=99999999'), null);
+    assert.equal(model.storyIdOf('not a story'), null);
+    assert.equal(model.storyIdOf('not-a-number?id=99999999'), null);
+    assert.equal(model.storyIdOf('https://evil.example/?id=99999999'), null);
+    assert.equal(model.storyIdOf('12345678901234567'), null);
+    assert.equal(model.storyIdOf('0'), null);
+    assert.equal(model.storyIdOf(''), null);
   });
 
-  it('CONTROL: a successful poll of the NEW story then reads as read, and a failed one never does', () => {
-    const polledNew = { visibleCount: 0, storyId: '99999999', lastPolledAt: '2026-11-17T01:05:00Z', error: null, polling: false };
-    assert.equal(model.readOk(polledNew.lastPolledAt, polledNew.error), true);
-    assert.equal(model.mayClaimNoNewComments(polledNew), true);
-    assert.equal(model.mayClaimNoNewComments({ ...polledNew, error: 'HN did not answer' }), false, 'a failure after a read clears the claim');
-    assert.equal(model.mayClaimNoNewComments({ ...polledNew, polling: true }), false, 'not while a poll is in flight');
-    assert.equal(model.mayClaimNoNewComments({ ...polledNew, visibleCount: 1 }), false, 'not with a draft showing');
-    assert.equal(model.mayClaimNoNewComments({ ...polledNew, storyId: '' }), false, 'not with nothing watched');
+  it('normalizeCommunityDraft validates positive mentionId and trims optional operator hints', () => {
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42 }), { mentionId: 42 });
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42, hint: '  short  ' }), { mentionId: 42, hint: 'short' });
+    assert.deepEqual(model.normalizeCommunityDraft({ mentionId: 42, hint: '   ' }), { mentionId: 42 });
+    assert.equal(model.normalizeCommunityDraft({ mentionId: 0 }), null);
+    assert.equal(model.normalizeCommunityDraft({ mentionId: 42, hint: 'x'.repeat(301) }), null);
   });
 
-  it('the hook resets all five fields on a story change, before the auto-poll loop, and drops a stale in-flight answer', () => {
-    const reset = hook.indexOf('storyRef.current = storyId;');
-    const loop = hook.indexOf('// Auto-poll loop');
-    assert.ok(reset > 0 && loop > reset, 'the reset effect is declared before the loop');
-    const block = hook.slice(reset, hook.indexOf('}, [storyId, setError]);', reset));
-    for (const f of ['setDrafts(UNREAD.drafts)', 'setLastPolledAt(UNREAD.lastPolledAt)', 'setStoryMeta(UNREAD.storyMeta)', 'setStats(UNREAD.stats)', 'setError(UNREAD.error)']) {
-      assert.ok(block.includes(f), f);
-    }
-    assert.match(hook, /if \(storyRef\.current !== storyId\) return;/);
+  it('LaunchView renders NOT CHECKED honestly when launch metrics/SEO read fails and shows failed SEO jobs', () => {
+    assert.match(launchSrc, /read === null \|\| read\.state === "not_checked"[\s\S]{0,160}NOT CHECKED:/);
+    assert.match(launchSrc, /NOT CHECKED: metrics need the launch read model\./);
+    assert.match(launchSrc, /seoJob\?\.state === "failed"/);
+    assert.match(launchSrc, /Submit sitemap to search engines/);
+    assert.match(launchSrc, /Push to result, p95 \(14 d\)/);
+    assert.match(launchSrc, /Dead letters \(last 10\)/);
+    assert.match(launchSrc, /Reviewer dismissals/);
+    assert.match(communitySrc, /Launch thread saved view inside Community/);
+    assert.doesNotMatch(launchSrc, /launch\.poll|launch\.draft/, 'retired launch.poll / launch.draft stay removed');
   });
 
-  it('CONTROL: without the reset a story change would keep the old reading (the claim stays true)', () => {
-    const stale = { ...watched, storyId: '99999999' }; // lastPolledAt of the OLD story left in place
-    assert.equal(model.mayClaimNoNewComments(stale), true, 'this is the defect the reset removes');
+  it('CommunityTriage enforces fail-closed spend guard and step-up for community.draft', () => {
+    assert.match(triageSrc, /COMMUNITY_DRAFT_ACTION/);
+    assert.match(triageSrc, /stepUp/);
+    assert.match(triageSrc, /spendGuard/);
+    assert.doesNotMatch(triageSrc, /dangerouslySetInnerHTML/);
   });
 
-  it('nothing posts to HN: the card only copies and links out', () => {
-    const card = read('hn-launch', 'DraftCard.tsx');
-    assert.match(card, /target="_blank" rel="noreferrer"/);
-    assert.doesNotMatch(card + src + read('hn-launch', 'hn-api.ts'), /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/);
+  it('nothing posts to HN across LaunchView, CommunityView, and CommunityTriage: copy and link out only', () => {
+    const src = communitySrc;
+    assert.match(src, /target="_blank" rel="noopener noreferrer/);
+    assert.match(triageSrc, /target="_blank" rel="noopener noreferrer/);
+    assert.match(src, /Open on source/);
+    assert.match(triageSrc, /Copy/);
+    assert.doesNotMatch(src, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'CommunityView must never POST to HN');
+    assert.doesNotMatch(launchSrc, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'LaunchView must never POST to HN');
+    assert.doesNotMatch(triageSrc, /method:\s*"POST"[\s\S]{0,200}news\.ycombinator/, 'CommunityTriage must never POST to HN');
   });
 });
 

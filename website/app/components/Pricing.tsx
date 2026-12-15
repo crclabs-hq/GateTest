@@ -1,24 +1,21 @@
 "use client";
 
-// Pricing tiers mirror the checkout backend exactly — website/app/api/checkout/route.ts TIERS.
-// Source of truth for prices: that TIERS map. Keep these in sync (Bible Forbidden #17).
-//   quick $29 · full $99 · scan_fix $199 · nuclear/Forensic $399 (one-time) · continuous $49/mo · mcp $29/mo
-//   The No-Slop Gate's price is NO_SLOP_GATE_USD_PER_MONTH (lib/no-slop-gate-product.js), never typed here.
+// Every price is read from lib/product-catalog.ts (GT-C.3) and the No-Slop Gate's from
+// lib/no-slop-gate-product.js; nothing is typed here (Bible Forbidden #17).
 import { useSalesStatus } from "./useSalesStatus";
 import { useState } from "react";
-// Wire the count to the catalogue rather than typing it — these cards said
-// "88 modules" for the $99 tier while the engine shipped 121, understating
-// what the customer gets. module-count-sync.test.js only guards three-digit
-// claims, so a two-digit stale number slipped through it (2026-08-04).
+// Module counts come from the catalogue, never typed (module-count-sync.test.js).
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
+import { price as priceOf } from "@/app/lib/product-catalog.ts";
 import { refHeaders } from "@/app/lib/adoption-client";
+import ConsentClickwrap from "@/app/components/checkout/ConsentClickwrap";
 import { NO_SLOP_GATE_USD_PER_MONTH, NO_SLOP_GATE_NAME, NO_SLOP_GATE_CHECKS } from "@/app/lib/no-slop-gate-product";
 
 export const pricingScans = [
   {
     name: "Quick Scan",
-    price: "$29",
+    price: priceOf("quick"),
     period: "per run",
     description: `${QUICK_TIER_MODULES}-module rapid scan: syntax errors, dependency risks, exposed secrets, and code quality. Results in seconds.`,
     features: [
@@ -35,7 +32,7 @@ export const pricingScans = [
   },
   {
     name: "Full Scan",
-    price: "$99",
+    price: priceOf("full"),
     period: "per run",
     description: `Every module that applies to a repository — ${HOSTED_FULL_SCAN_MODULES} of the ${TOTAL_MODULES}: security, supply chain, auth hardening, CI security, AI safety, and more. (Live-site and WordPress modules need a deployed site; mutation + chaos ship via the GitHub Action.)`,
     features: [
@@ -52,7 +49,7 @@ export const pricingScans = [
   },
   {
     name: "Scan + Fix",
-    price: "$199",
+    price: priceOf("scan_fix"),
     period: "per run",
     description: "Full-suite deep scan with iterative auto-fix PR, pair-review agent, and architecture annotations.",
     features: [
@@ -70,7 +67,7 @@ export const pricingScans = [
   },
   {
     name: "Forensic Scan",
-    price: "$399",
+    price: priceOf("nuclear"),
     period: "per run",
     description: "Everything in Scan+Fix plus AI-driven per-finding diagnosis, attack-chain correlation, and executive summary.",
     features: [
@@ -90,13 +87,13 @@ export const pricingScans = [
 
 export const continuousPlan = {
   name: "Continuous",
-  price: "$49",
+  price: priceOf("continuous").replace("/mo", ""),
   frequency: "per month",
   description: "Every repo in your org — one flat price, no seats, no per-repo billing. Unlimited deterministic scans on every push; AI reviews metered by a shared monthly allowance.",
   features: [
     "All Repos In Your Org — One Flat Price",
     "Unlimited Deterministic Push Scans",
-    "AI Review Allowance ($10/mo, shared org-wide)",
+    "AI Review Allowance (shared org-wide, metered monthly)",
     "Continuous AI Ledger Protection",
     "Real-Time Pipeline Trace Feed"
   ],
@@ -106,7 +103,7 @@ export const continuousPlan = {
 
 export const mcpPlan = {
   name: "MCP Integration",
-  price: "$29",
+  price: priceOf("mcp").replace("/mo", ""),
   frequency: "per month",
   description: "The hosted GateTest MCP endpoint: use GateTest from your AI client on web and mobile — no terminal, no npm, nothing installed. The full local MCP server stays 100% free on your own machine.",
   features: [
@@ -135,12 +132,12 @@ export const noSlopGatePlan = {
   tier: "no-slop-gate"
 };
 
-async function startNoSlopCheckout(repoUrl?: string): Promise<string> {
+async function startNoSlopCheckout(repoUrl: string | undefined, consentReceiptId: string): Promise<string> {
   try {
     const res = await fetch("/api/no-slop-gate/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...refHeaders() },
-      body: JSON.stringify({ repoUrl }),
+      body: JSON.stringify({ repoUrl, consentReceiptId }),
     });
     const data = (await res.json()) as { checkoutUrl?: string; error?: string };
     if (data.checkoutUrl) {
@@ -158,14 +155,14 @@ async function startNoSlopCheckout(repoUrl?: string): Promise<string> {
 // Scan + continuous tiers need a repo URL; MCP is key-based (no repo).
 // Returns an error string, or redirects (and never resolves) on success.
 // ---------------------------------------------------------------------------
-async function startCheckout(tier: string, repoUrl?: string): Promise<string> {
+async function startCheckout(tier: string, repoUrl: string | undefined, consentReceiptId: string): Promise<string> {
   // The No-Slop Gate is per org: its own session builder reads the owner from the repo URL.
-  if (tier === noSlopGatePlan.tier) return startNoSlopCheckout(repoUrl);
+  if (tier === noSlopGatePlan.tier) return startNoSlopCheckout(repoUrl, consentReceiptId);
   try {
     const res = await fetch("/api/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...refHeaders() },
-      body: JSON.stringify(repoUrl ? { tier, repoUrl } : { tier }),
+      body: JSON.stringify(repoUrl ? { tier, repoUrl, consentReceiptId } : { tier, consentReceiptId }),
     });
     const data = (await res.json()) as { checkoutUrl?: string; error?: string };
     if (data.checkoutUrl) {
@@ -208,14 +205,22 @@ function TierCard({
   const [repo, setRepo] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // GT-C.7: the clickwrap comes before any session; `consent` holds the target it covers.
+  const [consent, setConsent] = useState<{ repoUrl?: string } | null>(null);
+
+  async function proceed(consentReceiptId: string) {
+    const target = consent?.repoUrl;
+    setConsent(null);
+    setBusy(true);
+    const err = await startCheckout(tier, target, consentReceiptId);
+    if (err) { setError(err); setBusy(false); }
+  }
 
   async function go() {
     setError(null);
-    // MCP → straight to key checkout. No repo needed.
+    // MCP → clickwrap, then key checkout. No repo needed.
     if (!needsRepo) {
-      setBusy(true);
-      const err = await startCheckout(tier);
-      if (err) { setError(err); setBusy(false); }
+      setConsent({});
       return;
     }
     // Scan/continuous → reveal the repo input first, then check out.
@@ -225,9 +230,7 @@ function TierCard({
       setError("Enter a public Merjax or GitHub repo URL.");
       return;
     }
-    setBusy(true);
-    const err = await startCheckout(tier, url);
-    if (err) { setError(err); setBusy(false); }
+    setConsent({ repoUrl: url });
   }
 
   return (
@@ -270,6 +273,12 @@ function TierCard({
           className="w-full mb-2 px-3 py-2.5 rounded-lg border border-[var(--border-strong)] text-sm bg-surface-solid text-[var(--foreground)] placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/40 focus:border-[var(--accent)]"
         />
       )}
+      {consent && (
+        <ConsentClickwrap
+          target={{ tier: tier === noSlopGatePlan.tier ? "no_slop_gate" : tier, ...(consent.repoUrl ? { repoUrl: consent.repoUrl } : {}) }}
+          onConsent={proceed}
+        />
+      )}
       {error && <p className="text-[var(--danger)] text-xs mb-2">{error}</p>}
 
       {paused ? (
@@ -279,7 +288,7 @@ function TierCard({
       ) : (
       <button
         onClick={go}
-        disabled={busy}
+        disabled={busy || consent !== null}
         className={`w-full py-3 rounded-xl font-semibold text-sm transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed ${
           popular
             ? "bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-md shadow-[var(--accent)]/20"

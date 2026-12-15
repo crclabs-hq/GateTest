@@ -62,6 +62,17 @@ function signRequest({ method, host, canonicalPath, body, region, accessKeyId, s
   return { ...headers, authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}` };
 }
 
+const OBJECT_KEY_CONTROL_RE = /[\x00-\x1f\x7f\\]/;
+
+function invalidObjectKeyReason(objectKey) {
+  if (typeof objectKey !== 'string' || objectKey.length === 0) return 'objectKey must be a non-empty string';
+  if (OBJECT_KEY_CONTROL_RE.test(objectKey)) return 'objectKey contains forbidden backslash or control characters';
+  if (objectKey.startsWith('/') || objectKey.endsWith('/')) return 'objectKey must not start or end with /';
+  const segments = objectKey.split('/');
+  if (segments.some((s) => s === '' || s === '.' || s === '..')) return 'objectKey contains empty or dot path segments';
+  return null;
+}
+
 function createObjectStore(config, opts = {}) {
   const { endpoint } = config;
   const allow = opts.allowAddresses || [];
@@ -70,6 +81,8 @@ function createObjectStore(config, opts = {}) {
   const basePath = endpoint.pathname.replace(/\/+$/, '');
 
   function request(method, objectKey, bodyBuf) {
+    const keyErr = invalidObjectKeyReason(objectKey);
+    if (keyErr) return Promise.resolve({ ok: false, status: 'BLOCKED', code: 'INVALID_OBJECT_KEY', reason: keyErr });
     const bare = endpoint.hostname.replace(/^\[|\]$/g, '');
     const blocked = allow.includes(bare) && !isMetadataAddress(bare) && !isInternalMeshAddress(bare) ? null : literalHostBlockReason(endpoint.hostname);
     if (blocked) return Promise.resolve({ ok: false, status: 'BLOCKED', code: 'SSRF_BLOCKED', reason: blocked });
@@ -109,6 +122,13 @@ function createObjectStore(config, opts = {}) {
       if (!r.ok) return r;
       if (r.statusCode < 200 || r.statusCode >= 300) return { ok: false, status: 'NOT CHECKED', code: 'OBJECT_STORE_HTTP', reason: `PUT ${r.statusCode}` };
       return { ok: true };
+    },
+    async del(key) {
+      const r = await request('DELETE', key);
+      if (!r.ok) return r;
+      if (r.statusCode === 404) return { ok: true, deleted: false };
+      if (r.statusCode < 200 || r.statusCode >= 300) return { ok: false, status: 'NOT CHECKED', code: 'OBJECT_STORE_HTTP', reason: `DELETE ${r.statusCode}` };
+      return { ok: true, deleted: true };
     },
   };
 }

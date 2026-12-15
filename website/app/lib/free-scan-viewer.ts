@@ -21,7 +21,6 @@
 import {
   getOAuthConfig,
   verifyCustomerSession,
-  CUSTOMER_COOKIE_NAME,
 } from "./customer-session";
 import { loggedFailure } from "./api-error";
 

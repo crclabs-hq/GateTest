@@ -172,8 +172,11 @@ describe('wiring', () => {
   ]) {
     it(`the ${label} OAuth round trip carries next and validates it both ways`, () => {
       const init = read(initiate);
-      assert.match(init, /safeNext\(request\.nextUrl\.searchParams\.get\("next"\)\)/);
-      assert.match(init, new RegExp(`cookieStore\\.set\\("${cookie}", next, \\{\\s*httpOnly: true`), 'next travels in an httpOnly cookie');
+      const start = read('app/lib/oauth-start.ts');
+      assert.match(init, new RegExp(`prefix: "${cookie.split('_')[0]}"`), 'the route names the cookie prefix the callback reads');
+      assert.match(start, /safeNext\(request\.nextUrl\.searchParams\.get\("next"\)\)/);
+      assert.match(start, /set\("next", next\)/, 'next travels in the shared httpOnly cookie setter');
+      assert.match(start, /httpOnly: true/);
       const cb = read(callback);
       assert.match(cb, new RegExp(`safeNext\\(cookieStore\\.get\\("${cookie}"\\)\\?\\.value\\)( \\?\\? "/dashboard"|;\\s*const landing = next \\?\\? "/dashboard")`));
       assert.match(cb, /NextResponse\.redirect\(`\$\{baseUrl\}\$\{landing\}`\)/, 'success lands on next');

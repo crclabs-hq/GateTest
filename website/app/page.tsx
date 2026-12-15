@@ -2,6 +2,7 @@
 import "./home.css";
 import "./home-lower.css";
 import "./home-agency.css";
+import "./home-flagship.css";
 import { HeroScan, HeroInstall } from "./components/HeroScan";
 import { HomeHero } from "./components/home/HomeHero";
 import { HomeHeld } from "./components/home/HomeHeld";
@@ -20,7 +21,8 @@ import { HomeProducts } from "./components/home/HomeProducts";
 import { HomeCatches } from "./components/home/HomeCatches";
 import { HomeHow } from "./components/home/HomeHow";
 import { HomeReport } from "./components/home/HomeReport";
-import { HomeCompare } from "./components/home/HomeCompare";
+import { HomeProductShowcase } from "./components/home/HomeProductShowcase";
+import { HomeHardwareLoops } from "./components/home/HomeHardwareLoops";
 import { HomeComing } from "./components/home/HomeComing";
 import { HomeTeam } from "./components/home/HomeTeam";
 import { HomeEnterprise } from "./components/home/HomeEnterprise";
@@ -55,6 +57,8 @@ export default function Home() {
     <main className="hm">
       <HomeHero scan={<HeroScan />} install={<HeroInstall />} />
       <HomeProofBar />
+      <HomeProductShowcase />
+      <HomeHardwareLoops />
       <HomeMarquee />
       <AtmosphereGroup variant="glow">
         <HomeProducts />
@@ -84,7 +88,6 @@ export default function Home() {
           <Runs />
         </HomeWhere>
       </AtmosphereGroup>
-      <HomeCompare />
       <HomeNumbers />
       <SceneFigures
         scene="security"

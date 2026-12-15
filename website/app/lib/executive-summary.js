@@ -22,7 +22,8 @@
  * the technical report blocks.
  */
 
-const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, scanOutputForLeaks } = require('./prompt-injection-guard');
+const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('./prompt-injection-guard');
+const { invokeGuardedAi } = require('./guarded-ai-invoke');
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
 
@@ -175,33 +176,16 @@ async function composeExecutiveSummary(opts) {
 
   const prompt = buildSummaryPrompt({ scanStats, topFindings, chains, hostname });
 
-  let raw;
-  try {
-    raw = await askClaudeForSummary(prompt);
-  } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    return {
-      ok: false,
-      sections: null,
-      reason: `AI provider error: ${message}`,
-    };
+  const call = await invokeGuardedAi(askClaudeForSummary, prompt);
+  if (!call.ok) {
+    const message = call.detail;
+    return call.kind === 'provider'
+      ? { ok: false, sections: null, reason: `AI provider error: ${message}` }
+      : { ok: false, sections: null, reason: call.reason };
   }
 
-  const leakScan = scanOutputForLeaks(raw);
-  if (!leakScan.safe) {
-    const ids = leakScan.leaks.map((l) => l.id).join(', ');
-    return {
-      ok: false,
-      sections: null,
-      reason: `output suppressed — leak detected: ${ids}`,
-    };
-  }
-  raw = leakScan.redacted;
-
-  const parsed = parseSummaryOutput(raw);
-  if (!parsed.ok) {
-    return { ok: false, sections: null, reason: parsed.reason };
-  }
+  const parsed = parseSummaryOutput(call.raw);
+  if (!parsed.ok) return { ok: false, sections: null, reason: parsed.reason };
   return { ok: true, sections: parsed.sections, reason: null };
 }
 
@@ -216,34 +200,17 @@ function renderExecutiveSummary(result, { hostname } = {}) {
     return `# Executive Summary\n\n*Executive summary not generated — ${reason}.*`;
   }
   const { headline, posture, topActions, workingWell, recommendedNext } = result.sections;
-  const lines = [];
-  lines.push('# Executive Summary');
-  if (hostname) {
-    lines.push(`**Subject:** \`${hostname}\``);
-  }
-  lines.push('');
-  lines.push(`> ${headline}`);
-  lines.push('');
-  lines.push('## Risk posture');
-  lines.push('');
-  lines.push(posture);
-  lines.push('');
-  lines.push('## Top 3 actions for this week');
-  lines.push('');
-  lines.push(topActions);
-  lines.push('');
-  lines.push('## What is working well');
-  lines.push('');
-  lines.push(workingWell);
-  lines.push('');
-  lines.push('## Recommended next step');
-  lines.push('');
-  lines.push(recommendedNext);
-  lines.push('');
-  lines.push('---');
-  lines.push('');
-  lines.push(`<sub>This executive summary is part of the <a href="${withRef(SITE_URL, 'pr-comment')}">GateTest $399 Forensic</a> tier. It synthesises the per-finding diagnosis and cross-finding correlation reports into a single read for senior stakeholders.</sub>`);
-  return lines.join('\n');
+  return [
+    '# Executive Summary',
+    ...(hostname ? [`**Subject:** \`${hostname}\``] : []),
+    '', `> ${headline}`,
+    '', '## Risk posture', '', posture,
+    '', '## Top 3 actions for this week', '', topActions,
+    '', '## What is working well', '', workingWell,
+    '', '## Recommended next step', '', recommendedNext,
+    '', '---', '',
+    `<sub>This executive summary is part of the <a href="${withRef(SITE_URL, 'pr-comment')}">GateTest $399 Forensic</a> tier. It synthesises the per-finding diagnosis and cross-finding correlation reports into a single read for senior stakeholders.</sub>`,
+  ].join('\n');
 }
 
 module.exports = {

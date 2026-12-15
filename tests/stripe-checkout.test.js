@@ -41,6 +41,9 @@ try {
   return;
 }
 
+// GT-C.7: the consent gate has its own control pair in tests/checkout-consent-receipt.test.js; these tests exercise the Stripe mapping behind it.
+const PASS_CONSENT = async (_sql, a) => a.createSession({});
+
 const VALID_REPO = 'https://github.com/crclabs-hq/gatetest';
 
 // ---------------------------------------------------------------------------
@@ -163,8 +166,8 @@ describe('buildStripeCheckoutParams', () => {
     );
     assert.strictEqual(
       params.get('line_items[0][price_data][unit_amount]'),
-      '2900',
-      'quick scan is $29'
+      '4900',
+      'quick scan is $49'
     );
     assert.strictEqual(params.get('line_items[0][quantity]'), '1');
     assert.strictEqual(
@@ -207,7 +210,7 @@ describe('buildStripeCheckoutParams', () => {
     assert.match(params.get('cancel_url'), /^https:\/\/staging\.gatetest\.io\//);
   });
 
-  it('encodes Full Scan ($99) price correctly', () => {
+  it('encodes Full Scan ($149) price correctly', () => {
     const params = buildStripeCheckoutParams({
       tier: TIERS.full,
       tierKey: 'full',
@@ -216,7 +219,7 @@ describe('buildStripeCheckoutParams', () => {
     });
     assert.strictEqual(
       params.get('line_items[0][price_data][unit_amount]'),
-      '9900'
+      '14900'
     );
   });
 });
@@ -238,7 +241,7 @@ describe('createCheckoutSession', () => {
       body: { id: 'cs_test_1', url: 'https://checkout.stripe.com/cs_test_1' },
     });
     const { GATETEST_SALES_PAUSED: _open, ...pausedEnv } = BASE_ENV;
-    const result = await createCheckoutSession({ input: { tier: 'quick', repoUrl: VALID_REPO }, env: pausedEnv, fetchImpl });
+    const result = await createCheckoutSession({ input: { tier: 'quick', repoUrl: VALID_REPO }, env: pausedEnv, fetchImpl, createWithConsent: PASS_CONSENT });
     assert.strictEqual(result.ok, false);
     assert.strictEqual(result.status, 503);
     assert.strictEqual(result.code, 'sales_paused');
@@ -250,6 +253,7 @@ describe('createCheckoutSession', () => {
       body: { id: 'cs_test_1', url: 'https://checkout.stripe.com/cs_test_1' },
     });
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'quick', repoUrl: VALID_REPO },
       env: { GATETEST_SALES_PAUSED: '0' },
       fetchImpl,
@@ -266,6 +270,7 @@ describe('createCheckoutSession', () => {
     });
 
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'quick', repoUrl: VALID_REPO },
       env: BASE_ENV,
       fetchImpl,
@@ -301,7 +306,7 @@ describe('createCheckoutSession', () => {
     );
     assert.strictEqual(
       sent.get('line_items[0][price_data][unit_amount]'),
-      '2900'
+      '4900'
     );
     assert.match(
       sent.get('success_url'),
@@ -312,6 +317,7 @@ describe('createCheckoutSession', () => {
   it('returns 400 for invalid tier without calling Stripe', async () => {
     const { fetchImpl, calls } = makeMockFetch();
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'enterprise', repoUrl: VALID_REPO },
       env: BASE_ENV,
       fetchImpl,
@@ -325,6 +331,7 @@ describe('createCheckoutSession', () => {
   it('returns 400 for missing repoUrl without calling Stripe', async () => {
     const { fetchImpl, calls } = makeMockFetch();
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'quick' },
       env: BASE_ENV,
       fetchImpl,
@@ -338,6 +345,7 @@ describe('createCheckoutSession', () => {
   it('returns 400 for non-github repoUrl without calling Stripe', async () => {
     const { fetchImpl, calls } = makeMockFetch();
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'full', repoUrl: 'https://bitbucket.org/foo/bar' },
       env: BASE_ENV,
       fetchImpl,
@@ -360,6 +368,7 @@ describe('createCheckoutSession', () => {
       },
     });
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'quick', repoUrl: VALID_REPO },
       env: BASE_ENV,
       fetchImpl,
@@ -374,6 +383,7 @@ describe('createCheckoutSession', () => {
       throws: new Error('ECONNREFUSED api.stripe.com'),
     });
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'quick', repoUrl: VALID_REPO },
       env: BASE_ENV,
       fetchImpl,
@@ -392,6 +402,7 @@ describe('createCheckoutSession', () => {
       },
     });
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'quick', repoUrl: VALID_REPO },
       env: BASE_ENV,
       fetchImpl,
@@ -408,6 +419,7 @@ describe('createCheckoutSession', () => {
       body: { unexpected: 'shape' },
     });
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'quick', repoUrl: VALID_REPO },
       env: BASE_ENV,
       fetchImpl,
@@ -422,6 +434,7 @@ describe('createCheckoutSession', () => {
       body: { id: 'cs_test_2', url: 'https://checkout.stripe.com/cs_test_2' },
     });
     const result = await createCheckoutSession({
+      createWithConsent: PASS_CONSENT,
       input: { tier: 'full', repoUrl: VALID_REPO },
       env: { GATETEST_SALES_PAUSED: '0', STRIPE_SECRET_KEY: 'sk_test_xyz' },
       fetchImpl,

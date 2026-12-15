@@ -1,25 +1,12 @@
 import type { Metadata } from "next";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { contentMetadata } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = withDefaultOgImage({
+export const metadata: Metadata = contentMetadata({
   title: "Free website security scan — GateTest",
-  description:
-    "Scan any public URL for missing security headers, TLS misconfig, exposed files, accessibility and SEO problems. Free preview.",
-  alternates: { canonical: "/scan/url" },
-  openGraph: {
-    title: "Free website security scan — GateTest",
-    description:
-      "Scan any public URL for missing security headers, TLS misconfig, exposed files, accessibility and SEO problems.",
-    url: "/scan/url",
-    siteName: "GateTest",
-    type: "website",
-  },
+  description: "Scan any public URL for missing security headers, TLS misconfig, exposed files, accessibility and SEO problems. Free preview.",
+  path: "/scan/url",
 });
 
-export default function ScanUrlLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function ScanUrlLayout({ children }: { children: React.ReactNode }) {
   return children;
 }

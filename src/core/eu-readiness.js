@@ -151,4 +151,40 @@ function renderEuReadinessMarkdown(report) {
   return lines.join('\n');
 }
 
-module.exports = { buildEuReadiness, renderEuReadinessMarkdown, STATES, NOTICE };
+/**
+ * `gatetest eu-readiness [dir] [--report <json>] [--json]`.
+ * Reads the last scan report (default: the latest JSON report under dir). With
+ * no readable report every module-fed item is NOT CHECKED, never PASSED.
+ * @returns {number} exit code (0 rendered, 2 usage/unreadable explicit report)
+ */
+function runEuReadinessCommand(argv, io = console) {
+  const rest = argv.slice();
+  let reportPath = null; let json = false; let dir = null;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--report') reportPath = rest[++i];
+    else if (rest[i] === '--json') json = true;
+    else if (!rest[i].startsWith('--')) dir = rest[i];
+  }
+  const root = path.resolve(dir || process.cwd());
+  const explicit = Boolean(reportPath);
+  const file = reportPath ? path.resolve(reportPath) : path.join(root, require('./report-paths').defaultReportPath('latestJson'));
+  let summary = null;
+  try {
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (doc && Array.isArray(doc.results)) summary = { results: doc.results, confidenceThreshold: doc.confidenceThreshold };
+  } catch (err) { // error-ok — surfaced below: explicit path exits 2, default path degrades to NOT CHECKED
+    if (explicit) { io.error(`eu-readiness: cannot read ${file}: ${err.code === 'ENOENT' ? 'file not found' : err.message}`); return 2; }
+  }
+  const report = buildEuReadiness(summary, { projectRoot: root });
+  if (!summary) report.notice += ' No scan report was found, so every scan-fed item is NOT CHECKED; run a scan first.';
+  io.log(json ? JSON.stringify(report, null, 2) : renderEuReadinessMarkdown(report));
+  return 0;
+}
+
+/** Flat rows for the account panel: no project root or scan summary exists on a page request, so every row is NOT CHECKED with its reason. */
+function panelRows() {
+  const { scorecards } = buildEuReadiness(null, {});
+  return Object.values(scorecards).flatMap((c) => c.items.map((i) => ({ id: i.id, group: c.name, title: i.title, cite: i.cite, state: i.state, reasons: i.reasons.join('; ') })));
+}
+
+module.exports = { panelRows, buildEuReadiness, renderEuReadinessMarkdown, runEuReadinessCommand, STATES, NOTICE };

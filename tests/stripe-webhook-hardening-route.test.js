@@ -344,7 +344,7 @@ describe('a cancel that lands between the completion\'s read and its write (real
 describe('unknown event types (real route)', () => {
   it('acknowledged 200, handled:false, logged by type; money events included', async (t) => {
     if (skipNoPg(t)) return;
-    for (const type of ['charge.refunded', 'invoice.payment_failed', 'something.new']) {
+    for (const type of ['charge.refunded', 'customer.created', 'something.new']) {
       warnings.length = 0;
       const res = await webhook.POST(request({ id: nextId(), type, created: Math.floor(Date.now() / 1000), data: { object: {} } }));
       assert.equal(res.status, 200);

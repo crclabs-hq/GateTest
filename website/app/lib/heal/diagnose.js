@@ -36,6 +36,8 @@ const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('../prompt-injection-
 // a PR body and an escalation email, so a credential it echoes or invents
 // is redacted here, the one place both prompts' answers are parsed.
 const { redactSecrets } = require('../../../../src/modules/secrets');
+const { screenDiagnosisText } = require('../fix-security-regression');
+const { screenPatchDiff } = require('../../../../src/core/patch-security-screen');
 
 const DIAGNOSE_MAX_TOKENS = 1024;
 const DIAGNOSE_TIMEOUT_MS = 45_000;
@@ -237,11 +239,30 @@ async function askModel(prompt, { fetch: fetchImpl, env, meter, timeoutMs } = {}
   };
 }
 
-function parsedOrRefused(answer) {
+async function parsedOrRefused(answer, { filePath = '', screenText, screenPatch } = {}) {
   if (!answer.ok) return answer;
   const { text, ...rest } = answer;
   const parsed = parseDiagnosis(text);
-  return { ...rest, ...parsed, diagnosis: redactSecrets(parsed.diagnosis) };
+  let diagnosis;
+  try {
+    const textScreener = typeof screenText === 'function' ? screenText : screenDiagnosisText;
+    diagnosis = await textScreener(redactSecrets(parsed.diagnosis));
+  } catch (err) {
+    return { ...rest, ok: false, reason: `security screen failed on diagnosis: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (parsed.patch) {
+    let verdict;
+    try {
+      const patchScreener = typeof screenPatch === 'function' ? screenPatch : screenPatchDiff;
+      verdict = await patchScreener(parsed.patch, parsed.file || filePath || 'patch.js');
+    } catch (err) {
+      return { ...rest, ok: false, reason: `security screen failed on patch: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (!verdict || verdict.ok !== true) {
+      return { ...rest, ok: false, reason: `security screen refused patch: ${(verdict && verdict.reason) || 'not checked'}` };
+    }
+  }
+  return { ...rest, ...parsed, diagnosis };
 }
 
 /**
@@ -251,16 +272,18 @@ function parsedOrRefused(answer) {
  * @returns {Promise<{ ok: true, diagnosis: string, file: string, patch: string, confidence: string, inputTokens: number, outputTokens: number, model: string }
  *          | { ok: false, reason: string, inputTokens: number, outputTokens: number, model: string }>}
  */
-async function diagnoseWithClaude(target, { fetch: fetchImpl, env, source = null, meter, timeoutMs }) {
-  return parsedOrRefused(await askModel(buildPrompt(target, source), { fetch: fetchImpl, env, meter, timeoutMs }));
+async function diagnoseWithClaude(target, { fetch: fetchImpl, env, source = null, meter, timeoutMs, screenText, screenPatch }) {
+  const filePath = (source && source.path) || (target && target.file) || '';
+  return parsedOrRefused(await askModel(buildPrompt(target, source), { fetch: fetchImpl, env, meter, timeoutMs }), { filePath, screenText, screenPatch });
 }
 
 /**
  * One diagnosis call for a red merge-gate run (the fixer rung). Same
  * result shape as diagnoseWithClaude; `file` is the path the model named.
  */
-async function diagnoseCiFailure(ci, { fetch: fetchImpl, env, source = null, meter, timeoutMs }) {
-  return parsedOrRefused(await askModel(buildCiPrompt(ci, source), { fetch: fetchImpl, env, meter, timeoutMs }));
+async function diagnoseCiFailure(ci, { fetch: fetchImpl, env, source = null, meter, timeoutMs, screenText, screenPatch }) {
+  const filePath = (source && source.path) || '';
+  return parsedOrRefused(await askModel(buildCiPrompt(ci, source), { fetch: fetchImpl, env, meter, timeoutMs }), { filePath, screenText, screenPatch });
 }
 
 module.exports = {

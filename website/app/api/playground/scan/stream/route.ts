@@ -340,6 +340,7 @@ export async function POST(req: NextRequest) {
           token,
           deadlineMs: startedAt + ENGINE_BUDGET_MS,
           interactive: true,
+          trust: "untrusted",
           onModuleEnd: (result: ModuleResultEnvelope) => {
             send("module:end", {
               name: result.name,

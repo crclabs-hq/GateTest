@@ -62,8 +62,13 @@ function extractFindingStats(obj, maxIds) {
 }
 
 function compressScanResultSummary(resultJson, opts = {}) {
-  const obj = parseResultObject(resultJson);
+  let obj = parseResultObject(resultJson);
   if (!obj) return { status: 'not_checked', reason: 'invalid_result_json' };
+  if (obj.slimVersion === 1 && obj.encoding === 'gzip+base64') {
+    const unpacked = decompressScanResultSummary(obj);
+    if (unpacked.status === 'not_checked') return unpacked;
+    obj = unpacked;
+  }
   const nested = obj.summary && typeof obj.summary === 'object' ? obj.summary : {};
   const maxIds = Number.isInteger(opts.maxFindingIds) && opts.maxFindingIds > 0 ? opts.maxFindingIds : DEFAULT_MAX_FINDING_IDS;
   const moduleCounts = computeModuleCounts(obj);
@@ -124,6 +129,11 @@ function measurePer1000ScansGrowth(sampleResults, opts = {}) {
 }
 
 function toUtcDay(row) {
+  const preDay = row.utc_day ?? row.utcDay;
+  if (typeof preDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(preDay)) {
+    const dt = new Date(`${preDay}T00:00:00.000Z`);
+    return Number.isFinite(dt.getTime()) && dt.toISOString().slice(0, 10) === preDay ? preDay : null;
+  }
   const raw = row.occurred_at ?? row.occurredAt ?? row.created_at ?? row.createdAt ?? row.timestamp ?? row.ts;
   if (raw === undefined || raw === null || raw === '') return null;
   const dt = raw instanceof Date ? raw : new Date(raw);
@@ -144,27 +154,33 @@ function rollupDailyUsageRows(rows) {
     const utcDay = row && typeof row === 'object' ? toUtcDay(row) : null;
     if (!utcDay) { skippedRows += 1; continue; }
     const surface = typeof row.surface === 'string' && row.surface.trim() ? row.surface.trim() : 'api';
-    const rawTier = row.tier ?? row.model_tier ?? row.modelTier;
+    const rawTier = (typeof row.tier === 'string' && row.tier.trim()) ? row.tier : (row.model_tier ?? row.modelTier);
     const tier = typeof rawTier === 'string' && rawTier.trim() ? rawTier.trim() : 'unknown';
+    const hasCount = row.event_count !== undefined || row.eventCount !== undefined;
+    const countInc = hasCount ? toNonNegNumber(row.event_count ?? row.eventCount) : 1;
+    if (hasCount && countInc === 0) { skippedRows += 1; continue; }
     const key = `${utcDay}\0${surface}\0${tier}`;
     let b = map.get(key);
     if (!b) { b = { utcDay, surface, tier, eventCount: 0, totalTokens: 0, totalCostUsd: 0, totalWallMs: 0, totalBytesRead: 0 }; map.set(key, b); }
     const splitTok = toNonNegNumber(row.tokens_in) + toNonNegNumber(row.tokens_out);
-    b.eventCount += 1;
+    b.eventCount += countInc;
     b.totalTokens += splitTok > 0 ? splitTok : toNonNegNumber(row.tokens ?? row.totalTokens ?? row.total_tokens);
-    b.totalCostUsd += toNonNegNumber(row.usd_estimated ?? row.costUsd ?? row.cost_usd);
-    b.totalWallMs += toNonNegNumber(row.duration_ms ?? row.wallMs ?? row.wall_ms);
-    b.totalBytesRead += toNonNegNumber(row.bytes_read ?? row.bytesRead);
+    b.totalCostUsd += toNonNegNumber(row.usd_estimated ?? row.costUsd ?? row.cost_usd ?? row.totalCostUsd ?? row.total_cost_usd);
+    b.totalWallMs += toNonNegNumber(row.duration_ms ?? row.wallMs ?? row.wall_ms ?? row.totalWallMs ?? row.total_wall_ms);
+    b.totalBytesRead += toNonNegNumber(row.bytes_read ?? row.bytesRead ?? row.totalBytesRead ?? row.total_bytes_read);
   }
   const buckets = [...map.values()].map((b) => ({ ...b, totalCostUsd: Number(b.totalCostUsd.toFixed(6)) })).sort(compareBuckets);
   return { status: 'ok', buckets, skippedRows };
 }
 
 function computeEntryBytes(entryPath) {
-  const st = fs.lstatSync(entryPath);
+  let st;
+  try { st = fs.lstatSync(entryPath); } catch (err) { if (err && err.code === 'ENOENT') return 0; throw err; }
   if (st.isSymbolicLink() || !st.isDirectory()) return st.size;
   let total = st.size;
-  for (const child of fs.readdirSync(entryPath, { withFileTypes: true })) total += computeEntryBytes(path.join(entryPath, child.name));
+  let children;
+  try { children = fs.readdirSync(entryPath, { withFileTypes: true }); } catch (err) { if (err && err.code === 'ENOENT') return total; throw err; }
+  for (const child of children) total += computeEntryBytes(path.join(entryPath, child.name));
   return total;
 }
 
@@ -218,16 +234,18 @@ function pruneExcessBackups(filePath, maxBackups) {
   }
 }
 
-function rotateTelemetryJsonl({ filePath, maxBytes, maxBackups = 5 } = {}) {
+function rotateTelemetryJsonl({ filePath, maxBytes, maxBackups = 5, maxAgeMs, now = Date.now() } = {}) {
   const fail = (reason, originalBytes = 0) => ({ rotated: false, status: 'not_checked', reason, originalBytes, compressedBytes: 0, archivePath: null });
   if (typeof filePath !== 'string' || !filePath.trim() || !Number.isFinite(maxBytes) || maxBytes <= 0 || !Number.isInteger(maxBackups) || maxBackups < 0) return fail('invalid_options');
+  if (maxAgeMs !== undefined && (!Number.isFinite(maxAgeMs) || maxAgeMs < 0 || !Number.isFinite(now))) return fail('invalid_options');
   let stat;
   try {
     stat = fs.lstatSync(filePath);
     if (!stat.isFile()) return fail('not_a_regular_file');
     fs.accessSync(filePath, fs.constants.R_OK);
   } catch (err) { return fail(err && err.code ? err.code : 'unreadable'); }
-  if (stat.size <= maxBytes) return { rotated: false, status: 'ok', originalBytes: stat.size, compressedBytes: 0, archivePath: null };
+  const ageExceeded = maxAgeMs !== undefined && stat.size > 0 && (now - stat.mtimeMs) > maxAgeMs;
+  if (stat.size <= maxBytes && !ageExceeded) return { rotated: false, status: 'ok', originalBytes: stat.size, compressedBytes: 0, archivePath: null };
   tmpSeq += 1;
   const tmpArchive = `${filePath}.tmp-${process.pid}-${Date.now()}-${tmpSeq}.gz`;
   try {
