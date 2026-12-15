@@ -24,40 +24,29 @@ const { mintFindingIds, scanKeyOf, FINDING_ID_RE } = require('../src/core/findin
 
 function withTempDir(prefix, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  try { return fn(dir); }
-  finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  try { return fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 async function withTempDirAsync(prefix, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  try { return await fn(dir); }
-  finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  try { return await fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 function runNode(scriptRel, args, env = {}) {
   return spawnSync(process.execPath, [path.join(ROOT, scriptRel), ...args], {
-    cwd: ROOT,
-    encoding: 'utf8',
-    env: { ...process.env, ...env },
-    timeout: 60_000,
-    maxBuffer: 32 * 1024 * 1024,
+    cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 60_000, maxBuffer: 32 * 1024 * 1024,
   });
 }
 
 function writeCompiledFixturePkg(dir, { extraFiles = {}, depLicense = 'MIT', dropBin = false } = {}) {
   const pkg = {
-    name: '@gatetest/compiled-fixture',
-    version: '1.0.0',
-    license: 'SEE LICENSE IN LICENSE',
-    main: 'dist/index.cjs',
-    bin: { 'compiled-fixture': 'bin/cli.js' },
+    name: '@gatetest/compiled-fixture', version: '1.0.0', license: 'SEE LICENSE IN LICENSE',
+    main: 'dist/index.cjs', bin: { 'compiled-fixture': 'bin/cli.js' },
     files: ['bin/', 'dist/', 'LICENSE', 'README.md', ...Object.keys(extraFiles)],
     dependencies: { 'permissive-dep': '^1.0.0' },
   };
   const lock = {
-    name: pkg.name,
-    version: pkg.version,
-    lockfileVersion: 3,
+    name: pkg.name, version: pkg.version, lockfileVersion: 3,
     packages: {
       '': { name: pkg.name, version: pkg.version, license: pkg.license, dependencies: pkg.dependencies },
       'node_modules/permissive-dep': { version: '1.0.0', license: depLicense },
