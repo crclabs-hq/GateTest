@@ -38,7 +38,9 @@
    }
   },
   "declared": {
-   "/fixes": "server-renders a fetch to the public host, so a probe would leave the box; not requested until the page reads its own API in process"
+   "/fixes": "server-renders a fetch to the public host, so a probe would leave the box; not requested until the page reads its own API in process",
+   "/legal/compliance": "gated in app/legal/_pages.js until registered company facts and compliance approval are recorded in _facts.js COMPANY; answers 404 until then",
+   "/legal/impressum": "gated in app/legal/_pages.js until registered company facts are recorded in _facts.js COMPANY; answers 404 until then"
   },
   "flagged": {
    "/admin/overview": {

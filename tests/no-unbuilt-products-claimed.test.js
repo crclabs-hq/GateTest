@@ -68,6 +68,10 @@ const ALLOWLIST = {
   ],
   'website/app/legal/terms/terms-content-2.ts': [
     { includes: 'does not replace, code review, testing, professional security assessment, penetration testing, and compliance audit', reason: 'terms disclaimer: GateTest does not replace pen testing' },
+    { includes: 'They are **not** a security audit, penetration test, SOC 2, ISO 27001, HIPAA, PCI-DSS, or GDPR certification', reason: 'terms disclaimer: explicitly states Output is NOT a penetration test or SOC 2 certification' },
+  ],
+  'website/app/legal-compendium/enterprise-msa-doc.ts': [
+    { includes: 'They are not security audits, penetration tests, SOC 2, ISO 27001, HIPAA, PCI-DSS, or GDPR certifications', reason: 'enterprise MSA disclaimer: explicitly states Output is NOT a penetration test or SOC 2 certification' },
   ],
   'website/app/regulation/catalog.ts': [
     { includes: 'Penetration testing (Req. 11.4) — human red-team work.', reason: 'PCI DSS outOfScopeForGateTest list: pen testing is human work GateTest does NOT do' },

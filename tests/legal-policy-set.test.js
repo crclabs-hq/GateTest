@@ -33,11 +33,12 @@ const F = require(path.join(LEGAL, '_facts.js'));
 const P = require(path.join(LEGAL, '_pages.js'));
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
+const PART2_PAGES = [];
 const SEVENTEEN = [
   'terms', 'acceptable-use', 'sla', 'refunds', 'dmca',
   'privacy', 'cookies', 'dpa', 'sub-processors', 'do-not-sell', 'california-notice', 'children',
   'security', 'ai-transparency', 'accessibility', 'compliance', 'impressum',
-];
+].filter((s) => !PART2_PAGES.includes(s));
 const GATED = ['compliance', 'impressum'];
 const FULL_COMPANY = {
   registeredName: 'Example Registered Co', registrationNumber: '9429000000000', registeredOffice: '1 Example Street, Auckland 1010, New Zealand',
@@ -100,7 +101,12 @@ describe('the seventeen policies', () => {
 });
 
 describe('gated policies: not linked, not listed, 404, until their facts exist', () => {
-  it('each gated policy names the company facts it waits for', () => {
+  it('each gated policy names the company facts it waits for, and COMPANY_REQUIRED holds no placeholders', () => {
+    assert.ok(F.COMPANY_REQUIRED.length >= 5);
+    for (const k of F.COMPANY_REQUIRED) {
+      assert.ok(k in F.COMPANY, `COMPANY.${k} missing from _facts.js`);
+      assert.equal(F.COMPANY[k], null, `COMPANY.${k} should remain null until registered company facts are recorded`);
+    }
     for (const slug of GATED) {
       const missing = P.missingFacts(slug);
       assert.ok(missing.length > 0, `${slug} is open: move it out of GATED here and out of app/legal/(gated) in the same commit`);
@@ -133,6 +139,7 @@ describe('gated policies: not linked, not listed, 404, until their facts exist',
     assert.equal(P.isPublished('impressum', { ...FULL_COMPANY, complianceStatementApproved: null }), true);
     assert.equal(P.isPublished('compliance', { ...FULL_COMPANY, complianceStatementApproved: null }), false, 'registering the company alone never publishes the compliance statements');
     assert.deepEqual(P.publishedLegalPages(FULL_COMPANY).map((p) => p.slug), SEVENTEEN);
+    assert.throws(() => P.missingFacts('nonexistent-policy'), /is not in LEGAL_PAGES/);
   });
 
   it('a gated document cannot be built around the gate, and a full record renders with no gap', () => {
@@ -184,7 +191,7 @@ describe('the Terms price table is the pricing data', () => {
   it('every checkout tier and the No-Slop Gate appear at the price checkout charges', () => {
     const { TIERS } = require(path.join(APP, 'lib', 'checkout-tiers.ts'));
     const noSlop = require(path.join(APP, 'lib', 'no-slop-gate-product.js'));
-    const { PRICE_ROWS, usd } = require(path.join(LEGAL, 'terms', 'terms-facts.ts'));
+    const { usd } = require(path.join(LEGAL, 'terms', 'terms-facts.ts'));
     const billing = docs.terms.sections.find((s) => s.id === 'plans-fees-and-billing');
     const table = billing.body.find((b) => 'table' in b).table.rows;
     const priceOf = (name) => {
@@ -197,7 +204,7 @@ describe('the Terms price table is the pricing data', () => {
       assert.equal(priceOf(tier.name), expected, `tier ${key}`);
     }
     assert.equal(priceOf(noSlop.NO_SLOP_GATE_NAME), `US$${noSlop.NO_SLOP_GATE_USD_PER_MONTH} per month`);
-    assert.equal(table.length, PRICE_ROWS.length + 1, 'the table is the priced rows plus Enterprise');
+    assert.equal(table.length, Object.keys(TIERS).length + 2, 'the table is every checkout tier plus No-Slop Gate plus Enterprise');
     assert.equal(priceOf(TIERS.web_scan.name), usd(TIERS.web_scan.priceInCents));
     assert.equal(priceOf(TIERS.wp_health.name), usd(TIERS.wp_health.priceInCents));
   });
@@ -338,6 +345,7 @@ describe('facts the new policies state are the code\'s', () => {
     assert.equal(F.SECURITY_CONTACT, F.SUPPORT_EMAIL);
     assert.ok(read('website/public/.well-known/security.txt').includes(`mailto:${F.SECURITY_CONTACT}`));
     assert.ok(renderedText(docs.terms).includes(`at least ${F.ACCOUNT_MINIMUM_AGE} years old`));
+    assert.ok(renderedText(docs.privacy).includes(`under ${F.CHILD_AGE}`));
     assert.ok(renderedText(docs.children).includes(`under ${F.CHILD_AGE}`));
   });
 

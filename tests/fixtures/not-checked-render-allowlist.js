@@ -58,7 +58,6 @@ module.exports = [
   { file: 'app/scan/status/ScanStatusOutcomes.tsx', label: 'fixResult.budget?.retry?.message', why: 'the budget retry sentence authored by the fix route (budget-tracker)' },
   { file: 'app/scan/status/ScanStatusOutcomes.tsx', label: 'fixResult.message', why: 'a completion sentence authored by the fix route on success paths; failure paths carry `error`, which is routed' },
   { file: 'app/scan/status/ScanStatusOutcomes.tsx', label: 'scanResult?.error', why: 'the support mailto body: the customer\'s own message to support, which needs the raw error' },
-  { file: 'app/legal/page.tsx', label: 'd.summary', why: 'the one-line description of a legal document, authored by us in app/legal/_index.js' },
   { file: 'app/lib/cli-engine-runner.js', label: 'guard()', why: 'a try/catch wrapper around the child-process handlers; the text it carries to fail() is authored (engine codes with our own sentences) and never a module reason' },
   { file: 'app/lib/gate-verdict.js', label: 'x.reason', why: 'the unread-changed-file cause sentence from unreadCauseText: authored by us, one sentence for the whole list' },
   { file: 'app/lib/gluecron-callback.js', label: 'x.reason', why: 'the unread-changed-file cause sentence from unreadCauseText (authored), copied into the callback payload' }, // retired-ok: gluecron-* file names are compatibility names

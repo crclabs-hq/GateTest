@@ -67,7 +67,7 @@ export const DOC: LegalDoc = {
           "a report that was produced but never made available to you.",
         ] },
         { p: "**Where the cause is outside our systems.** If a scan could not run because we were not given access to the repository or site (the App was not installed or was removed, a permission was missing, the address was wrong or the site was down), or because your git host or another provider was unavailable, we will run it again once the cause is cleared, at no extra cost, if you ask within the same period. That is a re-run, not a refund, unless the law gives you one." },
-        { p: "We decide these requests on the record of the scan, which we keep, and we answer every one." },
+        { p: "We do not offer automatic refunds. We decide these requests on the record of the scan, which we keep, and we answer every one." },
       ],
     },
     {
