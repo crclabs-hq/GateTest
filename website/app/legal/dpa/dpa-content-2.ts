@@ -28,7 +28,7 @@ export const SECTIONS_2: LegalSection[] = [
     id: "liability",
     heading: "Liability",
     body: [
-      { p: `Each party's liability arising out of or related to this DPA, including the SCCs, is subject to the exclusions and limitations of liability in the Agreement, and GateTest's total aggregate liability to you under this DPA and the Agreement together will not exceed the greater of US$${F.LIABILITY_FLOOR_USD} and the fees you paid to GateTest in the ${F.LIABILITY_LOOKBACK_MONTHS} months before the event giving rise to the claim. Nothing in this clause limits either party's liability to Data Subjects under the SCCs, or any liability that cannot be limited by law.` },
+      { p: `Each party's liability arising out of or related to this DPA, including the SCCs, is subject to the exclusions and limitations of liability in the Agreement, and GateTest's total aggregate liability to you under this DPA and the Agreement together will not exceed the single aggregate cap stated in the Agreement (for paid self-serve Plans, the total fees you actually paid to GateTest in the ${F.LIABILITY_LOOKBACK_MONTHS} months immediately before the event giving rise to the claim; for free scans, the free CLI, local MCP, and Beta Features, US$${F.LIABILITY_FREE_CAP_USD} or the lowest statutory cap where a zero cap is prohibited, not exceeding US$${F.LIABILITY_STATUTORY_FALLBACK_USD}). Nothing in this clause limits either party's liability to Data Subjects under the SCCs, or any liability that cannot be limited by law.` },
     ],
   },
   {
@@ -60,7 +60,7 @@ export const SECTIONS_2: LegalSection[] = [
       ] },
       { h3: "Authentication and sessions" },
       { list: [
-        `Customers sign in through their git host's OAuth flow with a one-time anti-forgery state token. ${oauthScopesSentence()}`,
+        `Customers sign in either through their git host's OAuth flow with a one-time anti-forgery state token (${oauthScopesSentence()}) or with an e-mail address and salted hashed password.`,
         `The session cookie is encrypted with AES-256-GCM and authenticated with an HMAC, is \`HttpOnly\`, \`SameSite=Lax\` and \`Secure\`, and expires after ${F.SESSION_DAYS} days.`,
         "Operator (staff) console access uses a separate, shorter-lived credential and is limited to GateTest personnel.",
       ] },
@@ -89,8 +89,8 @@ export const SECTIONS_2: LegalSection[] = [
       { list: [
         "In transit: TLS for every connection to the Service and from the Service to each Sub-processor.",
         "Session cookie: AES-256-GCM with HMAC authentication, as above.",
-        "Integration tokens (git-host access tokens the Customer connects): encrypted at rest with AES-256-GCM using a key held only in the server environment.",
-        "Database: encryption at rest is provided by the managed database Sub-processor and inherited by every table.",
+        "Integration tokens (git-host access tokens the Customer connects): encrypted with AES-256-GCM before they are written to the database, using a key held only in the server environment.",
+        "Database: The database runs on our own server and accepts connections only from that server; it is not reachable from the internet. The nightly backup is encrypted before it leaves the server. GateTest does not represent that the database server's disk is encrypted.",
       ] },
       { h3: "Logging and monitoring" },
       { list: [
@@ -102,7 +102,7 @@ export const SECTIONS_2: LegalSection[] = [
         `The deterministic scan uses no AI. Only the AI review and auto-fix paths send data to an AI provider (${AI_VENDORS}), and those paths send the complete contents of the files under review together with the finding text.`,
         `The provider retains API inputs for ${F.AI_PROVIDER_RETENTION_DAYS} days under its standard commercial terms and does not use them to train models. This is standard retention, not a zero-data-retention arrangement.`,
         "Customers who supply their own provider API key (bring-your-own-key) have it used for that request only; it is never stored, logged or echoed back.",
-        "Repository content is screened for prompt-injection patterns before it is included in a prompt, and model output is screened for leaked secrets before it is used in a fix or shown to a user.",
+        "In fix review, architecture notes, Forensic diagnosis, finding correlation, the summary reports and line-level fixes, repository content is passed to the model inside marked delimiters with an instruction to treat it as data; in the first five of those, model output is checked for credential patterns before it is shown. Whole-file fix generation, the optional second-opinion review, generated tests and AI review during a scan do not have these two safeguards yet, and every generated fix is delivered as a branch or pull request for human review.",
       ] },
       { h3: "Rate limiting" },
       { list: ["Request rate limits are enforced per server instance, keyed on client IP address held in memory only."] },
