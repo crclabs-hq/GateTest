@@ -254,6 +254,20 @@ describe('mega-nav: keyboard, focus and no-script behaviour', () => {
     assert.match(NAVBAR, /flex-1 items-center/);
   });
 
+  it('desktop bar fits all nine triggers plus right actions on one row at 1280px without wrapping Sign in or overflowing Scan free', () => {
+    const account = read('components', 'AccountLink.tsx');
+    // Control pair: prove the unfixed bar layout fails before asserting the real files.
+    const unfixedBar = 'className="site-bar mx-auto max-w-7xl pl-5 pr-3 h-16 flex items-center gap-4"';
+    const unfixedSignIn = 'text-sm text-muted hover:text-foreground transition-colors inline-flex items-center min-h-6 px-3 py-2';
+    assert.doesNotMatch(unfixedBar, /max-w-screen-2xl/);
+    assert.doesNotMatch(unfixedSignIn, /whitespace-nowrap/);
+
+    assert.match(NAVBAR, /className="site-bar mx-auto max-w-screen-2xl /);
+    assert.match(NAVBAR, /className="hidden xl:flex items-center gap-1\.5 2xl:gap-2 shrink-0"/);
+    assert.match(NAVBAR, /whitespace-nowrap shrink-0`\}/);
+    assert.match(account, /whitespace-nowrap shrink-0"/);
+  });
+
   it('motion is removed under prefers-reduced-motion (the animation lives only in no-preference)', () => {
     const anim = CSS.indexOf('animation: mega-in');
     const block = CSS.lastIndexOf('@media', anim);

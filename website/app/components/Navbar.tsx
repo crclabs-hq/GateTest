@@ -30,7 +30,7 @@ import "./mega-nav.css";
 // padding + line-height math. min-h-6 = 24px (the WCAG 2.5.8 minimum, used
 // where the desktop-only bar already has room); min-h-11 = 44px (the AAA
 // target, used anywhere the phone sheet renders the same element).
-const LINK = "text-sm text-foreground-secondary hover:text-foreground transition-colors inline-flex items-center min-h-6 min-w-6";
+const LINK = "text-xs 2xl:text-sm text-foreground-secondary hover:text-foreground transition-colors inline-flex items-center min-h-6 min-w-6";
 
 // Hover intent: a short wait before a panel opens, a shorter one when another
 // panel is already open (a sweep across the bar), a longer one before it
@@ -91,14 +91,14 @@ export default function Navbar() {
 
   return (
     <header ref={rootRef} className="site-header sticky top-0 z-50 px-3 sm:px-6">
-      <div className="site-bar mx-auto max-w-7xl pl-5 pr-3 h-16 flex items-center gap-4">
+      <div className="site-bar mx-auto max-w-screen-2xl pl-4 pr-2.5 2xl:pl-5 2xl:pr-3 h-16 flex items-center gap-2 2xl:gap-4">
         <Link href="/" className="flex items-center gap-2.5 shrink-0" aria-label="GateTest home">
           <Image src="/icon.svg" alt="" width={32} height={32} unoptimized priority />
           <span className="text-lg font-semibold tracking-tight text-foreground">Gate<span className="text-accent-light">Test</span></span>
         </Link>
 
         {/* Desktop. flex-1 keeps the groups left-aligned, so a link that appears later (Pricing) shifts nothing. */}
-        <nav aria-label="Primary" className="hidden xl:flex flex-1 items-center gap-0 2xl:gap-0.5 ml-1 2xl:ml-3">
+        <nav aria-label="Primary" className="hidden xl:flex flex-1 items-center min-w-0 gap-0 2xl:gap-1 ml-1 2xl:ml-3">
           {NAV_MENUS.map((menu) => {
             const id = `menu-${menu.label.toLowerCase().replace(/\s+/g, "-")}`;
             const isOpen = open === menu.label;
@@ -146,13 +146,13 @@ export default function Navbar() {
             );
           })}
           {links.map((l) => (
-            <Link key={l.href} href={l.href} className={`${LINK} px-3 py-2 rounded-full hover:bg-[var(--surface)] ${pathname === l.href ? "text-foreground font-medium" : ""}`} aria-current={pathname === l.href ? "page" : undefined}>{l.label}</Link>
+            <Link key={l.href} href={l.href} className={`${LINK} px-2 2xl:px-3 py-2 rounded-full whitespace-nowrap hover:bg-[var(--surface)] ${pathname === l.href ? "text-foreground font-medium" : ""}`} aria-current={pathname === l.href ? "page" : undefined}>{l.label}</Link>
           ))}
         </nav>
 
-        <div className="hidden xl:flex items-center gap-2">
+        <div className="hidden xl:flex items-center gap-1.5 2xl:gap-2 shrink-0">
           <AccountLink account={account} variant="bar" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} />
-          <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "btn-white"} inline-flex items-center min-h-6 px-4 py-2 text-sm font-semibold rounded-full whitespace-nowrap`}>
+          <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "btn-white"} inline-flex items-center min-h-6 px-4 py-2 text-xs 2xl:text-sm font-semibold rounded-full whitespace-nowrap shrink-0`}>
             {NAV_ACTIONS.primary.label} →
           </Link>
         </div>
