@@ -1,18 +1,12 @@
 "use client";
-
 import { useState } from "react";
 import Link from "next/link";
 
 /** Terms version the buyer accepts; keep equal to CURRENT_TERMS_VERSION in lib/consent-receipt.js. */
 export const CLICKWRAP_TERMS_VERSION = "2026-12-10";
-
 export type ConsentTarget = { tier: string; repoUrl?: string; url?: string };
 
-/**
- * Mandatory, unchecked-by-default clickwrap shown before checkout. On submit it logs the consent
- * and hands the receipt id to the caller, which sends it with the checkout request.
- * Legal wording lives on the linked pages; the labels here only name the box.
- */
+/** Mandatory, unchecked-by-default clickwrap shown before checkout; logs consent and passes receipt id to caller. */
 export default function ConsentClickwrap({ target, onConsent }: { target: ConsentTarget; onConsent: (receiptId: string) => void }) {
   const [terms, setTerms] = useState(false);
   const [waiver, setWaiver] = useState(false);
@@ -73,15 +67,7 @@ export default function ConsentClickwrap({ target, onConsent }: { target: Consen
       </label>
       <button type="button" disabled={!ready || busy} onClick={submit}>Continue to payment</button>
       <p id="consent-error" role="alert">
-        {error}
-        {signInHref && (
-          <>
-            {" "}
-            <Link href={signInHref} className="underline text-[var(--v2-accent)]">
-              Sign in to continue
-            </Link>
-          </>
-        )}
+        {error}{signInHref && <>{" "}<Link href={signInHref} className="underline text-[var(--v2-accent)]">Sign in to continue</Link></>}
       </p>
     </fieldset>
   );
