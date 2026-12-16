@@ -9,6 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const { auditSystemdUnitHardening } = require('../src/core/systemd-unit-hardening');
+const RollbackHonestyModule = require('../src/modules/rollback-honesty');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const CADDY_STAGING = path.join(REPO_ROOT, 'infra/staging/Caddyfile.staging');
@@ -261,6 +262,42 @@ describe('blue-green-slot.sh & gatetest-rollback.sh — dual-slot symlinks, roll
     const remaining = fs.readdirSync(path.join(root, 'releases'))
       .filter((n) => !['current', 'previous', 'slot-3001', 'slot-3002'].includes(n)).sort();
     assert.deepEqual(remaining, ['rel-3', 'rel-4', 'rel-5', 'rel-6', 'rel-7']);
+  });
+
+  it('passes rollbackHonesty on gatetest-rollback.sh with 0 errors and still flags a print-only fake rollback script', async (t) => {
+    const scanScript = async (relPath, content) => {
+      const dir = makeTempDir(t, 'gt-rb-honesty-');
+      const fullPath = path.join(dir, relPath);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, content, 'utf8');
+      const checks = [];
+      const result = { addCheck(name, passed, details = {}) { checks.push({ name, passed, ...details }); } };
+      await new RollbackHonestyModule().run(result, { projectRoot: dir });
+      return checks;
+    };
+
+    const realChecks = await scanScript('scripts/deploy/gatetest-rollback.sh', fs.readFileSync(ROLLBACK_SH, 'utf8'));
+    const realErrors = realChecks.filter((c) => !c.passed && c.severity === 'error');
+    const realLies = realChecks.filter((c) => !c.passed && c.name.startsWith('rollback:announces-without-action'));
+    const realPerformed = realChecks.filter((c) => c.passed && c.name.startsWith('rollback:performed'));
+    assert.equal(realErrors.length, 0, JSON.stringify(realErrors));
+    assert.equal(realLies.length, 0, JSON.stringify(realLies));
+    assert.equal(realChecks.some((c) => c.notChecked === true), false);
+    assert.ok(realPerformed.length >= 1, `expected rollback:performed check, got ${JSON.stringify(realChecks)}`);
+
+    // Negative control: a print-only script announcing completion without state change must still error.
+    const fakeScript = [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      'log() { printf \'[rollback] %s\\n\' "$*"; }',
+      'log "rollback complete: current=rel-001 port=3001 slot=slot-3001 previous=rel-002"',
+      '',
+    ].join('\n');
+    const fakeChecks = await scanScript('scripts/deploy/fake-rollback.sh', fakeScript);
+    const fakeLies = fakeChecks.filter((c) => !c.passed && c.name.startsWith('rollback:announces-without-action'));
+    assert.equal(fakeLies.length, 1, JSON.stringify(fakeChecks));
+    assert.equal(fakeLies[0].severity, 'error');
+    assert.equal(fakeChecks.filter((c) => c.passed && c.name.startsWith('rollback:performed')).length, 0);
   });
 });
 
