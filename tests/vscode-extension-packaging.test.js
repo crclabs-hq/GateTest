@@ -49,6 +49,28 @@ describe('GT-F.62 vscode-extension packaging', () => {
     assert.ok(!shipped('src/extension.ts'), 'control: .vscodeignore still drops sources');
   });
 
+  it('excludes unused compiled CLI binaries while keeping dist/index.js and runtime worker files', () => {
+    for (const keepRel of [
+      'node_modules/@gatetest/cli/dist/index.js',
+      'node_modules/@gatetest/cli/dist/worker-scan-entry.js',
+      'node_modules/@gatetest/cli/dist/suite-guard.js',
+      'node_modules/@gatetest/cli/dist/shipped-rules/manifest.json',
+    ]) {
+      assert.ok(shipped(keepRel), `.vscodeignore must keep ${keepRel}`);
+    }
+    for (const dropRel of [
+      'node_modules/@gatetest/cli/dist/gatetest.js',
+      'node_modules/@gatetest/cli/dist/gatetest-audit.js',
+      'node_modules/@gatetest/cli/dist/gatetest-lsp.js',
+      'node_modules/@gatetest/cli/dist/gatetest-sovereign.js',
+      'node_modules/@gatetest/cli/dist/gatetest-reliability.js',
+      'node_modules/@gatetest/cli/dist/gatetest-agent-hooks.js',
+      'node_modules/@gatetest/cli/dist/gatetest-mcp.mjs',
+    ]) {
+      assert.ok(!shipped(dropRel), `.vscodeignore must exclude unused CLI binary ${dropRel}`);
+    }
+  });
+
   it('version matches package-lock and the install-check doc records it', () => {
     const lock = JSON.parse(read('package-lock.json'));
     assert.strictEqual(lock.version, manifest.version);

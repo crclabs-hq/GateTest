@@ -211,6 +211,22 @@ describe('[GT-F.327] Stages 2-3: build:dist, isolated compiled execution, parity
     }
   });
 
+  it('preserves line breaks in compiled bundles (maxLineLen < 16384 to avoid AV single-line obfuscation heuristics)', () => {
+    const MAX_LINE_LEN = 16384;
+    for (const rel of ['dist/index.js', 'dist/gatetest.js']) {
+      const content = fs.readFileSync(path.join(isolatedPkg, rel), 'utf8');
+      let maxLineLen = 0;
+      for (const line of content.split(/\r?\n/)) {
+        if (line.length > maxLineLen) maxLineLen = line.length;
+      }
+      assert.ok(
+        maxLineLen < MAX_LINE_LEN,
+        `${rel} max line length ${maxLineLen} >= ${MAX_LINE_LEN} — keep minifyWhitespace: false in scripts/build-dist.mjs`,
+      );
+      assert.ok(maxLineLen > 0, `${rel} must be non-empty`);
+    }
+  });
+
   it('PARITY: bin/gatetest.js --list and isolated dist/gatetest.js --list produce byte-identical 125-module output', () => {
     assert.equal(fs.existsSync(path.join(isolatedPkg, 'src')), false, 'isolated pkg must have ZERO src/');
     const env = { ...process.env, GATETEST_NO_TELEMETRY: '1' };
