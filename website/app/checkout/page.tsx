@@ -141,10 +141,10 @@ function CheckoutOpen() {
       )}
       <div className="co-plate">
       {summary && <div className="co-plate-head"><h2>{phase === "sign_in" ? "Sign in first" : phase === "form" ? "What should we scan?" : phase === "error" ? "That did not go through" : "Before you pay"}</h2><span>Step {phase === "redirecting" ? 2 : 1} of 3</span></div>}
-      {phase === "init" && <div className="flex items-center gap-3" role="status"><div className="co-spin" /><span className="co-fine !mt-0">Loading your order&hellip;</span></div>}
+      {phase === "init" && <div className="flex items-center gap-3" role="status"><div className="co-spin animate-spin motion-reduce:animate-none" /><span className="co-fine !mt-0">Loading your order&hellip;</span></div>}
       {phase === "redirecting" && (
         <div className="flex items-center gap-3" role="status">
-          <div className="co-spin" />
+          <div className="co-spin animate-spin motion-reduce:animate-none" />
           <span className="co-fine !mt-0">Taking you to Stripe&rsquo;s secure payment page&hellip;</span>
         </div>
       )}

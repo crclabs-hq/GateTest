@@ -36,10 +36,9 @@
 .co-label { display: block; margin: 18px 0 8px; font-size: 13.5px; color: var(--ink-2); text-align: left; }
 .co-error { color: #ffc48e; font-size: 14px; line-height: 1.5; }
 .co-back { display: inline-block; margin-top: 26px; font-size: 14px; color: var(--ink-2); }
-.co-back:hover { color: var(--ink); }
+@media (hover: hover) { .co-back:hover { color: var(--ink); } }
 .co-mark { width: 54px; height: 54px; border-radius: 50%; margin-bottom: 20px; background: radial-gradient(circle at 32% 28%, #dce8ff 0, #3d74f5 48%, #1b3fa8 100%); box-shadow: 0 0 22px rgba(61, 116, 245, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.7); }
-.co-spin { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--sky); border-top-color: transparent; animation: co-spin 0.8s linear infinite; }
-@keyframes co-spin { to { transform: rotate(360deg); } }
+.co-spin { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--sky); border-top-color: transparent; }
 
 /* The clickwrap (GT-C.7): ruled rows inside the plate, never a run-on line. */
 .consent-clickwrap { border: 0; padding: 0; margin: 0; min-width: 0; text-align: left; }
@@ -60,7 +59,6 @@
   .co-stage::after { background: linear-gradient(180deg, rgba(4, 11, 34, 0.55) 0, rgba(4, 11, 34, 0.9) 38%, var(--ground) 100%); }
   .co-stage::before { background-position: 72% top; background-size: auto 46%; }
 }
-@media (prefers-reduced-motion: reduce) { .co-spin { animation: none; } }
 .co-stage-done::before { background-image: url("/images/checkout/gate-passed-1344.webp"); }
 .consent-clickwrap legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .co-stage { min-height: min(86vh, 900px); }
