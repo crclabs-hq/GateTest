@@ -1,4 +1,63 @@
 'use strict';
+const { namesAnAiVendor, usesRetiredPhrase } = require('./public-copy-filter');
+const SLUG_ALIASES = Object.freeze({
+  'missing-alt': 'img-alt', 'missing-lang': 'html-lang', 'heading-order': 'heading-hierarchy', 'form-label': 'input-label',
+  'missing-form-labels': 'input-label', 'reduced-motion-js': 'reduced-motion-css', 'contrast-live': 'contrast-static', 'color-contrast': 'contrast-static',
+});
+const SPECIFIC_TITLES = Object.freeze({
+  accessibility: {
+    'img-alt': 'Images missing alt text', 'html-lang': 'Page missing HTML lang attribute', 'heading-hierarchy': 'Skipped heading hierarchy', 'input-label': 'Form inputs missing labels',
+    'invalid-role': 'Invalid ARIA role attribute', 'landmark-main': 'Page missing main landmark', 'tabindex-positive': 'Positive tabindex disrupts keyboard order',
+    'focus-outline': 'Focus outline removed on interactive elements', 'reduced-motion-css': 'Animations ignore reduced-motion preference', 'contrast-static': 'Insufficient text colour contrast',
+  },
+  seo: {
+    title: 'Page missing title tag', 'title-empty': 'Empty page title tag', 'title-length': 'Page title length out of range', description: 'Page missing meta description',
+    'description-length': 'Meta description length out of range', canonical: 'Page missing canonical URL', 'og:title': 'Missing Open Graph title tag',
+    'og:description': 'Missing Open Graph description tag', 'og:image': 'Missing Open Graph image tag', 'og:url': 'Missing Open Graph URL tag',
+    'twitter:card': 'Missing Twitter Card type tag', 'twitter:title': 'Missing Twitter Card title tag', 'twitter:description': 'Missing Twitter Card description tag',
+    'structured-data': 'Page missing structured data (JSON-LD)', 'h1-missing': 'Page missing primary H1 heading', 'h1-multiple': 'Multiple H1 headings on page',
+    sitemap: 'No sitemap.xml found', 'robots-txt': 'No robots.txt found',
+  },
+  links: {
+    'live-broken-links': 'Broken links on site', 'dead-links': 'Dead internal or external links', 'javascript-href': 'Links using unsafe javascript: URLs', 'broken-links': 'Broken links on page',
+    'broken-link': 'Broken link on page', 'broken-images': 'Broken images on page', 'broken-image': 'Broken image on page', 'empty-href': 'Links with empty href attribute', 'insecure-http': 'Insecure HTTP links on page',
+  },
+  performance: {
+    'render-blocking': 'Render-blocking scripts in head', 'large-images': 'Oversized unoptimized images', 'modern-images': 'Images not using modern formats',
+    'lazy-loading': 'Below-the-fold images missing lazy loading', 'event-cleanup': 'Event listeners missing cleanup', 'interval-cleanup': 'Timers missing clearInterval cleanup',
+    'bundle-js': 'JavaScript bundle exceeds size budget', 'bundle-css': 'CSS bundle exceeds size budget', 'bundle-size': 'Bundle size exceeds size budget',
+    'slow-ttfb': 'Slow server response time (TTFB)', 'heavy-document': 'Oversized HTML document', 'no-compression': 'HTML response sent without compression', lighthouse: 'Performance audit score below budget',
+  },
+});
+const SLUG_ACRONYMS = { html: 'HTML', aria: 'ARIA', h1: 'H1', h2: 'H2', url: 'URL', urls: 'URLs', seo: 'SEO', lcp: 'LCP', cls: 'CLS', inp: 'INP', fid: 'FID', ttfb: 'TTFB', http: 'HTTP', https: 'HTTPS', og: 'Open Graph', alt: 'alt', css: 'CSS', js: 'JS' };
+const GENERIC_SLUGS = new Set(['issue', 'error', 'warning', 'check', 'finding', 'summary']);
+const UNSAFE_TITLE_RE = /(?:^|[\s(`'"=])(?:\/[\w.~-]|[A-Za-z]:\\)|[\w.-]+\/[\w./-]+\.[a-z]{1,5}\b|https?:\/\/|\b(?:npx|npm\s+install|node_modules)\b|\bat\s+[\w$.]+\s*\(|[╔-╬]/i;
+const BLOCKED_TITLE_WORDS = ['play' + 'wright', 'puppe' + 'teer', 'chatgpt', 'gemini'];
+const hasOwn = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+const isUnsafeTitle = (text) => !text || UNSAFE_TITLE_RE.test(text) || namesAnAiVendor(text) || usesRetiredPhrase(text) || BLOCKED_TITLE_WORDS.some((w) => text.toLowerCase().includes(w));
+function extractRuleSlug(name, prefixRe) {
+  if (typeof name !== 'string' || !prefixRe.test(name)) return '';
+  const rest = name.replace(prefixRe, '').replace(/:https?:\/\/.*$/i, '');
+  if (!rest || /^https?:\/\//i.test(rest)) return '';
+  const [a, b] = rest.split(':');
+  return /^(?:og|twitter)$/i.test(a) && b && /^[a-z][a-z0-9-]*$/i.test(b) ? `${a}:${b}`.toLowerCase() : /^[a-z][a-z0-9-]*$/i.test(a) ? a.toLowerCase() : '';
+}
+function humanizeSlug(slug) {
+  const phrase = slug.toLowerCase().replace(/:/g, '-').split('-').filter(Boolean).map((w) => (hasOwn(SLUG_ACRONYMS, w) ? SLUG_ACRONYMS[w] : w)).join(' ').replace(/\bjson ld\b/g, 'JSON-LD').replace(/\bopen graph\b/g, 'Open Graph').trim();
+  return phrase ? phrase[0].toUpperCase() + phrase.slice(1) : '';
+}
+function specificTitle(name, message, category, prefixRe, fallback) {
+  const rawSlug = extractRuleSlug(name, prefixRe);
+  const slug = hasOwn(SLUG_ALIASES, rawSlug) ? SLUG_ALIASES[rawSlug] : rawSlug;
+  if (slug && !GENERIC_SLUGS.has(slug)) {
+    const table = SPECIFIC_TITLES[category];
+    if (table && hasOwn(table, slug)) return table[slug];
+    const humanized = humanizeSlug(slug);
+    if (humanized && !isUnsafeTitle(humanized)) return humanized;
+  }
+  const first = typeof message === 'string' ? message.trim().split(/\r?\n|(?:\.\s)|(?:\s[—–]\s)/)[0].replace(/[.:]+$/, '').trim() : '';
+  return first.length >= 4 && first.length <= 90 && !isUnsafeTitle(first) ? first[0].toUpperCase() + first.slice(1) : fallback;
+}
 
 /**
  * One shared definition (Doctrine #4) of how a raw engine check becomes a
@@ -226,20 +285,16 @@ function translateFinding(check) {
     body = check.message || '';
   } else if (name.startsWith('accessibility:') || name.includes('a11y')) {
     mod = 'accessibility';
-    title = 'Accessibility issue';
-    body = check.message || '';
+    title = specificTitle(name, check.message, 'accessibility', /^(?:accessibility|a11y):/i, 'Accessibility issue');
   } else if (name.startsWith('seo:')) {
     mod = 'seo';
-    title = 'SEO issue';
-    body = check.message || '';
+    title = specificTitle(name, check.message, 'seo', /^seo:/i, 'SEO issue');
   } else if (name.startsWith('links:') || name.startsWith('broken-link')) {
     mod = 'links';
-    title = 'Broken link or image';
-    body = check.message || '';
-  } else if (name.startsWith('performance:')) {
+    title = specificTitle(name, check.message, 'links', /^(?:links|broken-links?):/i, 'Broken link or image');
+  } else if (name.startsWith('performance:') || name.startsWith('perf:')) {
     mod = 'performance';
-    title = 'Performance issue';
-    body = check.message || '';
+    title = specificTitle(name, check.message, 'performance', /^(?:performance|perf):/i, 'Performance issue');
   } else {
     title = (check.message || name).split(':').slice(0, 2).join(':');
     body = check.message || `Raw finding: ${name}`;
