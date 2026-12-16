@@ -14,7 +14,7 @@ const SLUG_ACRONYMS = { html: 'HTML', aria: 'ARIA', h1: 'H1', h2: 'H2', url: 'UR
 const MAX_TITLE_LEN = 90;
 const GENERIC_SLUGS = new Set(['issue', 'error', 'warning', 'check', 'finding', 'summary']);
 const SLUG_SEG_RE = /^[a-z][a-z0-9-]*$/i;
-const UNSAFE_TITLE_RE = /(?:^|[\s(`'"=])(?:\/[\w.~-]|~\/|[A-Za-z]:[\\/]|[a-z][a-z0-9+.-]*:\/\/)|[A-Za-z0-9_-]\/[A-Za-z0-9_-]+\.[a-z]{1,5}(?=$|[^A-Za-z0-9_])|\b(?:ENOENT|ECONNREFUSED|EACCES|ETIMEDOUT|npx|npm\s+install|node_modules)\b|\bat\s+[\w$.]+\s*\(|[╔-╬]/i;
+const UNSAFE_TITLE_RE = /(?:^|[\s(`'"=:[<])(?:\/[\w.~-]|~\/|[A-Za-z]:[\\/])|(?:^|[^A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/|[A-Za-z0-9_-]\/[A-Za-z0-9_.-]*\.[a-z]{1,6}(?=$|[^A-Za-z0-9_])|\b(?:ENOENT|ECONNREFUSED|EACCES|ETIMEDOUT|npx|npm\s+install|node_modules)\b|\bat\s+[\w$.]+\s*\(|[╔-╬]/i;
 const ENV_ASSIGN_RE = /\b[A-Z][A-Z0-9_]{2,}=/;
 const BLOCKED_TITLE_WORDS = ['play' + 'wright', 'puppe' + 'teer', 'chatgpt', 'gemini'];
 const hasOwn = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
@@ -34,6 +34,7 @@ function extractRuleSlug(name, prefixRe) {
   return b ? `${a}:${b}` : '';
 }
 function humanizeSlug(slug) {
+  if (!slug || slug.length > MAX_TITLE_LEN) return '';
   const phrase = slug.toLowerCase().replace(/:/g, '-').split('-').filter(Boolean).map((w) => (hasOwn(SLUG_ACRONYMS, w) ? SLUG_ACRONYMS[w] : w)).join(' ').replace(/\bjson ld\b/g, 'JSON-LD').replace(/\bopen graph\b/g, 'Open Graph').trim();
   return phrase && phrase.length <= MAX_TITLE_LEN ? phrase[0].toUpperCase() + phrase.slice(1) : '';
 }
