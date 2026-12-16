@@ -26,7 +26,7 @@ export default async function EuReadinessPanel({ email }: { email: string | null
   return (
     <section className="glass-card rp-card cp-card p-6 space-y-4" aria-labelledby="eu-readiness-h">
       <h2 id="eu-readiness-h" className="text-lg font-semibold text-foreground m-0">EU AI Act and EU CRA readiness</h2>
-      <p className="text-sm text-foreground-secondary leading-relaxed m-0">Based on <code className="cp-mono break-all">{data.basis.repo}</code>, scanned {data.basis.completedAt.slice(0, 10)}. {data.basis.commitNote} {data.report.notice}</p>
+      <p className="text-sm text-foreground-secondary leading-relaxed m-0">Based on <code className="font-mono text-foreground break-all">{data.basis.repo}</code>, scanned {data.basis.completedAt.slice(0, 10)}. {data.basis.commitNote} {data.report.notice}</p>
       {data.withheld && <PanelMessage tone="found">This scan is not a full pass, so no item is shown as passed. Problems it did find are still listed.</PanelMessage>}
       {Object.values(data.report.scorecards).map((c) => (
         <ul key={c.name} className="cp-links divide-y divide-border" aria-label={`${c.name}, ${c.regulation}`}>

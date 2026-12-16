@@ -46,9 +46,9 @@ export function AccountDataActions() {
         <p className="text-sm text-foreground-secondary leading-relaxed m-0">Every scan and finding this account holds. JSON is the full record; SARIF opens in any code-scanning viewer; PDF is a readable summary.</p>
       </div>
       <div className="cp-acts">
-        <button type="button" className="btn-secondary rp-btn min-h-[44px] w-full sm:w-auto" disabled={busy} onClick={() => download("json")}>Download JSON</button>
-        <button type="button" className="btn-secondary rp-btn min-h-[44px] w-full sm:w-auto" disabled={busy} onClick={() => download("sarif")}>Download SARIF</button>
-        <button type="button" className="btn-secondary rp-btn min-h-[44px] w-full sm:w-auto" disabled={busy} onClick={() => download("pdf")}>Download PDF</button>
+        <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" disabled={busy} onClick={() => download("json")}>Download JSON</button>
+        <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" disabled={busy} onClick={() => download("sarif")}>Download SARIF</button>
+        <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" disabled={busy} onClick={() => download("pdf")}>Download PDF</button>
       </div>
       {exp.phase !== "idle" && <PanelMessage role={exp.phase === "error" ? "alert" : "status"}>{exp.text}</PanelMessage>}
     </section>

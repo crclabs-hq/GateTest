@@ -49,17 +49,17 @@ export function AccountCancelAction({ subscriptions = [], statusState }: { subsc
       <div className="cp-acts">
         {confirming ? (
           <>
-            <button type="button" className="btn-primary rp-btn min-h-[44px] w-full sm:w-auto" onClick={cancelNow}>Open billing portal</button>
-            <button type="button" className="btn-secondary rp-btn min-h-[44px] w-full sm:w-auto" onClick={() => setConfirming(false)}>Keep my subscription</button>
+            <button type="button" className="btn-primary rp-btn min-h-[44px]! w-full sm:w-auto" onClick={cancelNow}>Open billing portal</button>
+            <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" onClick={() => setConfirming(false)}>Keep my subscription</button>
           </>
         ) : (
-          <button type="button" className="btn-secondary rp-btn min-h-[44px] w-full sm:w-auto" disabled={cancel.phase === "working"} onClick={() => setConfirming(true)}>Cancel subscription</button>
+          <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" disabled={cancel.phase === "working"} onClick={() => setConfirming(true)}>Cancel subscription</button>
         )}
       </div>
       {cancel.phase !== "idle" && <PanelMessage role={cancel.phase === "error" ? "alert" : "status"}>{cancel.text}</PanelMessage>}
       {portals.length > 1 && (
         <div className="cp-acts">
-          {portals.map((u, i) => <a key={u} className="btn-secondary rp-btn min-h-[44px] w-full sm:w-auto" href={u}>Open billing portal {i + 1}</a>)}
+          {portals.map((u, i) => <a key={u} className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" href={u}>Open billing portal {i + 1}</a>)}
         </div>
       )}
     </section>

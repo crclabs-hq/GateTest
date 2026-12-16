@@ -35,10 +35,7 @@ const QUICK_LAUNCH = [
   { href: "/pricing", label: "Plans & pricing", primary: false },
 ] as const;
 
-const PILL_ACCENT = {
-  borderColor: "color-mix(in srgb, var(--sky) 42%, transparent)",
-  background: "linear-gradient(180deg, color-mix(in srgb, var(--sky) 24%, transparent), color-mix(in srgb, var(--blue) 18%, transparent))",
-};
+const PILL_ACCENT = { borderColor: "color-mix(in srgb, var(--sky) 42%, transparent)", background: "linear-gradient(180deg, color-mix(in srgb, var(--sky) 24%, transparent), color-mix(in srgb, var(--blue) 18%, transparent))" };
 
 export default async function AccountIndexPage() {
   const account = await sessionAccount();
@@ -57,12 +54,8 @@ export default async function AccountIndexPage() {
     try { cancelStatus = await loadAccountCancelStatus(getDb(), account.email); } catch { /* error-ok — missing/invalid DATABASE_URL falls back to error notice */ cancelStatus = { state: "error", items: [] }; }
   }
 
-  const activePackCount = catalog.state === "ok"
-    ? catalog.groups.flatMap((g: { items: { owned: boolean }[] }) => g.items).filter((i: { owned: boolean }) => i.owned).length
-    : null;
-  const creditCount = catalog.state === "ok"
-    ? catalog.credits.reduce((sum: number, c: { count: number }) => sum + c.count, 0)
-    : null;
+  const activePackCount = catalog.state === "ok" ? catalog.groups.flatMap((g: { items: { owned: boolean }[] }) => g.items).filter((i: { owned: boolean }) => i.owned).length : null;
+  const creditCount = catalog.state === "ok" ? catalog.credits.reduce((sum: number, c: { count: number }) => sum + c.count, 0) : null;
 
   return (
     <PanelShell width="wide">
@@ -86,9 +79,9 @@ export default async function AccountIndexPage() {
             <div className="flex flex-wrap items-center gap-2.5 lg:justify-end" aria-label="Account summary">
               {catalog.state === "ok" ? (
                 <>
-                  <span className="cp-pill py-1.5 px-3.5 text-xs" style={activePackCount ? PILL_ACCENT : undefined}>{activePackCount === 1 ? "1 active pack" : `${activePackCount} active packs`}</span>
-                  <span className="cp-pill py-1.5 px-3.5 text-xs" style={catalog.hasSubscription ? PILL_ACCENT : undefined}>{catalog.hasSubscription ? "Active subscription" : "Pay-as-you-go"}</span>
-                  <span className="cp-pill py-1.5 px-3.5 text-xs" style={creditCount ? PILL_ACCENT : undefined}>{creditCount === 1 ? "1 audit credit" : `${creditCount} audit credits`}</span>
+                  <span className="cp-pill py-1.5! px-3.5! text-xs!" style={activePackCount ? PILL_ACCENT : undefined}>{activePackCount === 1 ? "1 active pack" : `${activePackCount} active packs`}</span>
+                  <span className="cp-pill py-1.5! px-3.5! text-xs!" style={catalog.hasSubscription ? PILL_ACCENT : undefined}>{catalog.hasSubscription ? "Active subscription" : "Pay-as-you-go"}</span>
+                  <span className="cp-pill py-1.5! px-3.5! text-xs!" style={creditCount ? PILL_ACCENT : undefined}>{creditCount === 1 ? "1 audit credit" : `${creditCount} audit credits`}</span>
                 </>
               ) : (
                 <span className="inline-flex items-center gap-2 rounded-full border border-border px-3.5 py-1.5 text-xs text-foreground-secondary"><span className="rp-ring" aria-hidden="true" />Catalog not read</span>
@@ -97,7 +90,7 @@ export default async function AccountIndexPage() {
           </div>
           <div className="pt-5 border-t border-border flex flex-col sm:flex-row flex-wrap gap-3" aria-label="Quick actions">
             {QUICK_LAUNCH.map((item) => (
-              <Link key={item.href} href={item.href} className={`${item.primary ? "btn-primary" : "btn-secondary"} rp-btn min-h-[44px] w-full sm:w-auto px-5`}>{item.label}</Link>
+              <Link key={item.href} href={item.href} className={`${item.primary ? "btn-primary" : "btn-secondary"} rp-btn min-h-[44px]! w-full sm:w-auto px-5!`}>{item.label}</Link>
             ))}
           </div>
         </section>
@@ -120,9 +113,7 @@ export default async function AccountIndexPage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <div className="space-y-6 min-w-0">
               <div className="glass-card rp-card cp-card">
-                <div className="px-6 pt-5 pb-3 border-b border-border">
-                  <h3 className="text-base font-semibold text-foreground m-0">Settings and billing</h3>
-                </div>
+                <div className="px-6 pt-5 pb-3 border-b border-border"><h3 className="text-base font-semibold text-foreground m-0">Settings and billing</h3></div>
                 <ul className="cp-links">
                   {rows.map((r) => (
                     <li key={r.href}><Link href={r.href}><b>{r.title}</b><span className="d">{r.body}</span><span className="go" aria-hidden="true" /></Link></li>

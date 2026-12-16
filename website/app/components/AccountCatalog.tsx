@@ -75,12 +75,7 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
 
   return (
     <div className="space-y-8">
-      {salesPaused && (
-        <div className="glass-card rp-card cp-card p-5">
-          <PanelMessage>Purchases are paused right now. You can browse the catalog; nothing can be added to the cart.</PanelMessage>
-        </div>
-      )}
-
+      {salesPaused && <div className="glass-card rp-card cp-card p-5"><PanelMessage>Purchases are paused right now. You can browse the catalog; nothing can be added to the cart.</PanelMessage></div>}
       {credits.length > 0 && (
         <section className="glass-card rp-card cp-card p-6 space-y-5" aria-label="Audit credits" style={ACTIVE_BORDER}>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -88,27 +83,26 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
               <h3 className="text-lg font-semibold text-foreground m-0">Audit credits</h3>
               <p className="text-sm text-foreground-secondary mt-1 mb-0">Spend an unspent credit to queue a full audit on any repository URL.</p>
             </div>
-            <span className="cp-pill py-1 px-3 text-xs" style={ACTIVE_PILL}>{credits.reduce((sum, c) => sum + c.count, 0)} available</span>
+            <span className="cp-pill py-1! px-3! text-xs!" style={ACTIVE_PILL}>{credits.reduce((sum, c) => sum + c.count, 0)} available</span>
           </div>
           <ul className="grid grid-cols-1 md:grid-cols-2 gap-4 list-none m-0 p-0">
             {credits.map((c) => (
               <li key={c.sku} data-credit={c.sku} className="rounded-2xl border border-border p-4 flex flex-col gap-3 min-w-0" style={INSET_SURFACE}>
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <b className="text-base font-semibold text-foreground">{c.name}</b>
-                  <span className="cp-mono text-xs px-2.5 py-1 rounded-full border shrink-0" style={PRICE_BADGE}>{c.count} unspent</span>
+                  <span className="font-mono text-xs px-2.5 py-1 rounded-full border shrink-0" style={PRICE_BADGE}>{c.count} unspent</span>
                 </div>
                 <label className="block space-y-1.5 text-sm font-medium text-foreground">
                   <span>Repository URL</span>
-                  <input type="url" className="rp-field min-h-[44px]" value={targets[c.sku] || ""} onChange={(e) => setTargets({ ...targets, [c.sku]: e.target.value })} placeholder="https://github.com/owner/repo" />
+                  <input type="url" className="rp-field min-h-[44px]!" value={targets[c.sku] || ""} onChange={(e) => setTargets({ ...targets, [c.sku]: e.target.value })} placeholder="https://github.com/owner/repo" />
                 </label>
-                <button type="button" className="btn-primary rp-btn min-h-[44px] w-full sm:w-auto self-start px-5" disabled={busy || !(targets[c.sku] || "").trim()} onClick={() => runAudit(c.sku)}>Run this audit</button>
+                <button type="button" className="btn-primary rp-btn min-h-[44px]! w-full sm:w-auto self-start px-5!" disabled={busy || !(targets[c.sku] || "").trim()} onClick={() => runAudit(c.sku)}>Run this audit</button>
               </li>
             ))}
           </ul>
           {ran && <PanelMessage>Audit queued. One credit spent.</PanelMessage>}
         </section>
       )}
-
       {groups.map((g) => (
         <section key={g.id} className="space-y-4" aria-label={g.title}>
           <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -120,12 +114,12 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
               const inCart = cart.includes(i.id);
               return (
                 <li key={i.id} data-sku={i.id} data-state={i.state} className="glass-card rp-card cp-card p-5 flex flex-col gap-4 min-w-0" style={i.owned || inCart ? ACTIVE_BORDER : undefined}>
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2.5">
                     <div className="min-w-0 space-y-1.5">
                       <b className="block text-base font-semibold text-foreground leading-snug">{i.name}</b>
                       {inCart && !i.owned && <span className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium" style={ACTIVE_PILL}>In cart</span>}
                     </div>
-                    <span className="cp-mono text-xs font-semibold px-3 py-1 rounded-full border shrink-0 whitespace-nowrap" style={PRICE_BADGE}>{i.priceLine}</span>
+                    <span className="font-mono text-xs font-semibold px-3 py-1 rounded-full border shrink-0 whitespace-nowrap" style={PRICE_BADGE}>{i.priceLine}</span>
                   </div>
                   <ul className="space-y-2 list-none m-0 p-0 text-sm text-foreground-secondary flex-1">
                     {i.includes.map((feat) => (
@@ -139,13 +133,13 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
                     {i.owned ? (
                       <span className="inline-flex items-center justify-center w-full min-h-[44px] rounded-full border px-4 text-sm font-medium" style={ACTIVE_PILL}>Active on your account</span>
                     ) : i.state === "cart" ? (
-                      <button type="button" className={`${inCart ? "btn-secondary" : "btn-primary"} rp-btn min-h-[44px] w-full`} disabled={salesPaused || busy} aria-pressed={inCart} onClick={() => toggle(i.id)}>{inCart ? "Remove" : "Add to cart"}</button>
+                      <button type="button" className={`${inCart ? "btn-secondary" : "btn-primary"} rp-btn min-h-[44px]! w-full`} disabled={salesPaused || busy} aria-pressed={inCart} onClick={() => toggle(i.id)}>{inCart ? "Remove" : "Add to cart"}</button>
                     ) : i.state === "contact" ? (
-                      <a className="btn-secondary rp-btn min-h-[44px] w-full" href={`mailto:${supportEmail}?subject=${encodeURIComponent(i.name)}`}>Contact sales</a>
+                      <a className="btn-secondary rp-btn min-h-[44px]! w-full" href={`mailto:${supportEmail}?subject=${encodeURIComponent(i.name)}`}>Contact sales</a>
                     ) : i.state === "waitlist" ? (
-                      <span className="cp-pill inline-flex items-center justify-center w-full min-h-[44px] text-sm">Waitlist</span>
+                      <span className="inline-flex items-center justify-center w-full min-h-[44px] rounded-full border border-border px-4 text-sm font-medium text-foreground-secondary">Waitlist</span>
                     ) : (
-                      <a className="btn-secondary rp-btn min-h-[44px] w-full" href="/pricing">Subscribe on the pricing page</a>
+                      <a className="btn-secondary rp-btn min-h-[44px]! w-full" href="/pricing">Subscribe on the pricing page</a>
                     )}
                   </div>
                 </li>
@@ -154,16 +148,13 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
           </ul>
         </section>
       ))}
-
       <section className="glass-card rp-card cp-card p-6 space-y-5" aria-label="Cart" style={picked.length > 0 ? ACTIVE_BORDER : undefined}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <h3 className="text-lg font-semibold text-foreground m-0">Cart</h3>
-            <span className="cp-pill py-0.5 px-3 text-xs" style={picked.length > 0 ? ACTIVE_PILL : undefined}>{picked.length === 1 ? "1 item" : `${picked.length} items`}</span>
+            <span className="cp-pill py-0.5! px-3! text-xs!" style={picked.length > 0 ? ACTIVE_PILL : undefined}>{picked.length === 1 ? "1 item" : `${picked.length} items`}</span>
           </div>
-          {hasSubscription && picked.some((i) => i.interval) && (
-            <span className="text-xs text-foreground-secondary">Recurring add-ons are prorated onto your active subscription.</span>
-          )}
+          {hasSubscription && picked.some((i) => i.interval) && <span className="text-xs text-foreground-secondary">Recurring add-ons are prorated onto your active subscription.</span>}
         </div>
         {picked.length === 0 ? (
           <p className="text-sm text-foreground-secondary m-0">Nothing in the cart yet.</p>
@@ -173,8 +164,8 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
               <li key={i.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
                 <b className="text-sm font-semibold text-foreground min-w-0">{i.name}</b>
                 <div className="flex items-center gap-3">
-                  <span className="cp-mono text-sm text-accent-light">{i.priceLine}</span>
-                  <button type="button" className="cp-link text-xs min-h-[44px] px-2" disabled={busy} aria-label={`Remove ${i.name} from cart`} onClick={() => toggle(i.id)}>Remove</button>
+                  <span className="font-mono text-sm text-accent-light">{i.priceLine}</span>
+                  <button type="button" className="cp-link text-xs! min-h-[44px] px-2!" disabled={busy} aria-label={`Remove ${i.name} from cart`} onClick={() => toggle(i.id)}>Remove</button>
                 </div>
               </li>
             ))}
@@ -183,7 +174,7 @@ export function AccountCatalog({ groups, salesPaused, hasSubscription, supportEm
         {error && <PanelMessage role="alert" tone="found">{error}</PanelMessage>}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
           <p className="text-xs text-foreground-secondary m-0">Prices are verified live by the server at checkout.</p>
-          <button type="button" className="btn-primary rp-btn min-h-[44px] w-full sm:w-auto px-6" disabled={salesPaused || busy || picked.length === 0} onClick={checkout}>
+          <button type="button" className="btn-primary rp-btn min-h-[44px]! w-full sm:w-auto px-6!" disabled={salesPaused || busy || picked.length === 0} onClick={checkout}>
             {busy ? "Working" : hasSubscription ? "Add to subscription and check out" : "Check out"}
           </button>
         </div>
