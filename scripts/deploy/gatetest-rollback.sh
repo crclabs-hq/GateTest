@@ -137,7 +137,6 @@ if [[ -n "$OLD_CURRENT" ]]; then
   atomic_symlink "$OLD_CURRENT" "$PREVIOUS_LINK"
 fi
 atomic_write_file "$ACTIVE_PORT_FILE" "$TARGET_PORT"
-
 if [[ -n "$CUTOVER_CMD" ]]; then
   log "running rollback cutover command for '${TARGET_SHA}' on port ${TARGET_PORT}"
   if ! bash -euo pipefail -c "$CUTOVER_CMD"; then
@@ -153,5 +152,4 @@ if [[ -n "$CUTOVER_CMD" ]]; then
     fail "rollback cutover command failed for '${TARGET_SHA}'; prior slot restored"
   fi
 fi
-
 log "rollback complete: current=${TARGET_SHA} port=${TARGET_PORT} slot=slot-${TARGET_PORT} previous=${OLD_CURRENT:-none}"
