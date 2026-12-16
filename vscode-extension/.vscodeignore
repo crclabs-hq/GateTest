@@ -26,13 +26,18 @@ test/**
 tsconfig.json
 *.vsix
 
+# NOTE: @vscode/vsce splits .vscodeignore into flat `ignore` and `negate` buckets
+# and keeps a file if `!ignore.some(match) || negate.some(match)`. A broad
+# `!node_modules/@gatetest/cli/dist/**` line would unconditionally override later
+# ignore lines (pulling in all 7 unused CLI binaries and any `.map` files).
+# Whitelist ONLY the exact engine runtime files needed by the extension worker:
 node_modules/**
 !node_modules/@gatetest/cli/package.json
 !node_modules/@gatetest/cli/LICENSE
-!node_modules/@gatetest/cli/dist/**
-node_modules/@gatetest/cli/dist/gatetest.js
-node_modules/@gatetest/cli/dist/gatetest-*.js
-node_modules/@gatetest/cli/dist/gatetest-*.mjs
+!node_modules/@gatetest/cli/dist/index.js
+!node_modules/@gatetest/cli/dist/worker-scan-entry.js
+!node_modules/@gatetest/cli/dist/suite-guard.js
+!node_modules/@gatetest/cli/dist/shipped-rules/*.json
 !node_modules/@gatetest/cli/lib/*.json
 !node_modules/@gatetest/cli/data/*.json
 !node_modules/acorn/package.json

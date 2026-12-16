@@ -8,10 +8,10 @@ publishes anything; publishing is Boss Rule 2 (Craig).
 
 | Source | Query | Version | Published | Status |
 | --- | --- | --- | --- | --- |
-| Visual Studio Marketplace | public gallery `extensionquery`, `GateTestHQ.gatetest` | 1.1.4 | 2026-10-04 | read (1.2.0 pending publish) |
-| Open VSX | `https://open-vsx.org/api/GateTestHQ/gatetest/latest` | 1.1.4 | 2026-10-04 | read (1.2.0 pending publish) |
+| Visual Studio Marketplace | public gallery `extensionquery`, `GateTestHQ.gatetest` | 1.1.4 | 2026-10-04 | read (1.2.0 unvalidated; 1.2.1 pending publish) |
+| Open VSX | `https://open-vsx.org/api/GateTestHQ/gatetest/latest` | 1.2.0 | 2026-12-16 | read (1.2.1 pending publish) |
 
-Source version (package.json): 1.2.0 (bundles `@gatetest/cli@^1.65.0` compiled `dist/`).
+Source version (package.json): 1.2.1 (bundles `@gatetest/cli@^1.65.1` compiled multi-line `dist/`).
 Re-read and re-date this table before any release; `tests/vscode-extension-packaging.test.js`
 fails if `package.json`, `package-lock.json` and this doc's source version drift.
 

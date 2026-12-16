@@ -157,21 +157,21 @@ describe('GT-F.62 extension packaging & icon audit (source tree)', () => {
     const ignoreLines = fs.readFileSync(path.join(EXT_DIR, '.vscodeignore'), 'utf8')
       .split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
     assert.ok(!ignoreLines.some((l) => l === 'images/**' || l === 'images/icon.png'), '.vscodeignore must not exclude images/icon.png');
-    assert.ok(ignoreLines.includes('!node_modules/@gatetest/cli/dist/**'), '.vscodeignore must whitelist compiled @gatetest/cli/dist/** (ADR-035)');
+    assert.ok(!ignoreLines.includes('!node_modules/@gatetest/cli/dist/**'), '.vscodeignore must NOT use broad !dist/** (vsce negate bucket overrides all ignore lines and would pull in unused CLI binaries and .map files)');
+    for (const requiredDist of [
+      '!node_modules/@gatetest/cli/dist/index.js',
+      '!node_modules/@gatetest/cli/dist/worker-scan-entry.js',
+      '!node_modules/@gatetest/cli/dist/suite-guard.js',
+      '!node_modules/@gatetest/cli/dist/shipped-rules/*.json',
+    ]) {
+      assert.ok(ignoreLines.includes(requiredDist), `.vscodeignore must explicitly whitelist ${requiredDist} (ADR-035)`);
+    }
     assert.ok(ignoreLines.includes('!node_modules/undici/lib/**/*.js'), '.vscodeignore must whitelist undici runtime JS files required by guarded-fetch');
     assert.ok(ignoreLines.includes('!node_modules/acorn-jsx/index.js'), '.vscodeignore must whitelist acorn-jsx required by env-exfil-parse');
     assert.ok(!ignoreLines.includes('!node_modules/@gatetest/cli/src/**'), '.vscodeignore must not whitelist raw @gatetest/cli/src/**');
     assert.ok(!ignoreLines.includes('!node_modules/@gatetest/cli/lib/**'), '.vscodeignore must not whitelist raw @gatetest/cli/lib/**');
     assert.ok(ignoreLines.includes('**/*.map'), '.vscodeignore must exclude **/*.map');
     assert.ok(ignoreLines.includes('node_modules/@gatetest/cli/dist/**/*.map'), '.vscodeignore must exclude node_modules/@gatetest/cli/dist/**/*.map');
-    assert.ok(
-      ignoreLines.lastIndexOf('**/*.map') > ignoreLines.lastIndexOf('!node_modules/@gatetest/cli/dist/**'),
-      '**/*.map must follow !node_modules/@gatetest/cli/dist/** under last-match-wins semantics'
-    );
-    assert.ok(
-      ignoreLines.lastIndexOf('node_modules/@gatetest/cli/dist/**/*.map') > ignoreLines.lastIndexOf('!node_modules/@gatetest/cli/dist/**'),
-      'node_modules/@gatetest/cli/dist/**/*.map must follow !node_modules/@gatetest/cli/dist/** under last-match-wins semantics'
-    );
 
     const nonMainViolations = audit.violations.filter((v) => v.code !== 'main-entrypoint-missing');
     assert.deepStrictEqual(nonMainViolations, [], 'zero manifest, icon, license, README, or Open VSX violations');
@@ -246,6 +246,11 @@ describe('the packaged .vsix', () => {
     }
     assert.ok(names.length <= MAX_FILES, `${names.length} files in the vsix (ceiling ${MAX_FILES}; 3,580 before the whitelist)`);
     assert.ok(!names.some((n) => /\.(map|d\.ts|md)$/.test(n) && n.startsWith('extension/node_modules/')), 'no maps, typings or docs from dependencies');
+    const unusedCliBins = names.filter((n) => /^extension\/node_modules\/@gatetest\/cli\/dist\/gatetest(\.js|-.*\.(js|mjs))$/.test(n));
+    assert.deepStrictEqual(unusedCliBins, [], 'packaged .vsix must exclude unused CLI binaries (gatetest.js, gatetest-*.js, gatetest-*.mjs)');
+    const distIndexText = fs.readFileSync(ext('node_modules', '@gatetest', 'cli', 'dist', 'index.js'), 'utf8');
+    const maxLineLen = distIndexText.split(/\r?\n/).reduce((m, l) => (l.length > m ? l.length : m), 0);
+    assert.ok(maxLineLen < 16384, `packaged dist/index.js maxLineLen=${maxLineLen} must stay < 16384 (multi-line bundle for VS Marketplace VirusScan)`);
   });
 
   it('loads every module the registry declares from the vsix layout — as many as the unpacked install loads', { skip }, async () => {
