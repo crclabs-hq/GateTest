@@ -3,38 +3,34 @@
 .si-stage { position: relative; flex: 1; isolation: isolate; overflow: hidden; background: var(--ground); min-height: min(88vh, 940px); padding: clamp(104px, 13vh, 150px) clamp(20px, 5vw, 72px) clamp(56px, 9vh, 104px); display: grid; align-items: center; }
 .si-stage::before { content: ""; position: absolute; inset: 0; z-index: -2; background: url("/images/sign-in/door-1344.webp") left center / cover no-repeat; }
 .si-stage::after { content: ""; position: absolute; inset: 0; z-index: -1; background:
-  linear-gradient(270deg, var(--ground) 0, rgba(4, 11, 34, 0.86) 36%, rgba(4, 11, 34, 0.3) 70%, rgba(4, 11, 34, 0.2) 100%),
-  linear-gradient(180deg, rgba(4, 11, 34, 0.7) 0, transparent 22%, transparent 66%, var(--ground) 100%); }
+  radial-gradient(760px 460px at 26% 62%, color-mix(in srgb, var(--ground) 88%, transparent) 0, color-mix(in srgb, var(--ground) 60%, transparent) 48%, transparent 76%),
+  linear-gradient(270deg, var(--ground) 0, color-mix(in srgb, var(--ground) 86%, transparent) 36%, color-mix(in srgb, var(--ground) 30%, transparent) 70%, color-mix(in srgb, var(--ground) 20%, transparent) 100%),
+  linear-gradient(180deg, color-mix(in srgb, var(--ground) 70%, transparent) 0, transparent 22%, transparent 66%, var(--ground) 100%); }
 .si-grid { width: 100%; max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 440px); gap: clamp(28px, 6vw, 96px); align-items: center; }
 .si-eyebrow { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--sky); }
-.si-lede { margin: 14px 0 0; max-width: 14ch; font-size: clamp(40px, 5.2vw, 68px); line-height: 1; letter-spacing: -0.04em; font-weight: 600; background: linear-gradient(180deg, #fff 0, #c9daff 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.si-lede { margin: 14px 0 0; max-width: 14ch; font-size: clamp(40px, 5.2vw, 68px); line-height: 1; letter-spacing: -0.04em; font-weight: 600; background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; }
 .si-facts { margin: clamp(24px, 4vh, 40px) 0 0; padding: 0; list-style: none; max-width: 460px; }
-.si-facts li { padding: 14px 0; border-top: 1px solid rgba(255, 255, 255, 0.16); color: var(--ink-2); font-size: 14.5px; line-height: 1.5; }
-.si-facts li:last-child { border-bottom: 1px solid rgba(255, 255, 255, 0.16); }
+.si-facts li { padding: 14px 0; border-top: 1px solid color-mix(in srgb, var(--ink) 16%, transparent); color: color-mix(in srgb, var(--ink) 50%, var(--ink-2)); font-size: 14.5px; line-height: 1.5; }
+.si-facts li:last-child { border-bottom: 1px solid color-mix(in srgb, var(--ink) 16%, transparent); }
 .si-facts strong { display: block; color: var(--ink); font-weight: 600; font-size: 15.5px; }
-.si-plate { position: relative; overflow: hidden; border-radius: 28px; background: var(--g-fill); border: var(--g-line); box-shadow: var(--g-shadow); -webkit-backdrop-filter: blur(26px) saturate(170%); backdrop-filter: blur(26px) saturate(170%); padding: clamp(24px, 3vw, 36px); color: var(--ink); text-align: left; }
-.si-plate::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(118deg, rgba(255, 255, 255, 0.2) 0, rgba(255, 255, 255, 0.05) 18%, rgba(255, 255, 255, 0) 34%); }
+.si-plate { position: relative; overflow: hidden; border-radius: 28px; background: var(--g-fill); border: var(--g-line); box-shadow: var(--g-shadow); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); padding: clamp(24px, 3vw, 36px); color: var(--ink); text-align: left; }
+.si-plate::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: var(--g-sheen); }
 .si-plate > * { position: relative; z-index: 1; }
 .si-plate h1 { font-size: 26px; line-height: 1.15; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 6px; color: var(--ink); }
 .si-plate .si-ways { display: grid; gap: 12px; list-style: none; padding: 0; margin: 22px 0 0; }
 .si-plate .si-way { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 54px; border-radius: 999px; font-size: 15.5px; font-weight: 600; }
-.si-plate .si-way.si-alt { border: 1px solid rgba(255, 255, 255, 0.3); background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4); color: #fff; }
-@media (hover: hover) { .si-plate .si-way.si-alt:hover { border-color: rgba(255, 255, 255, 0.55); } }
+.si-plate .si-way.si-alt { border: 1px solid color-mix(in srgb, var(--ink) 30%, transparent); background: var(--lacquer-glass); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink) 40%, transparent); color: var(--ink); }
+@media (hover: hover) { .si-plate .si-way.si-alt:hover { border-color: color-mix(in srgb, var(--ink) 55%, transparent); } }
 .si-plate .si-way:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
-.si-foot { margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(255, 255, 255, 0.13); font-size: 13.5px; color: var(--ink-2); display: grid; gap: 8px; }
+.si-foot { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--rule); font-size: 13.5px; color: var(--ink-2); display: grid; gap: 8px; }
 @media (hover: hover) { .si-foot a:hover { color: var(--ink); } }
+.si-plate label { display: block; margin: 0 0 8px; font-size: 13.5px; color: var(--ink-2); }
+.si-plate input:not([type="hidden"]):not([type="checkbox"]) { width: 100%; min-height: 46px; border-radius: 12px; padding: 0 14px; background: color-mix(in srgb, var(--ground-admin) 50%, transparent); border: var(--g-line); box-shadow: inset 0 2px 6px color-mix(in srgb, var(--ground-deep) 55%, transparent), 0 1px 0 var(--panel-line); color: var(--ink); font-size: 15px; }
+.si-plate input:focus-visible { outline: none; border-color: var(--sky); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue-mark) 40%, transparent); }
+.si-plate button[type="submit"] { width: 100%; min-height: 54px; font-size: 15.5px; margin-top: 8px; }
 @media (max-width: 900px) {
   .si-grid { grid-template-columns: minmax(0, 1fr); align-items: start; }
-  .si-stage::after { background: linear-gradient(180deg, rgba(4, 11, 34, 0.5) 0, rgba(4, 11, 34, 0.9) 40%, var(--ground) 100%); }
+  .si-stage::after { background: linear-gradient(180deg, color-mix(in srgb, var(--ground) 50%, transparent) 0, color-mix(in srgb, var(--ground) 90%, transparent) 40%, var(--ground) 100%); }
   .si-stage::before { background-size: auto 44%; background-position: 20% top; }
   .si-facts { display: none; }
 }
-.si-stage::after { background:
-  radial-gradient(760px 460px at 26% 62%, rgba(4, 11, 34, 0.88) 0, rgba(4, 11, 34, 0.6) 48%, transparent 76%),
-  linear-gradient(270deg, var(--ground) 0, rgba(4, 11, 34, 0.86) 36%, rgba(4, 11, 34, 0.3) 70%, rgba(4, 11, 34, 0.2) 100%),
-  linear-gradient(180deg, rgba(4, 11, 34, 0.7) 0, transparent 22%, transparent 66%, var(--ground) 100%); }
-.si-facts li { color: #d5def5; }
-.si-plate label { display: block; margin: 0 0 8px; font-size: 13.5px; color: var(--ink-2); }
-.si-plate input:not([type="hidden"]):not([type="checkbox"]) { width: 100%; min-height: 46px; border-radius: 12px; padding: 0 14px; background: rgba(3, 8, 26, 0.5); border: 1px solid rgba(255, 255, 255, 0.2); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(255, 255, 255, 0.12); color: var(--ink); font-size: 15px; }
-.si-plate input:focus-visible { outline: none; border-color: var(--sky); box-shadow: 0 0 0 3px rgba(61, 116, 245, 0.4); }
-.si-plate button[type="submit"] { width: 100%; min-height: 54px; font-size: 15.5px; margin-top: 8px; }
