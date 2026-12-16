@@ -10,6 +10,7 @@
  * result's existing `?s=` link; no second share mechanism exists.
  */
 
+import { PLATE } from "./scan-report-header";
 import { useState } from "react";
 import {
   CATEGORIES,
@@ -42,9 +43,9 @@ const NOT_GRADED = gradeBandClasses(null, "none");
 function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: SiteGradeCategory; top: string[] }) {
   const colors = category.grade ? GRADE_COLORS[category.grade] : null;
   return (
-    <li className="rounded-2xl border border-border bg-background p-4">
+    <li className="border-t border-white/15 py-5">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-foreground">{CATEGORY_LABELS[id]}</h3>
+        <h3 className="text-base font-semibold text-foreground">{CATEGORY_LABELS[id]}</h3>
         {category.checked && colors ? (
           <span
             className={`inline-flex items-center justify-center w-9 h-9 rounded-full text-lg font-bold text-white ${colors.bar}`}
@@ -62,17 +63,17 @@ function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: S
         <>
           <p className="text-xs text-muted mt-1 tabular-nums">{category.score}/100</p>
           {top.length > 0 ? (
-            <ul className="mt-2 space-y-1 text-xs text-foreground">
+            <ul className="mt-2 space-y-1.5 text-sm text-foreground">
               {top.map((label) => <li key={label}>{label}</li>)}
             </ul>
           ) : (
-            <p className="mt-2 text-xs text-muted">Nothing found in what was measured.</p>
+            <p className="mt-2 text-sm text-muted">Nothing found in what was measured.</p>
           )}
         </>
       ) : (
         <p className="mt-2 text-xs text-muted">Not checked: {customerReason(category.reason)}</p>
       )}
-      <p className="mt-2 text-2xs leading-snug text-muted/80">{CATEGORY_MEASURES[id]}</p>
+      <p className="mt-2 text-xs leading-snug text-muted">{CATEGORY_MEASURES[id]}</p>
     </li>
   );
 }
@@ -116,7 +117,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
   return (
     <section
       aria-labelledby="site-grade-heading"
-      className={`rounded-3xl border border-border p-6 sm:p-8 ring-1 ${colors ? `${colors.bg} ${colors.ring}` : `${NOT_GRADED.bg} ${NOT_GRADED.ring}`}`}
+      className={`${PLATE} p-6 sm:p-9 ring-1 ${colors ? `${colors.bg} ${colors.ring}` : `${NOT_GRADED.bg} ${NOT_GRADED.ring}`}`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center gap-6">
         <div className="flex items-center gap-4 shrink-0">
@@ -133,7 +134,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
             </span>
           )}
           <div>
-            <h2 id="site-grade-heading" className="text-xl font-bold text-foreground">Website grade</h2>
+            <h2 id="site-grade-heading" className="text-2xl font-semibold tracking-tight text-foreground">Website grade</h2>
             <p className="text-sm text-muted">
               {siteGrade.grade
                 ? `${siteGrade.checkedCount} of ${siteGrade.totalCategories} categories checked${partial ? ` · ${partialPhrase(siteGrade.grade, completeness.notCheckedCount)}` : ""}`
@@ -148,7 +149,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
         </p>
       </div>
 
-      <ul className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <ul className="mt-7 grid grid-cols-1 sm:grid-cols-2 sm:gap-x-12">
         {CATEGORY_IDS.map((id) => (
           <CategoryTile
             key={id}

@@ -173,7 +173,7 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
   const ruleId = finding.ruleKey.includes(":") ? finding.ruleKey : `${finding.module}:${finding.ruleKey}`;
   return (
     <details
-      className="group rounded-2xl border border-border bg-[var(--surface-solid)] overflow-hidden transition-shadow hover:shadow-sm"
+      className="group rounded-2xl border border-white/15 bg-white/[0.04] overflow-hidden transition-shadow hover:shadow-sm"
       style={{ animationDelay: `${index * 60}ms` }}
     >
       <summary className="list-none cursor-pointer p-5 flex items-start gap-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
@@ -355,7 +355,7 @@ export function PaywallCard({ paywall, targetUrl }: { paywall: NonNullable<ScanR
   return (
     <SalesGate
       closed={
-        <section aria-label="Free preview ends here" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8">
+        <section aria-label="Free preview ends here" className="rounded-2xl border border-white/15 bg-white/[0.04] p-6 sm:p-8">
           <h3 className="text-xl font-semibold text-foreground mb-3">{hidden}</h3>
           <SalesClosedNote />
         </section>

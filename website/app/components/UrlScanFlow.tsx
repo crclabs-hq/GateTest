@@ -517,7 +517,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
 
           {cardPlan.score === "hidden" ? (
             // Nothing could be checked: no number and no grade (a 100 / A here is a false pass).
-            <section aria-label="Scan coverage" role="status" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
+            <section aria-label="Scan coverage" role="status" className="rounded-2xl border border-white/15 bg-white/[0.04] p-6">
               <p className="text-base font-semibold text-foreground">{customerSummary(result.healthScore?.summary, result.notCheckedModules?.length ?? 0, result.totalModules ?? 0)}</p>
               <NotCheckedLines
                 notCheckedModules={result.notCheckedModules}
@@ -592,7 +592,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             </div>
           ) : completeness === "none" ? (
             // Nothing ran: there is no "no issues" to report, and a green card would be a false pass.
-            <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 text-center">
+            <div className="rounded-2xl border border-white/15 bg-white/[0.04] p-6 text-center">
               <p className="text-foreground font-semibold">Nothing was checked, so there is nothing to report</p>
               <p className="text-sm text-foreground-secondary mt-1">Run the scan again, or see the list above for why the checks did not run.</p>
             </div>
@@ -614,7 +614,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           )}
           {cardPlan.paywall === "closed" && result.paywall && (
             // The server said paused (or sent no checkout URL): the paused line, never a buy link.
-            <section aria-label="Free preview ends here" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8">
+            <section aria-label="Free preview ends here" className="rounded-2xl border border-white/15 bg-white/[0.04] p-6 sm:p-8">
               <h3 className="text-xl font-semibold text-foreground mb-3">
                 {result.paywall.remainingCount} more issue{result.paywall.remainingCount === 1 ? "" : "s"} not shown in the free preview
               </h3>
