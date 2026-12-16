@@ -40,6 +40,7 @@ import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
 import { resultCardPlan } from "@/app/wp/result-card-plan";
 import { completenessForCard, explainScoreChange } from "@/app/lib/health-score";
 import { PaymentNotChecked } from "@/app/components/PaymentNotChecked";
+import { PaymentConfirmed } from "@/app/components/checkout/PaymentConfirmed";
 import { encodeShareData, decodeShareData } from "@/app/lib/web-scan-share";
 import { LiveModuleTicker, ProgressTicker, RuntimePending, RuntimeUnavailable } from "./url-scan-flow-progress";
 import { CopyForAgentButton } from "./url-scan-flow-export";
@@ -470,9 +471,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
         </div>
       )}
 
-      {phase === "payment-not-checked" && (
-        <PaymentNotChecked onRetry={() => void startScan(url.trim())} sessionId={sessionIdRef.current || undefined} />
-      )}
+      {phase === "payment-not-checked" && <PaymentNotChecked onRetry={() => void startScan(url.trim())} sessionId={sessionIdRef.current || undefined} />}
 
       {phase === "error" && (
         <div className="mt-10 max-w-2xl mx-auto">
@@ -491,6 +490,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
 
       {phase === "results" && result && (
         <div data-scan-results className="mt-10 space-y-8 text-left">
+          {sessionIdRef.current && !result.preview && <PaymentConfirmed />}
           {(() => {
             const none = completeness === "none"; // zero would read as clean: show a dash instead
             const n = (v: number) => (none && v === 0 ? "\u2014" : v);

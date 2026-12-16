@@ -105,7 +105,7 @@ function buildWpPaywall({ preview, remainingCount, paused }) {
   if (!preview) return null;
   return paused
     ? { state: 'paused', remainingCount, message: SALES_PAUSED_LINE }
-    : { state: 'open', remainingCount, fullReportPriceUsd: 19, fullReportCadence: 'one-shot', ctaUrl: CHECKOUT_PATH };
+    : { state: 'open', remainingCount, fullReportPriceUsd: require('../lib/paywall-price.js').paywallPriceUsd('wp_health'), fullReportCadence: 'one-shot', ctaUrl: CHECKOUT_PATH };
 }
 
 /**

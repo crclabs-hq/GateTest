@@ -373,7 +373,7 @@ export async function POST(req: NextRequest) {
           runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "web", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),
           paywall: isPreview ? {
             remainingCount: Math.max(0, clusterResult.clusters.length - findings.length),
-            fullReportPriceUsd: 29, fullReportCadence: "one-shot",
+            fullReportPriceUsd: require("@/app/lib/paywall-price.js").paywallPriceUsd("web_scan"), fullReportCadence: "one-shot",
             ctaUrl: "/checkout?tier=web_scan",
           } : null,
         });
