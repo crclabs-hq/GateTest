@@ -120,7 +120,7 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
               ))}
             </ol>
           </nav>
-          <div className="mk-hero-grid">
+          <div className="mk-hero-grid has-[[data-scan-results]]:!grid-cols-1 has-[[data-scan-results]]:!items-start">
             <div>
               {hero.badge && <p className="mk-badge">{hero.badge}</p>}
               <h1 className="mk-h1">{hero.title}</h1>

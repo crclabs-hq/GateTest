@@ -489,7 +489,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       )}
 
       {phase === "results" && result && (
-        <div className="mt-12 max-w-4xl mx-auto space-y-8 text-left">
+        <div data-scan-results className="mt-12 max-w-4xl mx-auto space-y-8 text-left">
           <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
             <p className="text-muted">
               Scanned <span className="font-mono text-foreground">{result.targetUrl}</span> in{" "}
