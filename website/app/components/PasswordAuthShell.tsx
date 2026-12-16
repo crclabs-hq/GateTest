@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { AuthMessage } from "./SignInParts";
 import { ERROR_COPY, NOTICE_COPY } from "@/app/lib/password-auth-core";
-import { PanelShell } from "./panel/PanelParts";
+import { SignInStage } from "./SignInStage";
 
 /**
  * The frame every password sign-in page renders in — the same centred card
@@ -35,16 +35,13 @@ export function PasswordAuthShell({
   footer?: ReactNode;
 }) {
   return (
-    <PanelShell width="form">
-      <div className="glass-card rp-card cp-form">
-        <h1 className="cp-title" data-size="md">{title}</h1>
-        {intro && <p className="cp-sub mb-6">{intro}</p>}
-        {notice && <AuthMessage kind="notice">{notice}</AuthMessage>}
-        {error && <AuthMessage kind="error">{error}</AuthMessage>}
-        {children}
-      </div>
-      {footer && <div className="cp-foot space-y-2">{footer}</div>}
-    </PanelShell>
+    <SignInStage footer={footer}>
+      <h1>{title}</h1>
+      {intro && <p className="text-sm text-muted mb-5">{intro}</p>}
+      {notice && <AuthMessage kind="notice">{notice}</AuthMessage>}
+      {error && <AuthMessage kind="error">{error}</AuthMessage>}
+      {children}
+    </SignInStage>
   );
 }
 
