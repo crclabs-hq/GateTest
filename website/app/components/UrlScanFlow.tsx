@@ -6,7 +6,7 @@
  * Sub-components live in sibling files to keep this orchestrator under the
  * file-length budget:
  *   - url-scan-flow-types.ts     — shared types + constants
- *   - url-scan-flow-cards.tsx    — HealthScore, Stat, Finding, Recommendation, Paywall
+ *   - url-scan-flow-cards.tsx    — HealthScore, Finding, Recommendation, Paywall
  *   - url-scan-flow-progress.tsx — LiveModule, Progress, RuntimePending tickers
  *   - url-scan-flow-export.tsx   — Copy-for-agent prompt formatter + button
  *   - url-scan-flow-sse.ts       — text/event-stream parser
@@ -525,21 +525,28 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
                 totalModules={result.totalModules}
               />
             </section>
-          ) : (
-            <details open={!result.siteGrade} className="group">
-              {result.siteGrade && <summary className="cursor-pointer rounded-2xl border border-white/15 bg-white/[0.04] px-6 py-4 text-sm font-semibold text-foreground group-open:mb-4">Check score and what was not checked</summary>}
-              {cardPlan.score === "covered_only" && Boolean(result.healthScore?.grade) && (
-                <p className="text-xs font-medium text-foreground">This score covers only the modules that could be checked.</p>
-              )}
-              <HealthScoreCard
-                {...result.healthScore}
-                notCheckedModules={result.notCheckedModules}
-                notCheckedReasons={result.notCheckedReasons}
-                totalModules={result.totalModules}
-                scoreChangeNote={scoreChangeNote}
-              />
-            </details>
-          )}
+          ) : (() => {
+            const scoreBlock = (
+              <>
+                {cardPlan.score === "covered_only" && Boolean(result.healthScore?.grade) && (
+                  <p className="text-xs font-medium text-foreground">This score covers only the modules that could be checked.</p>
+                )}
+                <HealthScoreCard
+                  {...result.healthScore}
+                  notCheckedModules={result.notCheckedModules}
+                  notCheckedReasons={result.notCheckedReasons}
+                  totalModules={result.totalModules}
+                  scoreChangeNote={scoreChangeNote}
+                />
+              </>
+            );
+            return result.siteGrade ? (
+              <details className="group">
+                <summary className="cursor-pointer rounded-2xl border border-white/15 bg-white/[0.04] px-6 py-4 text-sm font-semibold text-foreground group-open:mb-4">Check score and what was not checked</summary>
+                {scoreBlock}
+              </details>
+            ) : scoreBlock;
+          })()}
 
           {showRuntime && result.runtime?.status === "queued" && result.runtime.pollUrl && (
             <RuntimePending

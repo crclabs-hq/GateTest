@@ -166,23 +166,6 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
   );
 }
 
-export function StatCard({ label, value, accent, hint }: { label: string; value: number | string; accent: "rose" | "amber" | "slate" | "teal" | "muted"; hint?: string }) {
-  const accentMap = {
-    rose: "text-rose-400",
-    amber: "text-amber-400",
-    slate: "text-slate-300",
-    teal: "text-sky-300",
-    muted: "text-muted",
-  };
-  return (
-    <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-5">
-      <p className="text-xs font-medium uppercase tracking-wider text-muted">{label}</p>
-      <p className={`text-3xl font-bold tabular-nums mt-1 ${accentMap[accent]}`}>{value}</p>
-      {hint && <p className="text-xs text-muted mt-1 leading-snug">{hint}</p>}
-    </div>
-  );
-}
-
 export function FindingRow({ finding, index, scanId, tier }: { finding: Finding; index: number; scanId?: string | null; tier?: string | null }) {
   const sev = SEVERITY_STYLES[finding.severity];
   const showCount = finding.instanceCount && finding.instanceCount > 1;
@@ -314,7 +297,8 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
 function checkTitle(name: string, titles?: Record<string, string>): string {
   if (titles && titles[name]) return titles[name];
   // A per-page check id ends in the page it ran on (seo:og:title:https://site/): the words are what sits before it.
-  const tail = name.replace(/:https?:\/\/.*$/, "").split(":").slice(1).join(" ") || name;
+  const stripped = name.replace(/:https?:\/\/.*$/, "");
+  const tail = stripped.split(":").slice(1).join(" ") || stripped;
   const words = tail.replace(/[-_]+/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Check";
 }
