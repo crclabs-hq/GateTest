@@ -24,14 +24,14 @@ export default async function EuReadinessPanel({ email }: { email: string | null
     );
   }
   return (
-    <section className="glass-card rp-card cp-card" aria-labelledby="eu-readiness-h">
-      <h2 id="eu-readiness-h" className="cp-title" data-size="md">EU AI Act and EU CRA readiness</h2>
-      <p className="cp-foot">Based on <code>{data.basis.repo}</code>, scanned {data.basis.completedAt.slice(0, 10)}. {data.basis.commitNote} {data.report.notice}</p>
+    <section className="glass-card rp-card cp-card p-6 space-y-4" aria-labelledby="eu-readiness-h">
+      <h2 id="eu-readiness-h" className="text-lg font-semibold text-foreground m-0">EU AI Act and EU CRA readiness</h2>
+      <p className="text-sm text-foreground-secondary leading-relaxed m-0">Based on <code className="cp-mono break-all">{data.basis.repo}</code>, scanned {data.basis.completedAt.slice(0, 10)}. {data.basis.commitNote} {data.report.notice}</p>
       {data.withheld && <PanelMessage tone="found">This scan is not a full pass, so no item is shown as passed. Problems it did find are still listed.</PanelMessage>}
       {Object.values(data.report.scorecards).map((c) => (
-        <ul key={c.name} className="cp-links" aria-label={`${c.name}, ${c.regulation}`}>
+        <ul key={c.name} className="cp-links divide-y divide-border" aria-label={`${c.name}, ${c.regulation}`}>
           {c.items.map((i) => (
-            <li key={i.id}>
+            <li key={i.id} className="py-3 flex flex-col gap-1">
               <b>{i.title}</b>
               <span className="d">
                 {c.name}, {i.cite}: {i.state === "NOT CHECKED" ? "Not checked" : i.state.charAt(0) + i.state.slice(1).toLowerCase()}
