@@ -4,14 +4,14 @@ Cursor and Windsurf read Open VSX, not the Visual Studio Marketplace. This is th
 check that the GateTest extension installs and activates in each. Nothing here
 publishes anything; publishing is Boss Rule 2 (Craig).
 
-## Published version (read without credentials, 2026-12-10)
+## Published version (read without credentials, 2026-12-16)
 
 | Source | Query | Version | Published | Status |
 | --- | --- | --- | --- | --- |
-| Visual Studio Marketplace | public gallery `extensionquery`, `GateTestHQ.gatetest` | 1.1.4 | 2026-10-04 | read |
-| Open VSX | `https://open-vsx.org/api/GateTestHQ/gatetest/latest` | 1.1.4 | 2026-10-04 | read |
+| Visual Studio Marketplace | public gallery `extensionquery`, `GateTestHQ.gatetest` | 1.1.4 | 2026-10-04 | read (1.2.0 pending publish) |
+| Open VSX | `https://open-vsx.org/api/GateTestHQ/gatetest/latest` | 1.1.4 | 2026-10-04 | read (1.2.0 pending publish) |
 
-Source version (package.json): 1.1.4. Published equals source on both registries.
+Source version (package.json): 1.2.0 (bundles `@gatetest/cli@^1.65.0` compiled `dist/`).
 Re-read and re-date this table before any release; `tests/vscode-extension-packaging.test.js`
 fails if `package.json`, `package-lock.json` and this doc's source version drift.
 
