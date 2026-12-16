@@ -4,7 +4,10 @@
  * (ADR-035 Stages 1-2 / GT-F.327).
  *
  * Uses exact-pinned `esbuild` with:
- *   - `bundle: true`, `minify: true`, `sourcemap: false` (zero `.map` leaks)
+ *   - `bundle: true`, `minifyWhitespace: false`, `minifyIdentifiers: true`,
+ *     `minifySyntax: true`, `sourcemap: false` (zero `.map` leaks; preserves
+ *     line breaks so compiled security-rule bundles never emit 100KB+
+ *     single-line obfuscated blobs while still mangling all identifiers)
  *   - `platform: 'node'`, `target: 'node22'`
  *   - `packages: 'external'` (runtime npm dependencies stay external;
  *     all first-party `src/`, `lib/`, `bin/`, `plugins/` code is bundled)
@@ -274,6 +277,19 @@ export function findUnbundledRelativeRequires(stageDir, stagedFiles) {
   return bad;
 }
 
+function createMultilineJsonPlugin() {
+  return {
+    name: 'gatetest-multiline-json',
+    setup(build) {
+      build.onLoad({ filter: /\.json$/ }, (args) => {
+        const raw = fs.readFileSync(args.path, 'utf8');
+        if (raw.length <= 4096) return null;
+        return { contents: JSON.stringify(JSON.parse(raw), null, 2), loader: 'json' };
+      });
+    },
+  };
+}
+
 function createAgentHooksPlugin() {
   return {
     name: 'gatetest-agent-hooks-static',
@@ -301,14 +317,18 @@ export async function buildDist({ outDir = DEFAULT_OUT } = {}) {
   const stageDir = `${absOut}.tmp-${process.pid}-${Date.now()}`;
   fs.mkdirSync(stageDir, { recursive: true });
 
+  const multilineJsonPlugin = createMultilineJsonPlugin();
   const common = {
     bundle: true,
-    minify: true,
+    minifyWhitespace: false,
+    minifyIdentifiers: true,
+    minifySyntax: true,
     sourcemap: false,
     platform: 'node',
     target: 'node22',
     packages: 'external',
     external: EXTRA_EXTERNALS,
+    plugins: [multilineJsonPlugin],
     logLevel: 'silent',
     legalComments: 'none',
     absWorkingDir: ROOT,
@@ -322,7 +342,9 @@ export async function buildDist({ outDir = DEFAULT_OUT } = {}) {
       const contents = preprocessEntrySource(item.entry, fs.readFileSync(entryAbs, 'utf8'));
       await esbuild.build({
         ...common,
-        plugins: item.entry === 'plugins/adapters/install.js' ? [createAgentHooksPlugin()] : [],
+        plugins: item.entry === 'plugins/adapters/install.js'
+          ? [multilineJsonPlugin, createAgentHooksPlugin()]
+          : [multilineJsonPlugin],
         stdin: {
           contents,
           resolveDir: path.dirname(entryAbs),
