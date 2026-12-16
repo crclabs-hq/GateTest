@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { StateGlyph } from "@/app/components/StateGlyph";
+import "../checkout.css";
 
 type Verdict = { state: string; mode?: string; tier?: string; product?: string; entitlement?: boolean; kind?: string; retryAfter?: number; scope?: string };
 type State =
@@ -37,8 +38,8 @@ function stateFor(v: Verdict): State {
 
 function Frame({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex-1 bg-[var(--v2-bg)] flex items-center justify-center px-6 py-16 sm:py-24">
-      <div className="v2-wrap-narrow max-w-lg text-center">{children}</div>
+    <div className="co-stage co-stage-done">
+      <div className="co-grid co-solo"><div className="co-plate">{children}</div></div>
     </div>
   );
 }
@@ -56,9 +57,9 @@ function RetryButton({ retry, seconds }: { retry: () => void; seconds?: number }
 function Notice({ title, children, retry, sessionId, waitSeconds }: { title: string; children: React.ReactNode; retry?: () => void; sessionId?: string | null; waitSeconds?: number }) {
   return (
     <Frame>
-      <h1 className="text-base font-semibold text-foreground mb-3 flex justify-center" role="status"><StateGlyph state="notChecked" label={title} /></h1>
+      <h1 className="text-base font-semibold text-foreground mb-3 flex" role="status"><StateGlyph state="notChecked" label={title} /></h1>
       <div className="text-[var(--v2-muted)] mb-6">{children}</div>
-      <div className="flex flex-wrap gap-3 justify-center">
+      <div className="flex flex-wrap gap-3">
         {retry && <RetryButton retry={retry} seconds={waitSeconds} />}
         <a href={`mailto:${SUPPORT_EMAIL}?subject=Checkout%20link${sessionId ? `%20${encodeURIComponent(sessionId)}` : ""}`} className="v2-btn">Email support</a>
         <Link href="/" className="v2-btn">Back to GateTest</Link>
@@ -107,9 +108,7 @@ export default function CheckoutSuccess() {
 
   const retry = useCallback(() => { setState({ kind: "verifying" }); setAttempt((n) => n + 1); }, []);
   const checkBadge = (
-    <div className="w-12 h-12 rounded-full bg-[var(--v2-accent)]/10 border border-[var(--v2-accent)]/30 flex items-center justify-center mx-auto mb-4">
-      <span className="text-[var(--v2-accent)] text-xl" aria-hidden="true">&#10003;</span>
-    </div>
+    <><div className="co-mark" aria-hidden="true" /><p className="co-eyebrow mb-2">Payment confirmed by Stripe</p></>
   );
 
   if (state.kind === "entitlement") {
@@ -121,7 +120,7 @@ export default function CheckoutSuccess() {
           Stripe confirmed your payment and your purchase is recorded against your GateTest account. Open your account to view active packs, credits, and receipts, or head to your dashboard.
           If anything looks missing after a minute, email <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a> with your receipt.
         </p>
-        <div className="flex flex-wrap gap-3 justify-center">
+        <div className="flex flex-wrap gap-3">
           <Link href="/account" className="v2-btn v2-btn-primary">Open your account</Link>
           <Link href="/dashboard" className="v2-btn">Go to dashboard</Link>
         </div>
@@ -154,7 +153,7 @@ export default function CheckoutSuccess() {
             Stripe confirmed your payment and your subscription is recorded against your account. Open your account or dashboard to get started, manage billing any time, or email <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
           </p>
         )}
-        <div className="flex flex-wrap gap-3 justify-center">
+        <div className="flex flex-wrap gap-3">
           {isMcp && <a href="/mcp" className="v2-btn v2-btn-primary">Set up the hosted MCP tools</a>}
           {isContinuous && <a href="/github/setup" className="v2-btn v2-btn-primary">Install the GitHub App</a>}
           {!isMcp && !isContinuous && <Link href="/account" className="v2-btn v2-btn-primary">Open your account</Link>}

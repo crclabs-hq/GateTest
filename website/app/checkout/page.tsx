@@ -8,6 +8,7 @@ import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { customerApiError } from "@/app/lib/api-error";
 import ConsentClickwrap from "@/app/components/checkout/ConsentClickwrap";
+import "./checkout.css";
 
 const REPO_FREE_TIERS = new Set(["mcp"]);
 const URL_TIERS = new Set(["web_scan", "wp_health"]);
@@ -18,20 +19,28 @@ const useTierFromUrl = (): string =>
 
 export default function CheckoutPage() {
   return (
-    <div className="flex-1 flex items-center justify-center bg-[var(--v2-bg)] px-6 py-16 sm:py-24">
-      <div className="v2-wrap-narrow max-w-md w-full text-center">
-        <h1 className="sr-only">Checkout</h1>
-        <SalesGate loading={<CheckingSales />} closed={<CheckoutClosed />}><CheckoutOpen /></SalesGate>
-        <div className="mt-6">
-          <Link href="/" className="text-sm text-[var(--v2-muted)] hover:text-[var(--v2-fg)]">&larr; Back to GateTest</Link>
-        </div>
-      </div>
+    <div className="co-stage">
+      <h1 className="sr-only">Checkout</h1>
+      <SalesGate loading={<CheckingSales />} closed={<CheckoutClosed />}><CheckoutOpen /></SalesGate>
     </div>
   );
 }
 
+const Solo = ({ children }: { children: React.ReactNode }) => <div className="co-grid co-solo"><div className="co-plate">{children}</div></div>;
+
+/** What happens after the button, per kind of purchase: the three ruled steps beside the plate. */
+function NextSteps({ tier, recurring, account }: { tier: string; recurring?: boolean; account?: boolean }) {
+  const deliver = URL_TIERS.has(tier) ? ["Your full report opens", "You return to the scan with every finding and its fix unlocked. No account needed."]
+    : account ? ["It is on your account", "The plan or pack is active on your account as soon as Stripe confirms. Manage it from /account."]
+    : recurring ? ["Your subscription starts", "Access is active as soon as Stripe confirms; the key or confirmation arrives by e-mail."]
+    : ["Your scan starts", "The scan is queued the moment Stripe confirms and the report opens when it finishes."];
+  const rows = [["Confirm", "Agree to the terms and tell us who is buying. We keep a receipt of it."],
+    ["Pay with Stripe", "Card details are entered on Stripe and never reach our servers. Charged once, up front."], deliver];
+  return <ol className="co-steps">{rows.map(([t, d], i) => <li key={t}><i>0{i + 1}</i><span><strong>{t}</strong>{d}</span></li>)}</ol>;
+}
+
 function CheckingSales() {
-  return <p role="status" className="text-sm text-[var(--v2-muted)]">Checking whether paid scans are on sale&hellip;</p>;
+  return <Solo><p role="status" className="co-fine">Checking whether paid scans are on sale&hellip;</p></Solo>;
 }
 
 /** Paused or unreadable status: name the plan, show SalesClosedNote, and offer real free exits (no price). */
@@ -39,11 +48,12 @@ function CheckoutClosed() {
   const tier = useTierFromUrl();
   const tierInfo = tier ? TIERS[tier] : undefined;
   return (
-    <>
-      <h2 className="v2-h1 !text-2xl sm:!text-3xl mb-2">{tierInfo ? tierInfo.name : "Paid scans are not on sale"}</h2>
-      {tierInfo && <p className="text-sm text-[var(--v2-muted)] mb-4">Not on sale right now.</p>}
-      <SalesClosedNote className="justify-center text-left mb-8" />
-      <Link href="/playground" className="v2-btn v2-btn-primary w-full justify-center">Run the free scan</Link>
+    <Solo>
+      <p className="co-eyebrow">Checkout</p>
+      <h2 className="co-title !text-3xl sm:!text-4xl mb-3">{tierInfo ? tierInfo.name : "Paid scans are not on sale"}</h2>
+      {tierInfo && <p className="co-fine !mt-0 mb-4">Not on sale right now.</p>}
+      <SalesClosedNote className="text-left mb-2" />
+      <Link href="/playground" className="v2-btn v2-btn-primary co-btn">Run the free scan</Link>
       <div className="mt-8 text-left">
         <h3 className="text-sm font-semibold text-[var(--v2-fg)] mb-3">What still works</h3>
         <ul className="space-y-2 text-sm">
@@ -54,7 +64,7 @@ function CheckoutClosed() {
           <li><Link href="/support" className="text-[var(--v2-accent)] hover:underline">Ask a question</Link></li>
         </ul>
       </div>
-    </>
+    </Solo>
   );
 }
 
@@ -114,28 +124,36 @@ function CheckoutOpen() {
 
   const tierInfo = tier ? TIERS[tier] : undefined;
   const needsTargetInput = Boolean(tierInfo && !REPO_FREE_TIERS.has(tier) && tierInfo.target !== "account");
+  const summary = Boolean(tierInfo) && phase !== "paused";
 
   return (
-    <>
-      {tierInfo && phase !== "paused" && (
-        <>
-          <h2 className="v2-h1 !text-2xl sm:!text-3xl mb-1">{tierInfo.name}</h2>
-          <p className="text-lg font-semibold mb-2 v2-mono">{formatPrice(tierInfo.priceInCents, tierInfo.recurring)}</p>
-          <p className="text-[var(--v2-muted)] text-sm mb-8">{tierInfo.description}</p>
-        </>
+    <div className={summary ? "co-grid" : "co-grid co-solo"}>
+      {summary && tierInfo && (
+        <div>
+          <p className="co-eyebrow">Secure checkout</p>
+          <h2 className="co-title">{tierInfo.name}</h2>
+          <p className="co-price"><b>{formatPrice(tierInfo.priceInCents, tierInfo.recurring)}</b><span>{tierInfo.recurring ? "USD, billed monthly, cancel any time" : "USD, one payment, no subscription"}</span></p>
+          <p className="co-desc">{tierInfo.description}</p>
+          {repoUrl && <p className="co-fine">For <span className="v2-mono">{repoUrl}</span></p>}
+          <NextSteps tier={tier} recurring={tierInfo.recurring} account={tierInfo.target === "account"} />
+          <Link href="/" className="co-back">&larr; Back to GateTest</Link>
+        </div>
       )}
+      <div className="co-plate">
+      {summary && <div className="co-plate-head"><h2>{phase === "sign_in" ? "Sign in first" : phase === "form" ? "What should we scan?" : phase === "error" ? "That did not go through" : "Before you pay"}</h2><span>Step {phase === "redirecting" ? 2 : 1} of 3</span></div>}
+      {phase === "init" && <div className="flex items-center gap-3" role="status"><div className="co-spin animate-spin motion-reduce:animate-none" /><span className="co-fine !mt-0">Loading your order&hellip;</span></div>}
       {phase === "redirecting" && (
-        <div className="flex items-center justify-center gap-3">
-          <div className="w-5 h-5 border-2 border-[var(--v2-accent)] border-t-transparent rounded-full animate-spin" />
-          <span className="text-sm text-[var(--v2-muted)]">Taking you to secure checkout…</span>
+        <div className="flex items-center gap-3" role="status">
+          <div className="co-spin animate-spin motion-reduce:animate-none" />
+          <span className="co-fine !mt-0">Taking you to Stripe&rsquo;s secure payment page&hellip;</span>
         </div>
       )}
       {phase === "sign_in" && tierInfo && (
         <div>
-          <p className="text-sm text-[var(--v2-muted)] mb-6 leading-relaxed">
+          <p className="co-fine">
             Sign in to your GateTest account to continue &mdash; this plan is recorded against your account.
           </p>
-          <Link href={signInHref} className="v2-btn v2-btn-primary w-full justify-center">Sign in to continue</Link>
+          <Link href={signInHref} className="v2-btn v2-btn-primary co-btn">Sign in to continue</Link>
         </div>
       )}
       {/* GT-C.7: mandatory clickwrap; no Checkout Session is created without its logged receipt. */}
@@ -147,50 +165,52 @@ function CheckoutOpen() {
       )}
       {phase === "form" && tierInfo && (
         <form onSubmit={(e) => { e.preventDefault(); if (repoUrl.trim()) setPhase("consent"); }}>
-          <label htmlFor="repo-url" className="block text-sm text-[var(--v2-muted)] mb-2 text-left">
+          <label htmlFor="repo-url" className="co-label">
             {URL_TIERS.has(tier) ? "Which website should we scan?" : "Which repository should we scan?"}
           </label>
           <input
             id="repo-url" type="text" inputMode="url" required value={repoUrl}
             onChange={(e) => setRepoUrl(e.target.value)}
             placeholder={URL_TIERS.has(tier) ? "https://yoursite.com" : "https://github.com/owner/repo"}
-            className="w-full px-4 py-3 rounded-[var(--v2-radius-sm)] border border-[var(--v2-line-strong)] bg-transparent text-sm mb-4 text-[var(--v2-fg)]"
+            className="co-field"
           />
-          <button type="submit" className="v2-btn v2-btn-primary w-full justify-center">Continue to checkout</button>
-          <p className="mt-4 text-xs text-[var(--v2-muted)] leading-relaxed">
+          <button type="submit" className="v2-btn v2-btn-primary co-btn">Continue</button>
+          <p className="co-fine">
             By continuing you agree to the{" "}
-            <Link href="/legal/terms" className="text-[var(--v2-accent)] hover:underline">Terms of Service</Link>,{" "}
-            <Link href="/legal/privacy" className="text-[var(--v2-accent)] hover:underline">Privacy Policy</Link> and{" "}
-            <Link href="/legal/refunds" className="text-[var(--v2-accent)] hover:underline">Refund Policy</Link>.
+            <Link href="/legal/terms" >Terms of Service</Link>,{" "}
+            <Link href="/legal/privacy" >Privacy Policy</Link> and{" "}
+            <Link href="/legal/refunds" >Refund Policy</Link>.
             Payment is taken securely by Stripe; card details never touch our servers.
           </p>
         </form>
       )}
       {phase === "paused" && (
         <div role="status">
-          <p className="text-sm text-[var(--v2-fg)] mb-6 leading-relaxed">{error}</p>
-          <Link href="/playground" className="v2-btn v2-btn-primary w-full justify-center">Run the free scan</Link>
+          <p className="co-fine">{error}</p>
+          <Link href="/playground" className="v2-btn v2-btn-primary co-btn">Run the free scan</Link>
         </div>
       )}
       {phase === "error" && (
         <div>
-          <p className="text-sm text-[var(--v2-bad)] mb-6">{error}</p>
+          <p className="co-error" role="alert">{error}</p>
           {tierInfo ? (
             <div className="flex flex-col gap-3">
               {needsTargetInput && (
-                <button type="button" onClick={() => setPhase("form")} className="v2-btn v2-btn-primary w-full justify-center">
+                <button type="button" onClick={() => setPhase("form")} className="v2-btn v2-btn-primary co-btn">
                   {URL_TIERS.has(tier) ? "Edit website URL" : "Edit repository URL"}
                 </button>
               )}
-              <button type="button" onClick={() => setPhase("consent")} className={`${needsTargetInput ? "v2-btn" : "v2-btn v2-btn-primary"} w-full justify-center`}>
+              <button type="button" onClick={() => setPhase("consent")} className={`${needsTargetInput ? "v2-btn" : "v2-btn v2-btn-primary"} co-btn`}>
                 Try again
               </button>
             </div>
           ) : (
-            <Link href="/pricing" className="v2-btn v2-btn-primary w-full justify-center">See plans &amp; pricing</Link>
+            <Link href="/pricing" className="v2-btn v2-btn-primary co-btn">See plans &amp; pricing</Link>
           )}
         </div>
       )}
-    </>
+      {phase !== "redirecting" && phase !== "paused" && phase !== "init" && <p className="co-fine">Payment is taken by Stripe. Questions before you pay: <Link href="/support">ask us</Link>.</p>}
+      </div>
+    </div>
   );
 }
