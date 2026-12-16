@@ -3,26 +3,26 @@
 .co-stage { position: relative; flex: 1; isolation: isolate; overflow: hidden; background: var(--ground); padding: clamp(104px, 13vh, 150px) clamp(20px, 5vw, 72px) clamp(56px, 9vh, 104px); }
 .co-stage::before { content: ""; position: absolute; inset: 0; z-index: -2; background: url("/images/checkout/gate-1344.webp") right center / cover no-repeat; }
 .co-stage::after { content: ""; position: absolute; inset: 0; z-index: -1; background:
-  linear-gradient(90deg, var(--ground) 0, rgba(4, 11, 34, 0.9) 34%, rgba(4, 11, 34, 0.42) 66%, rgba(4, 11, 34, 0.24) 100%),
-  linear-gradient(180deg, rgba(4, 11, 34, 0.72) 0, transparent 24%, transparent 72%, var(--ground) 100%),
-  radial-gradient(900px 520px at 88% 30%, rgba(61, 116, 245, 0.26) 0, transparent 62%); }
+  linear-gradient(90deg, var(--ground) 0, color-mix(in srgb, var(--ground) 90%, transparent) 34%, color-mix(in srgb, var(--ground) 42%, transparent) 66%, color-mix(in srgb, var(--ground) 24%, transparent) 100%),
+  linear-gradient(180deg, color-mix(in srgb, var(--ground) 72%, transparent) 0, transparent 24%, transparent 72%, var(--ground) 100%),
+  radial-gradient(900px 520px at 88% 30%, color-mix(in srgb, var(--blue-mark) 26%, transparent) 0, transparent 62%); }
 .co-grid { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: clamp(28px, 5vw, 84px); align-items: start; }
 .co-grid.co-solo { grid-template-columns: minmax(0, 620px); justify-content: center; }
 .co-eyebrow { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--sky); }
-.co-title { margin: 14px 0 0; font-size: clamp(38px, 5vw, 64px); line-height: 1.02; letter-spacing: -0.035em; font-weight: 600; background: linear-gradient(180deg, #fff 0, #c9daff 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.co-title { margin: 14px 0 0; font-size: clamp(38px, 5vw, 64px); line-height: 1.02; letter-spacing: -0.035em; font-weight: 600; background: var(--g-text); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .co-price { margin: 18px 0 0; display: flex; align-items: baseline; gap: 12px; color: var(--ink); }
 .co-price b { font-family: var(--font-mono, ui-monospace, monospace); font-size: clamp(30px, 3.4vw, 44px); font-weight: 500; letter-spacing: -0.02em; }
 .co-price span, .co-desc { color: var(--ink-2); }
 .co-price span { font-size: 14px; }
 .co-desc { margin: 18px 0 0; max-width: 52ch; font-size: 16px; line-height: 1.6; }
 .co-steps { margin: clamp(28px, 4vh, 44px) 0 0; padding: 0; list-style: none; max-width: 520px; }
-.co-steps li { display: grid; grid-template-columns: 34px 1fr; gap: 14px; padding: 16px 0; border-top: 1px solid rgba(255, 255, 255, 0.13); color: var(--ink-2); font-size: 14.5px; line-height: 1.5; }
-.co-steps li:last-child { border-bottom: 1px solid rgba(255, 255, 255, 0.13); }
+.co-steps li { display: grid; grid-template-columns: 34px 1fr; gap: 14px; padding: 16px 0; border-top: 1px solid var(--rule); color: var(--ink-2); font-size: 14.5px; line-height: 1.5; }
+.co-steps li:last-child { border-bottom: 1px solid var(--rule); }
 .co-steps i { font-style: normal; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; color: var(--sky); padding-top: 2px; }
 .co-steps strong { display: block; color: var(--ink); font-weight: 600; font-size: 15.5px; }
 
-.co-plate { position: relative; overflow: hidden; border-radius: 28px; background: var(--g-fill); border: var(--g-line); box-shadow: var(--g-shadow); -webkit-backdrop-filter: blur(26px) saturate(170%); backdrop-filter: blur(26px) saturate(170%); padding: clamp(24px, 3vw, 38px); color: var(--ink); }
-.co-plate::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(118deg, rgba(255, 255, 255, 0.2) 0, rgba(255, 255, 255, 0.05) 18%, rgba(255, 255, 255, 0) 34%); }
+.co-plate { position: relative; overflow: hidden; border-radius: 28px; background: var(--g-fill); border: var(--g-line); box-shadow: var(--g-shadow); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); padding: clamp(24px, 3vw, 38px); color: var(--ink); }
+.co-plate::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: var(--g-sheen); }
 .co-plate > * { position: relative; z-index: 1; }
 .co-plate-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 6px; }
 .co-plate-head h2 { font-size: 21px; font-weight: 600; letter-spacing: -0.015em; }
@@ -31,32 +31,32 @@
 .co-plate .co-btn:disabled { opacity: 0.45; cursor: not-allowed; filter: saturate(0.6); }
 .co-fine { margin-top: 16px; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
 .co-fine a, .co-plate a.co-link { color: var(--sky); text-decoration: underline; text-underline-offset: 3px; }
-.co-field { width: 100%; min-height: 46px; border-radius: 12px; padding: 0 14px; background: rgba(3, 8, 26, 0.5); border: 1px solid rgba(255, 255, 255, 0.2); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(255, 255, 255, 0.12); color: var(--ink); font-family: var(--font-mono, ui-monospace, monospace); font-size: 14px; }
-.co-field:focus-visible, .consent-clickwrap input:focus-visible { outline: none; border-color: var(--sky); box-shadow: 0 0 0 3px rgba(61, 116, 245, 0.4); }
+.co-field { width: 100%; min-height: 46px; border-radius: 12px; padding: 0 14px; background: color-mix(in srgb, var(--ground-deep) 55%, transparent); border: var(--g-line); box-shadow: inset 0 2px 6px color-mix(in srgb, var(--ground-deep) 60%, transparent), 0 1px 0 var(--panel-line); color: var(--ink); font-family: var(--font-mono, ui-monospace, monospace); font-size: 14px; }
+.co-field:focus-visible, .consent-clickwrap input:focus-visible { outline: none; border-color: var(--sky); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue-mark) 40%, transparent); }
 .co-label { display: block; margin: 18px 0 8px; font-size: 13.5px; color: var(--ink-2); text-align: left; }
-.co-error { color: #ffc48e; font-size: 14px; line-height: 1.5; }
+.co-error { color: var(--found-hot); font-size: 14px; line-height: 1.5; }
 .co-back { display: inline-block; margin-top: 26px; font-size: 14px; color: var(--ink-2); }
 @media (hover: hover) { .co-back:hover { color: var(--ink); } }
-.co-mark { width: 54px; height: 54px; border-radius: 50%; margin-bottom: 20px; background: radial-gradient(circle at 32% 28%, #dce8ff 0, #3d74f5 48%, #1b3fa8 100%); box-shadow: 0 0 22px rgba(61, 116, 245, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.7); }
+.co-mark { width: 54px; height: 54px; border-radius: 50%; margin-bottom: 20px; background: radial-gradient(circle at 32% 28%, color-mix(in srgb, var(--ink) 70%, var(--sky)) 0, var(--blue-mark) 48%, color-mix(in srgb, var(--blue) 74%, var(--ground-deep)) 100%); box-shadow: 0 0 22px color-mix(in srgb, var(--blue-mark) 95%, transparent), inset 0 1px 0 color-mix(in srgb, var(--ink) 70%, transparent); }
 .co-spin { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--sky); border-top-color: transparent; }
 
 /* The clickwrap (GT-C.7): ruled rows inside the plate, never a run-on line. */
 .consent-clickwrap { border: 0; padding: 0; margin: 0; min-width: 0; text-align: left; }
 .consent-clickwrap legend { padding: 0; font-size: 13.5px; color: var(--ink-2); margin-bottom: 10px; }
-.consent-clickwrap label { display: grid; grid-template-columns: 26px 1fr; gap: 12px; align-items: start; padding: 15px 0; border-top: 1px solid rgba(255, 255, 255, 0.13); font-size: 15px; line-height: 1.5; color: var(--ink); cursor: pointer; }
-.consent-clickwrap label.co-select { grid-template-columns: 1fr; gap: 8px; cursor: default; border-bottom: 1px solid rgba(255, 255, 255, 0.13); }
+.consent-clickwrap label { display: grid; grid-template-columns: 26px 1fr; gap: 12px; align-items: start; padding: 15px 0; border-top: 1px solid var(--rule); font-size: 15px; line-height: 1.5; color: var(--ink); cursor: pointer; }
+.consent-clickwrap label.co-select { grid-template-columns: 1fr; gap: 8px; cursor: default; border-bottom: 1px solid var(--rule); }
 .consent-clickwrap a { color: var(--sky); text-decoration: underline; text-underline-offset: 3px; }
-.consent-clickwrap input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 24px; height: 24px; margin: 0; border-radius: 7px; cursor: pointer; background: rgba(3, 8, 26, 0.5); border: 1px solid rgba(255, 255, 255, 0.34); box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.5); display: grid; place-items: center; }
-.consent-clickwrap input[type="checkbox"]:checked { background: var(--lacquer-blue); border-color: rgba(255, 255, 255, 0.5); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 0 14px rgba(61, 116, 245, 0.8); }
-.consent-clickwrap input[type="checkbox"]:checked::after { content: ""; width: 6px; height: 11px; margin-top: -2px; border: solid #fff; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
+.consent-clickwrap input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 24px; height: 24px; margin: 0; border-radius: 7px; cursor: pointer; background: color-mix(in srgb, var(--ground-deep) 55%, transparent); border: 1px solid color-mix(in srgb, var(--ink) 34%, transparent); box-shadow: inset 0 2px 5px color-mix(in srgb, var(--ground-deep) 60%, transparent); display: grid; place-items: center; }
+.consent-clickwrap input[type="checkbox"]:checked { background: var(--lacquer-blue); border-color: color-mix(in srgb, var(--ink) 50%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink) 65%, transparent), 0 0 14px color-mix(in srgb, var(--blue-mark) 80%, transparent); }
+.consent-clickwrap input[type="checkbox"]:checked::after { content: ""; width: 6px; height: 11px; margin-top: -2px; border: solid var(--ink); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
 .consent-clickwrap select { appearance: none; -webkit-appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--sky) 50%), linear-gradient(135deg, var(--sky) 50%, transparent 50%); background-position: calc(100% - 20px) 20px, calc(100% - 14px) 20px; background-size: 6px 6px; background-repeat: no-repeat; padding-right: 38px; font-family: inherit; font-size: 15px; }
-.consent-clickwrap select option { color: #06153a; }
+.consent-clickwrap select option { color: var(--on-lacquer); }
 .consent-clickwrap [role="alert"]:empty { display: none; }
 .consent-clickwrap [role="alert"] { margin-top: 14px; }
 
 @media (max-width: 900px) {
   .co-grid { grid-template-columns: minmax(0, 1fr); }
-  .co-stage::after { background: linear-gradient(180deg, rgba(4, 11, 34, 0.55) 0, rgba(4, 11, 34, 0.9) 38%, var(--ground) 100%); }
+  .co-stage::after { background: linear-gradient(180deg, color-mix(in srgb, var(--ground) 55%, transparent) 0, color-mix(in srgb, var(--ground) 90%, transparent) 38%, var(--ground) 100%); }
   .co-stage::before { background-position: 72% top; background-size: auto 46%; }
 }
 .co-stage-done::before { background-image: url("/images/checkout/gate-passed-1344.webp"); }
