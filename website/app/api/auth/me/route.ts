@@ -23,7 +23,9 @@ import { getAdminLoginFromCookiesAsync } from "../../../lib/admin-session";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+const PRIVATE_NO_STORE = "private, no-store";
+
+async function buildAuthMeResponse(request: Request): Promise<NextResponse> {
   const optional = new URL(request.url).searchParams.get("optional") === "1";
   const status = getOAuthConfig();
   if (!status.ok || !status.config) {
@@ -43,4 +45,11 @@ export async function GET(request: Request) {
 
   const admin = Boolean(await getAdminLoginFromCookiesAsync(cookieStore));
   return NextResponse.json({ login: session.u, email: session.e, admin });
+}
+
+export async function GET(request: Request) {
+  const response = await buildAuthMeResponse(request);
+  response.headers.set("Cache-Control", PRIVATE_NO_STORE);
+  response.headers.set("Vary", "Cookie");
+  return response;
 }
