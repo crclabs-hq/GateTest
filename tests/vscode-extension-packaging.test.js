@@ -12,18 +12,23 @@ const EXT = path.join(__dirname, '..', 'vscode-extension');
 const read = (f) => fs.readFileSync(path.join(EXT, f), 'utf8');
 const manifest = JSON.parse(read('package.json'));
 
-/** vsce semantics, reduced: a later pattern wins; `!` re-includes; bare names match a path prefix. */
+/**
+ * Exact @vscode/vsce collectFiles() semantics (node_modules/@vscode/vsce/out/package.js):
+ * vsce splits .vscodeignore into flat `ignore` and `negate` buckets (NOT last-match-wins)
+ * and keeps a file iff `!ignore.some(match) || negate.some(match)`.
+ */
 function shipped(rel) {
-  let keep = true;
+  const ignore = [];
+  const negate = [];
   for (const raw of read('.vscodeignore').split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     const neg = line.startsWith('!');
     const pat = (neg ? line.slice(1) : line).replace(/^\//, '').replace(/\/$/, '');
     const re = new RegExp('^' + pat.split('**').map((p) => p.split('*').map((q) => q.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*') + '(/.*)?$');
-    if (re.test(rel)) keep = neg;
+    (neg ? negate : ignore).push(re);
   }
-  return keep;
+  return !ignore.some((re) => re.test(rel)) || negate.some((re) => re.test(rel));
 }
 
 describe('GT-F.62 vscode-extension packaging', () => {
