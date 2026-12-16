@@ -1,5 +1,6 @@
 "use client";
 
+import { PLATE } from "./scan-report-header";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -312,7 +313,8 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
  */
 function checkTitle(name: string, titles?: Record<string, string>): string {
   if (titles && titles[name]) return titles[name];
-  const tail = name.split(":").pop() || name;
+  // A per-page check id ends in the page it ran on (seo:og:title:https://site/): the words are what sits before it.
+  const tail = name.replace(/:https?:\/\/.*$/, "").split(":").slice(1).join(" ") || name;
   const words = tail.replace(/[-_]+/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Check";
 }
@@ -320,9 +322,11 @@ function checkTitle(name: string, titles?: Record<string, string>): string {
 export function ModuleChecksCard({ moduleChecks, titles }: { moduleChecks?: ModuleCheckSummary[]; titles?: Record<string, string> }) {
   if (!moduleChecks || moduleChecks.length === 0) return null;
   return (
-    <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
-      <h3 className="font-semibold text-foreground mb-1">What we checked</h3>
-      <p className="text-xs text-muted mb-4">
+    <details className="rounded-2xl border border-white/15 bg-white/[0.04] px-6 py-4">
+      <summary className="cursor-pointer text-sm font-semibold text-foreground">
+        What we checked <span className="font-normal text-muted">{moduleChecks.reduce((n, m) => n + m.checks.length, 0)} checks, {moduleChecks.reduce((n, m) => n + m.checks.filter((c) => !c.passed).length, 0)} failed</span>
+      </summary>
+      <p className="text-xs text-muted mt-3 mb-4">
         Check names and pass/fail status are always free. Fix guidance for each finding is below, in the findings list.
       </p>
       <div className="space-y-4">
@@ -352,7 +356,7 @@ export function ModuleChecksCard({ moduleChecks, titles }: { moduleChecks?: Modu
           </div>
         ))}
       </div>
-    </div>
+    </details>
   );
 }
 
@@ -380,21 +384,21 @@ export function PaywallCard({ paywall, targetUrl }: { paywall: NonNullable<ScanR
 
 function PaywallOffer({ paywall, targetUrl }: { paywall: NonNullable<ScanResult["paywall"]>; targetUrl: string }) {
   return (
-    <div className="rounded-3xl bg-foreground text-background p-8 sm:p-10">
+    <div className={`${PLATE} p-8 sm:p-10`}>
       <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
         <div className="flex-1">
-          <p className="text-sm font-medium uppercase tracking-wider text-background/60 mb-2">Free preview ends here</p>
-          <h3 className="text-2xl sm:text-3xl font-bold leading-tight mb-2">
-            {paywall.remainingCount} more issues hidden behind the full report
+          <p className="font-mono text-xs uppercase tracking-[0.16em] text-[var(--sky)] mb-3">Free preview ends here</p>
+          <h3 className="text-2xl sm:text-4xl font-semibold tracking-tight leading-tight text-foreground mb-3">
+            {paywall.remainingCount} more issue{paywall.remainingCount === 1 ? "" : "s"} in the full report
           </h3>
-          <p className="text-background/80 leading-relaxed">
+          <p className="text-[var(--ink-2)] leading-relaxed max-w-xl">
             See every finding, plain-English fix instructions, and the full health-score breakdown.
             One-shot purchase, no subscription, no signup. Pay only if you want the details.
           </p>
         </div>
         <Link
           href={`${paywall.ctaUrl}&url=${encodeURIComponent(targetUrl)}`}
-          className="shrink-0 inline-flex items-center justify-center gap-2 px-7 py-4 rounded-xl bg-accent text-white font-semibold hover:bg-accent-hover transition-colors text-lg"
+          className="v2-btn v2-btn-primary shrink-0 inline-flex items-center justify-center gap-2 min-h-14 px-8 text-lg"
         >
           Unlock for ${paywall.fullReportPriceUsd}
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
