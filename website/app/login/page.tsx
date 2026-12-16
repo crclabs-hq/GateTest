@@ -16,6 +16,7 @@ import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { CLAIM_COOKIE, pendingClaim } from "@/app/lib/scan-claim-server";
 import { SignInSentence, UnavailableRow, AuthMessage, SignInConsent, SignInScopeLine, ProviderIcon } from "@/app/components/SignInParts";
 import { siteUrl } from "@/app/lib/site-url";
+import { SignInStage } from "@/app/components/SignInStage";
 
 /**
  * /login — the only sign-in screen (#810; providers per owner directive
@@ -89,23 +90,17 @@ export default async function LoginPage({
   const claim = sessionSecret ? pendingClaim(cookieStore.get(CLAIM_COOKIE)?.value, sessionSecret) : null;
 
   return (
-    <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
-      <div className="max-w-sm w-full text-center">
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-2">
-          {claim ? "Save this scan" : "Sign in to GateTest"}
-        </h1>
-        <SignInSentence scanId={claim?.scanId ?? null} className="mb-8" />
+    <SignInStage footer={<Link href="/">&larr; Back to GateTest</Link>}>
+        <h1>{claim ? "Save this scan" : "Sign in to GateTest"}</h1>
+        <SignInSentence scanId={claim?.scanId ?? null} className="mb-2" />
         {errorMessage && (
           <AuthMessage kind="error">{errorMessage}</AuthMessage>
         )}
         {links.length > 0 ? (
-          <ul className="grid gap-3 list-none p-0 m-0" aria-label="Ways to sign in">
+          <ul className="si-ways" aria-label="Ways to sign in">
             {links.map((e, i) => (
               <li key={e.id}>
-                <a
-                  href={e.href}
-                  className={`${i === 0 ? "btn-cta" : "border border-border text-foreground hover:border-foreground"} w-full min-h-11 py-3.5 text-sm block text-center rounded-xl font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent`}
-                >
+                <a href={e.href} className={`si-way ${i === 0 ? "btn-cta" : "si-alt"}`}>
                   <span className="inline-flex items-center justify-center gap-2.5">
                     <ProviderIcon id={e.id} />
                     {e.label}
@@ -127,12 +122,6 @@ export default async function LoginPage({
         )}
         <SignInScopeLine className="mt-6" />
         <SignInConsent className="mt-2" />
-        <div className="mt-4">
-          <Link href="/" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground">
-            &larr; Back to GateTest
-          </Link>
-        </div>
-      </div>
-    </div>
+    </SignInStage>
   );
 }
