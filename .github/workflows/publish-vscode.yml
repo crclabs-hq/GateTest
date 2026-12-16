@@ -131,8 +131,34 @@ jobs:
               echo "result=already-published" >> "$GITHUB_OUTPUT"
               exit 0 ;;
           esac
-          npx vsce verify-pat "${PUBLISHER}"
-          npx vsce publish --packagePath "gatetest-${VERSION}.vsix"
+          # `vsce publish` validates VSCE_PAT directly against the Marketplace API;
+          # skipping the redundant `vsce verify-pat` pre-call avoids doubling Azure
+          # DevOps VSID requests on shared GitHub Actions runner IPs. Retry only
+          # transient Microsoft VSID/HTTP throttling (up to 3 attempts, 15s/30s backoff)
+          # and fail immediately on auth (401/403), duplicate, or validation errors.
+          vsce_log="$(mktemp)"
+          trap 'rm -f "${vsce_log:-}"' EXIT
+          published=0
+          for attempt in 1 2 3; do
+            : > "${vsce_log}"
+            status=0
+            npx vsce publish --packagePath "gatetest-${VERSION}.vsix" > "${vsce_log}" 2>&1 || status=$?
+            cat "${vsce_log}"
+            if [ "${status}" -eq 0 ]; then
+              published=1
+              break
+            fi
+            if [ "${attempt}" -lt 3 ] && grep -Eq 'RequestBlockedException|Concurrency|(^|[^0-9])(429|503)([^0-9]|$)' "${vsce_log}"; then
+              backoff=$((attempt * 15))
+              echo "::warning::Marketplace publish attempt ${attempt}/3 hit transient Azure DevOps throttling — retrying in ${backoff}s"
+              sleep "${backoff}"
+              continue
+            fi
+            exit "${status}"
+          done
+          if [ "${published}" -ne 1 ]; then
+            exit 1
+          fi
           echo "result=published" >> "$GITHUB_OUTPUT"
           echo "Published ${PUBLISHER}.gatetest@${VERSION} — https://marketplace.visualstudio.com/items?itemName=${PUBLISHER}.gatetest"
 
