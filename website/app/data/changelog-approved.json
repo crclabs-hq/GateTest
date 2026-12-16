@@ -2,20 +2,16 @@
   "note": "Every published changelog line is read and approved here (key: merge sha + exact text). A line the rules select that is in neither list is not published and fails tests/release-notes.test.js: read it, then add it to approved or rejected. Keep both lists sorted by id, then text.",
   "approved": [
     {
-      "id": "5aaf072e18fe6a763be4cf423e7186d2f18d828c",
-      "text": "CLI: gatetest wp-presubmit, WordPress.org pre-submit validator as a self-serve product"
-    },
-    {
       "id": "698878d178a0f293f5d861aba87fb8d9d4db6036",
       "text": "Website: add top-level WordPress header tab and upgrade /wp to flagship enterprise hub"
     },
     {
-      "id": "781886c0e5c4e0e2a068ccad0fa2754af011ae9f",
-      "text": "CLI: diff-only blocking default on PR runs + --backlog legacy view"
-    },
-    {
       "id": "c6dc04820c1ec7afcbec916f0ac23f236d0ce7bb",
       "text": "Website: overhaul /product and HomeProducts into full enterprise catalog"
+    },
+    {
+      "id": "e3d136809a94934d3570ff58cfa5005b32aee15b",
+      "text": "Website: prevent desktop header Sign in wrapping and Scan free overflow at 1280px+"
     }
   ],
   "rejected": [
@@ -23,6 +19,11 @@
       "id": "16c35ad4a2ac46492368e4bff7f5a08b813bdd86",
       "text": "Website: bring full v4 Electric-Sapphire visual parity and interactive showcases to live homepage",
       "reason": "interim visual parity iteration superseded by final homepage polish"
+    },
+    {
+      "id": "3300c354829e6651fc9915595fcc8d5d987d24e4",
+      "text": "Website: restore full 1080p Higgsfield loops, frosted backdrop-filter glass, and full-bleed hero behind header",
+      "reason": "names third-party design tooling (Higgsfield) and describes an interim visual restoration pass"
     },
     {
       "id": "45d1800634e66719c0c96f6dd1f1c618c484d22d",

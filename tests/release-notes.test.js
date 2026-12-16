@@ -197,7 +197,7 @@ describe('every itemised line is individually approved', () => {
   });
   it('the rejected "Security rules" clause never publishes', () => {
     assert.ok(!texts.some((t) => /regex engine/.test(t)));
-    assert.strictEqual(decisions.rejected.length, 5);
+    assert.strictEqual(decisions.rejected.length, 6);
   });
 });
 
@@ -242,8 +242,7 @@ describe('the npm reading carries its age', () => {
 });
 
 const EXPECTED_PUBLISHED = [
-  'CLI: diff-only blocking default on PR runs + --backlog legacy view',
-  'CLI: gatetest wp-presubmit, WordPress.org pre-submit validator as a self-serve product',
   'Website: add top-level WordPress header tab and upgrade /wp to flagship enterprise hub',
   'Website: overhaul /product and HomeProducts into full enterprise catalog',
+  'Website: prevent desktop header Sign in wrapping and Scan free overflow at 1280px+',
 ];
