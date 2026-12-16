@@ -6,7 +6,7 @@
  * Sub-components live in sibling files to keep this orchestrator under the
  * file-length budget:
  *   - url-scan-flow-types.ts     — shared types + constants
- *   - url-scan-flow-cards.tsx    — HealthScore, Stat, Finding, Recommendation, Paywall
+ *   - url-scan-flow-cards.tsx    — HealthScore, Finding, Recommendation, Paywall
  *   - url-scan-flow-progress.tsx — LiveModule, Progress, RuntimePending tickers
  *   - url-scan-flow-export.tsx   — Copy-for-agent prompt formatter + button
  *   - url-scan-flow-sse.ts       — text/event-stream parser
@@ -34,7 +34,8 @@ import type {
 } from "./url-scan-flow-types";
 import { SiteGradeCard } from "./SiteGradeCard";
 import { customerScanError, customerSummary } from "../lib/not-checked-copy";
-import { HealthScoreCard, NotCheckedLines, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
+import { HealthScoreCard, NotCheckedLines, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
+import { ReportFigure, ScanReportHeader } from "./scan-report-header";
 import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
 import { resultCardPlan } from "@/app/wp/result-card-plan";
 import { completenessForCard, explainScoreChange } from "@/app/lib/health-score";
@@ -489,28 +490,20 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       )}
 
       {phase === "results" && result && (
-        <div className="mt-12 max-w-4xl mx-auto space-y-8 text-left">
-          <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-            <p className="text-muted">
-              Scanned <span className="font-mono text-foreground">{result.targetUrl}</span> in{" "}
-              <span className="font-mono tabular-nums text-foreground">{(result.duration / 1000).toFixed(1)}s</span>
-              {brandLabel && <span className="ml-2 text-muted">• {brandLabel}</span>}
-            </p>
-            <div className="flex items-center gap-4">
-              <button
-                onClick={copyPermalink}
-                className="text-accent hover:text-accent-hover font-medium transition-colors focus:outline-none focus-visible:underline"
-              >
-                {linkCopied ? "Link copied!" : "Copy link to this result"}
-              </button>
-              <button
-                onClick={reset}
-                className="text-accent hover:text-accent-hover font-medium transition-colors focus:outline-none focus-visible:underline"
-              >
-                Scan a different URL →
-              </button>
-            </div>
-          </div>
+        <div data-scan-results className="mt-10 space-y-8 text-left">
+          {(() => {
+            const none = completeness === "none"; // zero would read as clean: show a dash instead
+            const n = (v: number) => (none && v === 0 ? "\u2014" : v);
+            return (
+              <ScanReportHeader kind={suite === "wp" ? "WordPress" : "Website"} targetUrl={result.targetUrl} seconds={(result.duration / 1000).toFixed(1)} brandLabel={brandLabel} linkCopied={linkCopied} onCopy={copyPermalink} onReset={reset}>
+                <ReportFigure label="Errors" value={n(result.errorCount)} found={!none && result.errorCount > 0} />
+                <ReportFigure label="Warnings" value={n(result.warningCount)} found={!none && result.warningCount > 0} />
+                <ReportFigure label="Root causes" value={n(result.totalClusters)} />
+                <ReportFigure label="Findings" value={n(result.totalFindings)} />
+                {result.totalModules ? <ReportFigure label="Checks run" value={`${result.totalModules - (result.notCheckedModules?.length ?? 0)}/${result.totalModules}`} /> : null}
+              </ScanReportHeader>
+            );
+          })()}
 
           {/* GT-D.9 — the A-F website grade; /wp scans and older shared results carry none. */}
           {result.siteGrade && (
@@ -532,32 +525,27 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
                 totalModules={result.totalModules}
               />
             </section>
-          ) : (
-            <>
-              {cardPlan.score === "covered_only" && Boolean(result.healthScore?.grade) && (
-                <p className="text-xs font-medium text-foreground">This score covers only the modules that could be checked.</p>
-              )}
-              <HealthScoreCard
-                {...result.healthScore}
-                notCheckedModules={result.notCheckedModules}
-                notCheckedReasons={result.notCheckedReasons}
-                totalModules={result.totalModules}
-                scoreChangeNote={scoreChangeNote}
-              />
-            </>
-          )}
-
-          {(() => {
-            const none = completeness === "none"; // zero would read as clean: show a dash instead
-            const n = (v: number) => (none && v === 0 ? "\u2014" : v);
-            return (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                <StatCard label="Errors" value={n(result.errorCount)} accent={none ? "muted" : "rose"} />
-                <StatCard label="Warnings" value={n(result.warningCount)} accent={none ? "muted" : "amber"} />
-                <StatCard label="Root causes" value={n(result.totalClusters)} accent={none ? "muted" : "teal"} hint="Findings grouped by what to fix" />
-                <StatCard label="Findings" value={n(result.totalFindings)} accent={none ? "muted" : "slate"} />
-              </div>
+          ) : (() => {
+            const scoreBlock = (
+              <>
+                {cardPlan.score === "covered_only" && Boolean(result.healthScore?.grade) && (
+                  <p className="text-xs font-medium text-foreground">This score covers only the modules that could be checked.</p>
+                )}
+                <HealthScoreCard
+                  {...result.healthScore}
+                  notCheckedModules={result.notCheckedModules}
+                  notCheckedReasons={result.notCheckedReasons}
+                  totalModules={result.totalModules}
+                  scoreChangeNote={scoreChangeNote}
+                />
+              </>
             );
+            return result.siteGrade ? (
+              <details className="group">
+                <summary className="cursor-pointer rounded-2xl border border-white/15 bg-white/[0.04] px-6 py-4 text-sm font-semibold text-foreground group-open:mb-4">Check score and what was not checked</summary>
+                {scoreBlock}
+              </details>
+            ) : scoreBlock;
           })()}
 
           {showRuntime && result.runtime?.status === "queued" && result.runtime.pollUrl && (
