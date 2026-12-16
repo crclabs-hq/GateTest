@@ -510,12 +510,12 @@ describe('wiring', () => {
     assert.doesNotMatch(collector, /https:\/\/gatetest\.(io|ai)/);
   });
 
-  it('/status is in the footer, the Product nav (with the agreed desc) and the sitemap; metadata is "GateTest Status" on /status', () => {
+  it('/status is in the footer, the Product nav (with the agreed desc) and the sitemap; metadata title is "GateTest Status — Live Platform & Surface Health" on /status', () => {
     assert.match(read('website/app/components/FooterStatus.tsx'), /href="\/status"/);
     assert.match(read('website/app/components/site-nav.ts'), /label:\s*"Status",\s*href:\s*"\/status",\s*desc:\s*"Live health of every surface\."/);
     assert.match(listedRoutes(), routeRe('/status'));
     const page = read('website/app/status/page.tsx');
-    assert.match(page, /title:\s*"GateTest Status"/);
+    assert.match(page, /title:\s*"GateTest Status — Live Platform & Surface Health"/);
     assert.match(page, /path:\s*"\/status"/);
     assert.match(page, /force-dynamic/);
   });

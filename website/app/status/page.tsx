@@ -26,9 +26,8 @@ const { incidentDurationMs, formatDuration, majorOutageMs } = require("../legal/
 // record, and tests/public-status.test.js validates its shape.
 
 export const metadata: Metadata = contentMetadata({
-  title: "GateTest Status",
-  description:
-    "Live health of every GateTest surface — website, hosted scans, scan worker, GitHub App webhooks, API, hosted MCP endpoint and payments — with the running build and the last 14 days of incidents. Derived from the probes that already run; nothing typed by hand.",
+  title: "GateTest Status — Live Platform & Surface Health",
+  description: "Live health of every GateTest surface — website, hosted scans, scan worker, webhooks, API, and hosted MCP — read from real probes with 14-day history.",
   path: "/status",
   keywords: ["gatetest status", "gatetest uptime", "is gatetest down"],
 });
@@ -151,13 +150,7 @@ export default async function StatusPage() {
           <Hero
             kicker="Live"
             title="GateTest status"
-            lede={
-              <>
-                Whether each surface is up right now, and what happened recently. Every state on this page
-                is read from a probe that already runs against production — nothing is typed by hand, and a
-                surface we cannot verify says so instead of showing green.
-              </>
-            }
+            lede={<>Whether each surface is up right now, and what happened recently. Every state on this page is read from a probe that already runs against production — nothing is typed by hand, and a surface we cannot verify says so instead of showing green.</>}
             actions={
               // eslint-disable-next-line @next/next/no-html-link-for-pages -- API route, needs a full navigation (JSON view)
               <a href="/api/status/public" className="v2-btn">JSON &rarr;</a>
@@ -272,12 +265,8 @@ export default async function StatusPage() {
           </p>
           <p>
             Something wrong that this page does not show?{" "}
-            <Link href="/trust" className="text-[var(--v2-accent)] hover:underline">
-              Trust &amp; security &rarr;
-            </Link>{" "}
-            <Link href="/changelog" className="text-[var(--v2-accent)] hover:underline">
-              What shipped recently &rarr;
-            </Link>
+            <Link href="/trust" className="text-[var(--v2-accent)] hover:underline">Trust &amp; security &rarr;</Link>{" "}
+            <Link href="/changelog" className="text-[var(--v2-accent)] hover:underline">What shipped recently &rarr;</Link>
           </p>
         </section>
       </Section>

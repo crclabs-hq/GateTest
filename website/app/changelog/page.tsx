@@ -23,8 +23,7 @@ const { buildReleaseNotes } = require("../lib/release-notes") as {
 
 export const metadata: Metadata = contentMetadata({
   title: "Changelog — what changed in each GateTest release",
-  description:
-    "Release notes for GateTest, grouped by version into New, Improved and Fixed. Derived from the merge history of the main branch; changes that cannot be described without internal detail are omitted, and the full history lives in the repository.",
+  description: "GateTest release notes grouped by version into New, Improved, and Fixed — derived directly from main-branch merges with internal details filtered out.",
   path: "/changelog",
   keywords: ["gatetest changelog", "gatetest release notes", "code quality gate updates"],
 });

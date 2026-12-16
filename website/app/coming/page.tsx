@@ -11,8 +11,7 @@ import "./coming.css";
 
 export const metadata: Metadata = contentMetadata({
   title: "Coming next: what GateTest is building",
-  description:
-    "What GateTest is building next: exploit proof, supply-chain detonation, a runtime server shield, a threat-intel flywheel and assurance modes, plus a future separate pen-testing product that is in no current plan. Each item says where it really stands.",
+  description: "GateTest roadmap: exploit proof, supply-chain detonation, runtime server shield, threat-intel flywheel, and assurance modes — each with honest status.",
   path: "/coming",
   keywords: ["gatetest roadmap", "gatetest coming soon", "exploit proof", "supply chain detonation"],
 });
@@ -36,12 +35,8 @@ export default function ComingPage() {
             yet, and nothing here is described as working until it works.
           </p>
           <div className="cm-actions">
-            <a className="btn-cta cm-btn" href="#follow">
-              Follow what ships
-            </a>
-            <Link className="btn-secondary cm-btn" href="/changelog">
-              Read the changelog
-            </Link>
+            <a className="btn-cta cm-btn" href="#follow">Follow what ships</a>
+            <Link className="btn-secondary cm-btn" href="/changelog">Read the changelog</Link>
           </div>
         </div>
       </section>
@@ -70,18 +65,10 @@ export default function ComingPage() {
               </p>
             </div>
             <div className="cm-item-body">
-              <h2 id={`${it.id}-h`} className="cm-h2">
-                {it.title}
-              </h2>
+              <h2 id={`${it.id}-h`} className="cm-h2">{it.title}</h2>
               <p className="cm-promise">{it.promise}</p>
-              {it.will.map((p) => (
-                <p key={p} className="cm-p">
-                  {p}
-                </p>
-              ))}
-              <p className="cm-ground">
-                <strong>In place today.</strong> {it.groundwork}
-              </p>
+              {it.will.map((p) => (<p key={p} className="cm-p">{p}</p>))}
+              <p className="cm-ground"><strong>In place today.</strong> {it.groundwork}</p>
               <div className="cm-notify">
                 <NotifySignup
                   topic={it.notifyTopic}
@@ -97,18 +84,14 @@ export default function ComingPage() {
       </div>
 
       <section className="cm-wrap cm-shipped" aria-labelledby="shipped-h">
-        <h2 id="shipped-h" className="cm-h2">
-          Shipped recently
-        </h2>
+        <h2 id="shipped-h" className="cm-h2">Shipped recently</h2>
         <p className="cm-p">Real and in the product now, with the date each one landed.</p>
         <ul className="cm-shipped-list">
           {SHIPPED_RECENTLY.map((s) => (
             <li key={s.title}>
               <span className="cm-ring cm-ring-pass" aria-hidden="true" />
               <div>
-                <p className="cm-shipped-title">
-                  {s.title} <time dateTime={s.date}>{s.date}</time>
-                </p>
+                <p className="cm-shipped-title">{s.title} <time dateTime={s.date}>{s.date}</time></p>
                 <p className="cm-shipped-note">{s.note}</p>
               </div>
             </li>
@@ -117,20 +100,14 @@ export default function ComingPage() {
       </section>
 
       <section id="follow" className="cm-wrap cm-follow" aria-labelledby="follow-h">
-        <h2 id="follow-h" className="cm-h2">
-          Follow along
-        </h2>
+        <h2 id="follow-h" className="cm-h2">Follow along</h2>
         <p className="cm-p">
           Each item above has its own list: one email when that item moves. Every merge to the product is also listed
           in the changelog, and releases of the command-line tool appear on npm.
         </p>
         <div className="cm-actions">
-          <Link className="btn-cta cm-btn" href="/changelog">
-            Open the changelog
-          </Link>
-          <a className="btn-secondary cm-btn" href={NPM_CLI_URL} rel="noopener noreferrer">
-            Follow releases on npm
-          </a>
+          <Link className="btn-cta cm-btn" href="/changelog">Open the changelog</Link>
+          <a className="btn-secondary cm-btn" href={NPM_CLI_URL} rel="noopener noreferrer">Follow releases on npm</a>
         </div>
       </section>
     </main>
