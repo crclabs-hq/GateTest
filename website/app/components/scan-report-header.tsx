@@ -6,7 +6,7 @@ export function ReportFigure({ label, value, found }: { label: string; value: nu
   return (
     <div className="py-5 sm:px-6 sm:first:pl-0 sm:border-l sm:first:border-l-0 border-white/15">
       <dt className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--ink-2)]">{label}</dt>
-      <dd className={`mt-2 font-mono text-3xl sm:text-4xl tabular-nums ${found ? "text-[#FFC48E]" : "text-foreground"}`}>{value}</dd>
+      <dd className={`mt-2 font-mono text-3xl sm:text-4xl tabular-nums ${found ? "text-[var(--found-hot)]" : "text-foreground"}`}>{value}</dd>
     </div>
   );
 }
