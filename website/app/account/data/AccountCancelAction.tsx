@@ -35,29 +35,31 @@ export function AccountCancelAction({ subscriptions = [], statusState }: { subsc
   }
 
   return (
-    <section className="glass-card rp-card cp-card" aria-labelledby="acct-cancel">
-      <h2 id="acct-cancel">Cancel subscription</h2>
-      <p className="d">Opens the secure billing portal, where you cancel. Cancellations take effect at the end of the current billing period and you keep access until then.</p>
+    <section className="glass-card rp-card cp-card p-6 space-y-4" aria-labelledby="acct-cancel">
+      <div className="space-y-1.5">
+        <h2 id="acct-cancel" className="text-lg font-semibold text-foreground m-0">Cancel subscription</h2>
+        <p className="text-sm text-foreground-secondary leading-relaxed m-0">Opens the secure billing portal, where you cancel. Cancellations take effect at the end of the current billing period and you keep access until then.</p>
+      </div>
       {statusState === "error" && <PanelMessage role="alert">Your current subscription dates could not be loaded. You can still open the billing portal below.</PanelMessage>}
       {subscriptions.length > 0 && (
-        <ul className="cp-links" aria-label="Active subscriptions">
-          {subscriptions.map((sub, i) => <li key={`${sub.product}-${i}`}><b>{sub.productLabel}</b><span className="d">{sub.statusLabel}</span></li>)}
+        <ul className="cp-links divide-y divide-border" aria-label="Active subscriptions">
+          {subscriptions.map((sub, i) => <li key={`${sub.product}-${i}`} className="py-3 flex flex-col gap-0.5"><b>{sub.productLabel}</b><span className="d">{sub.statusLabel}</span></li>)}
         </ul>
       )}
       <div className="cp-acts">
         {confirming ? (
           <>
-            <button type="button" className="btn-primary rp-btn" onClick={cancelNow}>Open billing portal</button>
-            <button type="button" className="btn-secondary rp-btn" onClick={() => setConfirming(false)}>Keep my subscription</button>
+            <button type="button" className="btn-primary rp-btn min-h-[44px]! w-full sm:w-auto" onClick={cancelNow}>Open billing portal</button>
+            <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" onClick={() => setConfirming(false)}>Keep my subscription</button>
           </>
         ) : (
-          <button type="button" className="btn-secondary rp-btn" disabled={cancel.phase === "working"} onClick={() => setConfirming(true)}>Cancel subscription</button>
+          <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" disabled={cancel.phase === "working"} onClick={() => setConfirming(true)}>Cancel subscription</button>
         )}
       </div>
       {cancel.phase !== "idle" && <PanelMessage role={cancel.phase === "error" ? "alert" : "status"}>{cancel.text}</PanelMessage>}
       {portals.length > 1 && (
         <div className="cp-acts">
-          {portals.map((u, i) => <a key={u} className="btn-secondary rp-btn" href={u}>Open billing portal {i + 1}</a>)}
+          {portals.map((u, i) => <a key={u} className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" href={u}>Open billing portal {i + 1}</a>)}
         </div>
       )}
     </section>

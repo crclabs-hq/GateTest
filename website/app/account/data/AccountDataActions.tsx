@@ -40,13 +40,15 @@ export function AccountDataActions() {
 
   const busy = exp.phase === "working";
   return (
-    <section className="glass-card rp-card cp-card" aria-labelledby="acct-export">
-      <h2 id="acct-export">Export your data</h2>
-      <p className="d">Every scan and finding this account holds. JSON is the full record; SARIF opens in any code-scanning viewer; PDF is a readable summary.</p>
+    <section className="glass-card rp-card cp-card p-6 space-y-4" aria-labelledby="acct-export">
+      <div className="space-y-1.5">
+        <h2 id="acct-export" className="text-lg font-semibold text-foreground m-0">Export your data</h2>
+        <p className="text-sm text-foreground-secondary leading-relaxed m-0">Every scan and finding this account holds. JSON is the full record; SARIF opens in any code-scanning viewer; PDF is a readable summary.</p>
+      </div>
       <div className="cp-acts">
-        <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("json")}>Download JSON</button>
-        <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("sarif")}>Download SARIF</button>
-        <button type="button" className="btn-secondary rp-btn" disabled={busy} onClick={() => download("pdf")}>Download PDF</button>
+        <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" disabled={busy} onClick={() => download("json")}>Download JSON</button>
+        <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" disabled={busy} onClick={() => download("sarif")}>Download SARIF</button>
+        <button type="button" className="btn-secondary rp-btn min-h-[44px]! w-full sm:w-auto" disabled={busy} onClick={() => download("pdf")}>Download PDF</button>
       </div>
       {exp.phase !== "idle" && <PanelMessage role={exp.phase === "error" ? "alert" : "status"}>{exp.text}</PanelMessage>}
     </section>
