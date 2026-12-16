@@ -173,11 +173,19 @@ describe('GT-C.7 — negative controls: bare rules, unsafe paths, vendor names, 
     }
   });
 
-  it('raw filesystem paths, URLs, and stack frames never leak into titles', () => {
+  it('raw filesystem paths, Windows forward-slash paths, tilde paths, URI schemes, system error codes, env assignments, and stack frames never leak into titles', () => {
     const unsafeMessages = [
       '/var/lib/gatetest/work/index.html missing alt attribute',
       'Error in /Users/dev/project/app.tsx during audit',
       'C:\\Users\\dev\\site\\index.html failed check',
+      'C:/Users/bob/app',
+      'read ENOENT ~/.config/foo',
+      'Config missing in ~/.ssh/config',
+      'Connection failed: ECONNREFUSED',
+      'DATABASE_URL=postgres://u:p@db.internal/x is not set',
+      'API_SECRET=tok123 missing',
+      'Cannot connect to redis://10.0.0.5:6379',
+      'Unreadable file:///etc/passwd',
       'src/components/Form.tsx: input missing accessible label',
       'BROKEN LINK (404): https://example.com/dead',
       'Failed at Object.run (index.js:12)',
@@ -187,6 +195,26 @@ describe('GT-C.7 — negative controls: bare rules, unsafe paths, vendor names, 
       const finding = translateFinding({ name: 'accessibility:', severity: 'error', message });
       assert.equal(finding.title, 'Accessibility issue', `unsafe message leaked into title: ${finding.title}`);
     }
+  });
+
+  it('adversarial 50,000-char slugs and dot/slash messages finish in < 50 ms (strictly linear) and never emit oversized titles', () => {
+    const cases = [
+      { name: 'accessibility:' + 'a-'.repeat(25000), message: '', fallback: 'Accessibility issue' },
+      { name: 'seo:og:' + 'a'.repeat(50000), message: '', fallback: 'SEO issue' },
+      { name: 'seo:' + 'og-'.repeat(29) + 'og', message: '', fallback: 'SEO issue' },
+      { name: 'accessibility:', message: '.'.repeat(50000) + 'x', fallback: 'Accessibility issue' },
+      { name: 'performance:', message: 'a/'.repeat(25000) + 'z', fallback: 'Performance issue' },
+      { name: 'links:', message: 'a.b/'.repeat(12500) + 'tail', fallback: 'Broken link or image' },
+    ];
+    const start = performance.now();
+    for (const c of cases) {
+      const finding = translateFinding({ name: c.name, severity: 'error', message: c.message });
+      assert.ok(finding);
+      assert.equal(finding.title, c.fallback, `adversarial input produced unexpected title: ${finding.title.slice(0, 60)}`);
+      assert.ok(finding.title.length <= 90, `title exceeded 90 chars: ${finding.title.length}`);
+    }
+    const elapsedMs = performance.now() - start;
+    assert.ok(elapsedMs < 50, `adversarial inputs took ${elapsedMs.toFixed(2)} ms (expected < 50 ms)`);
   });
 
   it('vendor and browser-automation library names never leak from messages OR slugs', () => {
