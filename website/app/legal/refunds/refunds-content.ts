@@ -39,52 +39,53 @@ export const DOC: LegalDoc = {
     },
     {
       id: "payment-model",
-      heading: "Payment Model — Per-Scan Upfront Charge",
+      heading: "Payment Model — Per-Scan & Domain Audit Pack Upfront Charge",
       body: [
-        { p: `One-time purchases (${T.quick.name}, ${T.full.name}, ${T.fix.name}, ${T.forensic.name}, ${T.web.name} and ${T.wp.name}) use a **per-scan upfront charge**:` },
+        { p: `One-time scans (${T.quick.name}, ${T.full.name}, ${T.fix.name}, ${T.forensic.name}, ${T.web.name} and ${T.wp.name}) and Domain Audit Packs (${T.agency_wp.name}, ${T.appsec_cloud.name}, ${T.sovereign_compliance.name} and quoted engagement packs) use an **upfront charge at checkout**:` },
         { list: [
-          `**Step 1 — Charge.** The full price is charged to your payment method at checkout, through ${PAY.name}. It is a one-time payment for one scan.`,
-          "**Step 2 — Run.** The scan starts at once and the report is delivered through the web page, by e-mail, as a pull-request comment, or as an API response.",
-          `**Step 3 — Service performed.** Once the report is delivered the service you bought has been performed, and the purchase is final in the sense set out under "Delivered Scans" below.`,
+          `**Step 1 — Charge.** The full price shown at checkout is charged to your payment method through ${PAY.name}. One-time scans and quoted engagement packs are single upfront payments that never renew; recurring organisation plans, add-ons, and monthly or annual Domain Audit Pack suites (${T.agency_wp.name}, ${T.appsec_cloud.name} and ${T.sovereign_compliance.name}) renew on their billing cycle until cancelled.`,
+          "**Step 2 — Run or activate.** A scan starts at once and its report is delivered through the web page, by e-mail, as a pull-request comment, or as an API response. A Domain Audit Pack activates your account entitlement immediately so your signed pack licence is ready for download.",
+          `**Step 3 — Service performed.** Once the report is delivered, or the Domain Audit Pack entitlement activates for download, the purchased service has been performed and the purchase is final in the sense set out under "Delivered Scans & Domain Audit Packs" below.`,
         ] },
-        { p: `A one-time purchase never renews and never becomes a subscription. The ${SUBSCRIPTIONS} subscriptions are covered under "Subscriptions" below.` },
+        { p: `A one-time scan never renews and never becomes a subscription. Recurring organisation plans, ${SUBSCRIPTIONS}, and the Domain Audit Pack suites are covered under "Subscriptions" below.` },
       ],
     },
     {
       id: "scan-did-not-complete",
       heading: "Scan Did Not Complete — We Put It Right",
       body: [
-        { p: `If a scan you paid for fails to start, crashes before a report is delivered, or produces no output, because of a fault on our side, e-mail ${mailto("Scan did not complete")} within **seven (7) days** of the scan attempt with your scan ID or ${PAY.name} receipt. That time limit is for this policy only; it does not shorten any right in the first section.` },
+        { p: `If a scan you paid for fails to start, crashes before a report is delivered, or produces no output — or a Domain Audit Pack entitlement fails to activate or download — because of a fault on our side, e-mail ${mailto("Scan did not complete")} within **seven (7) days** of purchase with your scan ID, order reference, or ${PAY.name} receipt. That time limit is for this policy only; it does not shorten any right in the first section.` },
         { list: [
-          "**First, we run it again** at no cost to you, once the fault is fixed.",
-          "**If we cannot run it again** within a reasonable time, we refund what you paid for that scan.",
+          "**First, we run it again** (or restore your Domain Audit Pack entitlement and download access) at no cost to you, once the fault is fixed.",
+          "**If we cannot run it again** within a reasonable time, we refund what you paid for that scan (and if we cannot restore a Domain Audit Pack entitlement we failed to deliver, we refund what you paid for it).",
         ] },
-        { p: "Those are the remedies we offer under this policy for a scan that did not complete: the re-run, and the refund where a re-run cannot be provided. Any refund the law gives you is in addition." },
+        { p: "Those are the remedies we offer under this policy for a scan or pack delivery that did not complete: the re-run or restored access, and the refund where we cannot deliver. Any refund the law gives you is in addition." },
         { p: "A fault on our side means, for example:" },
         { list: [
           "an error or outage in our own systems that stopped the scan;",
           "a scan that we timed out before it finished;",
-          "a report that was produced but never made available to you.",
+          "a report that was produced but never made available to you;",
+          "a Domain Audit Pack entitlement that failed to activate or download after payment cleared.",
         ] },
         { p: "**Where the cause is outside our systems.** If a scan could not run because we were not given access to the repository or site (the App was not installed or was removed, a permission was missing, the address was wrong or the site was down), or because your git host or another provider was unavailable, we will run it again once the cause is cleared, at no extra cost, if you ask within the same period. That is a re-run, not a refund, unless the law gives you one." },
-        { p: "We do not offer automatic refunds. We decide these requests on the record of the scan, which we keep, and we answer every one." },
+        { p: "We do not offer automatic refunds. We decide these requests on the record of the scan or entitlement delivery, which we keep, and we answer every one." },
       ],
     },
     {
       id: "scan-delivered-no-refund",
-      heading: "Delivered Scans — When a Purchase Is Final",
+      heading: "Delivered Scans & Domain Audit Packs — When a Purchase Is Final",
       body: [
-        { p: "A scan is a digital service made to order and delivered at once. **When the scan you bought has run and its report has been delivered, the purchase is final: we do not refund it because you changed your mind or because the result was not the one you hoped for.** This does not affect a refund the law requires, or the remedy for a failure on our side described above." },
-        { p: `**What "delivered" means.** The service is delivered when the scan completes and its report is made available to you in any of these ways: on ${F.siteHost()} (the scan page or your dashboard), in an e-mail carrying the report or a link to it, as a pull-request comment or commit status on your repository, or in an API response. The report, and any fix pull requests your plan includes, are the service.` },
+        { p: `Scans and Domain Audit Packs are digital services made to order and delivered at once. **When the scan you bought has run and its report has been delivered — or your Domain Audit Pack entitlement (${T.agency_wp.name}, ${T.appsec_cloud.name} or ${T.sovereign_compliance.name}) has activated for download — the purchase is final: we do not refund it because you changed your mind or because the result was not the one you hoped for.** This does not affect a refund the law requires, or the remedy for a failure on our side described above.` },
+        { p: `**What "delivered" means.** A scan is delivered when it completes and its report is made available to you in any of these ways: on ${F.siteHost()} (the scan page or your dashboard), in an e-mail carrying the report or a link to it, as a pull-request comment or commit status on your repository, or in an API response. The report, and any fix pull requests your plan includes, are the service. A Domain Audit Pack (${T.agency_wp.name}, ${T.appsec_cloud.name}, ${T.sovereign_compliance.name}, or a quoted engagement pack) is delivered immediately upon account entitlement activation and availability of the signed pack licence for download.` },
         { p: "**What delivery does not promise.** Delivery means the modules you bought ran and produced their output. It does not mean that any number of findings was produced, that every finding is correct or matters to you, that your code is free of defects, secure, or compliant, or that a proposed fix can be merged without review. A report with no findings is a delivered report. So is one whose findings you disagree with." },
-        { p: "**Starting at once.** By buying a scan you ask us to begin immediately. Where a law gives you a period in which to change your mind, and allows that period to end when the service has been fully performed at your request, you acknowledge that it ends when the report is delivered. Where a law gives you a cooling-off right that cannot end that way, you keep it." },
+        { p: "**Starting at once.** By buying a scan or Domain Audit Pack you ask us to begin immediately. Where a law gives you a period in which to change your mind, and allows that period to end when the service has been fully performed or digital delivery has begun at your request, you acknowledge that it ends when the report is delivered or the pack entitlement activates. Where a law gives you a cooling-off right that cannot end that way, you keep it." },
       ],
     },
     {
       id: "billing-errors",
       heading: "Billing Errors — Always Corrected",
       body: [
-        { p: "We always correct a billing error, whether or not the scan was delivered:" },
+        { p: "We always correct a billing error, whether or not the scan or pack was delivered:" },
         { list: [
           "you were charged a different amount from the price shown when you bought;",
           "you were charged twice for one purchase;",
@@ -99,7 +100,7 @@ export const DOC: LegalDoc = {
       body: [
         { p: "Outside the rights in the first section and the failures described above, we do not refund a purchase because:" },
         { list: [
-          "you changed your mind, or no longer need the scan, after it was delivered;",
+          "you changed your mind, or no longer need the scan or Domain Audit Pack, after it was delivered;",
           "you disagree with the results, or think a finding is a false positive. Tell us: a wrong finding is a defect we fix in the scanner, and we will, but it is not a refund;",
           "the scan found nothing, or found less than you expected. A clean report is a valid result;",
           "the scan passed and a defect was found in your code later. No automated tool finds everything (see the [Terms of Service](/legal/terms#no-guarantee-of-detection));",
@@ -112,17 +113,17 @@ export const DOC: LegalDoc = {
     },
     {
       id: "continuous-cancellation",
-      heading: "Subscriptions — Cancellation Terms",
+      heading: "Subscriptions — Monthly & Annual Cancellation Terms",
       body: [
-        { p: `For the ${SUBSCRIPTIONS} subscriptions. ${T.continuous.name} (${usd(T.continuous.priceInCents)} per month) and ${T.noSlop.name} (${usd(T.noSlop.priceInCents)} per month) are priced per organisation: one subscription covers every repository under one git-host owner or organisation. ${T.mcp.name} is ${usd(T.mcp.priceInCents)} per month. The price you pay is the one shown at checkout.` },
+        { p: `This section covers all recurring subscriptions, billed either monthly or on annual prepay where offered at checkout: organisation plans (${T.starter.name} at ${usd(T.starter.priceInCents)} per month, ${T.growth.name} at ${usd(T.growth.priceInCents)} per month, and ${T.scale.name} at ${usd(T.scale.priceInCents)} per month), ${T.continuous.name} (${usd(T.continuous.priceInCents)} per month) and ${T.noSlop.name} (${usd(T.noSlop.priceInCents)} per month) priced per organisation (covering every repository under one git-host owner or organisation), ${T.mcp.name} (${usd(T.mcp.priceInCents)} per month), and recurring Domain Audit Pack suites (${T.agency_wp.name} at ${usd(T.agency_wp.priceInCents)} per month, ${T.appsec_cloud.name} at ${usd(T.appsec_cloud.priceInCents)} per month, and ${T.sovereign_compliance.name} at ${usd(T.sovereign_compliance.priceInCents)} per month). The exact price and monthly or annual billing cycle you pay are shown at checkout.` },
         { list: [
           `**Cancel at any time** in the [billing portal](/billing), or by e-mailing ${F.SUPPORT_EMAIL}. Cancelling is no harder than signing up.`,
-          "**Cancellation takes effect at the end of the billing period** you have paid for. The subscription does not renew.",
+          "**Cancellation takes effect at the end of the billing period** you have paid for — whether monthly or prepaid annual. The subscription does not renew.",
           "**You keep access until then**, unless the account is suspended or closed under the Terms of Service.",
-          "**No refund for a part-used period.** We do not refund the rest of a month you cancel part-way through, or earlier months, except where the law requires it.",
+          "**No refund for a part-used period.** We do not refund the unused remainder of a monthly or prepaid annual billing period you cancel part-way through, or earlier periods, except where consumer law in the first section requires it.",
           "**Outages** are dealt with by service credits under the [Service Level Agreement](/legal/sla): time added to your subscription, not cash.",
           "**Failed payments.** If a renewal payment fails we may retry it and will tell you. While it stays unpaid the subscription may be paused. We do not delete your data because a payment failed.",
-          "**Your statutory rights** in the first section apply to subscriptions as they do to scans.",
+          "**Your statutory rights** in the first section apply to monthly and annual subscriptions as they do to scans and packs.",
         ] },
       ],
     },
@@ -138,7 +139,7 @@ export const DOC: LegalDoc = {
       heading: "Chargebacks and Misuse",
       body: [
         { p: `**Talk to us first.** If you think a charge is wrong, e-mail ${mailto("Billing")} before disputing it with your bank or card issuer. We answer every billing question, and a correction from us reaches you sooner than a dispute does.` },
-        { p: "**Disputes on delivered scans.** A chargeback is for a payment you did not authorise or a billing error we have refused to correct. It is not a way to obtain a refund this policy and the law do not give. If a dispute is raised on a scan that was delivered, we send the bank our hash-chained server-side consent and delivery record: account authentication, checkout consent receipt, scan start and completion, verified report views, downloads, e-mail or Git Host delivery confirmations, and our correspondence with you (never raw keystrokes or source code; see [Transaction Proof & No-Keylogging Ledger](/legal-compendium#doc-evidence-ledger))." },
+        { p: "**Disputes on delivered scans and packs.** A chargeback is for a payment you did not authorise or a billing error we have refused to correct. It is not a way to obtain a refund this policy and the law do not give. If a dispute is raised on a scan or pack entitlement that was delivered, we send the bank our hash-chained server-side consent and delivery record: account authentication, checkout consent receipt, scan start and completion, pack entitlement activation, verified report views, downloads, e-mail or Git Host delivery confirmations, and our correspondence with you (never raw keystrokes or source code; see [Transaction Proof & No-Keylogging Ledger](/legal-compendium#doc-evidence-ledger))." },
         { p: "**What we may do.** Where a dispute is raised without first contacting us, or is decided in our favour, we may suspend the account while it is open, close the account, decline future purchases from the same customer or payment method, and recover the dispute fee our payment provider charges us where the law allows." },
         { p: "**Repeated claims.** We keep a record of re-run and refund requests. Where the record shows a pattern of claims made to obtain scans without paying for them, such as repeated claims that delivered reports never arrived, we may decline further purchases." },
         { p: "None of this limits your right to dispute a payment you did not authorise, or any right in the first section." },
